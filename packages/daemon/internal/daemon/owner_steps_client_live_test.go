@@ -764,8 +764,6 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 }
 
-// reportRefusals reads the report refusals Dispatch kept for the run (workflow_run_report_refusals),
-// each as "<status> <code> <reason, quoted> by <session>".
 func (l *ownerStepsClientLive) reportRefusals(issue, run string) []string {
 	t := l.t
 	t.Helper()
@@ -774,7 +772,7 @@ func (l *ownerStepsClientLive) reportRefusals(issue, run string) []string {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(t.Context())
-	rows, err := conn.Query(t.Context(), `select status, code, reason, submitter_session from workflow_run_report_refusals
+	rows, err := conn.Query(t.Context(), `select status, code, reason, submitter_session from workflow_run_report_answers
 		where issue_key = $1 and run_id = $2::uuid order by launch, request_key`, issue, run)
 	if err != nil {
 		t.Fatalf("read Dispatch's report refusals: %v", err)

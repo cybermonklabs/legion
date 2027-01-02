@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func readIssueAnswer(t *testing.T, handler http.Handler, key string) map[string]any {
@@ -449,6 +451,20 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	apitest.PutStepOK(t, handler, key, uuid.NewString(), apitest.WithFields(apitest.ImplementerStart(actor), map[string]any{
 		"generation": 2, "started_at": secondStart.Add(-time.Second),
 	}))
+	worker := apitest.TaskRunStart{Session: "worker", Place: report.Placement{Repository: repo}}
+	merger := func(number int) apitest.TaskRunStart {
+		return apitest.TaskRunStart{Session: "merger", Place: report.Placement{Repository: repo, PullRequest: number}}
+	}
+	for _, run := range []apitest.TaskRun{
+		{TaskKey: workflowstore.PlanningTaskKey, Role: "planner", Started: firstStart.Add(-time.Hour), Starts: []apitest.TaskRunStart{worker}},
+		{TaskKey: "default/old", Role: "implementer", Plan: firstPlan, PlanVersion: 1, Started: firstStart.Add(-time.Hour), Starts: []apitest.TaskRunStart{{}}},
+		{TaskKey: "default/build", Role: "implementer", Plan: secondPlan, PlanVersion: 1, Started: secondStart.Add(-time.Minute / 2), Starts: []apitest.TaskRunStart{worker}},
+		{TaskKey: "generated/merger/2/default/build", Role: "merger", Plan: secondPlan, PlanVersion: 1, Started: secondStart.Add(time.Minute), Starts: []apitest.TaskRunStart{merger(15)}},
+		{TaskKey: "generated/merger/3/default/build", Role: "merger", Started: secondStart.Add(time.Hour), Starts: []apitest.TaskRunStart{merger(16)}},
+	} {
+		run.Issue = key
+		apitest.SeedTaskRun(t, database, run)
+	}
 
 	const spelledRepo = "Acme/widgets"
 	apitest.WritePullRequestHeads(t, database,
@@ -471,7 +487,8 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"generation_observed": false, "generation_cleared_at": nil,
 		"generations": []any{
 			map[string]any{"generation": float64(1), "started_at": firstStart.Add(-time.Minute).Format(time.RFC3339Nano)},
-			map[string]any{"generation": float64(2), "started_at": secondStart.Add(-time.Second).Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(2), "started_at": secondStart.Add(-time.Minute / 2).Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(3), "started_at": secondStart.Add(time.Hour).Format(time.RFC3339Nano)},
 		},
 		"plans": []any{
 			map[string]any{"generation": float64(1), "made_at": firstMade, "tasks": []any{
@@ -488,6 +505,8 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"merges": []any{
 			map[string]any{"generation": float64(1), "task": "old", "repo": repo, "number": float64(11), "started_at": firstStart.Format(time.RFC3339Nano)},
 			map[string]any{"generation": float64(2), "task": "ship", "repo": repo, "number": float64(12), "started_at": secondStart.Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(2), "task": "generated/merger/2/default/build", "repo": repo, "number": float64(15), "started_at": secondStart.Add(time.Minute).Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(3), "task": "generated/merger/3/default/build", "repo": repo, "number": float64(16), "started_at": secondStart.Add(time.Hour).Format(time.RFC3339Nano)},
 		},
 		"pull_requests": []any{
 			map[string]any{"repo": linkedRepo, "number": float64(45)},

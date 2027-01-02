@@ -3,7 +3,9 @@
 // a plan one node of kind KindPlan, and a milestone one node of kind KindMilestone. A `part_of`
 // relation places each node under its issue. Each field is an attribute, stated by one value tuple
 // and held on the node row, which is the projection of its tuples. Nothing here updates a tuple
-// and nothing deletes one.
+// and nothing deletes one. A run that the daemon makes of a task of a task-form plan has no node
+// unless the daemon imported it: an attempt of the task holds it, with its starts and its reports.
+// IssuesRuns answers the runs of an issue whichever form holds them.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -20,14 +22,14 @@
 // document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
-// of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
+// of an issue answer each run with its number, which no write stores (IssuesRuns), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
 // the experiment and the variant the step records of its newest run name, nil where they name
 // none. That read also counts each issue's runs against their set model. PlansOfIssues answers the
-// same of the issues it is given by key. A run's write that appends a tuple signals its issue on
-// RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
-// such commit raises.
+// same of the issues it is given by key. A node's write that appends a tuple signals its issue on
+// RunsChannel at its commit, and a write of an attempt's run appends an event of its issue, so
+// IssueRunsRevision rises with each such commit.
 //
 // People and sessions write milestones through the issue API. The store dates each write
 // and removal so IssueMilestones can read the milestones at an earlier time.
@@ -208,7 +210,8 @@ var (
 	// ErrStepOtherIssue is a write of an id whose node is part of another issue.
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
 	// ErrStepOtherWriter is a write that may touch only a run its own writer made
-	// (PutOwnAcceptance), of an id whose node another writer made.
+	// (PutOwnAcceptance), of an id whose node another writer made, or a write that would make the
+	// node of an attempt, by any writer but the daemon of the project that runs the attempt.
 	ErrStepOtherWriter = errors.New("the step is a record another writer made")
 	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
 	// field every attestation write names. The error's text names the field and the rule.
@@ -303,11 +306,22 @@ type StepWrite struct {
 	StartOrdinal                                                                              *int64
 }
 
-// StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
-// the run among the issue's runs of the same task, step and kind, from 1.
+// StepRead is a run as the read of its issue answers it: its facts, and its attempt, the place of
+// the run among the issue's runs of the same task, step and kind, from 1. Returned says that its
+// work went back. Starts, TeamProject, PullRequests and Document are empty for a run that a step
+// node alone holds: each start that a session took up, first to last; the project whose agents made
+// it; each pull request that one of its starts with a session, or its report, names; and the plan
+// document and version it ran on.
 type StepRead struct {
 	Step
-	Attempt int
+	Attempt      int
+	Starts       []RunStart
+	TeamProject  string
+	Returned     bool
+	PullRequests []StepPullRequest
+	Document     *report.StepPlanDocument
+
+	recorded *StepPullRequest
 }
 
 // PlanTask is the saved task definition. A nil Needs or Attesters means the
@@ -363,11 +377,10 @@ type PlanWrite struct {
 // retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
 // and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
 // step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
-// an attempt that both hold counted once), its count of those runs of kind step that failed
-// (Failures: a step node whose result is failed, or a task attempt whose standing report Dispatch
-// decided as fail), the experiment and the variant the step nodes of its newest run name (nil where
-// they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
-// step nodes that name an agent against their set model.
+// a run that both hold counted once), its count of those runs of kind step that failed (Failures: a
+// run that both hold has the result that OverNode gives it), the experiment and the variant the step
+// nodes of its newest run name (nil where they name none), and its count of fixes, the runs that
+// name a fix_check. SetModelSteps counts its runs that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type hubEventLog struct {
@@ -182,6 +183,13 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
 			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
 			h.dirtyBoardsShowingLocked(g, access.Project, now)
+		}
+	}
+	if event.IssueKey != nil && workflowstore.TellsOfRun(event.Type) {
+		for _, view := range g.views {
+			if view.spec.issue == *event.IssueKey {
+				h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
+			}
 		}
 	}
 }

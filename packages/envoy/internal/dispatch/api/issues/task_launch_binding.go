@@ -141,7 +141,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		if err != nil {
 			return nil, err
 		}
-		_, err = workflow.ConfirmTaskLaunch(ctx, probe, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
+		_, _, err = workflow.ConfirmTaskLaunch(ctx, probe, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 		if rollbackErr := probe.Rollback(ctx); rollbackErr != nil {
 			return nil, errors.Join(err, rollbackErr)
 		}
@@ -150,7 +150,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		}
 		return s.refuseUncheckedTaskLaunch(ctx, write, a.ID, slot.ID)
 	}
-	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
+	confirmation, bound, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
@@ -159,8 +159,14 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, err
 		}
 	}
-	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
+	typed, err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType)
+	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if bound || typed {
+		if err := s.tellRunChanged(write); err != nil {
+			return nil, err
+		}
 	}
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
 		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)

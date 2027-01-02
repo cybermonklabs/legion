@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -153,6 +155,52 @@ func TestIsLegionPRIsTrueOnceADaemonRunNamesThePullRequest(t *testing.T) {
 	write.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: 12}
 	putProvenDaemonRun(t, pool, write, minute(1))
 	requireLegionPR(t, pool, "Acme/Widgets", 12, true)
+}
+
+func TestIsLegionPRIsTrueOnceARunOfTheNewFormNamesThePullRequest(t *testing.T) {
+	t.Parallel()
+	started := func(pull int) []seededLaunch { return []seededLaunch{{session: "worker", pull: pull}} }
+	passed := func(pull int) *seededReport {
+		return &seededReport{launch: 1, decision: report.TaskPass, pull: pull, accepted: new(minute(9))}
+	}
+	for _, row := range []struct {
+		name string
+		seed func(t *testing.T, pool *store.Pool)
+		want []int
+	}{
+		{"a start that names it", func(t *testing.T, pool *store.Pool) {
+			seedAttempt(t, pool, "LEG-1", seededAttempt{team: "LEG", role: "implementer", started: minute(1), launches: started(12)})
+		}, []int{12}},
+		{"a start without a session", func(t *testing.T, pool *store.Pool) {
+			seedAttempt(t, pool, "LEG-1", seededAttempt{team: "LEG", role: "implementer", started: minute(1), launches: []seededLaunch{{pull: 12}}})
+		}, nil},
+		{"an attempt that records no team", func(t *testing.T, pool *store.Pool) {
+			seedAttempt(t, pool, "LEG-1", seededAttempt{role: "implementer", started: minute(1), launches: started(12)})
+		}, nil},
+		{"a start on one and a report on another", func(t *testing.T, pool *store.Pool) {
+			seedAttempt(t, pool, "LEG-1", seededAttempt{team: "LEG", role: "implementer", started: minute(1), launches: started(12), report: passed(13)})
+		}, []int{12, 13}},
+		{"an imported run whose node names a third", func(t *testing.T, pool *store.Pool) {
+			write := startOf(implementer(uuid.NewString()), minute(1))
+			write.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: 12}
+			node := putProvenDaemonRun(t, pool, write, minute(1))
+			seedAttempt(t, pool, "LEG-1", seededAttempt{id: node.ID, team: "LEG", role: "implementer", started: minute(1), launches: started(13), report: passed(14)})
+		}, []int{12, 13, 14}},
+		{"a person's acceptance under the id of an attempt", func(t *testing.T, pool *store.Pool) {
+			accepted := assigneeAcceptance(t, pool, 14, 1, commitOf("a"))
+			seedAttempt(t, pool, "LEG-1", seededAttempt{id: accepted.ID, team: "LEG", role: RoleAcceptance, started: minute(1), launches: started(12)})
+		}, []int{12}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
+			row.seed(t, pool)
+			for _, number := range []int{12, 13, 14} {
+				requireLegionPR(t, pool, acceptanceRepo, number, slices.Contains(row.want, number))
+			}
+		})
+	}
 }
 
 func TestIsLegionPRStaysTrueAfterANewPlanGeneration(t *testing.T) {

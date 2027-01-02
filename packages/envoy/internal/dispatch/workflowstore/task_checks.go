@@ -342,7 +342,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 	}
 	if len(changed) != 0 {
-		if err := w.FinishFailureRounds(ctx, tx); err != nil {
+		if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -129,7 +129,7 @@ func placedAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {
 	if actor == nil || actor.Origin == nil && actor.Project == nil && !tellsToken(actor.Act) {
 		return contracts.DispatchWorkflowActor{}, false
 	}
-	return workflowActorOf(actor).NamedAgent()
+	return actor.WorkflowActor().NamedAgent()
 }
 
 func actingAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {

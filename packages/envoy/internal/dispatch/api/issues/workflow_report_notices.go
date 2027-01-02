@@ -143,7 +143,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		if err := store.AsOwner(ctx, w.tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
 			held, err = store.ExecLockWaitTag(ctx, tx, `select 1 from request_keys
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-				and not exists (select from workflow_run_report_refusals where key_owner = $1 and request_key = $2)
+				and not exists (select from workflow_run_report_answers where key_owner = $1 and request_key = $2 and receipt_id is null)
 				for update`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
 			return err
 		}); err != nil || held.RowsAffected() == 0 {

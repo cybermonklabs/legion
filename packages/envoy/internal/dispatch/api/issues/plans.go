@@ -670,7 +670,8 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := workflowstore.ValidateSavedTaskPullBindings(ctx, tx, write.previous, selected, write.priorWorkflow); err != nil {
 		return nil, nil, err
 	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
+	runs, err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons)
+	if err != nil {
 		return nil, nil, err
 	}
 	for _, notice := range eligibility {
@@ -680,6 +681,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
+	changed, err := s.appendRunsChanged(ctx, tx, write.issue, runs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	appended = append(appended, changed...)
 	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
 	if err != nil {
 		return nil, nil, err
