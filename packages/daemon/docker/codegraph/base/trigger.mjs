@@ -57,8 +57,6 @@ const REPOSITORY_ID = /^[1-9][0-9]*$/;
 // which Go's strings.TrimSpace also removes. The Go reader of the same items refuses the same texts.
 const BLANK = /^[\s\u0085\ufeff]*$/;
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+(?<![./])$/;
-// A flag name: what an unknown-argument refusal echoes of its argument, which can be any text (a path).
-const FLAG = /^--[a-z][a-z0-9-]*$/;
 
 class HttpError extends Error {
   constructor(what, status) {
@@ -632,22 +630,29 @@ export function parseArgs(args) {
     "--withdrawal": [],
   };
   const flags = new Set();
+  // An error names a flag or an argument's position, never an argument's text, which can hold an item's reason.
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2);
     if (flag === "--once" || flag === "--dry-run") {
       if (inline !== undefined) throw new Error(`trigger: ${flag} takes no value`);
       flags.add(flag);
-    } else if (
+      continue;
+    }
+    const valued =
       flag === "--production-buckets" ||
       flag === "--manager-cluster" ||
-      flag === "--withdraw-image"
-    ) {
-      values[flag] = inline ?? args[++i];
-    } else if (Object.hasOwn(repeated, flag)) {
-      repeated[flag].push(inline ?? args[++i] ?? "");
-    } else {
-      throw new Error(`trigger: unknown argument ${FLAG.test(flag) ? flag : "(not a flag name)"}`);
+      flag === "--withdraw-image";
+    if (!valued && !Object.hasOwn(repeated, flag))
+      throw new Error(`trigger: unknown argument at position ${i + 1}`);
+    // The value after "=", else the next argument: no value of these flags starts with "--".
+    let value = inline;
+    if (value === undefined) {
+      if (i + 1 >= args.length || args[i + 1].startsWith("--"))
+        throw new Error(`trigger: ${flag} needs a value`);
+      value = args[++i];
     }
+    if (valued) values[flag] = value;
+    else repeated[flag].push(value);
   }
   if (!flags.has("--once")) throw new Error("trigger runs one pass and exits: pass --once");
   const pair = (values["--production-buckets"] ?? "").split(",");

@@ -1325,11 +1325,51 @@ describe("arguments", () => {
       [[...base, ...engine, "--read-profile", "agent-infra=GITHUB_X"], /--read-profile/],
       [[...base, ...engine, "--source-broker", `${INFRA.repo}=ftp://x`], /--source-broker/],
       [[...base.slice(1), ...engine], /--once/],
-      [[...base, ...engine, "--image", E1.image], /unknown argument --image/],
-      [[...base, ...engine, "--app-key-secret", "projects/p/secrets/s"], /unknown argument/],
+      [
+        [...base, ...engine, "--image", E1.image],
+        { message: "trigger: unknown argument at position 8" },
+      ],
+      [
+        [...base, ...engine, "--app-key-secret", "projects/p/secrets/s"],
+        { message: "trigger: unknown argument at position 8" },
+      ],
     ];
     for (const [args, message] of refused)
       assert.throws(() => parseArgs(args), message, args.join(" "));
+  });
+
+  test("refuses a flag with no value, or an unknown argument, by the flag's name or the argument's position alone", () => {
+    const engine = ["--engine", `${E1.hash}=${E1.image}`];
+    const item = JSON.stringify(genJson({ reason: "PRIVATE=reason", requestedBy: "PRIVATE-who" }));
+    const refused = [
+      [
+        [...base, ...engine, "--withdraw-image", "--withdrawal", item],
+        "--withdraw-image needs a value",
+      ],
+      [[...base, ...engine, "--withdraw-image"], "--withdraw-image needs a value"],
+      [[...base, ...engine, "--withdrawal"], "--withdrawal needs a value"],
+      [[...base, ...engine, "--withdrawal", "--dry-run"], "--withdrawal needs a value"],
+      [[...base, "--engine", "--once"], "--engine needs a value"],
+      [
+        ["--once", "--production-buckets", "--manager-cluster", CLUSTER],
+        "--production-buckets needs a value",
+      ],
+      [[...base, ...engine, "--manager-cluster"], "--manager-cluster needs a value"],
+      [[...base, ...engine, "--read-profile"], "--read-profile needs a value"],
+      [[...base, ...engine, "--source-broker"], "--source-broker needs a value"],
+      [[...base, ...engine, item], "unknown argument at position 8"],
+      [[...base, ...engine, "PRIVATE=/local/REDFOX"], "unknown argument at position 8"],
+      [["--PRIVATE-flag=REDFOX", ...base, ...engine], "unknown argument at position 1"],
+    ];
+    for (const [args, expected] of refused) {
+      let message = null;
+      try {
+        parseArgs(args);
+      } catch (error) {
+        message = error.message;
+      }
+      assert.equal(message, `trigger: ${expected}`, args.join(" "));
+    }
   });
 });
 
@@ -1590,8 +1630,12 @@ describe("codegraph-base trigger", () => {
     return new Promise((resolve) => {
       const child = spawn(process.execPath, [TOOL, "trigger", ...args], { env: environment });
       let stdout = "";
+      let stderr = "";
       child.stdout.on("data", (chunk) => {
         stdout += chunk;
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
       });
       child.on("close", (code) => {
         const lines = stdout
@@ -1599,7 +1643,7 @@ describe("codegraph-base trigger", () => {
           .split("\n")
           .filter(Boolean)
           .map((line) => JSON.parse(line));
-        resolve({ code, lines });
+        resolve({ code, lines, stderr });
       });
     });
   }
@@ -1749,5 +1793,28 @@ describe("codegraph-base trigger", () => {
   test("refuses bad arguments with exit 2 and creates nothing", async () => {
     const { code } = await runTool(["--once"], toolEnv());
     assert.equal(code, 2);
+  });
+
+  test("refuses a flag with no value and an unknown argument on stderr without their text, with exit 2", async () => {
+    const item = JSON.stringify({
+      repositoryId: LEGION.repositoryId,
+      engine: ENGINE_A.hash,
+      commit: "c".repeat(40),
+      reason: "PRIVATE reason",
+      requestedBy: "PRIVATE-person@example.com",
+    });
+    const held = jobs.size;
+    const runs = [
+      [
+        [...ARGS, "--withdraw-image", "--withdrawal", item],
+        "trigger: --withdraw-image needs a value\n",
+      ],
+      [[...ARGS, "/local/PRIVATE"], `trigger: unknown argument at position ${ARGS.length + 1}\n`],
+    ];
+    for (const [args, expected] of runs) {
+      const { code, lines, stderr } = await runTool(args, toolEnv());
+      assert.deepEqual({ code, lines, stderr }, { code: 2, lines: [], stderr: expected });
+    }
+    assert.equal(jobs.size, held);
   });
 });
