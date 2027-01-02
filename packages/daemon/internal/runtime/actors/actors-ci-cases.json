@@ -58,7 +58,10 @@
     "TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted",
     "TestTheGrantSweepSetsEachBindingToTheLiveActorsAndDeletesTheBindingsNoGrantNames",
     "TestABindingWhoseRoleDiffersIsWrittenAgainWithItsGrantsRole",
-    "TestTheRuntimeRefusesAGrantClusterWithNoClient"
+    "TestTheRuntimeRefusesAGrantClusterWithNoClient",
+    "TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt",
+    "TestAnEndThatRacesAStartLeavesOnlyTheStartedActor",
+    "TestTheVersionedFakeRefusesAStaleUpdate"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

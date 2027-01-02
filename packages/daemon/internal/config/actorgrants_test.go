@@ -58,7 +58,7 @@ func TestTheWorkloadsBlockReadsTheActorGrants(t *testing.T) {
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"an unknown key", "        - cluster: central\n", "        - cluster: central\n          namespace: builds\n", "unknown key runtime.actors.workloads.grants[1].namespace"},
 		{"an unknown role key", "{kind: ClusterRole, name: prod-read}", "{kind: ClusterRole, name: prod-read, verbs: [get]}", "unknown key runtime.actors.workloads.grants[0].roles[1].verbs"},
-		{"no cluster", "        - cluster: central\n", "        - kubeconfig: /etc/legion/other\n", "runtime.actors.workloads.grants[1].cluster is required"},
+		{"no cluster", "        - cluster: central\n          kubeconfig:", "        - kubeconfig:", "runtime.actors.workloads.grants[1].cluster is required"},
 		{"a cluster named twice", "cluster: central", "cluster: dispatch", "grants[1].cluster names dispatch, which an earlier entry names"},
 		{"a cluster that is no DNS label", "cluster: central", "cluster: Central", "grants[1].cluster is \"Central\", which is not a DNS label"},
 		{"a context with no kubeconfig", "          kubeconfig: /etc/legion/central/kubeconfig\n", "", "grants[1].context names a context, and the entry names no kubeconfig"},

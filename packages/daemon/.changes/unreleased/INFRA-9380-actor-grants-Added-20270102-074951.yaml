@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  An issue actor holds the Kubernetes roles of its project's worker account. The new list
+  `runtime.actors.workloads.grants` names those roles by cluster. For each role the daemon keeps one
+  binding, `legion-<project>-actors.<kind>.<role>`, whose subjects are the users of the project's
+  live issue actors: it adds an actor's user when the actor starts, removes it when the actor is
+  deleted, and every five minutes sets the subjects to the live actors and deletes its own bindings
+  that no grant names any more.
+time: 2027-01-02T07:49:51Z
+custom:
+  Issue: INFRA-9380
