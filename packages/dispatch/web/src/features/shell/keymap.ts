@@ -1,32 +1,24 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { valueStore } from "../../lib/value-store";
+import {
+  type CatalogueScope,
+  catalogueEntry,
+  isKeymapAction,
+  type KeymapActionId,
+  keysOfAction,
+  NO_PERSON_KEYS,
+  type PersonKeys,
+} from "./keymap-catalogue";
 
-export type KeymapScope =
-  | "global"
-  | "dialog"
-  | "inbox"
-  | "project"
-  | "architecture"
-  | "board"
-  | "issue"
-  | "document"
-  | "agents"
-  | "agent-live"
-  | "answers"
-  | "ask"
-  | "threads"
-  | "tree";
+export type KeymapScope = CatalogueScope | "dialog";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
-export interface KeyBinding {
-  id: string;
-  keys: string | readonly string[];
-  label: string;
+interface BindingRun {
   run: (event: KeyboardEvent) => void;
   effect: ShortcutEffect;
   when?: () => boolean;
@@ -36,6 +28,22 @@ export interface KeyBinding {
   palette?: boolean;
   suppressRepeat?: boolean;
 }
+
+export interface KeyBinding extends BindingRun {
+  id: string;
+  action?: never;
+  keys: string | readonly string[];
+  label: string;
+}
+
+export interface ActionBinding extends BindingRun {
+  action: KeymapActionId;
+  id?: string;
+  keys?: never;
+  label?: string;
+}
+
+export type KeymapBinding = KeyBinding | ActionBinding;
 
 export interface KeyBindingDescription {
   enabled: boolean;
@@ -84,6 +92,22 @@ export function keyTokens(keys: string): string[] {
         .map((part) => (part === "$mod" ? MOD_KEY_LABEL : (KEY_GLYPHS[part] ?? part)))
         .join("+")
     );
+}
+
+export function ariaKeyshortcuts(keys: readonly string[], isMac = IS_MAC): string {
+  return keys
+    .map((key) => key.trim())
+    .filter((key) => key !== "" && !/\s/.test(key))
+    .map((key) => {
+      const parts = key.split("+");
+      const last = parts.pop() ?? "";
+      const named = last.length === 1 ? last.toUpperCase() : last;
+      const modifiers = parts.map((part) =>
+        part === "Ctrl" ? "Control" : part === "$mod" ? (isMac ? "Meta" : "Control") : part
+      );
+      return [...modifiers, named].join("+");
+    })
+    .join(" ");
 }
 
 const CHORD_TIMEOUT_MS = 1000;
@@ -151,6 +175,14 @@ function parseCombo(text: string): KeyCombo {
     }
   }
   return combo;
+}
+
+export function isKeyText(keys: string): boolean {
+  try {
+    return keys.trim().split(/\s+/).map(parseCombo).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function keysOf(binding: KeyBinding): readonly string[] {
@@ -308,6 +340,7 @@ export interface Keymap {
 interface Resolution {
   exact: Registration | undefined;
   partial: boolean;
+  complete: boolean;
 }
 
 export function createKeymap(options: KeymapOptions = {}): Keymap {
@@ -323,7 +356,9 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   let pending: KeyPress[] = [];
   let pendingTimer: number | undefined;
   const pendingKeys = valueStore("");
-  let consumedKey: string | undefined;
+  const consumedKeys = new Map<string, "left" | "taken">();
+  const heldOver = (event: KeyboardEvent) =>
+    event.repeat ? consumedKeys.get(event.code || event.key) : undefined;
 
   const showSign = (presses: readonly KeyPress[]) =>
     pendingKeys.set(presses.map((press) => press.key).join(" "));
@@ -395,6 +430,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       ? [DIALOG_SCOPE]
       : ["global", ...scopes];
     let held: Registration | undefined;
+    let complete = false;
     for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
       const scope = stack[depth];
       let exact: Registration | undefined;
@@ -414,28 +450,36 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           }
           if (chord.length > presses.length) {
             partial = true;
-          } else if (binding.fallback === true) {
-            if (fallback === undefined && binding.when?.() !== false) fallback = registration;
-          } else if (exact === undefined && binding.when?.() !== false) {
-            exact = registration;
+          } else {
+            complete = true;
+            if (binding.fallback === true) {
+              if (fallback === undefined && binding.when?.() !== false) fallback = registration;
+            } else if (exact === undefined && binding.when?.() !== false) {
+              exact = registration;
+            }
           }
         }
       }
       if (held === undefined && (exact !== undefined || partial)) {
-        return { exact: exact ?? fallback, partial };
+        return { complete, exact: exact ?? fallback, partial };
       }
       if (held !== undefined && partial) {
-        return { exact, partial };
+        return { complete, exact, partial };
       }
       held ??= fallback;
     }
-    return { exact: held, partial: false };
+    return { complete, exact: held, partial: false };
   };
 
   const readThePress = (
     event: KeyboardEvent
   ): { presses: KeyPress[]; resolution: Resolution } | undefined => {
-    if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
+    if (
+      event.defaultPrevented ||
+      inputMethodKey(event) ||
+      MODIFIER_KEYS[event.key] === true ||
+      (event.repeat && pending.length > 0)
+    ) {
       return undefined;
     }
     const editable = isEditableTarget(event.target);
@@ -456,7 +500,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     const before = tooLate ? [] : pending;
     const presses = [...before, press];
     const resolution = resolve(presses, editable);
-    if (resolution.exact === undefined && !resolution.partial && before.length > 0) {
+    if (
+      resolution.exact === undefined &&
+      !resolution.partial &&
+      !resolution.complete &&
+      before.length > 0
+    ) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
@@ -557,6 +606,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     },
     dropPending: clearPending,
     effectOf(event) {
+      const held = heldOver(event);
+      if (held !== undefined) return held === "taken" ? "moves nothing" : undefined;
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {
         return resolution.exact.binding.effect;
@@ -565,9 +616,10 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     },
     handleKeyDown(event) {
       const key = event.code || event.key;
-      if (!event.repeat) consumedKey = undefined;
-      else if (consumedKey === key && !inputMethodKey(event)) {
-        event.preventDefault();
+      if (!event.repeat) consumedKeys.delete(key);
+      const held = heldOver(event);
+      if (held !== undefined) {
+        if (held === "taken" && !inputMethodKey(event)) event.preventDefault();
         return;
       }
       const read = readThePress(event);
@@ -579,12 +631,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
-        if (resolution.exact.binding.suppressRepeat) consumedKey = key;
+        if (resolution.exact.binding.suppressRepeat === true || presses.length > 1) {
+          consumedKeys.set(key, "taken");
+        }
         resolution.exact.binding.run(event);
         return;
       }
-      if (resolution.partial) {
+      if (resolution.partial && !event.repeat) {
         event.preventDefault();
+        consumedKeys.set(key, "taken");
         if (pendingTimer !== undefined) {
           unschedule(pendingTimer);
         }
@@ -596,6 +651,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         showSign(pending);
         return;
       }
+      if (resolution.complete && presses.length > 1) consumedKeys.set(key, "left");
       clearPending();
     },
     pending: pendingKeys.get,
@@ -642,7 +698,43 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
+export const KeymapPersonContext = createContext<{
+  login: string | undefined;
+  personKeys: PersonKeys;
+  update: (keys: PersonKeys) => void;
+}>({ login: undefined, personKeys: NO_PERSON_KEYS, update: () => undefined });
+
+export function useActionKeys(action: KeymapActionId): readonly string[] {
+  return keysOfAction(action, useContext(KeymapPersonContext).personKeys);
+}
+
+function keyBindingOf(binding: KeymapBinding, personKeys: PersonKeys): KeyBinding {
+  if (binding.action === undefined) return binding;
+  const { action } = binding;
+  if (!isKeymapAction(action)) {
+    throw new Error(`Keymap: "${action}" is no action of the catalogue`);
+  }
+  const entry = catalogueEntry(action);
+  return {
+    ...binding,
+    action: undefined,
+    get effect() {
+      return binding.effect;
+    },
+    id: binding.id ?? entry.id,
+    inEditable: entry.inEditable === true || binding.inEditable === true,
+    keys: keysOfAction(action, personKeys),
+    get label() {
+      return binding.label ?? entry.label;
+    },
+    palette: binding.palette ?? entry.palette,
+    suppressRepeat: entry.repeats !== true,
+  };
+}
+
+export function useKeymap(scope: KeymapScope, declared: readonly KeymapBinding[]): void {
+  const { personKeys } = useContext(KeymapPersonContext);
+  const bindings = declared.map((binding) => keyBindingOf(binding, personKeys));
   const latest = useRef(bindings);
   latest.current = bindings;
   const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();

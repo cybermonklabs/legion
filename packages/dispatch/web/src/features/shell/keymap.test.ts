@@ -391,6 +391,35 @@ test("useKeymap reads a binding's effect and label as the newest render declares
   }
 });
 
+test("a held second press of a two-press key runs nothing, also where that key alone has an action of its own", () => {
+  const { keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const drawer = binding("inbox-drawer", "i");
+  keymap.register("global", [inbox.definition, drawer.definition]);
+
+  press("g", { code: "KeyG" });
+  press("i", { code: "KeyI" });
+  expect(press("i", { code: "KeyI", repeat: true })).toBe(true);
+  expect(press("i", { code: "KeyI", repeat: true })).toBe(true);
+  expect([inbox.fired(), drawer.fired()]).toEqual([1, 0]);
+  press("i", { code: "KeyI" });
+  expect([inbox.fired(), drawer.fired()]).toEqual([1, 1]);
+});
+
+test("a press that completes a two-press key that does not apply runs nothing, and neither do its repeats", () => {
+  const { keymap, press } = harness();
+  const approve = binding("approve", "u a", { when: () => false });
+  const dismiss = binding("dismiss", "a");
+  keymap.register("global", [approve.definition, dismiss.definition]);
+
+  press("u", { code: "KeyU" });
+  expect(press("a", { code: "KeyA" })).toBe(false);
+  expect(press("a", { code: "KeyA", repeat: true })).toBe(false);
+  expect([approve.fired(), dismiss.fired()]).toEqual([0, 0]);
+  press("a", { code: "KeyA" });
+  expect(dismiss.fired()).toBe(1);
+});
+
 test("a key that does not continue the chord is read afresh on its own", () => {
   const { keymap, press } = harness();
   const inbox = binding("go-inbox", "g i");

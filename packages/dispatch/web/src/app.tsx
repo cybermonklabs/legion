@@ -100,12 +100,8 @@ import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
+import { appKeymap, type KeyBindingDescription, useKeymap } from "./features/shell/keymap";
+import { readPersonKeys, writePersonKeys } from "./features/shell/keymap-keys";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
@@ -324,24 +320,22 @@ function NavigationContents({
         />
         <div className={`${NAV_ROWS} any-pointer-coarse:mt-4`}>
           <RailButton
-            ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
+            action="global.search"
             icon="search"
             label="Search"
             onOpen={() => {
               onClose();
               onSearch();
             }}
-            shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
           />
           <RailButton
-            ariaKeyshortcuts="C"
+            action="global.create"
             icon="plus"
             label="New issue"
             onOpen={() => {
               onClose();
               onCreateIssue();
             }}
-            shortcut="c"
           />
         </div>
         <Sidebar
@@ -611,61 +605,43 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
+      action: "global.search",
       effect: "moves the reader",
-      id: "search",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Search and actions",
       run: () => setBarOpen(true),
     },
     {
+      action: "global.search-only",
       effect: "moves the reader",
-      id: "search-only",
-      keys: "/",
-      label: "Search",
-      palette: false,
       run: () => setBarOpen(true),
     },
     {
+      action: "global.help",
       effect: "moves the reader",
-      id: "help",
-      keys: "?",
-      label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
     {
+      action: "global.create",
       effect: "moves the reader",
-      id: "create",
-      keys: "c",
-      label: "Create issue",
       run: () => setCreateOpen(true),
     },
     {
+      action: "global.go-inbox",
       effect: "moves the reader",
-      id: "go-inbox",
-      keys: "g i",
-      label: "Go to Inbox",
       run: () => goTo("/"),
     },
     {
+      action: "global.go-agents",
       effect: "moves the reader",
-      id: "go-agents",
-      keys: "g a",
-      label: "Go to Agents",
       run: () => goTo("/agents"),
     },
     {
+      action: "global.go-settings",
       effect: "moves the reader",
-      id: "go-settings",
-      keys: "g s",
-      label: "Go to Settings",
       run: () => goTo("/settings"),
     },
     {
+      action: "global.go-documents",
       effect: "moves the reader",
-      id: "go-documents",
-      keys: "g d",
-      label: "Go to Documents",
       run: () => {
         if (routeProject !== undefined) {
           goTo(buildProjectPath({ kind: "documents", project: routeProject }));
@@ -674,18 +650,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       when: () => routeProject !== undefined,
     },
     {
+      action: "global.go-project",
       effect: "moves the reader",
-      id: "go-project",
-      keys: "g p",
-      label: "Go to project…",
-      palette: false,
       run: () => setBarOpen(true),
     },
     {
+      action: "global.inbox-drawer",
       effect: "moves the reader",
-      id: "inbox-drawer",
-      keys: "i",
-      label: "Open the inbox",
       run: () => {
         void preloadInboxDrawer();
         setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
@@ -693,10 +664,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       when: () => !routeIsInbox(location.pathname),
     },
     {
+      action: "global.toggle-sidebar",
       effect: "moves nothing",
-      id: "toggle-sidebar",
-      keys: "Shift+S",
-      label: "Toggle sidebar",
       run: () => {
         const focused = document.activeElement;
         const region = workspace.area.current?.parentElement;
@@ -710,10 +679,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     },
     detailsDrawer === undefined
       ? {
+          action: "global.toggle-margin",
           effect: "moves nothing",
-          id: "toggle-margin",
-          keys: "Shift+M",
-          label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
             setMarginHidden(!marginHidden);
@@ -721,10 +688,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           when: () => !isCompactViewport && hasMargin,
         }
       : {
+          action: "global.toggle-details",
           effect: "moves the reader",
-          id: "toggle-details",
-          keys: "Shift+M",
-          label: "Open or close Details",
           run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
@@ -1072,8 +1037,13 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       : (githubAccount.data ?? "pending")
   );
   useEventFeed();
+  const [personKeys, setPersonKeys] = useUserPreference(
+    "shell.keymap",
+    readPersonKeys,
+    writePersonKeys
+  );
   return (
-    <KeymapProvider>
+    <KeymapProvider login={login} personKeys={personKeys} update={setPersonKeys}>
       <AgentRegistryPoller />
       {navigator.serviceWorker ? (
         <Suspense fallback={null}>

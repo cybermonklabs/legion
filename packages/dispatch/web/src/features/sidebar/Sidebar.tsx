@@ -30,6 +30,7 @@ import {
   routeIsInbox,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
+import { useActionKeys } from "../shell/keymap";
 import { NavCount } from "./NavCount";
 import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
@@ -138,11 +139,16 @@ export function Sidebar({
   const projectKey = parseProjectPath(pathname)?.project;
   const { count, pending } = useDrawnInboxCount();
   const peek = routeIsInbox(pathname) ? undefined : onOpenInboxDrawer;
+  const hideKey = useActionKeys("global.toggle-sidebar")[0] ?? "";
+  const inboxKey = useActionKeys("global.go-inbox")[0] ?? "";
+  const peekKey = useActionKeys("global.inbox-drawer")[0] ?? "";
+  const agentsKey = useActionKeys("global.go-agents")[0] ?? "";
+  const settingsKey = useActionKeys("global.go-settings")[0] ?? "";
   return (
     <NavSurface>
       {onHide ? (
         <div className={`absolute ${NAV_CORNER}`}>
-          <Tooltip label="Hide sidebar" shortcut="Shift+S">
+          <Tooltip label="Hide sidebar" shortcut={hideKey}>
             <IconButton icon="chevron-left" label="Hide sidebar" onClick={onHide} />
           </Tooltip>
         </div>
@@ -157,12 +163,12 @@ export function Sidebar({
             label="Inbox"
             onNavigate={onNavigate}
             pending={pending}
-            shortcut="g i"
+            shortcut={inboxKey}
             to="/"
           />
           {peek ? (
             <div className={PEEK}>
-              <Tooltip label="Peek at the inbox without leaving this page" shortcut="i">
+              <Tooltip label="Peek at the inbox without leaving this page" shortcut={peekKey}>
                 <Button
                   aria-label="Peek at the inbox without leaving this page"
                   onClick={peek}
@@ -181,7 +187,7 @@ export function Sidebar({
           icon="agents"
           label="Agents"
           onNavigate={onNavigate}
-          shortcut="g a"
+          shortcut={agentsKey}
           to="/agents"
         />
       </div>
@@ -276,7 +282,7 @@ export function Sidebar({
           icon="settings"
           label="Settings"
           onNavigate={onNavigate}
-          shortcut="g s"
+          shortcut={settingsKey}
           to="/settings"
         />
       ) : null}
