@@ -148,7 +148,7 @@ _ATTESTATION = {
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
     "daemon_planner_launch_end_session_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession",
     "daemon_planner_launch_end_unstarted_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted",
-    "daemon_planner_launch_end_unstopped_test": "TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenAfterThePlanDropsIt",
+    "daemon_planner_launch_end_unstopped_test": "TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
