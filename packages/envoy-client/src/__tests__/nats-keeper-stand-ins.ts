@@ -66,6 +66,9 @@ export function fakeConnection(onConnect: () => unknown) {
       ) as Status;
       for (const reader of readers) reader.push(status);
     },
+    pushError: (error: Error) => {
+      for (const reader of readers) reader.push({ type: "error", error } as Status);
+    },
     connection: {
       reconnect: async () => {
         reconnects.push(Date.now());

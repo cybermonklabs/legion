@@ -263,7 +263,7 @@ export function brokerNatsCredential(
     if (reason !== undefined) throw new NatsTokenUnavailableError(reason);
     const failure = redialFailure?.session === sessionName(session) ? redialFailure : undefined;
     if (failure !== undefined) throw new NatsTradeFailedError(failure.reason);
-    throw new NatsTokenUnavailableError(
+    throw new NatsTokenPendingError(
       `${source} is broker, and the session has no token to present yet`
     );
   };
@@ -427,6 +427,8 @@ class NatsTokenUnavailableError extends LoggableError {
 }
 
 class NatsTradeFailedError extends NatsTokenUnavailableError {}
+
+class NatsTokenPendingError extends NatsTokenUnavailableError {}
 
 function tokenFileNatsCredential(
   env: BrokerEnvironment,
@@ -650,7 +652,7 @@ export function keepNatsCredential(
   };
   let finalCause: string | undefined;
   const serverRefusal = refusalLog(log);
-  let tradeWarning: string | undefined;
+  let tradeWarned = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
@@ -776,16 +778,16 @@ export function keepNatsCredential(
       if (status.type === "reconnect") {
         credential.admitted();
         serverRefusal.reset();
-        tradeWarning = undefined;
+        tradeWarned = false;
         continue;
       }
       if (status.type !== "error") continue;
       if (status.error instanceof NatsTokenUnavailableError) {
-        const text = status.error.message;
-        if (!(status.error instanceof NatsTradeFailedError)) log(text);
-        else if (text !== tradeWarning) {
-          tradeWarning = text;
-          warn(text);
+        if (status.error instanceof NatsTokenPendingError) continue;
+        if (!(status.error instanceof NatsTradeFailedError)) log(status.error.message);
+        else if (!tradeWarned) {
+          tradeWarned = true;
+          warn(status.error.message);
         }
         continue;
       }

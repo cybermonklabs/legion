@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   A broker session never sends NATS CONNECT without a live broker token. A first connection whose
   token lapsed after it was ready stops before CONNECT, and a redial after the token expires waits
-  for a fresh one. A failed trade reports the reason with credentials removed. The dial loop keeps
+  for a fresh one. The first failed trade of an outage warns once, with credentials removed. The dial loop keeps
   retrying and preserves the existing subscriptions.
 time: 2026-12-25T13:33:27Z
 custom:

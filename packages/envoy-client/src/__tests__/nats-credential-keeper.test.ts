@@ -14,6 +14,7 @@ import {
   brokerTokenRefusals,
   followNatsCredential,
   keepNatsCredential,
+  type NatsToken,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import {
@@ -1448,6 +1449,87 @@ describe("a broker credential on a token client of the host's own", () => {
       expect(broker.state.minted).toHaveLength(1);
     } finally {
       client.close();
+    }
+  });
+});
+
+describe("the keeper's warnings over one outage", () => {
+  test("trade failures that alternate 503 and 502 warn once, and the pending token warns nothing", async () => {
+    const key = await newDpopKey();
+    let outage = false;
+    let traded = 0;
+    const issued = (lifeMs: number): NatsToken => ({
+      token: {
+        accessToken: `token-${traded}`,
+        tokenType: "DPoP",
+        expiresAt: new Date(Date.now() + lifeMs),
+        credentialId: "test",
+        credentialExpiresAt: null,
+        scope: "read",
+        approveRequest: null,
+        path: "",
+        pathPlace: null,
+        pathProblem: "",
+        listDiffers: "",
+        authority: null,
+      },
+      key,
+      session: "ses_outage",
+    });
+    const credential = brokerNatsCredential({}, "ses_outage", undefined, undefined, {
+      trade: async () => {
+        traded += 1;
+        if (!outage) return issued(traded === 1 ? 1 : 3_600_000);
+        const status = traded % 2 === 0 ? 503 : 502;
+        throw new BrokerRefusedError(
+          status,
+          "temporarily_unavailable",
+          `the broker answered ${status}`,
+          "this session's trade"
+        );
+      },
+      held: () => undefined,
+      drop: () => {},
+    });
+    await credential.ready();
+    outage = true;
+    const fake = fakeConnection(() => {});
+    const warnings: string[] = [];
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
+    );
+    const redial = async (nonce: string): Promise<unknown> => {
+      const before = traded;
+      let auth: unknown;
+      try {
+        auth = credential.authenticator(nonce);
+      } catch (error) {
+        fake.pushError(error as Error);
+      }
+      await turnsUntil(`the trade of ${nonce}`, () => traded > before);
+      for (let i = 0; i < 5; i += 1) await turn();
+      return auth;
+    };
+    try {
+      for (let i = 1; i <= 6; i += 1) await redial(`nonce-${i}`);
+      await readerAtRest(fake);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("HTTP 50");
+      expect([...warnings, ...logged].join("\n")).not.toContain("no token to present yet");
+      outage = false;
+      await redial("nonce-back");
+      expect(credential.authenticator("nonce-admitted")).toMatchObject({
+        auth_token: expect.any(String),
+      });
+      fake.push("reconnect");
+      await readerAtRest(fake);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      stop();
     }
   });
 });
