@@ -292,19 +292,30 @@ export interface UntoldWithdrawalsHost {
   readonly failed: (messageId: string, error: unknown) => void;
 }
 
-export interface WithdrawnAttempts {
-  readonly attempts: readonly DispatchDelivery[];
-  readonly names: string[];
+export function attemptsTakenBack(results: readonly StoppedMessage[]): readonly DispatchDelivery[] {
+  return results.flatMap(({ delivery, end }) => {
+    const mayRun = results.some(
+      (other) =>
+        other.end === "not-known" &&
+        other.delivery.id === delivery.id &&
+        other.delivery.attempt === delivery.attempt
+    );
+    return end === "not-run" && !mayRun ? [delivery] : [];
+  });
 }
 
-export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const isUnsure = (id: string): boolean =>
-    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
-  const attempts = messages.flatMap(({ delivery, end }) =>
-    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
+export function namedByStop(
+  results: readonly StoppedMessage[],
+  isNewest: (delivery: DispatchDelivery) => boolean
+): string[] {
+  const mayRun = new Set(
+    results.flatMap(({ delivery, end }) => (end === "not-known" ? [delivery.id] : []))
   );
-  const names = [...new Set(attempts.map(({ id }) => id))];
-  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
+  const named = attemptsTakenBack(results).filter(
+    (delivery) => !mayRun.has(delivery.id) && isNewest(delivery)
+  );
+  const names = [...new Set(named.map(({ id }) => id))];
+  return names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
 }
 
 export async function tellUnmarkedWithdrawn(

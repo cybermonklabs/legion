@@ -68,6 +68,7 @@ import {
   modSocketPath,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
+  SESSION_LEFT,
 } from "./mod-protocol"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
 import { cutText, tailStart } from "./text-cut"
@@ -652,6 +653,13 @@ function createLink(): SessionLink {
     announce()
   }
 
+  const isSessionOver = async (sessionId: string): Promise<boolean> => {
+    if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
+    const { followed, sessionId: left, waited } = lastEnded
+    await (sessionId === left ? waited : followed).promise
+    return sessionId !== currentSessionId
+  }
+
   const writer = createMessageWriter({
     claudeVersion: () => claudeVersion,
     engine: () => host,
@@ -661,12 +669,7 @@ function createLink(): SessionLink {
     },
     sessionId: () => currentSessionId,
     attribute,
-    isSessionOver: async (sessionId) => {
-      if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
-      const { followed, sessionId: left, waited } = lastEnded
-      await (sessionId === left ? waited : followed).promise
-      return sessionId !== currentSessionId
-    },
+    isSessionOver,
   })
 
   const finishComposer = (
@@ -855,6 +858,17 @@ function createLink(): SessionLink {
     return { text: reason }
   }
 
+  const staysIn = async (engine: ModHost, sessionId: string | undefined): Promise<void> => {
+    if (sessionId === undefined) return
+    const isNamed = async (): Promise<boolean> => (await engine.sessionId()) === sessionId
+    if (!(await isSessionOver(sessionId))) {
+      if (await isNamed()) return
+      await lastEnded?.followed.promise
+      if (await isNamed()) return
+    }
+    throw new Error(SESSION_LEFT)
+  }
+
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
       case "session.recorded": {
@@ -884,6 +898,7 @@ function createLink(): SessionLink {
       case "session.take-back":
         return { end: writer.takeBack(request.args) }
       case "composer.prepare":
+        await staysIn(engine, request.sessionId)
         return await prepareComposer(engine, request.args)
       case "composer.ready": {
         const armed = composer
@@ -904,6 +919,7 @@ function createLink(): SessionLink {
         return await finishComposer(engine, armed, sent)
       }
       case "composer.run": {
+        await staysIn(engine, request.sessionId)
         const armed = admittedCommand
         if (armed?.token !== request.args.token) {
           throw new Error("the guarded composer input expired")
@@ -928,6 +944,7 @@ function createLink(): SessionLink {
       case "command.run": {
         const note = writer.notePending()
         if (note !== undefined) await note
+        await staysIn(engine, request.sessionId)
         const { token, ...args } = request.args
         try {
           const output = await engine.runCommand(args)
@@ -939,8 +956,10 @@ function createLink(): SessionLink {
         }
       }
       case "model.fork":
+        await staysIn(engine, request.sessionId)
         return await engine.fork(request.args)
       case "config.set": {
+        await staysIn(engine, request.sessionId)
         const answer = await engine.setConfig(request.args)
         return answer.deny === undefined ? { value: answer.value } : { deny: answer.deny }
       }
@@ -951,6 +970,7 @@ function createLink(): SessionLink {
       case "command.list":
         return await engine.listCommands()
       case "set-effort":
+        await staysIn(engine, request.sessionId)
         effort = request.args.effort
         return { effort }
     }
