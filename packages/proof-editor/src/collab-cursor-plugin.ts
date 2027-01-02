@@ -1,4 +1,4 @@
-import { type EditorState, Plugin } from "@milkdown/kit/prose/state";
+import { Plugin } from "@milkdown/kit/prose/state";
 import type { DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import {
   collabCursorBuilder,
@@ -23,10 +23,7 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
     ...peerCursors.spec,
     props: {
       ...peerCursors.spec.props,
-      decorations: (state) =>
-        editor === undefined || editor.hasFocus()
-          ? peerDecorationsAwayFromCaret(state)
-          : yCursorPluginKey.getState(state),
+      decorations: (state) => yCursorPluginKey.getState(state),
     },
     view: (view) => {
       if (editor === undefined && !view.hasFocus()) queueMicrotask(() => redrawPeers(view));
@@ -64,15 +61,6 @@ function redrawPeers(view: EditorView): void {
   if (!view.isDestroyed) {
     view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
   }
-}
-
-function peerDecorationsAwayFromCaret(state: EditorState): DecorationSet | undefined {
-  const peers: DecorationSet | undefined = yCursorPluginKey.getState(state);
-  const { selection } = state;
-  if (peers === undefined || !selection.empty) return peers;
-  const { head } = selection;
-  const atCaret = peers.find(head, head).filter(({ from, to }) => from === head && to === head);
-  return atCaret.length === 0 ? peers : peers.remove(atCaret);
 }
 
 function labelPlacement(view: EditorView): { schedule(): void; destroy(): void } {
