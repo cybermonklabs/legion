@@ -101,3 +101,10 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 - JOB C: id in dl10507/launch.C, log readback-97387af8.c.log. First set (v107.1.2 migrate) exit 0. Three to come.
 - Implementer's long run 20270102T124134Z-97387af8ef5c-b054: 538 of 556, 18 red. 7 by another change, 9 by time limits (implementer runs them again alone), 2 open: closes_test 1 and dispatch_test 15. JOB D (remote-reds.sh, LOGTAG=d, log reds-97387af8.d.log) runs those two at G and at ours. Same red at G: not ours. Red only at ours: a finding.
 - NO verdict before C and D, and the real head.
+
+## 14:20Z
+- JOB C (…-3e93): four migrate sets pass. A+C: 3752 stored, 1130 during, 938 tries 403.
+- JOB D = 20270102T134408Z-97387af8ef5c-ab35: closes test red 4 of 4 at G AND at ours (not ours; #23414 repairs it on main). Lease test green 24 of 24 at G and 24 of 24 at ours, on a QUIET machine.
+- The lease test's one red (b054, shard 15, 13:09:36Z) is NOT explained by D. Lease = session advisory lock; ours touches neither duty/ nor delivery/. Servers' output is not in the bucket.
+- JOB E (remote-reds.sh, LOGTAG=e, log reds-97387af8.e.log): same test under load, 24 and 60 burners, 72 tries per commit, prints the servers' output of each failure (RED-OUT). Red at both under load: not ours. Red only at ours: tell architect and implementer at once.
+- Drafts result/*.final for the real head are written; fill @SAME and @REDS.
