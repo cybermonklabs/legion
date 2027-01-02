@@ -139,9 +139,7 @@ union all
 select k.search from ` + askrows.Unchecked(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 var searchTermItemsTSStat = strings.ReplaceAll(searchTermItemsSQL, "{project}", "%1$L")
 
@@ -175,11 +173,7 @@ var searchTermQueuedItemSQL = `
     select k.search, true from ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
-    union all
-    select m.search, true from messages m
-      join issues i on i.key = m.issue_key
-     where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
+     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1`
 
 var searchTermStatsStep = `
 with snapshot as materialized (
@@ -197,6 +191,7 @@ changed as (
   select distinct on (kind, ` + searchTermQueueItemKeySQL + `)
          kind, issue_key, artifact_id, item_id, old_search
     from queued
+   where kind <> 'message'
    order by kind, ` + searchTermQueueItemKeySQL + `, id
 ),
 held as (

@@ -2059,6 +2059,7 @@ async function cardTakeView(configDir: string, turns: string) {
   })
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

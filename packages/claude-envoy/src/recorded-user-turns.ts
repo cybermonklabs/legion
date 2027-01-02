@@ -28,6 +28,7 @@ import {
   showsAgain,
 } from "@legion/envoy-client/host/records"
 import { NeverShownError, type StopEnd } from "@legion/envoy-client/host/session-mail-host"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import { type AcceptedUserTurn, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -137,6 +138,25 @@ type GivenWord =
   | { readonly as: "not-known"; readonly reason: string }
   | { readonly as: "refused"; readonly reason: string }
 
+export async function shellReply(
+  run: NonNullable<UserTurnRouterOptions["shellCommand"]>,
+  command: string,
+  body: string,
+  id: string,
+  sessionId: string,
+) {
+  const outcome = await run(command, body, id, sessionId)
+  const command_outcome: "refused" | "not_sent" | "ran" =
+    outcome.refusal === "busy"
+      ? "refused"
+      : outcome.refusal !== undefined
+        ? "not_sent"
+        : outcome.started
+          ? "ran"
+          : "refused"
+  return { body: outcome.report, command_outcome } as const
+}
+
 type GivenWrite =
   | "taken"
   | "refused"
@@ -152,6 +172,9 @@ export function createRecordedUserTurns<Effort>(
 ): Pick<UserTurnRouter, "prepareRecorded" | "carryOut"> {
   const { reply, warn } = options
   const { waitingMs, shownPictures } = shared
+  const shell = options.shellCommand
+  const commandBody = (body: string): boolean =>
+    body.startsWith("/") || (shell !== undefined && terminalShellCommand(body) !== undefined)
 
   const askAside = async (question: string): Promise<DeliveryReplyArgs> => {
     try {
@@ -171,6 +194,12 @@ export function createRecordedUserTurns<Effort>(
     sessionId: string,
     admit: () => void,
   ): Promise<DeliveryReplyArgs> => {
+    const command = terminalShellCommand(body)
+    if (shell !== undefined && command !== undefined) {
+      const result = shellReply(shell, command, body, delivery.id, sessionId)
+      admit()
+      return await result
+    }
     const typed = /^\/(\S+)/.exec(body)
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
@@ -363,7 +392,7 @@ export function createRecordedUserTurns<Effort>(
         const result = await askAside(delivery.body)
         return work.end({ kind: "answered-side-question", result })
       }
-      if (delivery.body.startsWith("/")) {
+      if (commandBody(delivery.body)) {
         await begin(delivery.body)
         if (work.isTaken()) return
         const result = await runCommand(delivery, delivery.body, sessionId, work.hand)
@@ -509,7 +538,7 @@ export function createRecordedUserTurns<Effort>(
           },
         }
       }
-      if (body.startsWith("/")) {
+      if (commandBody(body)) {
         const recovered = recoverCommand()
         if (recovered !== undefined) return recovered
         const queued = queuedCommand(view, identity)
@@ -550,7 +579,23 @@ export function createRecordedUserTurns<Effort>(
         } else {
           if (isAnswered || showsAgain(view, delivery)) return undefined
           if (shown?.delivery.accepted_at == null) return undefined
-          if (!shown.body.startsWith("/") && isLate()) return undefined
+          if (
+            shell !== undefined &&
+            terminalShellCommand(shown.body) !== undefined &&
+            !queuedCommand(view, identity)
+          ) {
+            return {
+              kind: "stopped",
+              work: () =>
+                work(() =>
+                  answerOnce({
+                    body: "This session accepted the line without queuing a shell command. Send it again to run it.",
+                    command_outcome: "not_sent",
+                  }),
+                ),
+            }
+          }
+          if (!commandBody(shown.body) && isLate()) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
           losesRow = hasRow
@@ -580,7 +625,7 @@ export function createRecordedUserTurns<Effort>(
         turn = accepted.turn
         body = turn.body
       }
-      if (body.startsWith("/")) {
+      if (commandBody(body)) {
         const recovered = recoverCommand()
         if (recovered !== undefined) return recovered
         await runtime.append([

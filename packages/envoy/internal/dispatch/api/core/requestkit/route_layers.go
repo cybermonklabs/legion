@@ -100,13 +100,6 @@ func (s *Server) JudgeSignIn(_ context.Context, _ core.Queryer, caller core.Rule
 	return LayerJudgement{Refusal: core.SignInRefusal(caller.Actor, caller.Broker)}, nil
 }
 
-func (s *Server) JudgeOwnerlessComment(ctx context.Context, q core.Queryer, _ core.RuleCaller, step *core.RuleStep, _ []byte) (LayerJudgement, error) {
-	if !WritesAComment(*step.Route) {
-		return LayerJudgement{}, nil
-	}
-	return LayerJudgement{Refusal: s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id"))}, nil
-}
-
 func (*Server) JudgeCredentialCreationStates(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (LayerJudgement, error) {
 	return LayerJudgement{Refusal: credentialCreationStateRefusal(caller.Credential, step.Route, step.Decoded)}, nil
 }

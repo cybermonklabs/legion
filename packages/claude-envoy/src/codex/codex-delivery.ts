@@ -24,7 +24,7 @@ import { olderIdentity } from "./codex-older-item"
 import type { EntryAnswer, MoveAnswer } from "./codex-take-rule"
 import type { InboxEntry } from "./codex-whereabouts"
 
-export interface CodexInboxHandoff {
+interface CodexInboxHandoff {
   readonly inbox: string
   readonly entry: string
 }

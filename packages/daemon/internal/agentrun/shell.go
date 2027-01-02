@@ -163,6 +163,22 @@ func (r *runner) readShellsIn(turn string) {
 	}
 }
 
+func (r *runner) unreadShells(turns []string) error {
+	for _, run := range r.shells {
+		told, read := run.Turns, run.Read
+		run.Turns = slices.DeleteFunc(slices.Clone(told), func(turn string) bool { return slices.Contains(turns, turn) })
+		if len(run.Turns) == len(told) {
+			continue
+		}
+		run.Read = false
+		if err := r.saveShell(run); err != nil {
+			run.Turns, run.Read = told, read
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *runner) shellFile() string {
 	return filepath.Join(filepath.Dir(r.settings.Journal), "shell.jsonl")
 }

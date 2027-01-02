@@ -57,6 +57,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- In a terminal session, a person's direct `!` line runs in the session's working directory.
+  Claude Code supplies the parent process environment.
+  Codex supplies the environment of the recorded app server, including when a standby handles the thread.
+  If that environment is unavailable, the plugin refuses the command.
+  A managed worker leaves execution to its launcher.
+  The person gets the result when the command ends.
+  Claude Code offers the report as status.
+  Codex keeps it for the next prompt or tool call in the original thread, even if the person leaves and returns.
+  A model turn can stop while the command continues.
+  A timeout or session shutdown stops the command and its children.
+
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, a Stop withdraws it, or no one can say whether it showed.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
@@ -448,7 +459,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The inbox's `sent/` names each `codex queue` run with the message's identity, so a start that lost the record file rebuilds the runs from there.
 
-- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
   A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
