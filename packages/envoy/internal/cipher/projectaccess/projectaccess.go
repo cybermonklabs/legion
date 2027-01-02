@@ -299,9 +299,6 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
 	ctx = Expect(ctx, key.person, project)
 	basis := c.basisOf(ctx, key.names()...)
-	if err := basis.decision.Unread(); err != nil {
-		return Answer{}, err
-	}
 	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)
 	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && !cached.at.Before(since) && basis.takes(cached.counts, cached.refuses(basis)) {
 		if cached.projectNotFound {

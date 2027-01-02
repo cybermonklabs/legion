@@ -64,7 +64,7 @@ const DSNSetting = "BROKER_DATABASE_URL"
 const poolConnections = 10
 
 func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, error) {
-	st, err := New(ctx, DSNSetting, databaseURL, append([]Option{poolSizeFor(databaseURL)}, opts...)...)
+	st, err := New(ctx, DSNSetting, databaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +74,8 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	}
 	return st, nil
 }
+
+var _ = poolSizeFor
 
 // poolSizeFor leaves the size of a databaseURL that names one. pgxpool takes pool_max_conns out of what it parses, so
 // pgx's own parser says whether it was there.
