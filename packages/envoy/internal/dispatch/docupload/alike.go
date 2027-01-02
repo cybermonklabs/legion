@@ -229,7 +229,8 @@ func (r *reader) rememberEach(text string, begin int, sent []int, end int, writt
 
 // recall answers a with the stored text of each block that an earlier upload had too, and that then
 // read as the stored block in its place. recalled answers their sums. It is not asked where little is
-// left to read.
+// left to read. Each stored block is found once, since the stored text of one can be what another
+// upload had for the next.
 func (r *reader) recall(a asked, recalled func() ([][]byte, error)) (known asked, found []alike, err error) {
 	size := 0
 	for _, s := range r.runs(a) {
@@ -249,15 +250,20 @@ func (r *reader) recall(a asked, recalled func() ([][]byte, error)) (known asked
 			held[string(sum[:storedSum])] = append(held[string(sum[:storedSum])], sum)
 		}
 	}
+	once := map[int]struct{}{}
 	for {
 		var here []alike
 		for _, s := range r.runs(a) {
 			if s.in.ofBlocks() {
-				here = r.recallIn(here, s, a.text, held)
+				here = r.recallIn(here, s, a.text, held, once)
 			}
 		}
 		if len(here) == 0 {
 			return a, found, nil
+		}
+		for _, one := range here {
+			from, _ := one.span()
+			once[from] = struct{}{}
 		}
 		a, found = r.asked(withStored(a.text, here)), append(found, here...)
 	}
@@ -270,7 +276,7 @@ func (r *reader) runs(a asked) []*stretch {
 	return a.unread()
 }
 
-func (r *reader) recallIn(found []alike, s *stretch, text string, held map[string][][]byte) []alike {
+func (r *reader) recallIn(found []alike, s *stretch, text string, held map[string][][]byte, once map[int]struct{}) []alike {
 	l := s.in
 	starts := textparts.Openings(s.text)
 	next := 0
@@ -278,7 +284,7 @@ func (r *reader) recallIn(found []alike, s *stretch, text string, held map[strin
 		place := l.places[block]
 		stored := l.text[place.Start:place.End]
 		sums := held[string(sumOfStored(stored))]
-		if len(sums) == 0 || place.Start == place.End {
+		if _, before := once[l.first+place.Start]; before || len(sums) == 0 || place.Start == place.End {
 			continue
 		}
 		for at := next; at < min(len(starts), next+alikeWithin); at++ {

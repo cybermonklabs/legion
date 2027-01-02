@@ -20,14 +20,14 @@ go test ./internal/dispatch/uploadtest 2>&1 | cut -c1-900 | grep -v '^ *uploads_
 go test -c -o /tmp/docupload.test ./internal/dispatch/docupload || exit 1
 go test ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc -run "Piece|Codec|WithInline|BlockJSON|GoCopy|Go|Splice|Parts|Assembl|Layout|Written" 2>&1 | cut -c1-600 | head -c 9000
 cd internal/dispatch/docupload || exit 1
-echo "== table and inside"; /tmp/docupload.test -test.run 'TestAnUpload|TestReach|TestAnItem|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks' 2>&1 | cut -c1-1200 | head -c 30000
-echo "== spelled, go"; /tmp/docupload.test -test.v -test.run TestGeneratedSpellings -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
-echo "== spelled, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedSpellings -engine -pairs 500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
-echo "== lists, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLists -pairs "${PAIRS:-4000}" 2>&1 | cut -c1-1500 | head -c 20000
-echo "== lists, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLists -engine -pairs 1500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
+echo "== table and inside"; /tmp/docupload.test -test.timeout 2m -test.run 'TestAnUpload|TestReach|TestAnItem|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks|TestTwo' 2>&1 | cut -c1-1200 | head -c 30000
+echo "== spelled, go"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedSpellings -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
+echo "== spelled, engine"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedSpellings -engine -pairs 500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
+echo "== lists, go"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedLists -pairs "${PAIRS:-4000}" 2>&1 | cut -c1-1500 | head -c 20000
+echo "== lists, engine"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedLists -engine -pairs 1500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
 echo "== texts"; (cd ../../.. && go test ./internal/dispatch/editortexts ./internal/dispatch/pagedread 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000; go test -tags testhooks ./cmd/dispatch -run "KeepEditorTexts|KeepsNoTexts|Subcommand" 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000)
-echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
-echo "== generated, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 30000
+echo "== generated, go"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedUploads -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
+echo "== generated, engine"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 30000
 (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadIsReadAlikeByItsParts" 2>&1 | cut -c1-900 | head -c 20000)
 echo "== kept"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadKeepsWhich|TestAnUploadIsReadBefore|TestAnUploadDoesNotRead|TestTheGoCopyCounts|TestANewText" 2>&1 | grep -v " INFO \| WARN " | cut -c1-900 | head -c 9000)
 (cd ../../.. && go test ./internal/dispatch/store ./internal/dispatch/store/migrations/... -run "Table|Migration|RowSecurity|Busy|Grant" 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000)
@@ -37,6 +37,6 @@ echo "== docs as the editor"; sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCod
 (cd ../../.. && DOCS_AS_EDITOR=1 go test -tags testhooks ./internal/dispatch/docs -run "Upload|Replace|WholeText" -skip TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn 2>&1 | grep -v " INFO " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic | cut -c1-900 | head -c 40000)
 echo "== store"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesTheSameWithTheEditorsCode" 2>&1 | grep -v " INFO " | cut -c1-1500 | head -c 30000)
 echo "== api"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/api/tests/documents ./internal/dispatch/api/tests/artifacts ./internal/dispatch/api/tests/issues -run "Upload|Artifact|CreateIssue|IssueCreate" 2>&1 | grep -v " INFO \| WARN " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic -e '^#' | cut -c1-900 | head -c 20000)
-echo "== large, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -pairs "${PAIRS:-1000}" 2>&1 | head -c 20000
-echo "== large, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" > /tmp/large 2>&1; grep '^refused' /tmp/large | cut -c1-700 | head -12; grep -v '^refused' /tmp/large | head -c 40000
+echo "== large, go"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedLargeBlocks -pairs "${PAIRS:-1000}" 2>&1 | head -c 20000
+echo "== large, engine"; /tmp/docupload.test -test.timeout 8m -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" > /tmp/large 2>&1; grep '^refused' /tmp/large | cut -c1-700 | head -12; grep -v '^refused' /tmp/large | head -c 40000
 wait; cat /tmp/stretch.log

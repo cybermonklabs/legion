@@ -743,6 +743,25 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 	}
 }
 
+func TestTwoBlocksOfWhichEachWasSentAsTheOtherIsStoredAreRecalledOnce(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
+	sent := strings.ReplaceAll(long, "*", "_")
+	stored := storedText(t, "***\n\n"+long+"\n\n---\n")
+	first, err := docupload.Read(t.Context(), doctext.Go(), stored, "---\n\n"+sent+"\n\n***\n", func() ([][]byte, error) { return nil, nil })
+	if err != nil || len(first.Alike) != 3 {
+		t.Fatalf("the first upload keeps %d sums (%v), want one of each block", len(first.Alike), err)
+	}
+	next, err := docupload.Read(t.Context(), doctext.Go(), stored, "---\n\n"+sent+"\n\n---\n\nMore.\n", func() ([][]byte, error) { return first.Alike, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := made(t, doctext.Go(), stored, next)
+	if want := stored.Markdown + "\nMore.\n"; err != nil || got.Markdown != want {
+		t.Errorf("the next one stores (%v)\n%s\nwant\n%s", err, got.Markdown, want)
+	}
+}
+
 func TestAnUploadThatSpellsEveryBlockOtherwiseComesToReadItsChangeAlone(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
