@@ -769,7 +769,7 @@ func launchRuns(launch dispatch.WorkflowLaunch) bool {
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
-	key := taskAgentIdentity(attempt.Definition.Agent)
+	key := ""
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		if attempt.Definition.Check == nil {
 			return string(claim.RoleArchitect)
