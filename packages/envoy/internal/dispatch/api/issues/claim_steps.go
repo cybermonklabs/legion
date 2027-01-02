@@ -3,7 +3,6 @@ package issues
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,10 +29,6 @@ func (s *Server) putClaimStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if unknown := core.UndeclaredMembers(&input, core.V2BodyBytes(r)); len(unknown) != 0 {
-		core.WriteError(w, r, apicode.PlanInput, "unknown claim step fields: "+strings.Join(unknown, ", "))
-		return
-	}
 	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

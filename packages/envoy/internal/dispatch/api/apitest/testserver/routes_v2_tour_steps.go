@@ -110,7 +110,7 @@ func stepsTourSteps() []TourStep {
 				return TourRequest{Path: map[string]string{"key": issue.Key, "task": "prepare"}, As: holder,
 					Body: map[string]string{"action": "start"}}
 			},
-			Missing: []TourMissing{issueMissing}, RefusesUndeclared: true, UndeclaredCode: apicode.PlanInput,
+			Missing: []TourMissing{issueMissing},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,

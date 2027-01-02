@@ -58,10 +58,11 @@ func TestClaimStepsUseTheServerClockWithoutMakingLegionRuns(t *testing.T) {
 	}
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path("deliver"), other, map[string]any{"action": "start"}),
 		http.StatusForbidden, "STEP_WRITER", "ordinary claim")
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path("deliver"), holder, map[string]any{"action": "start", "started_at": "2000-01-01T00:00:00Z"}),
-		http.StatusBadRequest, "PLAN_INPUT", "started_at")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path("deliver"), holder, map[string]any{"action": "start", "step": "unknown"}),
+		http.StatusBadRequest, "PLAN_INPUT", "unknown")
 	before := apitest.DatabaseCut(t, rig.Database).Time()
-	started := change("deliver", "start", "")
+	started := apitest.DecodeBody[claimStepReceipt](t, apitest.WantStatus(t, "start with a client timestamp",
+		rig.Call(t, http.MethodPut, path("deliver"), holder, map[string]any{"action": "start", "started_at": "2000-01-01T00:00:00Z"}), http.StatusOK))
 	after := apitest.DatabaseCut(t, rig.Database).Time()
 	if started.Task != "deliver" || started.Step.Name != "deliver" || started.Step.State != "running" ||
 		started.Step.StartedAt == nil || started.Step.StartedAt.Before(before) || started.Step.StartedAt.After(after) ||

@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Give a step name or its number for a task with named steps. For a task without named steps, omit step. " +
 			"Dispatch records the time. Done or drop without a start leaves started_at null. " +
 			"Start after an end reopens the step with a new start. Start reports unfinished needs and records the step anyway. " +
-			"A repeat of the current state records no change. Unknown fields and unknown tasks or steps are 400 PLAN_INPUT.",
+			"A repeat of the current state records no change. Unknown tasks or steps are 400 PLAN_INPUT.",
 		Handler:  (&Server{Server: s}).putClaimStep,
 		Resource: "state", Kind: routing.KindSingleton, Key: "{task}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: claimStepInput{}},

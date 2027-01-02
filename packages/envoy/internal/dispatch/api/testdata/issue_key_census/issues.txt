@@ -402,5 +402,6 @@ issues.StateInput include_parent none
 issues.StateInput reason none
 issues.StateInput state none
 issues.StateInput unlink_children none
+path claim-steps/{task} none
 path issues/{key} issue
 path subscribers/{session_id} none
