@@ -5,7 +5,7 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
-import { issueAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import { useOpenedDocumentAsks } from "./opened-document-asks";
 
@@ -49,22 +49,22 @@ function opened(path: string, answer: () => Promise<IssueDetails>) {
 
 const withDocuments = () => Promise.resolve({ ...issue, artifacts: [specArtifact, notes] });
 
-test("an opened issue has its questions read once the issue read names its spec, and a later reader of them sends none", async () => {
+test("the opened issue's spec has its questions read once the issue read names it, and a later reader of that read sends none", async () => {
   const { getIssue, listIssueAsks, wrapper } = opened("/issues/CORE-1", withDocuments);
   await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
   expect(getIssue).toHaveBeenCalledTimes(1);
-  expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all"]);
-  const later = renderHook(() => useQuery(issueAsksQuery("CORE-1")), {
+  expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", specArtifact.id, true]);
+  const later = renderHook(() => useQuery(issueDocumentAsksQuery("CORE-1", specArtifact.id)), {
     wrapper,
   });
   await waitFor(() => expect(later.result.current.isSuccess).toBe(true));
   expect(listIssueAsks).toHaveBeenCalledTimes(1);
 });
 
-test("an issue opened at another of its documents has its questions read", async () => {
+test("a document named in the address has its questions read, not the spec's", async () => {
   const { listIssueAsks } = opened("/issues/CORE-1/artifacts/notes", withDocuments);
   await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
-  expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all"]);
+  expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", notes.id, true]);
 });
 
 test("no questions read goes out early for an issue without the opened document, one the reader cannot see, a page that opens no document, or the outline page", async () => {

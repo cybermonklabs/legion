@@ -184,7 +184,7 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
 
     const { promise: typed, resolve: releaseAsks } = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v2/issues/${issue.key}/asks`,
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
       async (route) => {
         await typed;
         await route.fallback();

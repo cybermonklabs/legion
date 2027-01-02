@@ -149,12 +149,12 @@ Should we ship now?
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        [`/api/v2/issues/${key}/asks`, `/api/v1/issues/${key}/decisions`].includes(url.pathname)
+        ["/asks", "/decisions"].some((suffix) => url.pathname === `/api/v1/issues/${key}${suffix}`)
       )
         requests.push(url.pathname + url.search);
     });
     const asks = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/asks`
+      (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/asks`
     );
     const decisions = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/decisions`
@@ -169,13 +169,20 @@ Should we ship now?
       );
     });
     const [askAnswer, decisionAnswer] = await Promise.all([asks, decisions]);
-    const askIDs = (await askAnswer.json()).items.map((row: { id: string }) => row.id);
+    const askIDs = (await askAnswer.json()).map((row: { id: string }) => row.id);
     const choicesRead = await decisionAnswer.json();
-    expect(askIDs).toEqual(expect.arrayContaining([open.id, outside.id]));
+    expect(askIDs).toContain(open.id);
+    expect(askIDs).not.toContain(outside.id);
     expect(choicesRead.entries).toHaveLength(1);
     expect(requests).toHaveLength(2);
     expect(requests.some((request) => request.includes("view=spec-marks"))).toBe(true);
-    expect(requests).toContain(`/api/v2/issues/${key}/asks?limit=200&offset=0&state=all`);
+    expect(
+      requests.some(
+        (request) =>
+          request.includes(`document=${issue.primary_artifact_id}`) &&
+          request.includes("include_issue_open=1")
+      )
+    ).toBe(true);
   } finally {
     await alice.close();
   }

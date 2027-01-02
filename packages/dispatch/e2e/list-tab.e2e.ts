@@ -566,7 +566,7 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
   await expect(editor).toBeFocused();
 });
 
-const ASKS_READ = /\/api\/v2\/issues\/[^/]+\/asks(\?|$)/;
+const ASKS_READ = /\/api\/v[12]\/issues\/[^/]+\/asks(\?|$)/;
 
 const READ_MS = 2000;
 

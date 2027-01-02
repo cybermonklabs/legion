@@ -52,7 +52,13 @@ import {
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { artifactQueryOptions, artifactRowQuery, myAsksKey, myInboxKey } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  artifactRowQuery,
+  issueDocumentAsksQuery,
+  myAsksKey,
+  myInboxKey,
+} from "../../api/queries";
 import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
@@ -188,6 +194,7 @@ function seedDocument(
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
+    client.setQueryData(issueDocumentAsksQuery(artifact.issue_key, artifact.id).queryKey, []);
   }
   for (const [number, markdown] of Object.entries(versions)) {
     client.setQueryData(

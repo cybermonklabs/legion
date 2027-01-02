@@ -430,6 +430,11 @@ export const issueOpenAsksQuery = (key: string) => ({
   queryFn: () => api.listIssueAsks(key, "open"),
 });
 
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
+
 export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],

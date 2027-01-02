@@ -461,7 +461,7 @@ export function useMarginItems(
     owner,
     visibleArtifact?.id,
     {
-      everyAskAtOnce: asksRead?.everyAskAtOnce ?? true,
+      everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
       issueRead: asksRead?.issueRead ?? true,
     },
     tab === "pinned"

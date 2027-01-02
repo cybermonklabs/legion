@@ -1,7 +1,6 @@
 import type {
   AskRead,
   AskThread,
-  AskThreadRow,
   CommentThreadRow,
   CommentWithTrees,
   DispatchEvent,
@@ -9,7 +8,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
-
+import type { AskThreadRow } from "../../api/read-shapes";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { isViewer } from "../refs/actor";

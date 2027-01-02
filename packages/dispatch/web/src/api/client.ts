@@ -29,8 +29,6 @@ import type {
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
-  AskThreadPage,
-  AskThreadRow,
   CommentThreadPage,
   GitHubSnippetRead,
   IdempotencyLandedCode,
@@ -114,7 +112,12 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type {
+  AgentCommentRow,
+  AskThreadPage,
+  DispatchUser,
+  ProjectDefaultAssignee,
+} from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -514,10 +517,6 @@ type AskThreadPageQuery = Pick<
   Query<"/api/v2/issues/{key}/ask-threads", "get">,
   "author" | "before" | "limit"
 >;
-
-export type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
-  threads: (AskThreadRow & IssueAskThreadRow)[];
-};
 
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
 
@@ -2114,8 +2113,18 @@ export class DispatchApiClient {
 
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" = "all",
+    document?: string,
+    withOpen = false
   ): Promise<IssueAskRow[]> {
+    if (document !== undefined) {
+      const answer = await this.read(
+        "/api/v1/issues/{key}/asks",
+        { key },
+        { state, document, include_issue_open: withOpen ? "1" : undefined }
+      );
+      return Array.isArray(answer) ? answer : (answer.threads ?? []);
+    }
     const asks = await everyListRow(
       (page) => this.read("/api/v2/issues/{key}/asks", { key }, { ...page, state }),
       ({ id }: AskV2) => id
@@ -2123,10 +2132,7 @@ export class DispatchApiClient {
     return asks.map((ask) => askRow(ask as PresentAsk));
   }
 
-  async listAskThreads(
-    key: string,
-    query: AskThreadPageQuery = {}
-  ): Promise<AskThreadPageWithThreads> {
+  async listAskThreads(key: string, query: AskThreadPageQuery = {}): Promise<AskThreadPage> {
     const { items, total } = await this.read(
       "/api/v2/issues/{key}/ask-threads",
       { key },
@@ -2146,7 +2152,7 @@ export class DispatchApiClient {
     };
   }
 
-  async getIssueAsk(id: string): Promise<AskThreadRow & IssueAskThreadRow> {
+  async getIssueAsk(id: string): Promise<IssueAskThreadRow> {
     const ask = await this.read("/api/v2/asks/{id}", { id }, { include: ["thread"] });
     return { ...askRow(ask as PresentAsk), thread: threadOf(ask) };
   }

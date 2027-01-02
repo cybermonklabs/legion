@@ -1,6 +1,7 @@
 import type {
   Artifact,
   CommentWithTrees,
+  IssueAskThreadRow,
   IssueCollaboratorAgent,
   IssueCollaboratorLegion,
 } from "@legion/contracts";
@@ -26,3 +27,11 @@ export interface ProjectDefaultAssignee {
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export type AskThreadRow = IssueAskThreadRow & { last_activity_at: string };
+
+export interface AskThreadPage {
+  before: string | null;
+  remaining: number;
+  threads: AskThreadRow[];
+}

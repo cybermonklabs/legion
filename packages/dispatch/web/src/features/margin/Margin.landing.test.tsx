@@ -30,7 +30,7 @@ import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
-import { whoAmIQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { hoverPreviewsOff } from "../../lib/ref-preview-card";
@@ -150,6 +150,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
   queryClient.setQueryData(["issue", issue.key, "full"], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
   queryClient.setQueryData(["comments", issue.key], comments);
@@ -1463,6 +1464,7 @@ async function closeFixture(
   client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
@@ -1642,6 +1644,10 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
           );
         } else if (cause === "visible document") {
           fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
+          fixture.client.setQueryData(
+            issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
+            []
+          );
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],

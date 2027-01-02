@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage, AskThreadRow, CommentThreadPage, MyReplyRow } from "@legion/contracts";
-
+import type { CommentThreadPage, MyReplyRow } from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow } from "../../api/read-shapes";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";

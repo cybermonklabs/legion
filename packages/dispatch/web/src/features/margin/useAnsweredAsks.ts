@@ -2,7 +2,7 @@ import type { AskWithTrees } from "@legion/contracts";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";
-import { issueAsksQuery, issueOpenAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import { DispatchQueryClient, useFailedRead } from "../../api/query-client";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -35,7 +35,11 @@ function everyAskRead(key: string): AsksRead {
   return { queryKey: issueAsksQuery(key).queryKey, queryFn: () => api.listIssueAsks(key, "all") };
 }
 
-function scopedRead(owner: MarginOwner | undefined, everyAskAtOnce: boolean): AsksRead | undefined {
+function scopedRead(
+  owner: MarginOwner | undefined,
+  artifactID: string | undefined,
+  everyAskAtOnce: boolean
+): AsksRead | undefined {
   if (owner === undefined) return undefined;
   if (owner.kind === "document") {
     return {
@@ -43,7 +47,10 @@ function scopedRead(owner: MarginOwner | undefined, everyAskAtOnce: boolean): As
       queryKey: ["artifact", owner.artifactId, "asks"],
     };
   }
-  return everyAskAtOnce ? everyAskRead(owner.key) : issueOpenAsksQuery(owner.key);
+  if (everyAskAtOnce) return everyAskRead(owner.key);
+  return artifactID === undefined
+    ? issueOpenAsksQuery(owner.key)
+    : issueDocumentAsksQuery(owner.key, artifactID);
 }
 
 export function useAnsweredAsks(
@@ -54,11 +61,10 @@ export function useAnsweredAsks(
 ) {
   const freshness = useNewIssuePageFreshness();
   const client = useQueryClient();
-  const everyAskAtOnce = read.everyAskAtOnce || artifactID !== undefined;
-  const scoped = scopedRead(owner, everyAskAtOnce);
+  const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const pinnedRead =
-    issueKey === undefined || everyAskAtOnce || !pinned ? undefined : everyAskRead(issueKey);
+    issueKey === undefined || read.everyAskAtOnce || !pinned ? undefined : everyAskRead(issueKey);
   const scopedKey = scoped?.queryKey ?? ["asks", undefined];
   const everyKey = pinnedRead?.queryKey ?? ["asks", undefined];
   const query = useQuery<AskWithTrees[]>({
@@ -169,7 +175,7 @@ export function useAnsweredAsks(
   const pinnedQuery =
     pinnedRead !== undefined
       ? every
-      : pinned && issueKey !== undefined && everyAskAtOnce
+      : pinned && issueKey !== undefined && read.everyAskAtOnce
         ? query
         : undefined;
   const pinnedFailed = pinnedRead === undefined ? scopedFailed : everyFailed;

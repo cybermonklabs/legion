@@ -18,7 +18,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { myRepliesOwnerQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -196,6 +196,7 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
   const tree = (row: MyReplyThreadRow) => (

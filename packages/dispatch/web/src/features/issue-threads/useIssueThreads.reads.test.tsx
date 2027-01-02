@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
 import type {
   AskRead,
-  AskThreadRow,
   CommentRead,
   CommentThreadPage,
   DispatchEvent,
   Handoff,
   HandoffSummary,
-  IssueAskThreadRow,
   IssueDetails,
   MessageThreadPage,
   MyReplyRow,
@@ -59,6 +57,7 @@ import {
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
+import type { AskThreadRow } from "../../api/read-shapes";
 import { PanelShown } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
@@ -103,8 +102,7 @@ afterEach(() => {
 });
 
 function firstAskThread() {
-  const first = (asksBody as unknown as { threads: (AskThreadRow & IssueAskThreadRow)[] })
-    .threads[0];
+  const first = (asksBody as unknown as { threads: AskThreadRow[] }).threads[0];
   if (first === undefined) throw new Error("the recorded page holds no ask thread");
   return first;
 }

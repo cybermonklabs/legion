@@ -28,7 +28,7 @@ import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { issueAsksQuery, issueOpenAsksQuery, whoAmIQuery } from "../../api/queries";
+import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
@@ -110,7 +110,7 @@ function askRow(ask: Ask): IssueAskRow {
 type IssueAskCall = Parameters<typeof api.listIssueAsks>;
 
 function seedMarginAsks(client: QueryClient, asks: Ask[]) {
-  client.setQueryData(issueAsksQuery(issue.key).queryKey, asks.map(askRow));
+  client.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
 }
 
 const emptyAskThread = {
@@ -240,6 +240,7 @@ test("the margin's tabs are one Tab stop: an arrow key moves between them, and E
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueAsksQuery(issue.key).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -334,6 +335,7 @@ test("clicking a document mark opens its thread in the margin and stays on the d
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueAsksQuery(issue.key).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -399,6 +401,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     artifacts: [...(issue.artifacts ?? []), notes],
   });
   seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, notes.id).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, notes.id), [notesComment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -695,8 +698,8 @@ test("Margin surfaces and retries a failed read of the document's asks", async (
     expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
     expect(alert).not.toBeInTheDocument();
     expect(listIssueAsks.mock.calls).toEqual([
-      [issue.key, "all"],
-      [issue.key, "all"],
+      [issue.key, "all", specArtifact.id, true],
+      [issue.key, "all", specArtifact.id, true],
     ]);
   } finally {
     view.unmount();
@@ -842,7 +845,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
-  const listRead: IssueAskCall = [issue.key, "all"];
+  const specRead: IssueAskCall = [issue.key, "all", specArtifact.id, true];
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -857,7 +860,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
   try {
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(card).toBeVisible();
-    expect(listIssueAsks.mock.calls).toEqual([listRead]);
+    expect(listIssueAsks.mock.calls).toEqual([specRead]);
     await user.click(screen.getByRole("button", { name: "Open the Conversation tab" }));
     expect(screen.getByLabelText("Current path").textContent).toBe(
       buildIssuePath({ key: issue.key, kind: "conversation" })
@@ -865,7 +868,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
     await act(async () => {});
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
     expect(card).toBeVisible();
-    expect(listIssueAsks.mock.calls).toEqual([listRead]);
+    expect(listIssueAsks.mock.calls).toEqual([specRead]);
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -874,7 +877,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
   }
 });
 
-test("an open question stays in Needs you when another document of the issue opens, and no list is read again", async () => {
+test("an open question stays in Needs you while the asks of another document of the issue are read", async () => {
   const user = userEvent.setup();
   const notes = {
     ...specArtifact,
@@ -889,12 +892,16 @@ test("an open question stays in Needs you when another document of the issue ope
   });
   queryClient.setQueryData(["issue", issue.key], { ...issue, artifacts: [specArtifact, notes] });
   seedMarginAsks(queryClient, [askRow(unanchoredAsk)]);
+  const notesKey = issueDocumentAsksQuery(issue.key, notes.id).queryKey;
+  queryClient.setQueryData(notesKey, [askRow(unanchoredAsk)]);
+  await queryClient.invalidateQueries({ exact: true, queryKey: notesKey, refetchType: "none" });
   queryClient.setQueryData(["user-state"], {});
   for (const document of [specArtifact, notes]) {
     queryClient.setQueryData(issueMarginCommentsKey(issue.key, document.id), []);
   }
   const getAsk = answerAskThreads(unanchoredAsk);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const notesAsks = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(notesAsks.promise);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -902,7 +909,6 @@ test("an open question stays in Needs you when another document of the issue ope
           <Link to={buildIssuePath({ key: issue.key, kind: "artifact", slug: notes.slug })}>
             Open the notes
           </Link>
-          <LocationLabel />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -912,14 +918,13 @@ test("an open question stays in Needs you when another document of the issue ope
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(card).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Open the notes" }));
-    expect(screen.getByLabelText("Current path").textContent).toBe(
-      buildIssuePath({ key: issue.key, kind: "artifact", slug: notes.slug })
+    await waitFor(() =>
+      expect(listIssueAsks.mock.calls).toEqual([[issue.key, "all", notes.id, true]])
     );
-    await act(nextFrame);
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
     expect(card).toBeVisible();
-    expect(listIssueAsks).not.toHaveBeenCalled();
   } finally {
+    notesAsks.resolve([askRow(unanchoredAsk)]);
     view.unmount();
     getAsk.mockRestore();
     listIssueAsks.mockRestore();
@@ -1008,7 +1013,8 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  seedMarginAsks(queryClient, [askRow(anchoredAsk)]);
+  const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  queryClient.setQueryData(specAsks, [askRow(anchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
@@ -1041,7 +1047,9 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
         keyedAttempt
       )
     );
-    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([[issue.key, "all"]]));
+    await waitFor(() =>
+      expect(listIssueAsks.mock.calls).toEqual([[issue.key, "all", specArtifact.id, true]])
+    );
     const answered = await within(needsYou).findByTestId(`ask-${anchoredAsk.id}`);
     await waitFor(() => expect(answered).toHaveTextContent("Answered by alice"));
 
@@ -1073,7 +1081,7 @@ function BackToPreviousDocument() {
   );
 }
 
-test("an answered question anchored to the previous document stays out when Back shows the notes before the list is read again", async () => {
+test("an answered question anchored to the previous document stays out when Back shows cached notes", async () => {
   const user = userEvent.setup();
   const notes = {
     ...specArtifact,
@@ -1092,12 +1100,14 @@ test("an answered question anchored to the previous document stays out when Back
   };
   const issueWithNotes = { ...issue, artifacts: [specArtifact, notes] };
   const notesPath = buildIssuePath({ key: issue.key, kind: "artifact", slug: notes.slug });
+  const notesAsks = issueDocumentAsksQuery(issue.key, notes.id).queryKey;
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issueWithNotes);
   const cachedRows = [askRow(question), askRow(unanchoredAsk)];
   seedMarginAsks(queryClient, cachedRows);
+  queryClient.setQueryData(notesAsks, cachedRows);
   queryClient.setQueryData(["user-state"], {});
   for (const { id } of issueWithNotes.artifacts) {
     queryClient.setQueryData(issueMarginCommentsKey(issue.key, id), []);
@@ -1105,8 +1115,11 @@ test("an answered question anchored to the previous document stays out when Back
   const getAsk = answerAskThreads(question, unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithNotes);
   const answerAsk = answerAskAnswers().mockResolvedValue(answered);
-  const refresh = Promise.withResolvers<IssueAskRow[]>();
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(refresh.promise);
+  const notesRead = Promise.withResolvers<IssueAskRow[]>();
+  const specRead = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) =>
+    document === notes.id ? notesRead.promise : specRead.promise
+  );
   const view = render(
     <MemoryRouter
       initialEntries={[notesPath, buildIssuePath({ key: issue.key, kind: "issue" })]}
@@ -1130,31 +1143,35 @@ test("an answered question anchored to the previous document stays out when Back
     await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalled());
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    expect(listIssueAsks.mock.calls).toEqual([[issue.key, "all"]]);
+    expect(listIssueAsks.mock.calls).toEqual([[issue.key, "all", specArtifact.id, true]]);
     await waitFor(() => expect(needsYou()).toBeNull());
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByLabelText("Current path").textContent).toBe(notesPath);
-    const issueAsks = issueAsksQuery(issue.key).queryKey;
-    expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual(cachedRows);
+    await waitFor(() =>
+      expect(listIssueAsks.mock.calls).toEqual([
+        [issue.key, "all", specArtifact.id, true],
+        [issue.key, "all", notes.id, true],
+      ])
+    );
+    expect(queryClient.getQueryData<IssueAskRow[]>(notesAsks)).toEqual(cachedRows);
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBeVisible();
     expect(needsYou()).toBeNull();
-    await act(async () => refresh.reject(new Error("Cannot read the asks")));
+    await act(async () => notesRead.reject(new Error("Cannot read notes asks")));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not load this document's asks."
     );
-    expect(queryClient.getQueryState(issueAsks)?.status).toBe("error");
+    expect(queryClient.getQueryState(notesAsks)?.status).toBe("error");
     expect(needsYou()).toBeNull();
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBeVisible();
   } finally {
-    refresh.resolve([askRow(answered), askRow(unanchoredAsk)]);
+    notesRead.resolve([askRow(answered), askRow(unanchoredAsk)]);
+    specRead.resolve([askRow(unanchoredAsk)]);
     view.unmount();
     for (const spy of [getAsk, getIssue, answerAsk, listIssueAsks]) spy.mockRestore();
   }
 });
 
-const issueWithoutDocument = { ...issue, artifacts: [], primary_artifact_id: "" };
-
-test("Pinned counts a newly open ask of an issue with no document through an overlapping read and drops it after a later read omits it", async () => {
+test("Pinned counts a newly open ask through an overlapping read and drops it after a later read omits it", async () => {
   const user = userEvent.setup();
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1164,13 +1181,15 @@ test("Pinned counts a newly open ask of an issue with no document through an ove
     id: "ask-opened-later",
     question: "Who publishes the notes?",
   };
-  const openAsks = issueOpenAsksQuery(issue.key).queryKey;
+  const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
   const wholeAsks = issueAsksQuery(issue.key).queryKey;
   const initialRows = [askRow(unanchoredAsk)];
   const wholeRows = [...initialRows, askRow(pending)];
-  client.setQueryData(["issue", issue.key], issueWithoutDocument);
-  client.setQueryData(openAsks, initialRows);
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(specAsks, initialRows);
   client.setQueryData(["user-state"], {});
+  client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
+  const getAsk = answerAskThreads(unanchoredAsk, pending);
   const wholeRead = Promise.withResolvers<IssueAskRow[]>();
   const overlappingRead = Promise.withResolvers<IssueAskRow[]>();
   const laterRead = Promise.withResolvers<IssueAskRow[]>();
@@ -1189,14 +1208,15 @@ test("Pinned counts a newly open ask of an issue with no document through an ove
     </MemoryRouter>
   );
   const fullCall: IssueAskCall = [issue.key, "all"];
-  const openCall: IssueAskCall = [issue.key, "open"];
+  const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
   try {
     await user.click(await screen.findByRole("button", { name: "Open review panel (1 open ask)" }));
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Pinned" }));
     await waitFor(() => expect(lists.mock.calls).toEqual([fullCall]));
 
-    act(() => void client.refetchQueries({ exact: true, queryKey: openAsks }));
-    await waitFor(() => expect(lists.mock.calls).toEqual([fullCall, openCall]));
+    act(() => void client.refetchQueries({ exact: true, queryKey: specAsks }));
+    await waitFor(() => expect(lists.mock.calls).toEqual([fullCall, scopedCall]));
     await act(async () => wholeRead.resolve(wholeRows));
     const twoOpen = await screen.findByRole("button", { name: "Close review panel (2 open asks)" });
     expect(twoOpen).toBeVisible();
@@ -1207,7 +1227,7 @@ test("Pinned counts a newly open ask of an issue with no document through an ove
       await nextFrame();
     });
     const wholeTiming = client.askListReadTime(wholeAsks);
-    const overlappingTiming = client.askListReadTime(openAsks);
+    const overlappingTiming = client.askListReadTime(specAsks);
     if (wholeTiming === undefined || overlappingTiming === undefined) {
       throw new Error("The overlapping reads have not landed");
     }
@@ -1220,18 +1240,22 @@ test("Pinned counts a newly open ask of an issue with no document through an ove
       const now = spyOn(Date, "now").mockReturnValue(wholeLandedAt);
       let read: Promise<void>;
       try {
-        read = client.refetchQueries({ exact: true, queryKey: openAsks });
+        read = client.refetchQueries({ exact: true, queryKey: specAsks });
       } finally {
         now.mockRestore();
       }
       laterRead.resolve(initialRows);
       await read;
     });
-    expect(lists.mock.calls).toEqual([fullCall, openCall, openCall]);
-    expect(client.askListReadTime(openAsks)?.startedAt).toBe(wholeLandedAt);
+    expect(lists.mock.calls).toEqual([fullCall, scopedCall, scopedCall]);
+    expect(client.askListReadTime(specAsks)?.startedAt).toBe(wholeLandedAt);
     expect(
       await screen.findByRole("button", { name: "Close review panel (1 open ask)" })
     ).toBeVisible();
+
+    await user.click(screen.getByRole("tab", { name: "Comments" }));
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBeVisible();
+    expect(screen.queryByTestId(`ask-${pending.id}`)).not.toBeInTheDocument();
   } finally {
     wholeRead.resolve(wholeRows);
     overlappingRead.resolve(initialRows);
@@ -1239,11 +1263,12 @@ test("Pinned counts a newly open ask of an issue with no document through an ove
     view.unmount();
     client.clear();
     lists.mockRestore();
+    getAsk.mockRestore();
     restoreViewport();
   }
 });
 
-test("Pinned draws the list read that Comments started, and an ask answered elsewhere leaves the count of both", async () => {
+test("Pinned keeps an externally answered ask out of the count when an overlapping whole issue read lists it open", async () => {
   const user = userEvent.setup();
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1254,17 +1279,21 @@ test("Pinned draws the list read that Comments started, and an ask answered else
     state: "answered",
   };
   const pending = { ...unanchoredAsk, id: "unrelated-pending" };
-  const issueAsks = issueAsksQuery(issue.key).queryKey;
+  const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const wholeAsks = issueAsksQuery(issue.key).queryKey;
   const staleRows = [askRow(anchoredAsk), askRow(pending)];
   const freshRows = [askRow(answered), askRow(pending)];
   client.setQueryData(["issue", issue.key], issue);
-  client.setQueryData(issueAsks, staleRows);
+  client.setQueryData(specAsks, staleRows);
   client.setQueryData(["user-state"], {});
   client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
   const restoreViewport = stubViewport(COMPACT_WIDTH);
   const getAsk = answerAskThreads(anchoredAsk, pending);
-  const read = Promise.withResolvers<IssueAskRow[]>();
-  const lists = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
+  const spec = Promise.withResolvers<IssueAskRow[]>();
+  const whole = Promise.withResolvers<IssueAskRow[]>();
+  const lists = spyOn(api, "listIssueAsks")
+    .mockReturnValueOnce(spec.promise)
+    .mockReturnValueOnce(whole.promise);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={client}>
@@ -1281,16 +1310,23 @@ test("Pinned draws the list read that Comments started, and an ask answered else
     expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
     const pendingCard = await marginAskCard(pending.id, "needs-you");
     await user.click(await within(pendingCard).findByRole("radio", { name: "Ship" }));
-    act(() => void client.refetchQueries({ exact: true, queryKey: issueAsks }));
-    await waitFor(() => expect(lists.mock.calls).toEqual([[issue.key, "all"]]));
+    act(() => void client.refetchQueries({ exact: true, queryKey: specAsks }));
+    const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
+    await waitFor(() => expect(lists.mock.calls).toEqual([scopedCall]));
     await user.click(screen.getByRole("tab", { name: "Pinned" }));
-    await act(nextFrame);
-    expect(lists).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(lists.mock.calls).toEqual([scopedCall, [issue.key, "all"]]));
 
-    await act(async () => read.resolve(freshRows));
-    expect(
-      await screen.findByRole("button", { name: "Close review panel (1 open ask)" })
-    ).toBeVisible();
+    await act(async () => spec.resolve(freshRows));
+    const oneOpen = await screen.findByRole("button", { name: "Close review panel (1 open ask)" });
+    expect(oneOpen).toBeVisible();
+
+    await act(async () => whole.resolve(staleRows));
+    await waitFor(() => {
+      expect(client.getQueryData<IssueAskRow[]>(specAsks)).toEqual(freshRows);
+      expect(client.getQueryData<IssueAskRow[]>(wholeAsks)).toEqual(staleRows);
+    });
+    await act(nextFrame);
+    expect(oneOpen).toHaveAccessibleName("Close review panel (1 open ask)");
 
     await user.click(screen.getByRole("tab", { name: "Comments" }));
     const decided = await marginAskCard(anchoredAsk.id, "decided");
@@ -1300,7 +1336,8 @@ test("Pinned draws the list read that Comments started, and an ask answered else
     expect(restored).toBeVisible();
     expect(await within(restored).findByRole("radio", { name: "Ship" })).toBeChecked();
   } finally {
-    read.resolve(freshRows);
+    spec.resolve(freshRows);
+    whole.resolve(staleRows);
     view.unmount();
     client.clear();
     lists.mockRestore();
@@ -1319,13 +1356,13 @@ test("returning to Pinned before its old read lands keeps the answer made in Com
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
   };
-  const issueAsks = issueAsksQuery(issue.key).queryKey;
-  const staleRows = [askRow(unanchoredAsk), askRow(anchoredAsk)];
-  const freshRows = [askRow(answered), askRow(anchoredAsk)];
+  const scopedKey = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const pinnedKey = issueAsksQuery(issue.key).queryKey;
+  const freshRows = [askRow(anchoredAsk)];
+  const staleRows = [askRow(unanchoredAsk), ...freshRows];
   const stale = Promise.withResolvers<IssueAskRow[]>();
-  const fresh = Promise.withResolvers<IssueAskRow[]>();
   client.setQueryData(["issue", issue.key], issue);
-  client.setQueryData(issueAsks, staleRows);
+  client.setQueryData(scopedKey, staleRows);
   client.setQueryData(["user-state"], {});
   client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
   const getAsk = answerAskThreads(unanchoredAsk, anchoredAsk);
@@ -1333,7 +1370,7 @@ test("returning to Pinned before its old read lands keeps the answer made in Com
   const answer = answerAskAnswers().mockResolvedValue(answered);
   const lists = spyOn(api, "listIssueAsks")
     .mockReturnValueOnce(stale.promise)
-    .mockReturnValueOnce(fresh.promise);
+    .mockResolvedValueOnce(freshRows);
   const restoreViewport = stubViewport(COMPACT_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -1350,34 +1387,29 @@ test("returning to Pinned before its old read lands keeps the answer made in Com
     );
     const pinned = screen.getByRole("tab", { name: "Pinned" });
     const comments = screen.getByRole("tab", { name: "Comments" });
-    const listCall: IssueAskCall = [issue.key, "all"];
-    act(() => void client.refetchQueries({ exact: true, queryKey: issueAsks }));
-    await waitFor(() => expect(lists.mock.calls).toEqual([listCall]));
+    const fullCall: IssueAskCall = [issue.key, "all"];
+    await user.click(pinned);
+    await waitFor(() => expect(lists.mock.calls).toEqual([fullCall]));
+    await user.click(comments);
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
-    await user.click(await within(card).findByRole("radio", { name: "Ship" }));
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
-
+    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(scopedKey)).toEqual(freshRows));
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(pinnedKey)?.fetchStatus).toBe("fetching");
     await user.click(pinned);
     await act(async () => stale.resolve(staleRows));
-    await waitFor(() => expect(lists.mock.calls).toEqual([listCall, listCall]));
+    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(pinnedKey)).toEqual(staleRows));
     await act(nextFrame);
     expect(pinned).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Close review panel (1 open ask)" })).toBeVisible();
-
-    await act(async () => fresh.resolve(freshRows));
-    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(issueAsks)).toEqual(freshRows));
-    expect(screen.getByRole("button", { name: "Close review panel (1 open ask)" })).toBeVisible();
+    expect(lists.mock.calls).toEqual([fullCall, [issue.key, "all", specArtifact.id, true]]);
 
     await user.click(comments);
     expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
-    expect(
-      document.querySelector(`[data-margin-item="${answered.id}"][data-margin-section="needs-you"]`)
-    ).toBeNull();
-    expect(lists).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId(`ask-${unanchoredAsk.id}`)).not.toBeInTheDocument();
   } finally {
     stale.resolve(staleRows);
-    fresh.resolve(freshRows);
     view.unmount();
     client.clear();
     for (const spy of [getAsk, getIssue, answer, lists]) spy.mockRestore();
@@ -1577,7 +1609,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
 
   try {
     const card = await screen.findByTestId(`ask-${answeredAsk.id}`);
-    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all");
+    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all", specArtifact.id, true);
     expect(card).toHaveTextContent("Answered by alice");
     await waitFor(() => expect(card).toHaveTextContent("Because it is precise."));
     expect(
@@ -4144,7 +4176,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
   }
 );
 
-test("Pinned tells that the list of questions failed, holds the focus on Retry while offline, and then draws the answered pinned question", async () => {
+test("Answer and Comments stay scoped through the answer's refresh, and Pinned reads the whole issue", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -4152,13 +4184,16 @@ test("Pinned tells that the list of questions failed, holds the focus on Retry w
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  const scopedKey = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const pinnedKey = issueAsksQuery(issue.key).queryKey;
   const answered: Ask = {
     ...unanchoredAsk,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
   };
-  const issueAsks = issueAsksQuery(issue.key).queryKey;
-  queryClient.setQueryData(["issue", issue.key], issue);
+  const openRows = [askRow(anchoredAsk)];
+  queryClient.setQueryData(scopedKey, [askRow(unanchoredAsk), ...openRows]);
   queryClient.setQueryData(["user-state"], {
     [issue.key]: {
       dismissed: [pinnedItemMarker(`ask:${answered.id}`)],
@@ -4168,12 +4203,17 @@ test("Pinned tells that the list of questions failed, holds the focus on Retry w
     },
   });
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
-  const rows = [askRow(answered), askRow(anchoredAsk)];
-  const refused = Promise.withResolvers<IssueAskRow[]>();
-  const getAsk = answerAskThreads(answered, anchoredAsk);
+  const getAsk = answerAskThreads(unanchoredAsk, anchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const write = Promise.withResolvers<Ask>();
+  const refresh = Promise.withResolvers<IssueAskRow[]>();
+  const refusedPinned = Promise.withResolvers<IssueAskRow[]>();
+  const pinnedRows = [askRow(answered), ...openRows];
   const listIssueAsks = spyOn(api, "listIssueAsks")
-    .mockReturnValueOnce(refused.promise)
-    .mockResolvedValueOnce(rows);
+    .mockReturnValueOnce(refresh.promise)
+    .mockReturnValueOnce(refusedPinned.promise)
+    .mockResolvedValueOnce(pinnedRows);
+  const answerAsk = answerAskAnswers().mockReturnValue(write.promise);
   const wasOnline = onlineManager.isOnline();
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -4184,16 +4224,44 @@ test("Pinned tells that the list of questions failed, holds the focus on Retry w
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const listCall: IssueAskCall = [issue.key, "all"];
   try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    expect(card).toBeVisible();
     const margin = within(screen.getByTestId("margin-sheet"));
-    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([listCall]));
+    const comments = margin.getByRole("tab", { name: "Comments" });
+    expect(listIssueAsks).not.toHaveBeenCalled();
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(listIssueAsks).not.toHaveBeenCalled();
+
+    await act(async () => write.resolve(answered));
+    const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall]));
+    await act(async () => refresh.resolve(openRows));
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+      expect(queryClient.getQueryData<IssueAskRow[]>(scopedKey)).toEqual(openRows);
+    });
+    expect(card).not.toBeInTheDocument();
+
+    await user.click(comments);
+    await act(nextFrame);
+    expect(comments).toHaveAttribute("aria-selected", "true");
+    expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall]);
+    expect(queryClient.getQueryData(pinnedKey)).toBeUndefined();
+
     const pinned = margin.getByRole("tab", { name: "Pinned" });
     await user.click(pinned);
     expect(pinned).toHaveAttribute("aria-selected", "true");
-    expect(margin.queryByText("No pinned items.")).not.toBeInTheDocument();
-    await act(async () => refused.reject(new Error("offline")));
-    expect(await margin.findByText("Could not load this issue's asks.")).toBeVisible();
+    const wholeCall: IssueAskCall = [issue.key, "all"];
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall]));
+    const emptyWhileLoading = margin.queryByText("No pinned items.");
+    await act(async () => refusedPinned.reject(new Error("offline")));
+    const problem = await margin.findByText("Could not load this issue's asks.");
+    expect(problem).toBeVisible();
+    expect(emptyWhileLoading).toBeNull();
     expect(margin.queryByText("No pinned items.")).not.toBeInTheDocument();
     const retry = within(margin.getByRole("alert")).getByRole("button", { name: "Retry" });
     act(() => {
@@ -4201,22 +4269,27 @@ test("Pinned tells that the list of questions failed, holds the focus on Retry w
       retry.focus();
     });
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(queryClient.getQueryState(issueAsks)?.fetchStatus).toBe("paused"));
+    await waitFor(() => expect(queryClient.getQueryState(pinnedKey)?.fetchStatus).toBe("paused"));
     await act(nextFrame);
     expect(retry).toHaveAttribute("aria-disabled", "true");
     expect(retry).toHaveFocus();
-    expect(listIssueAsks.mock.calls).toEqual([listCall]);
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall]);
     act(() => onlineManager.setOnline(true));
     expect(await margin.findByText(answered.question)).toBeVisible();
     expect(margin.getByRole("button", { name: "Unpin" })).toBeVisible();
+    expect(margin.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
     expect(margin.queryByText("Could not load this issue's asks.")).not.toBeInTheDocument();
-    expect(listIssueAsks.mock.calls).toEqual([listCall, listCall]);
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall, wholeCall]);
+    expect(queryClient.getQueryData<IssueAskRow[]>(pinnedKey)).toEqual(pinnedRows);
   } finally {
-    refused.resolve(rows);
+    write.resolve(answered);
+    refresh.resolve(openRows);
     view.unmount();
     queryClient.clear();
     onlineManager.setOnline(wasOnline);
+    answerAsk.mockRestore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     listIssueAsks.mockRestore();
   }
 });

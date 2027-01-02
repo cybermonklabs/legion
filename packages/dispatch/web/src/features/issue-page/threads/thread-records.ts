@@ -1,13 +1,12 @@
 import type {
   Actor,
   AskRead,
-  AskThreadRow,
   AskWithTrees,
   CommentRead,
   CommentThreadRow,
   CommentWithTrees,
 } from "@legion/contracts";
-
+import type { AskThreadRow } from "../../../api/read-shapes";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { buildIssuePath } from "../../refs/page-routes";
 import { historyIds } from "../agents-only";

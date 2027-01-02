@@ -7,9 +7,10 @@ import {
 } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { ApiError, type AskThreadPageWithThreads, api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import { rowsToRead } from "../../api/query-refresh";
+import type { AskThreadPage, AskThreadRow } from "../../api/read-shapes";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -17,14 +18,12 @@ import { askActivityAt } from "./conversation-model";
 
 const ASKS_PAGE = 20;
 
-type AskThread = AskThreadPageWithThreads["threads"][number];
-
-interface ConversationAskThread extends AskThread {
+interface ConversationAskThread extends AskThreadRow {
   readonly carried?: true;
 }
 
-interface ConversationAskPage extends Omit<AskThreadPageWithThreads, "threads"> {
-  readonly readAlone?: ReadonlyMap<string, AskThread | undefined>;
+interface ConversationAskPage extends Omit<AskThreadPage, "threads"> {
+  readonly readAlone?: ReadonlyMap<string, AskThreadRow | undefined>;
   readonly threads: ConversationAskThread[];
 }
 
@@ -45,12 +44,15 @@ function sharedPages(before: ConversationAskPages, after: ConversationAskPages) 
     : { pageParams: after.pageParams, pages };
 }
 
-function isBelow(row: AskThread, at: string, id: string): boolean {
+function isBelow(row: AskThreadRow, at: string, id: string): boolean {
   const order = compareTimestamps(row.last_activity_at, at);
   return order < 0 || (order === 0 && row.id < id);
 }
 
-function addInPlace(pages: readonly { threads: ConversationAskThread[] }[], row: AskThread): void {
+function addInPlace(
+  pages: readonly { threads: ConversationAskThread[] }[],
+  row: AskThreadRow
+): void {
   for (const { threads } of pages) {
     const place = threads.findIndex(
       (ask) => !ask.carried && isBelow(ask, row.last_activity_at, row.id)
@@ -65,7 +67,7 @@ function addInPlace(pages: readonly { threads: ConversationAskThread[] }[], row:
 
 function withRowsReadAlone(
   held: ConversationAskPages,
-  readAlone: ReadonlyMap<string, AskThread | undefined>
+  readAlone: ReadonlyMap<string, AskThreadRow | undefined>
 ): ConversationAskPages {
   const old = new Map(
     held.pages.flatMap(({ threads }) => threads.map((ask) => [ask.id, ask] as const))
@@ -129,7 +131,7 @@ function eachAskOnce(previous: unknown, next: unknown): unknown {
   return sharedPages(before, { pageParams: after.pageParams, pages });
 }
 
-async function readAlone(issueKey: string, id: string): Promise<AskThread | undefined> {
+async function readAlone(issueKey: string, id: string): Promise<AskThreadRow | undefined> {
   try {
     const ask = await api.getIssueAsk(id);
     return ask.issue_key === issueKey
@@ -181,6 +183,6 @@ export const conversationAsksQuery = (issueKey: string) =>
     structuralSharing: eachAskOnce,
   });
 
-export function useAskRows(pages: ConversationAskPages | undefined): readonly AskThread[] {
+export function useAskRows(pages: ConversationAskPages | undefined): readonly AskThreadRow[] {
   return useMemo(() => (pages?.pages ?? []).flatMap(({ threads }) => threads), [pages]);
 }

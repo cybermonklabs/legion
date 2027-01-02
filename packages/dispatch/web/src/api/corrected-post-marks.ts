@@ -4,8 +4,6 @@ import type {
   ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
-  AskThreadPage,
-  AskThreadRow,
   CommentEventPayload,
   CommentRead,
   CommentThreadPage,
@@ -40,7 +38,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import { ApiError, ambiguousItems } from "./client";
 import { isBlockOfPost, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
-import type { AgentCommentRow } from "./read-shapes";
+import type { AgentCommentRow, AskThreadPage, AskThreadRow } from "./read-shapes";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }

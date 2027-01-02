@@ -3,7 +3,6 @@ import type {
   ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
-  AskThreadPage,
   CommentRead,
   CommentThreadPage,
   DispatchEvent,
@@ -60,6 +59,7 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
+import type { AskThreadPage } from "./read-shapes";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;

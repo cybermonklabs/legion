@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { askPage } from "../../__tests__/ask-answers";
+import { askListHandlers } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -37,7 +37,7 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(
-    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, [])),
+    ...askListHandlers(":key"),
     http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
     http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
     ...decisionsAndReadMarkHandlers()

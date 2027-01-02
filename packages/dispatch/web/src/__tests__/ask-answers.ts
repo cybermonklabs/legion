@@ -1,6 +1,7 @@
 import type { IssueAskThreadRow } from "@legion/contracts";
+import { http, type RequestHandler } from "msw";
 
-import type { AskThreadPageWithThreads } from "../api/client";
+import type { AskThreadPage } from "../api/read-shapes";
 import { buildConversations } from "../features/conversation/conversation-model";
 
 export function askPage(request: Request, rows: readonly unknown[]): Response {
@@ -17,7 +18,17 @@ export function askPage(request: Request, rows: readonly unknown[]): Response {
       });
 }
 
-export function askThreadPage(asks: readonly IssueAskThreadRow[]): AskThreadPageWithThreads {
+export function askListHandlers(
+  issueKey: string,
+  rows: () => readonly unknown[] = () => []
+): RequestHandler[] {
+  return [
+    http.get(`/api/v1/issues/${issueKey}/asks`, () => Response.json(rows())),
+    http.get(`/api/v2/issues/${issueKey}/asks`, ({ request }) => askPage(request, rows())),
+  ];
+}
+
+export function askThreadPage(asks: readonly IssueAskThreadRow[]): AskThreadPage {
   return {
     before: null,
     remaining: 0,

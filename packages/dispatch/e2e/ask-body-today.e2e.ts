@@ -1353,8 +1353,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         );
         expect(
           traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
-          "opening Pinned reads the issue's asks again"
-        ).toHaveLength(0);
+          "opening Pinned reads the issue's asks once"
+        ).toHaveLength(1);
       }
     } finally {
       await page.close();
@@ -1429,7 +1429,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issuePage = new Set([
     issueRead,
     `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
-    `/api/v2/issues/${data.key}/asks?limit=200&offset=0&state=all`,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
