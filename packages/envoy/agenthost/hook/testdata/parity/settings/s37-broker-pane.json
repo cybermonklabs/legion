@@ -37,9 +37,15 @@
     }
   ],
   "requestHeaders": [
-    "DPoP",
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
     "Content-Type",
-    "Accept"
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
   ],
   "normalize": [
     {
@@ -60,8 +66,10 @@
         "query": "author_session=s-1",
         "headers": {
           "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
           "Authorization": "DPoP broker-access-0001",
-          "Dpop": "<dpop-proof>"
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
         },
         "matched": true
       },
@@ -70,8 +78,11 @@
         "path": "/v1/oauth/token",
         "headers": {
           "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Content-Length": "250",
           "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-          "Dpop": "<dpop-proof>"
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
         },
         "body": "subject_token=pane-registrar-0001&subject_token_type=urn%3Aenvoy%3Aparams%3Aoauth%3Atoken-type%3Apane-session&session=s-1&launcher_credential=false&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
         "matched": true

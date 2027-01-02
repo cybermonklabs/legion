@@ -21,9 +21,15 @@
     }
   ],
   "requestHeaders": [
-    "DPoP",
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
     "Content-Type",
-    "Accept"
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
   ],
   "normalize": [
     {
