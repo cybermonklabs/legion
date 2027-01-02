@@ -5,13 +5,14 @@ package store
 import "strings"
 
 func beforeAgreements(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	answers, decisions := classes["answer_agreements"], classes["decision_keeps"]
-	answers.Class, answers.View, answers.Parents = RowSecurityProject, false, from{askOf("ask_id")}
-	answers.Surface, answers.Activated = "content", true
-	answers.onePlan, answers.primaryKeyRead = classes["agreements"].onePlan, classes["agreements"].primaryKeyRead
+	classes := beforeEventTypes(leftThrough(source, ""), milestoneRecordType)
+	agreements, decisions := classes["agreements"], classes["decision_keeps"]
 	decisions.LockOrder = 0
-	classes["answer_agreements"], classes["decision_keeps"] = answers, decisions
+	classes["decision_keeps"] = decisions
+	classes["answer_agreements"] = RowSecurityTable{
+		Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: "content", Activated: true,
+		onePlan: agreements.onePlan, primaryKeyRead: agreements.primaryKeyRead,
+	}
 	classes["agreements"] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
@@ -22,7 +23,7 @@ func contentBeforeAgreements() RowSecurityList {
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
 func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
-	classes := contentNewestRegistry()
+	classes := contentLeftThrough(RowSecurityClasses, "")
 	if stamp, err = classes.stampSQL("agreements"); err != nil {
 		return
 	}

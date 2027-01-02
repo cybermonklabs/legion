@@ -322,6 +322,13 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
+	}
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)
@@ -332,7 +339,7 @@ func generatedStatements(t *testing.T) []string {
 		}
 	}
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+		return strings.Contains(statement, "answer_agreements_row_security_stamp") || strings.Contains(statement, "decision_keeps_row_security_stamp")
 	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)

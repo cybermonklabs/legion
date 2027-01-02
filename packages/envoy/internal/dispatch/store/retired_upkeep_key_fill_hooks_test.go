@@ -40,6 +40,11 @@ type heldKeyFill struct {
 
 func holdKeyFillAtItsFirstBatch(t *testing.T, store *Store, table string) heldKeyFill {
 	t.Helper()
+	return holdKeyFillOf(t, store, RowSecurityClasses, slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != table }))
+}
+
+func holdKeyFillOf(t *testing.T, store *Store, classes RowSecurityList, fills []keyFill) heldKeyFill {
+	t.Helper()
 	walks, released := make(chan struct{}), make(chan struct{})
 	held := heldKeyFill{sync.OnceFunc(func() { close(released) }), make(chan error, 1)}
 	var first sync.Once
@@ -52,9 +57,8 @@ func holdKeyFillAtItsFirstBatch(t *testing.T, store *Store, table string) heldKe
 		}
 	}))
 	t.Cleanup(held.release)
-	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != table })
-	go func() { held.ended <- filling.fillKeys(context.Background(), discardLog, RowSecurityClasses, fills) }()
-	testwait.Receive(t, "the key fill of "+table+" to reach its first batch", walks)
+	go func() { held.ended <- filling.fillKeys(context.Background(), discardLog, classes, fills) }()
+	testwait.Receive(t, "the key fill of "+fills[0].table+" to reach its first batch", walks)
 	return held
 }
 
@@ -95,6 +99,11 @@ func TestTheKeyFillEndsWheneverItsTablesAreRetired(t *testing.T) {
 			leaveOnlyTheirKeyFills(t, store)
 			requireKeyFillEnds(t, store)
 			retireAll(t, store)
+		},
+		"and a restore opens every step again": func(t *testing.T, store *Store) {
+			retireAll(t, store)
+			requireKeyFillEnds(t, store)
+			switchExec(t, store.Pool, `update key_fills set next_block = 0, stale = 0, done_at = null`)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

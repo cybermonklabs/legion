@@ -124,6 +124,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102062300_agreements_old_places_cut": {
+			"answer_agreements": {"AccessExclusiveLock"},
+			"decision_keeps":    {"AccessExclusiveLock"},
+			"key_fills":         {"RowExclusiveLock"},
+		},
+		"20270102062301_drop_decision_keeps": {
+			"artifacts":      {"AccessExclusiveLock"},
+			"decision_keeps": {"AccessExclusiveLock"},
+		},
+		"20270102062302_graph_tuples_old_agreements": {
+			"graph_tuples": {"RowExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},

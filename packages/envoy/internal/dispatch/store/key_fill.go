@@ -55,7 +55,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	var add func(string)
 	add = func(name string) {
 		table, found := l[name]
-		if !found || seen[name] || !table.installed() {
+		if !found || seen[name] || !table.installed() || table.Leaving != "" {
 			return
 		}
 		seen[name] = true
@@ -441,6 +441,39 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
+	var leaving []string
+	for name, table := range classes {
+		if table.Leaving != "" || table.View {
+			leaving = append(leaving, name)
+		}
+	}
+	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
+		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
+	if err != nil {
+		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+	}
+	dropped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+	}
+	leaving = append(leaving, dropped...)
+	if len(leaving) == 0 {
+		return nil
+	}
+	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
+		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
+		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (
+			select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place) where not `+ofLeaving+`)
+		where exists (select from unnest(string_to_array(waits_for, E'\n')) line where `+ofLeaving+`)`, leaving); err != nil {
+		return fmt.Errorf("drop the rows that the key fill waits for in tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	return nil
+}
+
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
 	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
 
@@ -522,6 +555,9 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 const unsourcedRowsLeft = "dispatch: the key fill leaves rows without their source"
 
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
+	if err := s.endStepsOfLeavingTables(ctx, classes); err != nil {
+		return err
+	}
 	var failed []error
 	held := map[string]bool{}
 	for _, fill := range fills {
