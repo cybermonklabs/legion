@@ -126,6 +126,10 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_UNSAVED_PROJECTS = [
+    "TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations",
+]
+
 _DELIVERED_END_TIMEOUT = [
     "TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut",
 ]
@@ -179,6 +183,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _UNSAVED_PROJECTS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
@@ -577,6 +582,23 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_unsaved_projects_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_UNSAVED_PROJECTS),
         ],
         deadline = 60,
         images = [],

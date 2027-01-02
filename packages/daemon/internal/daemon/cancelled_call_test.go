@@ -126,7 +126,7 @@ func TestLauncherWorkerWarningsWaitForTheExecutingTeamsArchitect(t *testing.T) {
 	}
 	worker := mustClaimToken(t, team, claim.RoleImplementer)
 	other := mustClaimToken(t, withoutArchitect, claim.RoleTester)
-	runtime := &workflowRuntime{life: ctx, log: quietLogger()}
+	runtime := &workflowRuntime{life: ctx, log: quietLogger(), dispatchProject: "LEGION"}
 	ended := cancelledEnd("turn-1", shimwire.LauncherOverdueCall{Name: "Bash", Since: clock.Add(-time.Hour), LimitSeconds: 3600})
 	for range 2 {
 		runs := cancelledRuns(t, st, worker, other)

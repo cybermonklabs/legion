@@ -185,6 +185,16 @@ func (t Token) DisplayName(role Role) string {
 
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
 
+// ProjectPrefix is the start of the token of each agent and of the controller of project.
+// The token of no other project's agent or controller starts with it, since a project token holds no "-".
+func ProjectPrefix(project string) (string, error) {
+	token, err := ProjectToken(project)
+	if err != nil {
+		return "", err
+	}
+	return "legion-" + token + "-", nil
+}
+
 func (t Token) IsController() bool {
 	project, prefixed := strings.CutPrefix(string(t), "legion-")
 	project, suffixed := strings.CutSuffix(project, "-"+string(RoleController))

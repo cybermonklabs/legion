@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where the daemons of several projects share one database, each daemon counts only its own
+  project's agents whose conversations are not saved. Before, the agents of all projects counted
+  together: three failing agents in each of two projects sent one project's controller a
+  `conversations-unsaved` notice in place of its architect's notice, a controller notice of one
+  project held back another project's for an hour, and one project's cleanup deleted the other
+  projects' records of failures older than a day. The daemon's project comes from its configured
+  project, and the records keep their form, so a release before this one reads them as before.
+time: 2027-01-02T06:30:04Z
+custom:
+  Issue: INFRA-3570
