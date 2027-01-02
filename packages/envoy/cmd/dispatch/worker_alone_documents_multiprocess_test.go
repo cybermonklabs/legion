@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,21 +51,21 @@ func (r *workerAloneRig) seedRetiredIndexes() {
 }
 
 func (r *workerAloneRig) seedSearchSegments() {
-	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	r.exec(`alter index search_items_bm25_ask set (compaction = 'manual')`)
 	for n := range 9 {
 		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
-		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+			values ('ask', $1, now(), 'ask', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_ask')`)
 	}
-	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_ask'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
-	r.exec(`alter index search_items_bm25_message reset (compaction)`)
+	r.exec(`alter index search_items_bm25_ask reset (compaction)`)
 }
 
 func (r *workerAloneRig) seedSearchNotes() {
 	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		select 'comment', 'noted-' || n, now(), 'comment', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
 		store.SearchItemsUnwrittenKept)
 	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
 		r.t.Fatal("the saves left another number of notes than rows")
@@ -246,6 +247,7 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
+	r.waitFor("a pass of the moved posts' tick", func() bool { return r.p.loggedLine(logLine(leaseRan, "lease", docs.MovedPostsLease)) })
 }
 
 func (r *workerAloneRig) seedRefsForms() {
@@ -329,7 +331,8 @@ func (r *workerAloneRig) seedTesterWait() {
 
 func (r *workerAloneRig) checkTesterWait() {
 	r.waitSQL(`select exists (select from delivery_intents where dedupe_id = 'task-tester-wait:' || $1)
-		and exists (select from messages where issue_key = $2 and target = 'session:' || $3 and body like '%' || $1 || '%')`,
+		and exists (select from comments c join comment_mentions m on m.comment_id = c.id
+			where c.issue_key = $2 and m.target = 'session:' || $3 and c.body like '%' || $1 || '%')`,
 		workerAloneTesterWaitReceipt, workerAloneTesterWaitIssue, workerAloneTesterWaitArchitect)
 }
 

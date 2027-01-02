@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   Advised,
-  ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
   ArtifactReview,
@@ -23,7 +22,9 @@ import type {
   ClaimedIssue,
   Comment,
   CommentRead,
+  CommentReplyRead,
   CommentThreadFollowers,
+  CommentWithTrees,
   CommentWriteResponse,
   ComparedAsk,
   CreateAgentMessageInput,
@@ -41,6 +42,7 @@ import type {
   DeliveryRankUnread,
   Deploy,
   DeploysResponse,
+  DirectReplyInput,
   DispatchApiMethod,
   DispatchEvent,
   DispatchServiceErrorShape,
@@ -123,6 +125,7 @@ import {
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
+  sessionMoveReservationMethod,
   sleep,
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -130,9 +133,12 @@ import {
   WRITE_CONFLICT,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
+  type AcceptedCommentDelivery,
   type AgentStateRow,
   type AnswerAskStateInput,
+  type ApprovalRequestV2,
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
@@ -143,17 +149,16 @@ import {
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
+  type DirectPostInput,
   type DispatchLimitSet,
   type EditArtifactResponseV2,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
-  type IssueRuns,
   type IssueTreeRead,
   type LongFileSearchResults,
   type MeInbox,
-  type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type MilestoneInput,
   type MilestoneRead,
@@ -176,6 +181,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -254,30 +260,6 @@ export interface UnsubscribeRequest {
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
-}
-
-export interface AcceptedCommentDelivery {
-  readonly comment_id: string;
-  readonly attempt: number;
-  readonly body: string;
-  readonly delivery: string;
-  readonly session_id: string | null;
-  readonly accepted_as?: string;
-  readonly accepted_at?: string;
-}
-
-export interface DirectReplyInput {
-  readonly actor: Actor;
-  readonly attempt: number;
-  readonly body: string;
-}
-
-export interface DirectReplyRead {
-  readonly id: string;
-  readonly body: string;
-  readonly reply_to: string | null;
-  readonly answers?: string | null;
-  readonly duplicate?: boolean;
 }
 
 export type RouteAnswer =
@@ -498,6 +480,7 @@ export function finishedWriteText(told: boolean): string {
 
 export class DispatchWriteLandedError extends Error {
   override readonly name = "DispatchWriteLandedError";
+  readonly outcome: string;
 
   constructor(
     readonly code: DispatchLandedCode,
@@ -511,12 +494,12 @@ export class DispatchWriteLandedError extends Error {
         ? "Dispatch gives no copy of its answer, which was too large to keep or holds a comment " +
           "or a message that was deleted, or a document version name a delete replaced"
         : "its answer was lost on the way back";
-    const request = `${method} ${shownUrl}`;
+    const outcome = `${method} ${shownUrl} was made, but ${lost} (${code}), so this command cannot print what it made`;
     super(
-      `${request} was made, but ${lost} (${code}), so this command cannot print what it ` +
-        "made: read it back with `dispatch read`, or with the matching list for something it created.",
+      `${outcome}: read it back with \`dispatch read\`, or with the matching list for something it created.`,
       options
     );
+    this.outcome = outcome;
   }
 }
 
@@ -600,12 +583,30 @@ function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): b
   return false;
 }
 
+function saysNoRoute(status: number, code: string | undefined, error: string | undefined): boolean {
+  return (
+    status === 404 &&
+    (code === "NOT_FOUND" || code === "NO_ROUTE") &&
+    error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
+  );
+}
+
+async function answersNoRoute(response: Response): Promise<boolean> {
+  if (response.status !== 404) {
+    void response.body?.cancel().catch(() => undefined);
+    return false;
+  }
+  try {
+    const { code, error } = asErrorShape(await response.json());
+    return saysNoRoute(response.status, code, error);
+  } catch {
+    return false;
+  }
+}
+
 export function isNoRoute(error: unknown): boolean {
   return (
-    error instanceof DispatchServiceError &&
-    error.status === 404 &&
-    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
-    error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
+    error instanceof DispatchServiceError && saysNoRoute(error.status, error.code, error.message)
   );
 }
 
@@ -1474,13 +1475,7 @@ function answerEvent(
   if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
     return canTellDeadToken ? "dead-token" : "unjudged";
   }
-  if (
-    status === 404 &&
-    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
-    answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
-  ) {
-    return "no-route";
-  }
+  if (saysNoRoute(status, answer.code, answer.error)) return "no-route";
   if (status === 401 && answer.echoed) return "uncommitted-401";
   if (tokenNotCheckedAnswer(status, answer.code)) return "try-later";
   const textRefusal =
@@ -1777,6 +1772,10 @@ export function writeOutcomeUnknown(error: unknown): boolean {
     );
   }
   return false;
+}
+
+export function writeMayBeStored(error: unknown): boolean {
+  return error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error);
 }
 
 function keyNamedBack(response: Response): string {
@@ -2534,10 +2533,10 @@ export class DispatchClient {
   async requestApproval(
     artifactID: string,
     input: { actor: Actor; summary: string; include_verification?: boolean }
-  ): Promise<WithWriteRecipients<ApprovalRequestResponse> & { recorded: boolean }> {
-    const answer = await this.#writeAnswer<ApprovalRequestResponse>(
+  ): Promise<WithWriteRecipients<ApprovalRequestV2> & { recorded: boolean }> {
+    const answer = await this.#writeAnswer<ApprovalRequestV2>(
       "POST",
-      ["api", "v1", "artifacts", artifactID, "approval-requests"],
+      ["api", "v2", "artifacts", artifactID, "approval-requests"],
       WRITE_ROWS.requestApproval,
       input
     );
@@ -2681,7 +2680,7 @@ export class DispatchClient {
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+    return this.#json("GET", ["api", "internal", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
   async issueTreeViewPage(
@@ -2849,11 +2848,23 @@ export class DispatchClient {
     );
   }
 
+  async agentComment(
+    sessionId: string,
+    input: DirectPostInput
+  ): Promise<WithWriteRecipients<CommentWithTrees>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "agents", sessionId, "comments"],
+      WRITE_ROWS.agentComment,
+      input
+    );
+  }
+
   async directReply(
     id: string,
     input: DirectReplyInput,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<DirectReplyRead>> {
+  ): Promise<WithWriteRecipients<CommentReplyRead>> {
     return this.#write(
       "POST",
       ["api", "v1", "comments", id, "direct-replies"],
@@ -2975,6 +2986,20 @@ export class DispatchClient {
     );
   }
 
+  /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
+   *  session records that it took that attempt of a post of its direct conversation as its user's
+   *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
+   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
+   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
+   *  build without the route answers no route, and the take goes again after each of
+   *  `NO_ROUTE_RETRY_DELAYS_MS`. After a lost answer or a 5xx it goes again under its key, and
+   *  Dispatch answers the session that already took the attempt with what it stored. Optional
+   *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
+   *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
+   *  attempt older than a minute that the listener saw this session receive in time. `beforeSend`
+   *  runs before each send while none can have reached Dispatch, and nothing more is sent once it
+   *  throws. A take that may be stored is sent to its end without it, since its answer is what
+   *  lets a session that closed tell the person. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
@@ -3692,8 +3717,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueRuns> {
-    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(issue), "runs"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -4222,7 +4254,7 @@ export class DispatchClient {
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
-    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+    if (method === sessionMoveReservationMethod(path)) {
       let response: Response;
       try {
         ({ answer: response } = await this.#sendOnce(
@@ -4240,8 +4272,8 @@ export class DispatchClient {
           "Dispatch session move reservation got no HTTP response; it may have taken effect"
         );
       }
-      void response.body?.cancel().catch(() => undefined);
       const message = "Dispatch session move reservation response body omitted";
+      if (await answersNoRoute(response)) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }
