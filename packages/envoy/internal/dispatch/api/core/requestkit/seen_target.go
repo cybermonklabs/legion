@@ -6,7 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var issueTargetRows = map[string]string{"/issues/{key}/comments": http.MethodPost, "/issues/{key}/notice-comments": http.MethodPost}
+var issueTargetRows = map[string]string{
+	"/issues/{key}/comments":        http.MethodPost,
+	"/issues/{key}/notice-comments": http.MethodPost,
+	"/issues/{key}/notices":         http.MethodPost,
+}
 
 func MisplacedIssueTargets(routes []core.ApiRoute) []string {
 	var refused []string

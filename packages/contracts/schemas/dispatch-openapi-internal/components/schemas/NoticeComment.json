@@ -38,9 +38,6 @@
         "string"
       ]
     },
-    "ask_waiting_on": {
-      "type": "string"
-    },
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
@@ -118,16 +115,10 @@
         "null"
       ]
     },
-    "people": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "question_document": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "reply_block": {
@@ -181,15 +172,13 @@
         "string"
       ]
     },
-    "under": {
-      "description": "The canonical dispatch:// address of the node of the issue's conversation tree the comment was written under; absent when the write named no under, and on a comment under an ask or a comment, which is the reply to it.",
-      "type": "string"
-    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
+    "suggestion",
+    "reply_block",
     "id",
     "issue_key",
     "artifact_id",
@@ -206,11 +195,9 @@
     "edited_at",
     "deleted_at",
     "deleted_by",
-    "suggestion",
     "created_at",
     "mentions",
-    "deliveries",
-    "reply_block"
+    "deliveries"
   ],
   "type": "object"
 }

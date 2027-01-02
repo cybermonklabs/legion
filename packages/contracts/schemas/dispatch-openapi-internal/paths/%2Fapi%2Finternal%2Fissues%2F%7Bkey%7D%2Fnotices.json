@@ -94,7 +94,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+              "$ref": "#/components/schemas/NoticeComment"
             }
           },
           "application/problem+json": {
