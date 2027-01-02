@@ -2458,17 +2458,36 @@ async function enrollmentBaseline(issue: string, claim: string) {
   return { issue, claim, at, replicas };
 }
 
-function executorBrokerMatches(role: string, generation: number, expected: string) {
+function executorBrokerMatches(claim: string, generation: number, uid: string, expected: string) {
   const { readdirSync, readFileSync } = require("node:fs");
   const matching = [];
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
     try {
-      const [program, command] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      const [program, command, ...args] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
       if (!program.endsWith("/legion-harness") && program !== "legion-harness") continue;
       if (command !== "executor") continue;
+      const flag = (name: string) => {
+        const at = args.findLastIndex((arg) => arg === name || arg.startsWith(`${name}=`));
+        return at < 0
+          ? undefined
+          : args[at] === name
+            ? args[at + 1]
+            : args[at].slice(name.length + 1);
+      };
+      if (
+        !flag("--harness-address") ||
+        flag("--claim") !== claim ||
+        flag("--generation") !== String(generation)
+      )
+        continue;
       const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-      if (env.includes(`LEGION_ROLE=${role}`) && env.includes(`LEGION_GENERATION=${generation}`))
-        matching.push(env.includes(`AGENT_SECRETS_URL=${expected}`));
+      const envValue = (name: string) =>
+        env.find((entry) => entry.startsWith(`${name}=`))?.slice(name.length + 1);
+      if ((flag("--pod-uid") || envValue("POD_UID")) !== uid) continue;
+      matching.push(
+        envValue("AGENT_SECRETS_URL") === expected &&
+          (!flag("--broker-url") || flag("--broker-url") === expected)
+      );
     } catch {}
   }
   console.log(JSON.stringify(matching.length === 1 && matching[0]));
@@ -2505,7 +2524,7 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
   const [one, ...others] = claims.filter(
     (entry) => entry.token === claim && entry.locator?.sandbox?.podUid === where.uid
   );
-  if (!one || others.length > 0 || one.generation < 1)
+  if (!one || others.length > 0 || !Number.isSafeInteger(one.generation) || one.generation < 1)
     throw new Error("UNKNOWN the issue pod does not hold one generation of this claim");
   const daemon = `system:serviceaccount:${required("AGENT_STAGING_NAMESPACE")}:${deploy.spec.template?.spec?.serviceAccountName}`;
   if (!daemonAccounts.includes(daemon))
@@ -2513,7 +2532,8 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
   if (central.spec?.serviceAccountName !== "central-harness" || !central.metadata.uid)
     throw new Error("the named harness pod does not run as central-harness");
   const expected = required("AGENT_STAGING_BROKER_URL");
-  const check = `(${executorBrokerMatches})(${JSON.stringify(one.role)}, ${one.generation}, ${JSON.stringify(expected)})`;
+  const args = [claim, one.generation, where.uid, expected].map((value) => JSON.stringify(value));
+  const check = `(${executorBrokerMatches})(${args.join(", ")})`;
   const container = process.env.AGENT_STAGING_EXECUTOR_CONTAINER ?? "roles";
   const [worker, env, keeper] = await Promise.all([
     kubectl("get", "pod", where.name, "-o", "json").then((text) => JSON.parse(text) as PodItem),
