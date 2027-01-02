@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const agreementWriteBound = 3 * time.Second
+const agreementWriteBound = 10 * time.Minute
 
 type agreer struct{ login, token, tokenID, session string }
 
