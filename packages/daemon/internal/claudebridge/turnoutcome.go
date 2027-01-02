@@ -68,7 +68,7 @@ func (r *turnReports) checkTaskDelivery(ctx context.Context, deliveryID string, 
 	return request.Check(ctx, r.client, r.daemonURL)
 }
 
-var turnTLSTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
+var turnTLSTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper, Environ: os.Environ}
 
 func missingReportInputs(cfg Config) string {
 	var missing []string

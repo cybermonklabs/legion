@@ -3,11 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dispatchclient",
     srcs = [
+        "airlock.go",
         "client.go",
         "clock.go",
         "dispatchclient.go",
         "index.go",
         "keys.go",
+        "multipart.go",
         "openapi.go",
         "retry.go",
     ],
@@ -27,7 +29,9 @@ go_test(
         "client_test.go",
         "index_test.go",
         "keys_test.go",
+        "multipart_test.go",
         "retry_test.go",
+        "send_policy_test.go",
     ],
     embed = [":dispatchclient"],
     deps = ["//packages/envoy/dispatchwire/tools"],

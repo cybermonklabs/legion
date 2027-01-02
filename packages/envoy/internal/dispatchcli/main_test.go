@@ -141,6 +141,7 @@ func TestProgramFixture(t *testing.T) {
 
 func TestProgramBuiltInSteps(t *testing.T) {
 	var calls atomic.Int32
+	directRuns := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/probe" {
@@ -161,13 +162,22 @@ func TestProgramBuiltInSteps(t *testing.T) {
 				return err
 			},
 		})
+		ownRun := &cobra.Command{Use: "list", Short: "List built-in resources", RunE: func(*cobra.Command, []string) error {
+			directRuns++
+			return nil
+		}}
+		r.Add(r.Group("sample", "Work with samples"), ownRun, Command{
+			Declaration: clikit.Declaration{Right: clikit.NoRight},
+			Steps:       []tools.Step{{Name: "collect", Role: tools.Main, Route: tools.Route{Method: http.MethodGet, Path: "/collect", Document: tools.Unlisted}}},
+		})
 	}
 	run := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		code := Main(args, func(name string) string { return env[name] }, Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
 		return code, stdout.String(), stderr.String()
 	}
-	if code, stdout, stderr := run("help", "--json"); code != 0 || !strings.Contains(stdout, `"name":"probe","role":"main"`) || stderr != "" || calls.Load() != 0 {
+	if code, stdout, stderr := run("help", "--json"); code != 0 || !strings.Contains(stdout, `"name":"probe","role":"main"`) ||
+		!strings.Contains(stdout, `"name":"collect","role":"main"`) || stderr != "" || calls.Load() != 0 || directRuns != 0 {
 		t.Errorf("Built-in help exit %d, calls %d, stdout %q, stderr %q", code, calls.Load(), stdout, stderr)
 	}
 	if code, _, stderr := run("sample", "view", "probe"); code != 0 || stderr != "" || calls.Load() != 1 {
@@ -175,6 +185,9 @@ func TestProgramBuiltInSteps(t *testing.T) {
 	}
 	if code, _, stderr := run("sample", "view", "wrong"); code != 1 || !strings.Contains(stderr, "UNDECLARED_STEP") || calls.Load() != 1 {
 		t.Errorf("Undeclared step exit %d, calls %d, stderr %q", code, calls.Load(), stderr)
+	}
+	if code, _, stderr := run("sample", "list"); code != 0 || stderr != "" || directRuns != 1 || calls.Load() != 1 {
+		t.Errorf("Built-in RunE exit %d, runs %d, calls %d, stderr %q", code, directRuns, calls.Load(), stderr)
 	}
 }
 
@@ -260,5 +273,32 @@ func TestProgramVariadicOperand(t *testing.T) {
 		if code != test.code || stdout.String() != test.want || (code == 0) != (stderr.Len() == 0) {
 			t.Errorf("dispatch %v exit %d, stdout %q, stderr %q", test.args, code, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestProgramByteOutputRemainsWholeOnAgentHosts(t *testing.T) {
+	body := strings.Repeat("raw payload\n", 11000)
+	const session = "0183e845-86cc-7faa-83b9-e504d7fc995c"
+	group := func(r Registrar) {
+		r.Add(r.Root(), &cobra.Command{Use: "api", Short: "Read a raw fixture"}, Command{
+			Declaration: clikit.Declaration{Kind: clikit.Bytes, Right: clikit.NoRight},
+			Run: func(_ context.Context, x Exec, _ []string) error {
+				return x.Print(clikit.Bytes, []byte(body), body)
+			},
+		})
+	}
+	for _, host := range []string{"claude", "codex"} {
+		t.Run(host, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_HOST": host, "DISPATCH_STATE_DIR": t.TempDir(),
+				"ENVOY_SESSION_ID": session, "AGENT_SESSION_OMP_ID": session,
+			}
+			var stdout, stderr bytes.Buffer
+			code := Main([]string{"api"}, func(name string) string { return env[name] },
+				Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+			if code != 0 || stdout.String() != body || stderr.Len() != 0 {
+				t.Errorf("Raw API exit %d, wrote %d of %d bytes, stderr %q", code, stdout.Len(), len(body), stderr.String())
+			}
+		})
 	}
 }

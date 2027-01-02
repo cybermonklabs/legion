@@ -181,3 +181,40 @@ func jwkThumbprint(t *testing.T, jwk jose.JSONWebKey) string {
 	}
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
+
+// Not parallel: t.Setenv changes the process metadata host.
+func TestMetadataIdentityUsesOnlyTheCallersMetadataHost(t *testing.T) {
+	const hostSetting = "GCE_METADATA_HOST"
+	t.Setenv(hostSetting, "process-metadata.example")
+
+	t.Run("no caller lookup", func(t *testing.T) {
+		identity := &MetadataIdentity{Audience: "example-audience"}
+		if got := identity.Describe(); strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want no metadata host override", got)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := identity.Token(ctx); err == nil || !strings.Contains(err.Error(), "metadata.google.internal") {
+			t.Errorf("Token() error = %v, want the default metadata host", err)
+		}
+	})
+
+	t.Run("caller lookup", func(t *testing.T) {
+		const audience = "example-audience"
+		const token = "metadata-fixture-token"
+		host := newStubMetadata(t, audience, token)
+		identity, err := MachineIdentity(getenvOf(map[string]string{
+			IdentityVar: IdentityMetadata, MachineAudienceVar: audience, hostSetting: host,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := identity.Describe(); !strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want it to name the metadata host setting", got)
+		}
+		got, kind, err := identity.Token(t.Context())
+		if err != nil || got != token || kind != oauthwire.SubjectTokenTypeGoogle {
+			t.Errorf("Token() got fixture token: %t, type: %q, error: %v", got == token, kind, err)
+		}
+	})
+}

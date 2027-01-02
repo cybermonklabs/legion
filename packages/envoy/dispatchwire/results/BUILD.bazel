@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "results",
+    srcs = ["results.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/results",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchwire/issues"],
+)
