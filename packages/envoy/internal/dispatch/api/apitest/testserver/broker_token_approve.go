@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -41,8 +42,11 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 			continue
 		}
 		member := requestkit.UnionMemberForTest(route.Body)
+		if rule.Where.In == core.PartBodyForTest && member == "" && rule.Value != "" {
+			return json.RawMessage(fmt.Sprintf(`{%q: %q}`, rule.Where.Name, rule.Value))
+		}
 		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != core.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
-			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
+			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union or on a value of a body's member",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
 		}
 		return UnionArmBody(t, route, rule.Value)

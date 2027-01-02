@@ -401,7 +401,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, terms TermsHold
 func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, terms TermsHold, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
-		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
+		documents = make([]model.AskApprovalDocument, 0, len(request.Documents))
 		named := false
 		for _, other := range request.Documents {
 			if other.ArtifactID == document.ArtifactID {
@@ -410,7 +410,7 @@ func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, terms TermsH
 			documents = append(documents, other)
 		}
 		if !named {
-			documents = append(documents, document)
+			return nil, fmt.Errorf("the approval request names no entry for the document %s", document.ArtifactID)
 		}
 	}
 	if state == "approved" {

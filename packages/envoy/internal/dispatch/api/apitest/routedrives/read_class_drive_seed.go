@@ -406,7 +406,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["notes"] = notes.Artifact.ID
 	w.Values["notesSlug"] = notes.Artifact.Slug
 	testserver.OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
-	w.As(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+	w.As(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved", "reason": "The notes are **ready**."}, http.StatusCreated)
 	links := apitest.UploadDocument(t, w.Rig.Handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")
 	w.Values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + links.Artifact.Slug)

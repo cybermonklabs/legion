@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/answers?artifact=<id>&sort=-event_seq` lists the answers that recorded a review of a document: one
+  item for each act, in the order of `GET /api/v2/artifacts/{id}/reviews`, with the other documents of the same act.
+  `sort=event_seq` gives the exact reverse. `next` holds the address of the next page. Both keys are required. A server without this change answers 404.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-10469
