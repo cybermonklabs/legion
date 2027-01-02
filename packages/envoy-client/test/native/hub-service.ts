@@ -81,7 +81,7 @@ export class StandInRoleService {
   readonly receipts: string[] = [];
   instead: ((verb: Verb) => string | undefined) | undefined;
   isSilentTo: (verb: Verb) => boolean = () => false;
-  readonly #pushes: NatsConnection;
+  readonly #calls: NatsConnection;
   readonly #heartbeats: NatsConnection;
   readonly #clock: NativeClock;
   readonly #roles = new Map<string, Role>();
@@ -93,12 +93,11 @@ export class StandInRoleService {
   constructor(
     connections: {
       readonly calls: NatsConnection;
-      readonly pushes: NatsConnection;
       readonly heartbeats: NatsConnection;
     },
     clock: NativeClock = systemClock
   ) {
-    this.#pushes = connections.pushes;
+    this.#calls = connections.calls;
     this.#heartbeats = connections.heartbeats;
     this.#clock = clock;
     for (const verb of ENVOY_ROLE_CALL_VERBS) {
@@ -162,7 +161,7 @@ export class StandInRoleService {
     if (holder === undefined) return;
     const made = headers();
     for (const [name, value] of Object.entries(header ?? {})) made.set(name, value);
-    this.#pushes.publish(
+    this.#calls.publish(
       sessionLiveSubject(holder.session, holder.context),
       encodeRolePush({ role, holder_epoch: Number(epoch ?? holder.epoch) }),
       header === undefined ? {} : { headers: made }

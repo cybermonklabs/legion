@@ -253,7 +253,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
-72. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
+72. `src/lib.ts` installs `caretBeforeInputPlugin` from `./caret-before-input`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
     Behind them it installs `breakBeforeTheLastKeymap` from `./break-before-the-last`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
@@ -407,6 +407,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
      The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
 
 103. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
+    It leaves Milkdown's `syncListOrderPlugin` out of `commonmarkPreset`, and installs `copiedItemsPlugin` from `./copied-items`, legion's own, right after `clipboardPastePlugin`.
+    That stands before `blockIdPlugins`, because it turns only a list with no block id yet into a numbered one.
 
 104. `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
     View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.

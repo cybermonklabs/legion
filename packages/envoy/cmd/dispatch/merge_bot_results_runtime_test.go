@@ -1027,14 +1027,14 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 		t.Fatalf("take a connection for the %s lease: %v", name, err)
 	}
 	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
-		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
+		held, err := advisorystore.LockDutyLease(name).Try(t.Context(), conn)
+		if err != nil {
 			t.Fatalf("take the %s lease: %v", name, err)
 		}
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})

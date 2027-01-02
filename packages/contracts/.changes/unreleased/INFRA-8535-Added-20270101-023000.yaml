@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `RoleHoldersAnswer` can name roles in `unreadable`: those whose lease the role service cannot read. Such a
+  role can have a holder, so a reader keeps what it last knew of it. `ROLE_HOLDERS_MAX_UNREADABLE` is the most
+  that one page names. A reader of an earlier release refuses a page with the field, and asks again.
+time: 2027-01-01T02:30:00Z
+custom:
+  Issue: INFRA-8535
