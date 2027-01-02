@@ -3372,7 +3372,7 @@ test("while a task with no estimate runs in the only slot, the finish line says 
   );
   try {
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
-      "No expected finish: a running task has no expected day, and one task runs at once."
+      "No finish date: a running task has no expected day, and one task runs at once."
     );
   } finally {
     view.unmount();
@@ -3450,7 +3450,7 @@ test("a running task with an estimate but no expected day holds the only slot to
   );
   try {
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
-      "No expected finish: a running task has no expected day, and one task runs at once."
+      "No finish date: a running task has no expected day, and one task runs at once."
     );
   } finally {
     view.unmount();
