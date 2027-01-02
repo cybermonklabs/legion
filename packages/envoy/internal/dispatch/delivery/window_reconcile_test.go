@@ -97,6 +97,7 @@ type windowTestGitHub struct {
 	rest                 map[int]map[string]any
 	nextReviews          map[int][]any
 	spelling             string
+	defaultBranch        string
 	base                 string
 	comparison           string
 	comparisonOf         map[string]string // by base...head, over comparison
@@ -125,6 +126,7 @@ type windowTestGitHub struct {
 	beforeQueue          func()
 	beforeList           func()
 	beforeQueueOf        func(ctx context.Context, repo string)
+	beforeListOf         func(ctx context.Context, repo string)
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
@@ -184,6 +186,16 @@ func (g *windowTestGitHub) restReadCount() int {
 		total += reads
 	}
 	return total
+}
+
+// trunk is the default branch the fake answers.
+func (g *windowTestGitHub) trunk() string {
+	return cmp.Or(g.defaultBranch, "main")
+}
+
+// defaultBranchRef is the fake's answer for the default branch and its tip.
+func (g *windowTestGitHub) defaultBranchRef() map[string]any {
+	return map[string]any{"name": g.trunk(), "target": map[string]any{"oid": cmp.Or(g.base, "base")}}
 }
 
 func (g *windowTestGitHub) nameWithOwner(variables map[string]any) string {
@@ -258,7 +270,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		readinessQueryTime := state.readinessQueryTime
 		allowReviews := state.readinessRepos[scope] && (readinessRollup || reviewPage)
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf
-		beforeList, beforeReviews := state.beforeList, state.beforeReviews
+		beforeList, beforeListOf, beforeReviews := state.beforeList, state.beforeListOf, state.beforeReviews
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
@@ -281,6 +293,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueueOf(req.Context(), queueOf)
+		}
+		if beforeListOf != nil && strings.Contains(body.Query, "pullRequests(states:OPEN") {
+			beforeListOf(req.Context(), queueOf)
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
@@ -320,12 +335,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
-			base := state.base
-			if base == "" {
-				base = "base"
-			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
+				"defaultBranchRef": state.defaultBranchRef(),
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -359,7 +370,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				source[i] = pull
 			}
 			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, nil)
+				"defaultBranchRef": state.defaultBranchRef(),
+				"pullRequests":     map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, nil)
 			list, _ := repository["pullRequests"].(map[string]any)
 			nodes, _ := list["nodes"].([]any)
 			for i, value := range nodes {
@@ -477,7 +489,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
-		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		branch, ruleTime, trunk := req.PathValue("branch"), state.readinessRuleTime, state.trunk()
 		rules, refused, fail := state.readinessBranchRules, state.rulesRefused, state.readinessRulesFail
 		state.mu.Unlock()
 		if refused {
@@ -490,7 +502,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
 			return
 		}
-		if branch != "main" && ruleTime == nil {
+		if branch != trunk && ruleTime == nil {
 			http.NotFound(w, req)
 			return
 		}
