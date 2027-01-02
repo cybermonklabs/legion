@@ -118,7 +118,15 @@ function openOnFirstBlock(item: MarkdownNode): void {
   if (first > from) blocks.splice(from, first - from);
 }
 
+function keepOneEmptyParagraph(blocks: readonly MarkdownNode[] = []): void {
+  for (const block of blocks) {
+    if (block.type !== "listItem") keepOneEmptyParagraph(block.children);
+    else if (!isTask(block) && block.children?.every(isEmptyParagraph)) block.children.splice(1);
+  }
+}
+
 function writeItem(item: MarkdownNode): void {
+  keepOneEmptyParagraph(item.children);
   const opening = item.children?.at(0);
   if (!isTask(item)) openOnFirstBlock(item);
   else if (opening && isEmptyParagraph(opening)) {

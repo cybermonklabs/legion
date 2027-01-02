@@ -7,6 +7,7 @@ body: |-
   A list that opens a quote right below an item's words stays a list.
   A numbered list that counts past 999999999 keeps every item.
   The server takes the editor's text of an inner list with an empty item between two others.
+  A page can be saved when an empty item of an inner list holds more than one empty line.
 time: 2027-01-02T11:00:00Z
 custom:
   Issue: INFRA-10563

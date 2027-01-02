@@ -375,6 +375,18 @@ readsBackWithoutEmptyParagraphs("what follows an item's empty paragraphs stays i
   ["- [](/a)\n\n  [](/a)\n\n  - b\n\n  c", "* * b\n\n  c\n"],
 ]);
 
+readsBackWithoutEmptyParagraphs("an item of empty paragraphs in another item keeps one", [
+  ["- a\n\n  > - [](/a)\n  >\n  >   [](/a)", "* a\n\n  > *\n"],
+  ["- a\n  >\n  > - [](/a)\n  >\n  >   [](/a)", "* a\n  >\n  > *\n"],
+  ["- a\n\n  - [](/a)\n\n    [](/a)\n  - b", "* a\n\n  *\n  * b\n"],
+  ["- a\n\n  - b\n  - [](/a)\n\n    [](/a)\n\n    [](/a)\n  - c", "* a\n\n  * b\n  *\n  * c\n"],
+  [
+    "- a\n\n  [^n]: - [](/a)\n\n        [](/a)\n      - b\n\nc[^n]",
+    "* a\n\n  [^n]: *\n      * b\n\nc[^n]\n",
+  ],
+  ["1. a\n\n   2. [](/a)\n\n      [](/a)\n   3. b", "1. a\n\n   2.\n   3. b\n"],
+]);
+
 for (const [markdown, written] of [
   ["> - a\n>\n>\n> [](/a)", "> * a\n>\n>\n"],
   ["> - a\n>\n> [](/a)", "> * a\n>\n>\n"],
@@ -384,6 +396,8 @@ for (const [markdown, written] of [
   ["> - - a\n>\n>   [](/a)\n>\n>   b", "> * * a\n>\n>\n>\n>   b\n"],
   ["> [](/a)\n>\n> - a\n>\n> [](/a)\n>\n> - b", ">\n>\n> * a\n>\n>\n>\n> - b\n"],
   ["a\n\n[](/a)\n\nb", "a\n\n\n\nb\n"],
+  ["- [](/a)\n\n  [](/a)\n- b", "*\n\n\n* b\n"],
+  ["- a\n\n  - [ ] [](/a)\n\n    [](/a)\n  - b", "* a\n\n  * [ ] []()\n\n\n  * b\n"],
   ["- a\n- b\n\n  [](/a)\n- c", "* a\n* b\n\n\n* c\n"],
   ["- [ ] [](/a)\n\n  [](/a)\n\n  b", "* [ ] []()\n\n\n\n  b\n"],
   [
