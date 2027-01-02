@@ -90,3 +90,5 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
   store_test: NOT started by me; the implementer runs the package store at the same commit, read that log.
 - Every control-* exits 1, every other set 0. Launches go under locked.sh (the architect's lock) with LEGION_REMOTE_TEST_SRC_BUNDLE=off.
 - The group's last commit is 22525e23fb32 (six more test files); the architect carries the join there.
+- 12:26Z: job B is HELD BACK (not launched) until tester-4 says that the two vets for 3a6673358c and their four launches for #20257 are on the cluster. Command: export LEGION_REMOTE_TEST_SRC_BUNDLE=off; DIRECT=1 LOGTAG=b TAGS="legion-envoy-v107.1.2 $G" BASE=$G bash locked.sh $TMPDIR/dl10507/launch.B bash one.sh $S legion-envoy-v107.1.2 all legion-envoy-v102.3.0
+- 12:41Z: the launch lock is over (architect, 12:39Z): launch without it, SRC_BUNDLE=off, one launch at a time per role. Job A = 20270102T123515Z-97387af8ef5c-761b (builds/legion-rt-p4hjg), log all-97387af8.a.log. Job B launched now, id in dl10507/launch.B, log all-97387af8.b.log. Do not use locked.sh any more.
