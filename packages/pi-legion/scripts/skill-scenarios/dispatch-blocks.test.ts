@@ -16,6 +16,7 @@ import {
   openDispatchBlocks,
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 import {
   ADMITTED_CALLER_GLUE,
   admittedCallerGlue,
@@ -28,6 +29,7 @@ import {
   preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
@@ -42,54 +44,74 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
-const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
 const built = repositoryParser();
 
-test("uncommitted parser sources have distinct stable kept-build keys", () => {
-  const directory = fresh();
-  const env = {
-    ...gitEnvironment,
-    GIT_AUTHOR_NAME: "Fixture Author",
-    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-    GIT_COMMITTER_NAME: "Fixture Committer",
-    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-  };
-  const git = (...args: string[]) => {
-    const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd: directory,
-      env,
-    });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-  };
-  const module = path.join(directory, "envoy");
-  mkdirSync(module);
-  const source = path.join(directory, "glue.go");
-  const tracked = path.join(module, "parser.go");
-  writeFileSync(tracked, "package parser\n");
-  writeFileSync(source, "package glue\n");
-  git("init", "--quiet", "--template=");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "Fixture sources");
-  const clean = parserCheckoutKey(module, [source]);
-  expect(clean.key).toBe(clean.commit);
-  writeFileSync(tracked, "package changed\n");
-  const changed = parserCheckoutKey(module, [source]);
-  expect(changed.commit).toBe(clean.commit);
-  expect(changed.key).not.toBe(clean.key);
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  git("add", ".");
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  const untracked = path.join(module, "extra.go");
-  writeFileSync(untracked, "package extra\n");
-  const added = parserCheckoutKey(module, [source]);
-  expect(added.key).not.toBe(changed.key);
-  writeFileSync(untracked, "package different\n");
-  const revised = parserCheckoutKey(module, [source]);
-  expect(revised.key).not.toBe(added.key);
-  writeFileSync(source, "package anotherglue\n");
-  expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
-});
+for (const layout of ["nested", "root"] as const) {
+  test(`uncommitted ${layout} parser sources and owning module pins have distinct stable kept-build keys`, () => {
+    const directory = fresh();
+    const env = {
+      ...gitEnvironment,
+      GIT_AUTHOR_NAME: "Fixture Author",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    const git = (...args: string[]) => {
+      const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+        cwd: directory,
+        env,
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    };
+    const module = path.join(directory, "envoy");
+    mkdirSync(module);
+    const pins = layout === "nested" ? module : directory;
+    writeFileSync(path.join(pins, "go.mod"), "module example.test/parser\n\ngo 1.24.0\n");
+    writeFileSync(path.join(pins, "go.sum"), "");
+    const source = path.join(directory, "glue.go");
+    const tracked = path.join(module, "parser.go");
+    writeFileSync(tracked, "package parser\n");
+    writeFileSync(source, "package glue\n");
+    git("init", "--quiet", "--template=");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "Fixture sources");
+    const clean = parserCheckoutKey(module, [source]);
+    expect(clean.key).toBe(clean.commit);
+    writeFileSync(tracked, "package changed\n");
+    const changed = parserCheckoutKey(module, [source]);
+    expect(changed.commit).toBe(clean.commit);
+    expect(changed.key).not.toBe(clean.key);
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    git("add", ".");
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    const untracked = path.join(module, "extra.go");
+    writeFileSync(untracked, "package extra\n");
+    const added = parserCheckoutKey(module, [source]);
+    expect(added.key).not.toBe(changed.key);
+    writeFileSync(untracked, "package different\n");
+    const revised = parserCheckoutKey(module, [source]);
+    expect(revised.key).not.toBe(added.key);
+    writeFileSync(source, "package anotherglue\n");
+    expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+    git("add", ".");
+    const shared = parserCheckoutKey(module, [source]);
+    for (const pin of ["go.mod", "go.sum"]) {
+      const file = path.join(pins, pin);
+      const original = readFileSync(file, "utf8");
+      writeFileSync(file, `${original}\n`);
+      const changedPin = parserCheckoutKey(module, [source]);
+      expect(changedPin.key).not.toBe(shared.key);
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      git("add", ".");
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      writeFileSync(file, original);
+      expect(parserCheckoutKey(module, [source])).toEqual(shared);
+    }
+    writeFileSync(path.join(directory, "unrelated.txt"), "not a parser input\n");
+    expect(parserCheckoutKey(module, [source])).toEqual(shared);
+  });
+}
 
 function apiModule(...declarations: string[]): string {
   const module = fresh();
@@ -111,6 +133,10 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
@@ -440,7 +466,7 @@ const STUB_PACKAGES = {
     "",
     'import "errors"',
     "",
-    "type Node struct{ Type string }",
+    "type Node struct{ Type string; Attrs map[string]any }",
     "type BlockOffset struct{}",
     "type Layout struct{}",
     "type ValidDocument struct{ Text string }",
@@ -467,17 +493,7 @@ const ERROR_TEXT_HELPER = [
 ];
 
 function plantedModule(files: Readonly<Record<string, readonly string[]>>): string {
-  const module = fresh();
-  const planted = {
-    "go.mod": GO_MOD,
-    ...STUB_PACKAGES,
-    ...files,
-  };
-  for (const [file, lines] of Object.entries(planted)) {
-    mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
-    writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
-  }
-  return module;
+  return plantedEnvoyModule({ ...STUB_PACKAGES, ...files }, fresh());
 }
 
 function probedModule(
@@ -939,7 +955,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -979,13 +995,28 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
     expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
+  }
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
   }
 });
 

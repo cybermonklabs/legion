@@ -150,6 +150,23 @@ func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 var issueListProfiles = map[string]issuelistseed.Profile{
 	issuelistseed.Production.String(): issuelistseed.Production,
 	issuelistseed.Tenfold.String():    issuelistseed.Tenfold,
+	issuelistseed.Tenth.String():      issuelistseed.Tenth,
+}
+
+func issueListProfile(name string, issues int) (issuelistseed.Profile, error) {
+	profile, ok := issueListProfiles[name]
+	if !ok {
+		return issuelistseed.Profile{}, fmt.Errorf("-profile %q is none of %s, %s and %s", name, issuelistseed.Production, issuelistseed.Tenfold, issuelistseed.Tenth)
+	}
+	switch {
+	case issues < 0:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d is no count of issues", issues)
+	case issues == 0:
+		return profile, nil
+	case profile != issuelistseed.Production:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d seeds ProductionAt(%d), Production's shape at that many issues, and takes no -profile %s", issues, issues, name)
+	}
+	return issuelistseed.ProductionAt(issues), nil
 }
 
 func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.Profile, corpusOut string) (issuelistseed.Corpus, issueListCounts, error) {
@@ -307,21 +324,36 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 	return project, nil
 }
 
+const seedIssueListsHelp = `With -issues n, each of production's 25 projects P01 to P25 holds its issues, open issues, trees and
+priority lists scaled from 17,502 to n, and the projects' sizes sum to n: at n = 178,440, P01 holds
+77,057. From 163,710 issues on, the two large subtrees are those of -profile tenfold, 8,690 and 5,250
+issues below their roots, and the open asks and read marks of -profile tenfold are written too. An n
+whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers' order, is
+refused, so n goes up to about 342,000. -issues takes no -profile but production.
+
+"stack.sh seed --corpus issue-list-scale" runs it with -issues, and asks -plan-only before it drops a
+seed.`
+
 func runSeedIssueLists(args []string) error {
-	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
-	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes) or "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues)")
+	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness)")
+	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
+	planOnly := fs.Bool("plan-only", false, "refuse a corpus that cannot be written, and write nothing: no database is read")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	profile, ok := issueListProfiles[*profileName]
-	if !ok {
-		return fmt.Errorf("-profile %q is neither %s nor %s", *profileName, issuelistseed.Production, issuelistseed.Tenfold)
+	profile, err := issueListProfile(*profileName, *issues)
+	if err != nil {
+		return err
+	}
+	if *planOnly {
+		return profile.Check()
 	}
 	if *corpusOut == "" {
 		*corpusOut = filepath.Join(loadtestRoot(), issueListCorpusFileName)

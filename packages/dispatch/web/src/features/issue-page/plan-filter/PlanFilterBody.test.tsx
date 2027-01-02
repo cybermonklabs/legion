@@ -387,7 +387,7 @@ function focusedRow(): string | null {
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: "Tasks" }));
 }
 
 const MINUTE = 60_000;
@@ -443,9 +443,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
     // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
@@ -867,11 +865,9 @@ test("the control switches to the ordered steps, which are the outline's own row
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t1")));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Tasks" }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     const step = rowOf(view, "t3");
     expect(step.textContent).toContain("Task t1");
@@ -997,7 +993,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
@@ -1123,7 +1119,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: "Tasks" });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -2295,7 +2291,7 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
-    const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
+    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
     const keysOf = (id: string) =>
       issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);

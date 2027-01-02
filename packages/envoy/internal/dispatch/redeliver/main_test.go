@@ -9,22 +9,22 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	githubtest.WarmKey()
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(storetest.Main(m))
 }
 
 func newHarnessWithoutRateStore(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessState(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}

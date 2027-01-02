@@ -1,102 +1,86 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
 
-func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
-	_, documentOwner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, deleted)
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted core.DeletedDocument) (core.Owner, bool) {
+	_, documentOwner, err := s.documentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, deleted)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return owner{}, false
+		s.WriteHandlerError(w, r, err)
+		return core.Owner{}, false
 	}
 	return documentOwner, true
 }
 
-func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
-	if !ok {
-		return
-	}
-	state, err := parseAskListState(r)
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
+	id, err := core.SeenArtifactID(r.Context(), r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return "", err
 	}
-	asks, _, err := s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	trees := wantsDisplayTrees(r)
-	if _, err := s.askFieldsAtTheCut(r.Context(), asks, elementsOf(""), trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(asks, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, reads)
-}
-
-func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
-		return
-	}
-	s.createAskFor(w, r, owner)
+	b.Queue(core.ArtifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+		artifact, err := core.ScanArtifactOrNotFound(row)
+		if err != nil {
+			return err
+		}
+		return core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
+	})
+	return id, nil
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
+	owner, ok := s.documentOwnerForHandler(w, r, core.ReadsDeleted)
 	if !ok {
 		return
 	}
-	s.answerCommentList(w, r, who, owner, "", r.PathValue("id"))
+	s.AnswerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
+	owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted)
 	if !ok {
 		return
 	}
-	s.createCommentFor(w, r, owner)
+	s.CreateCommentFor(w, r, owner)
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
+	owner, ok := s.documentOwnerForHandler(w, r, core.ReadsDeleted)
 	if !ok {
 		return
 	}
-	options, err := parseEventListOptions(r)
+	options, err := core.ParseEventListOptions(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readEvents(r.Context(), who, owner, options)
+	events, err := s.ReadEvents(r.Context(), who, owner, options)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := eventPageAtTheCut(r.Context(), events); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
-	if _, limited := restrictedPersonViewer(r.Context()); limited {
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	core.AttachEventTrees(events, reader)
+	reader.Resolve()
+	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	WriteJSON(w, http.StatusOK, scopedEvents(events))
+	core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
 }

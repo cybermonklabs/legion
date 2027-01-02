@@ -251,7 +251,7 @@ archive "$head" "$work/head"
 archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
 if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
-for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
+for part in dispatch-live-stop dispatch-log-line live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
 cp -- "$root/scripts/e2e/claude-bridge-stop-probe.ts" "$work/head/scripts/e2e/"
@@ -415,7 +415,7 @@ start_dispatch() {
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
     DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${settings[@]}"
   start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \

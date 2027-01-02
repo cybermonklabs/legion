@@ -17,6 +17,7 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -40,6 +41,7 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -51,10 +53,13 @@
       "skills/legion-stalled-work/",
       "skills/legion-retro/",
       "skills/legion-goal-check/",
+      "skills/thermonuclear-code-quality/",
+      "skills/thermonuclear-deep-review/",
       "packages/pi-shared/src/role-skills.json",
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -69,9 +74,50 @@
       "skills/legion-stalled-work/",
       "skills/legion-retro/",
       "skills/legion-goal-check/",
+      "skills/thermonuclear-code-quality/",
+      "skills/thermonuclear-deep-review/",
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "pi_dispatch": {
+    "npm": ["@sjawhar/pi-dispatch"],
+    "patch_paths": [
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/third-party-notices.ts",
+      "scripts/bundled-dependencies.ts",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "plugins/pi-dispatch/",
+      "packages/dispatch-client/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/third-party-notices.ts",
+      "scripts/bundled-dependencies.ts",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -85,6 +131,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -96,6 +143,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -119,6 +167,7 @@
       "packages/envoy/agentloop/anthropicsdk/",
       "packages/envoy/agentloop/protocols/",
       "packages/envoy/agentloop/responsessdk/",
+      "packages/envoy/acpclient/",
       "packages/envoy/legionacp/",
       "packages/envoy/awsbody/",
       "packages/envoy/checknames/",
@@ -132,6 +181,8 @@
       "packages/envoy/consumernames/",
       "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
+      "packages/envoy/dispatchwire/report/",
+      "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
       "packages/envoy/githubrate/",
       "packages/envoy/githubrateevents/",
@@ -139,11 +190,14 @@
       "packages/envoy/githubrate/quotametrics/",
       "packages/envoy/internal/cipher/githubname/",
       "packages/envoy/internal/cipher/jws/",
+      "packages/envoy/internal/cipher/netaddr/",
       "packages/envoy/internal/cipher/oauthwire/",
       "packages/envoy/internal/cipher/proof/",
       "packages/envoy/internal/cipher/record/",
       "packages/envoy/internal/cipher/wire/",
       "packages/envoy/internal/cipherclient/",
+      "packages/envoy/internal/buildversion/",
+      "packages/envoy/internal/bus/",
       "packages/envoy/internal/contracts/",
       "packages/envoy/internal/ctxlock/",
       "packages/envoy/internal/dispatch/blockwire/",
@@ -167,23 +221,30 @@
       "packages/envoy/internal/redirects/",
       "packages/envoy/internal/serverwait/",
       "packages/envoy/internal/weborigin/",
+      "packages/envoy/launcherwire/",
       "packages/envoy/listenerwire/",
       "packages/envoy/listenerwire/native/",
+      "packages/envoy/legiontasks/",
       "packages/envoy/listenfd/",
       "packages/envoy/migrationid/",
       "packages/envoy/natsconn/",
       "packages/envoy/natscred/",
+      "packages/envoy/natsgrant/",
+      "packages/envoy/natslevel/",
       "packages/envoy/natsurl/",
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
       "packages/envoy/poolguard/",
+      "packages/envoy/procchildren/",
       "packages/envoy/programfile/",
+      "packages/envoy/rolecaller/",
       "packages/envoy/roleholder/",
       "packages/envoy/sessiontiming/",
       "packages/envoy/steprecord/",
       "packages/envoy/subjectforms/",
       "packages/envoy/tlsalert/",
       "packages/envoy/tlstimeout/",
+      "packages/envoy/topology/",
       "packages/envoy/go.mod",
       "packages/envoy/go.sum",
       "packages/envoy/infra/go.mod",
@@ -228,6 +289,48 @@
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
+    ]
+  },
+  "pi_cipher": {
+    "npm": ["@sjawhar/pi-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/pi-cipher/",
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_cipher": {
+    "npm": ["@sjawhar/claude-code-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/claude-code-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "codex_cipher": {
+    "npm": ["@sjawhar/codex-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/codex-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
     ]
   }
 }

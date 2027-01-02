@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
-import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
+import {
+  type BridgeStopOutcome,
+  type BridgeTurn,
+  type InboxNotifier,
+  stopTurn,
+  watchTurns,
+} from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
@@ -22,7 +28,10 @@ export type ClaudeStopCapability =
 
 export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
-  finish(stopped: readonly string[] | undefined): readonly string[]
+  finish(
+    stopped: readonly string[] | undefined,
+    withdrawnInputs?: readonly string[] | undefined,
+  ): readonly string[]
 }
 
 export interface ClaudeStop {
@@ -34,6 +43,7 @@ export interface ClaudeStop {
 export interface ClaudeStopHost {
   readonly inboxSocket: string | undefined
   readonly stopSocket: string | undefined
+  readonly inbox?: Pick<InboxNotifier, "stopTurn">
   readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
   readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
 }
@@ -50,7 +60,7 @@ interface ClaudeStopOptions extends ClaudeStopHost {
 }
 
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
-  const { inboxSocket, signal } = host
+  const { inbox, inboxSocket, signal } = host
   if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
   const log = (
     session: string,
@@ -85,13 +95,16 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     const marked = host.markWaiting()
     let result: BridgeStopOutcome
     try {
-      result = await stopTurn(inboxSocket, turn, signal)
+      result = await (inbox === undefined
+        ? stopTurn(inboxSocket, turn, signal)
+        : inbox.stopTurn(turn, signal))
     } catch (error) {
       marked.finish(undefined)
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    const stopped = result.outcome === "stopped" ? result : undefined
+    const waiting = marked.finish(stopped?.withdrawn, stopped?.withdrawnInputs)
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
       const ids = new Set(result.withdrawn)
@@ -139,14 +152,17 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   const unverified = "this session's tmux pane has not been verified"
   let paneReason: string | undefined = unverified
   let paneCheck = 0
+  let paneCheckOut = false
   const update = (turn: BridgeTurn | undefined): void => {
     current = turn
     for (const report of watchers) report(current)
   }
   const verifyPane = (): void => {
     const check = ++paneCheck
+    paneCheckOut = true
     const checked = (reason?: string): void => {
       if (check !== paneCheck) return
+      paneCheckOut = false
       paneReason = reason
       update(current)
     }
@@ -156,18 +172,28 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     )
   }
   const dispose = mod.watchStopEvents((event) => {
+    if (
+      event.kind === "state" &&
+      interactive &&
+      event.state.interactive &&
+      (current?.running === true
+        ? current.turn === event.state.turnId
+        : current?.running === false && event.state.turnId === undefined)
+    ) {
+      if (paneReason !== undefined && !paneCheckOut) verifyPane()
+      update(current)
+      return
+    }
     turnRevision += 1
     switch (event.kind) {
       case "state":
-        interactive = event.state?.interactive === true
+        interactive = event.state.interactive
         paneCheck += 1
         paneReason = unverified
         update(
-          event.state === undefined
-            ? undefined
-            : event.state.turnId === undefined
-              ? { running: false }
-              : { running: true, turn: event.state.turnId },
+          event.state.turnId === undefined
+            ? { running: false }
+            : { running: true, turn: event.state.turnId },
         )
         if (interactive) verifyPane()
         break
@@ -225,9 +251,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
       if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
-      const state = await mod.stopState(remaining())
-      if (!state.interactive) throw new Error("the Claude Code session is not interactive")
-      if (state.turnId !== turn || ended) return { outcome: "nothing" }
+      if (!interactive) throw new Error("the Claude Code session is not interactive")
+      if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",

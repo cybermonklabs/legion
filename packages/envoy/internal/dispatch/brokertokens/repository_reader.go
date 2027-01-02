@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )

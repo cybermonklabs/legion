@@ -18,8 +18,8 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   a test of a published release itself runs that release's nats-server as a process of one helper per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which starts no container and refuses, by name, a release whose `TESTNATS_SERVER_<release>` names no binary ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
   The test starts Redpanda Connect from a declared binary after migrating the store.
-  Dispatch's `event_store_containers_test` suite runs boot and the two repository checks with separate services.
-  The boot starts from an older ClickHouse state built by Bazel and applies the pending migrations; the repository checks start from the current state.
+  Dispatch's `event_store_containers_test` suite runs the boot, the delivery and the two repository checks with separate services.
+  Each starts from the current ClickHouse state built by Bazel, and the boot test first removes the newest migration's record, so that the boot applies that migration again.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
@@ -37,7 +37,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Use `--shm-size 1g` with `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in Compose, or a memory-backed `emptyDir` with `sizeLimit: 1Gi` mounted at `/dev/shm` in Kubernetes.
   Docker's 64 MiB default can fill during a test run, failing a statement with “could not resize shared memory segment … No space left on device” and sometimes forcing the server to restart.
   Docker sets this size at container creation, so a script that reuses the container must refuse one with less.
-  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg`, `//bazel/postgres:server` and `corpus-copy.sh`, use files in their data directory instead of POSIX shared memory.
+  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg` and `//bazel/postgres:server`, use files in their data directory instead of POSIX shared memory.
 
 - Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
   declare a `VOLUME` that a plain `docker rm -f` leaves on the host.

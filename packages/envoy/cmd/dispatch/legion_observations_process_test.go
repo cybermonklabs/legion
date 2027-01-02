@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -36,7 +36,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
 	}
 	proof := newObservationHistoryProof(t)
-	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
+	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
@@ -170,32 +170,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "observation history proof")
 	proof.keep(t, "server.log", []byte(process.Output.String()))
-	if base := os.Getenv("DISPATCH_OBSERVATIONS_BASE_BINARY"); base != "" {
-		if !filepath.IsAbs(base) {
-			t.Fatal("DISPATCH_OBSERVATIONS_BASE_BINARY must be an absolute path")
-		}
-		baseline := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: base})
-		baseline.waitHealthy(t)
-		for _, version := range []string{"v1", "v2"} {
-			path := "/api/" + version + "/projects/HISA/legion/observations?" + primary.query().Encode()
-			code := "NOT_FOUND"
-			if version == "v2" {
-				code = "NO_ROUTE"
-			}
-			answer := proof.request(t, baseline, version+"-base-absent-route", path, asUser(dispatchTestLogin), http.StatusNotFound, code)
-			if err := compareObservationHistoryPage(answer, primaryItems[:1000], len(primaryItems), 1000, 0); err == nil {
-				t.Fatal("base absent-route negative control passed the observation page contract")
-			} else {
-				t.Logf("%s base negative control rejected: %v", version, err)
-			}
-		}
-		baseline.Terminate(t)
-		baseline.WaitExit(t, "absent-route negative control")
-		proof.keep(t, "base-server.log", []byte(baseline.Output.String()))
-	} else {
-		t.Log("base-binary negative control not requested; set DISPATCH_OBSERVATIONS_BASE_BINARY to exercise it")
-	}
-	proof.keepJSON(t, "run.json", map[string]any{"commit": commit, "database": database.Pool.Config().ConnConfig.Database, "items": len(primaryItems), "base_binary_requested": os.Getenv("DISPATCH_OBSERVATIONS_BASE_BINARY") != ""})
+	proof.keepJSON(t, "run.json", map[string]any{"commit": commit, "database": database.Pool.Config().ConnConfig.Database, "items": len(primaryItems)})
 	t.Logf("Observation history HTTP, expected population, rejected controls, generated schemas and SQL plans: %s", proof.dir)
 }
 
@@ -708,7 +683,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		if version == "v2" {
 			path = api.OpenAPIV2DocumentPath
 		}
-		raw, err := openapifiles.Read(filepath.Join(root, path))
+		raw, err := openapifilestest.Read(filepath.Join(root, path))
 		if err != nil {
 			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
 		}

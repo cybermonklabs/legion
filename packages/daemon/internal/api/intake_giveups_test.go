@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -93,7 +92,7 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: clocktest.New(giveUpsNow), PrepareRepository: prepare, ReadDispatchEvent: readBack,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up route's spec")}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec},
 		handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
@@ -374,7 +373,11 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 		return intake.Result{}, nil
 	})
 	serveGiveUps(h, giveUpsApplying(t, h, nil, nil, handler))
-	server := httptest.NewServer(h.handler)
+	replayed := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(replayed)
+		h.handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 	var ids []int64
 	for seq := uint64(1); seq <= 3; seq++ {
@@ -396,14 +399,12 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 		_ = response.Body.Close()
 		t.Fatalf("the replay answered %d to a caller that hung up during its first record", response.StatusCode)
 	}
-	testwait.Eventually(t, "every record the replay took closed as applied", func() bool {
-		for _, id := range ids {
-			if giveUpRecord(t, h, id).ClosedHow != record.IntakeApplied {
-				return false
-			}
+	testwait.Receive(t, "the replay to finish after the caller hung up", replayed)
+	for _, id := range ids {
+		if got := giveUpRecord(t, h, id).ClosedHow; got != record.IntakeApplied {
+			t.Errorf("the replayed record %d closed as %s, want applied", id, got)
 		}
-		return true
-	})
+	}
 	if calls := applied.Load(); calls != 3 {
 		t.Errorf("the handler applied %d facts, want the three the replay took", calls)
 	}

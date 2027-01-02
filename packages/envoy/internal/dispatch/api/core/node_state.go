@@ -1,0 +1,20 @@
+package core
+
+// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
+
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+func NodeGone(kind, address string) error {
+	if slices.Contains(refs.StandingKinds(), kind) {
+		return Errorf(apicode.NodeGone, "the %s %s is gone, and gone is final: no write writes on it", kind, address)
+	}
+	return Errorf(apicode.NodeGone, "the %s %s is gone: no write writes on it", kind, address)
+}
+
+type ProposedExcerptRead GraphExcerptRead

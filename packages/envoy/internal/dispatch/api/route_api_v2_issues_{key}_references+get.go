@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/issues/{key}/references"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/references"),
 		Description: "An issue's references, one hop in each direction, one list at a time. The issue's own content " +
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +
@@ -30,10 +31,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"REFERENCES_TIMEOUT, to be asked again later; the issue's existence check and the read of each listed " +
 			"document's row run outside it. 404 " +
 			"ISSUE_NOT_FOUND.",
-		Handler:  s.listIssueReferencesV2,
-		Resource: "references", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listIssueReferencesV2,
+		Resource: "references", Kind: core.KindCollectionForAPI,
 		Query:    issueReferencesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[referenceRowV2]{}},
-		Refusals: listRefusals(issueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
 	}
 })

@@ -201,6 +201,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		return output, false
 	})
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
@@ -489,6 +490,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 	_, seq := rig.storeEvent(t, agent)
 
+	rig.storeProjects(t, sessionID, "PRIV")
 	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {

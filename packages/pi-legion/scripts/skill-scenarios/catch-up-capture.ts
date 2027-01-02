@@ -20,7 +20,7 @@ import {
 } from "./rebuild-case";
 import { registerGateForm } from "./register-gate-forms";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
-import { contentText, entriesUpTo, TextContent } from "./transcript";
+import { contentText, entriesUpTo, TextContent, toolCommands } from "./transcript";
 
 export type PresentRead = (route: string) => Promise<PresentAnswer>;
 
@@ -272,7 +272,8 @@ async function sessionMarks(
         if (part.type !== "toolCall") continue;
         calls.push({ ...time, name: part.name, args: part.arguments });
       }
-    }
+    } else if (entry.type === "message")
+      for (const command of toolCommands(entry.message)) calls.push({ ...time, ...command });
   }
   return { catchUp, calls, resting };
 }

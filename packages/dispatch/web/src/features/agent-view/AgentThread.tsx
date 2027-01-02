@@ -1,13 +1,11 @@
 import {
   ComposerPrimitive,
-  type DataMessagePartComponent,
   MessagePrimitive,
   type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -17,6 +15,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { Button, GrowingTextarea, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -25,21 +24,22 @@ import {
   type CompositionEvent,
   createContext,
   type ReactNode,
+  type Ref,
   type RefObject,
   startTransition,
   useCallback,
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
-import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
@@ -56,24 +56,14 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
-  disclosureButtonText,
-  inputClasses,
-  linkHoverText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceBg,
   surfaceMutedBg,
-  textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
@@ -94,96 +84,34 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
+import { ActivityPills } from "./ActivityPills";
+import type { Activity } from "./activity";
+import {
+  AgentImagesPart,
+  AgentImagesSession,
+  type PictureReadReports,
+  type PictureSession,
+} from "./agent-images-part";
+import { AGENT_EVENT_PART, AGENT_IMAGES_PART } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import { FittedTextarea } from "./FittedTextarea";
+import { EventMessage } from "./event-rows";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
+import { ToolPart } from "./tool-parts";
+import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
+import { ToolRunParts } from "./tool-runs";
+import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
+import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
-const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-export const TOOL_TEXT_NAMES = {
-  arguments: "Tool call arguments",
-  result: "Tool call result",
-} as const;
-
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
-  const [expanded, setExpanded] = useState(false);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
-  const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
-  );
-  const failed = isError === true;
-  const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
-  return (
-    <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
-      data-testid="agent-tool-call"
-    >
-      {question === undefined ? null : (
-        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
-          </p>
-        </div>
-      )}
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
-        )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-      {expanded ? (
-        <div className="pb-2">
-          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
-            {argsText === "" ? "(no arguments)" : argsText}
-          </ScrollingText>
-          {output === "" ? null : (
-            <ScrollingText
-              className={preClasses}
-              name={TOOL_TEXT_NAMES.result}
-              testId="agent-tool-result"
-            >
-              {output}
-            </ScrollingText>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-};
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
@@ -244,89 +172,17 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
-function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
-  return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-  ) : (
-    <DeletedBody deleted={deleted} />
-  );
-}
+const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
-const EVENT_PREVIEW_CHARS = 480;
-const EVENT_PREVIEW_LINES = 6;
-
-function eventPreviewEnd(body: string): number {
-  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
-  let lines = 1;
-  for (let offset = 0; offset < end; offset += 1) {
-    if (body[offset] !== "\n") continue;
-    lines += 1;
-    if (lines > EVENT_PREVIEW_LINES) return offset;
-  }
-  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
-}
-
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
-  const [expanded, setExpanded] = useState(false);
-  const bodyId = useId();
-  const previewEnd = eventPreviewEnd(body);
-  const foldable = previewEnd < body.length;
-  const EventBodyTag = code ? "pre" : "div";
-  return (
-    <>
-      {}
-      <ReferenceHostIs host="diff">
-        <p
-          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
-          data-testid="agent-event-source"
-        >
-          <MarkdownBody
-            markdown={source}
-            surface="agent-event-words"
-            taskComments={WHOLE_TEXT}
-            variant="inline"
-          />
-        </p>
-        {body === "" ? null : (
-          <EventBodyTag
-            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
-            data-testid="agent-event-body"
-            id={bodyId}
-          >
-            <MarkdownBody
-              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-              surface="agent-event-words"
-              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
-              variant="inline"
-            />
-          </EventBodyTag>
-        )}
-      </ReferenceHostIs>
-      {foldable ? (
-        <DisclosureToggle
-          controls={bodyId}
-          expanded={expanded}
-          label={expanded ? "Hide full event" : "Show full event"}
-          onToggle={() => setExpanded((open) => !open)}
-          testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
-        />
-      ) : null}
-    </>
-  );
+const PERSON_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
 };
 
-const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
-
-function EventMessage({ turn }: { turn: string }): ReactNode {
-  return (
-    <div
-      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
-      <MessagePrimitive.Parts components={EVENT_PARTS} />
-    </div>
+function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
+  return deleted === null ? (
+    <MessagePrimitive.Parts components={{ data: PERSON_PARTS, Text: MarkdownText }} />
+  ) : (
+    <DeletedBody deleted={deleted} />
   );
 }
 
@@ -346,12 +202,20 @@ export interface SendAgainControl {
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
 
-function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
+function SendMark({
+  body,
+  text,
+  turn,
+}: {
+  body: string | undefined;
+  text: string;
+  turn: string;
+}): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
     <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
-      {sendAgain === null || body === "" ? null : (
+      <span>{text}</span>
+      {sendAgain === null || body === undefined || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
           held={sendAgain.held}
@@ -393,8 +257,16 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
+  const sendStatus = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendStatus
+  );
+  const sendAgainBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendAgainBody
+  );
   const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+    withdrawnBody === undefined ? null : (
+      <SendMark body={withdrawnBody} text="Not run" turn={turn} />
+    );
   return (
     <div
       className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
@@ -418,6 +290,9 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
         )}
         <CorrectedParts deleted={deleted} />
         {withdrawn}
+        {sendStatus === undefined ? null : (
+          <SendMark body={sendAgainBody} text={sendStatus} turn={turn} />
+        )}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
@@ -429,6 +304,7 @@ function AssistantMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
   );
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
+  const { folded } = useMessageRuns();
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
@@ -450,6 +326,9 @@ function AssistantMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
       </div>
     );
+  }
+  if (folded) {
+    return <div data-message-id={turn} data-testid="agent-message-assistant" />;
   }
   return (
     <div
@@ -473,8 +352,8 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+        <ToolRunParts
+          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -809,11 +688,13 @@ function historyRowsKey(
 type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
   box: RefObject<HTMLTextAreaElement | null>;
   composer: ThreadComposerRuntime;
+  label: string;
 };
 
 function LiveMessageBox({
   box,
   composer,
+  label,
   onChange,
   onCompositionEnd,
   ...input
@@ -842,16 +723,6 @@ function LiveMessageBox({
     },
   });
   useAuiEvent("composer.send", () => resetTextareaHistory(box.current, ""));
-  const [, setWidth] = useState(0);
-  useEffect(() => {
-    const node = box.current;
-    if (node === null) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [box]);
   return (
     <ComposerPrimitive.Input
       {...input}
@@ -865,7 +736,7 @@ function LiveMessageBox({
         remember(event);
       }}
       ref={attachHistory}
-      render={<FittedTextarea />}
+      render={<GrowingTextarea label={label} />}
     />
   );
 }
@@ -876,9 +747,29 @@ export interface StopPresentation {
   readonly unavailable: string | undefined;
 }
 
-export function AgentThread({
-  commands,
-  composer,
+export interface AgentTranscriptProps {
+  contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
+  empty: string;
+  firstScreenReady?: boolean | undefined;
+  front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
+  historyPages?: number | undefined;
+  initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
+  notice: string | undefined;
+  onPlace: (place: LivePlace | null) => void;
+  onViewportClick?: (() => void) | undefined;
+  ownSendCount: number;
+  replayCount: number;
+  resetKey: string;
+  showRest?: (() => void) | undefined;
+  storedPending?: boolean | undefined;
+  testId?: string | undefined;
+}
+
+export function AgentTranscript({
   contentIds,
   earlierIds,
   earlierTurns,
@@ -886,53 +777,19 @@ export function AgentThread({
   firstScreenReady,
   front,
   gapControls,
-  held,
   historyPages,
   initialPlace,
-  modes,
+  lineHold,
   notice,
-  onPickMode,
   onPlace,
+  onViewportClick,
   ownSendCount,
-  placeholder,
   replayCount,
   resetKey,
-  sendAgain,
-  sends,
-  sessionId,
   showRest,
-  stop,
   storedPending,
-  submittedAt,
-}: {
-  commands: readonly AgentStreamCommand[] | undefined;
-  composer: ThreadComposerRuntime;
-  contentIds: readonly string[];
-  earlierIds?: ReadonlySet<string> | undefined;
-  earlierTurns?: EarlierTurns | undefined;
-  empty: string;
-  firstScreenReady?: boolean;
-  front: boolean;
-  gapControls?: ReadonlyMap<string, GapControl> | undefined;
-  held: boolean;
-  historyPages?: number | undefined;
-  initialPlace: LivePlace | null;
-  modes: readonly MessageDeliveryMode[];
-  notice: string | undefined;
-  onPickMode: (mode: MessageDeliveryMode) => void;
-  onPlace: (place: LivePlace | null) => void;
-  ownSendCount: number;
-  placeholder: string;
-  replayCount: number;
-  resetKey: string;
-  sendAgain?: SendAgainControl;
-  sends: SessionSends;
-  sessionId: string;
-  showRest?: (() => void) | undefined;
-  stop?: StopPresentation;
-  storedPending?: boolean;
-  submittedAt?: RefObject<Event | undefined>;
-}): ReactNode {
+  testId = "agent-thread",
+}: AgentTranscriptProps): ReactNode {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const floorSpacer = useRef<HTMLDivElement>(null);
   const follow = useLiveFollow({
@@ -949,6 +806,7 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
   useEffect(() => {
     if (showRest !== undefined) startTransition(showRest);
   }, [showRest]);
@@ -978,8 +836,163 @@ export function AgentThread({
     [gapControls]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
+  const jumpRef = useRef<HTMLButtonElement>(null);
+  useFootInset(jumpRef, front && !follow.atEnd, "page");
+  return (
+    <ErrorBoundary region="this conversation" resetKey={resetKey}>
+      {}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <ScrollBeforeRows pages={historyPages ?? 0} replays={replayCount} see={follow.seeScroll} />
+        {}
+        {notice === undefined || threadEmpty ? null : (
+          <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+            {notice}
+          </p>
+        )}
+        {}
+        <ThreadPrimitive.Viewport
+          aria-label="Transcript"
+          autoScroll={false}
+          className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+          data-live-thread=""
+          data-testid={testId}
+          onClick={onViewportClick}
+          ref={setViewport}
+          role="region"
+          scrollToBottomOnInitialize={false}
+          scrollToBottomOnRunStart={false}
+          scrollToBottomOnThreadSwitch={false}
+        >
+          {}
+          <div className="flow-root" ref={setTurnList}>
+            {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+              <EarlierTurnsControl control={earlierTurns} keepPlace={follow.keepPlaceForPrepend} />
+            ) : earlierTurns?.kind === "unavailable" ? (
+              <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                This session cannot send earlier turns.
+              </p>
+            ) : earlierTurns?.kind === "checking" ? (
+              <p className={`pb-2 text-sm ${textMutedOnCanvas}`}>
+                Waiting to check for earlier turns.
+              </p>
+            ) : null}
+            <ThreadPrimitive.Empty>
+              {}
+              <p
+                className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                data-testid="agent-thread-empty"
+                {...{
+                  elementtiming:
+                    firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                }}
+              >
+                {empty}
+              </p>
+            </ThreadPrimitive.Empty>
+            <ReasoningThread.Provider value={reasoningThread}>
+              <ToolRunsProvider breaks={gapControls}>
+                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              </ToolRunsProvider>
+            </ReasoningThread.Provider>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+            ref={floorSpacer}
+          />
+        </ThreadPrimitive.Viewport>
+        {follow.atEnd ? null : (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
+            <Button
+              data-testid="jump-to-latest"
+              onClick={follow.jumpToEnd}
+              ref={jumpRef}
+              variant="primary"
+            >
+              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+            </Button>
+          </div>
+        )}
+      </div>
+    </ErrorBoundary>
+  );
+}
+
+export function AgentThread({
+  activity,
+  activityShown = false,
+  commands,
+  composer,
+  contentIds,
+  earlierIds,
+  earlierTurns,
+  empty,
+  firstScreenReady,
+  front,
+  gapControls,
+  held,
+  historyPages,
+  initialPlace,
+  lineHold,
+  modes,
+  notice,
+  onPickMode,
+  onPlace,
+  ownSendCount,
+  pictureReports,
+  placeholder,
+  replayCount,
+  resetKey,
+  sendAgain,
+  sends,
+  sessionId,
+  showRest,
+  stop,
+  storedPending,
+  submittedAt,
+}: {
+  activity?: Activity | undefined;
+  activityShown?: boolean;
+  commands: readonly AgentStreamCommand[] | undefined;
+  composer: ThreadComposerRuntime;
+  contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
+  empty: string;
+  firstScreenReady?: boolean;
+  front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
+  held: boolean;
+  historyPages?: number | undefined;
+  initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
+  modes: readonly MessageDeliveryMode[];
+  notice: string | undefined;
+  onPickMode: (mode: MessageDeliveryMode) => void;
+  onPlace: (place: LivePlace | null) => void;
+  ownSendCount: number;
+  pictureReports?: PictureReadReports;
+  placeholder: string;
+  replayCount: number;
+  resetKey: string;
+  sendAgain?: SendAgainControl;
+  sends: SessionSends;
+  sessionId: string;
+  showRest?: (() => void) | undefined;
+  stop?: StopPresentation;
+  storedPending?: boolean;
+  submittedAt?: RefObject<Event | undefined>;
+}): ReactNode {
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
+  const pictureSession = useMemo<PictureSession>(
+    () => ({
+      replays: replayCount,
+      sessionId,
+      ...(pictureReports !== undefined && { reports: pictureReports }),
+    }),
+    [pictureReports, replayCount, sessionId]
+  );
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
@@ -1006,8 +1019,6 @@ export function AgentThread({
   const referenceKeys = useRef<ReferenceKeys | null>(null);
   const composerRef = useRef<HTMLFormElement>(null);
   useFootInset(composerRef, front, "page");
-  const jumpRef = useRef<HTMLButtonElement>(null);
-  useFootInset(jumpRef, front && !follow.atEnd, "page");
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   useEffect(() => {
     const node = inputRef.current;
@@ -1017,83 +1028,42 @@ export function AgentThread({
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-      <ErrorBoundary region="this conversation" resetKey={resetKey}>
-        {}
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          {}
-          {notice === undefined || threadEmpty ? null : (
-            <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
-              {notice}
-            </p>
-          )}
-          {}
-          <ThreadPrimitive.Viewport
-            aria-label="Transcript"
-            autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
-            data-live-thread=""
-            data-testid="agent-thread"
-            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ref={setViewport}
-            role="region"
-            scrollToBottomOnInitialize={false}
-            scrollToBottomOnRunStart={false}
-            scrollToBottomOnThreadSwitch={false}
-          >
-            {}
-            <div className="flow-root" ref={setTurnList}>
-              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
-                <EarlierTurnsControl
-                  control={earlierTurns}
-                  keepPlace={follow.keepPlaceForPrepend}
-                />
-              ) : earlierTurns?.kind === "unavailable" ? (
-                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                  This session cannot send earlier turns.
-                </p>
-              ) : null}
-              <ThreadPrimitive.Empty>
-                {}
-                <p
-                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
-                  data-testid="agent-thread-empty"
-                  {...{
-                    elementtiming:
-                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
-                  }}
-                >
-                  {empty}
-                </p>
-              </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <SendAgainContext.Provider
-                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                >
-                  <ReasoningThread.Provider value={reasoningThread}>
-                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                  </ReasoningThread.Provider>
-                </SendAgainContext.Provider>
-              </SendControls.Provider>
-            </div>
-            <div
-              aria-hidden="true"
-              className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
-              ref={floorSpacer}
+      <SendControls.Provider value={sends}>
+        <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
+          <AgentImagesSession.Provider value={pictureSession}>
+            <AgentTranscript
+              contentIds={contentIds}
+              earlierIds={earlierIds}
+              earlierTurns={earlierTurns}
+              empty={empty}
+              firstScreenReady={firstScreenReady}
+              front={front}
+              gapControls={gapControls}
+              historyPages={historyPages}
+              initialPlace={initialPlace}
+              lineHold={lineHold}
+              notice={notice}
+              onPlace={onPlace}
+              onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+              ownSendCount={ownSendCount}
+              replayCount={replayCount}
+              resetKey={resetKey}
+              showRest={showRest}
+              storedPending={storedPending}
             />
-          </ThreadPrimitive.Viewport>
-          {follow.atEnd ? null : (
-            <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-            </button>
-          )}
-        </div>
-      </ErrorBoundary>
+          </AgentImagesSession.Provider>
+        </SendAgainContext.Provider>
+      </SendControls.Provider>
+      {activity === undefined ? null : (
+        <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+          <ActivityPills
+            key={sessionId}
+            paneShown={activityShown}
+            plan={activity.plan}
+            subagents={activity.subagents}
+          />
+        </ErrorBoundary>
+      )}
       {}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root
@@ -1133,13 +1103,14 @@ export function AgentThread({
           />
           <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {}
-            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+            <div
+              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
+            >
               <LiveMessageBox
-                aria-label={placeholder}
                 box={inputRef}
-                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
                 composer={composer}
                 data-agent-message=""
+                label={placeholder}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
@@ -1151,7 +1122,6 @@ export function AgentThread({
                   }
                 }}
                 placeholder=""
-                rows={1}
                 submitMode="enter"
                 title={boxTextEmpty ? placeholder : undefined}
               />
@@ -1183,16 +1153,16 @@ export function AgentThread({
             </button>
             {}
             {phone && (typing || !boxEmpty) ? (
-              <button
-                aria-label={keyboardLabel}
-                className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
-                type="button"
-              >
-                <ChevronIcon expanded={!typing} />
-              </button>
+              <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
+                <IconButton
+                  icon="chevron-down"
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
+              </span>
             ) : null}
             {}
             <RefusableButton
@@ -1232,14 +1202,13 @@ export function AgentThread({
                 The page reloaded before it could add every file reference. Attach any missing files
                 again.
               </p>
-              <button
+              <Button
                 aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
                 onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                type="button"
+                variant="link"
               >
                 Dismiss
-              </button>
+              </Button>
             </div>
           ) : null}
           {}

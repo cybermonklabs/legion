@@ -1,0 +1,19 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"context"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func CountMessages(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from messages`).Scan(&count); err != nil {
+		t.Fatalf("count messages: %v", err)
+	}
+	return count
+}

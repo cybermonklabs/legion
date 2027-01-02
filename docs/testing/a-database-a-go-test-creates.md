@@ -60,12 +60,13 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
+A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 It deletes the `duty_holds` rows too: its Dispatch can be stopped while it takes a hold, and a copy that kept the row would wait until that hold runs out.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
 The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and a drop that fails makes the run fail.
+Under Bazel's `postgres_dispatch` service, the copies come from the migrated template that the service already holds, so the process boots no Dispatch to make a template and drops none.
 A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
@@ -91,12 +92,12 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time that a BM25 counts fill batch and a search items worker batch answer.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time that a BM25 counts fill batch and a search items worker batch answer they held the shared lock (`fillBM25CountsBatch`, `drainSearchItemsQueueBatch`).
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time that a BM25 counts fill batch and a search items worker batch answer, and the step's index builds alone.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time that a BM25 counts fill batch and a search items worker batch answer they held the shared lock (`fillBM25CountsBatch`, `drainSearchItemsQueueBatch`), and the time each small marked build of a run spends of the step's index build budget, with the remainder it reads right before the build's statement (`buildUnderBudget`); the `statement_timeout` that remainder sets runs on the server's clock.
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
-No verdict puts an upper bound on the wall-clock span around a cut of the run's budget: the package bounds each step from that cut on its own, and `deadlineCleanup`, which sums those bounds, counts one cutting reading, the one that cancels the wait; the attempt's rollback comes on top, as its doc says, and so does each cutting reading that fails before the one that cancels, its dial included, so the span a test measures around them is the machine's.
+No verdict puts an upper bound on the wall-clock span around a cut of the run's budget: the package bounds each step from that cut on its own, and `deadlineCleanup`, which sums those bounds, counts one cutting reading, the one that cancels the wait; the attempt's rollback comes on top, as its doc says, and so does each cutting reading that fails before the one that cancels, its dial included, and, under `pgmigrate.Locking.GiveWayTo`, which every store's run sets, a reading the stop finds in flight, which runs to its row within `deadlineCancelTimeout` so that it logs each session it cancelled, so the span a test measures around them is the machine's.
 What ended a wait is read from the error instead (`pgmigrate.LockTimeoutError.RunDeadline`, which `Exec` sets only for SQLSTATE 57014 after the watch sent its cancel), and the only span a verdict reads around the cut is a lower bound, which load only makes longer.
 A time the database judges, such as an expiry or a stamp of `now()`, is read off the database's clock (`select clock_timestamp()`), never off the test process's.
 A window the database judges in a statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and `MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff; and beside those rows, with `judgeAt` nil, against that clock as it read around the call (`judgedAroundTheCall`): each try stages the cutoff a span past the clock, reads the clock just before and just after the call, and asserts the inside verdict where that bracket ends before the cutoff, the outside verdict where it begins at or past it, and nothing where it straddles it, until both are asserted.
@@ -123,6 +124,9 @@ A run of one test by name looks for the template even if the test opens no datab
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The multi-process target and the live-server targets (`_LIVE_TESTS` in `cmd/dispatch/BUILD.bazel`) set `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
+
+Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
 
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
@@ -180,7 +184,19 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
-Each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
+Each database `storetest` hands out, and each store a test opens with `store.Open` and no option, builds each marked build of a table at or below `store.LargeTableBytes` in the step with no budget.
+Only the server's open, `envoy-dispatch migrate`'s and an operator's command's give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
+The size split applies to every open: a test's tables stay at or below the bound, unless the test gives a lower one (`store.WithLargeTableBytes`, or `DISPATCH_TEST_LARGE_TABLE_BYTES` for a Dispatch process it starts), and then its marked builds of larger tables are recorded as owed.
+
+`DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
+Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
+The name of each such Open template ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
+Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
+The store package's own templates drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
+`cmd/dispatch`'s tests start each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
+
+In a test built with `testhooks`, each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
 These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
 The same end also bounds the restore after a migration's build or drop that succeeded, which a store of a deployment runs with no bound.
 A store that a test gets ends them at the moment that test's waits give up (`testwait.GiveUpAt`).
@@ -236,7 +252,7 @@ A test that needs the Envoy listener production runs, rather than the checkout's
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
 `PinnedBinary` refuses a binary whose Go build information names another commit or a modified tree, and skips the test where the script named none.
 The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.
-`packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the rig that starts it.
+`scripts/e2e/docs/lib/live-rig.md` says how a live proof runs on the rig that starts it, `startRig` in `packages/daemon/internal/daemon/rig_live_test.go`.
 
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on

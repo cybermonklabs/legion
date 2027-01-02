@@ -331,10 +331,113 @@ unreadable_state_plans_nothing() {
   git -C "$work/run" remote set-url origin "$origin"
 }
 
+a_first_release_under_plugins_plans_past_e404_alone() {
+  local gadget
+  mkdir -p "$work/seed/plugins/gadget/.changes/unreleased"
+  cp "$work/seed/widget/.changie.yaml" "$work/seed/plugins/gadget/.changie.yaml"
+  printf 'kind: Added\nbody: The gadget plugin ships\n' > "$work/seed/plugins/gadget/.changes/unreleased/first.yaml"
+  git -C "$work/seed" add plugins
+  git -C "$work/seed" commit -qm 'feat: the gadget plugin'
+  gadget=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote
+  checkout "$gadget"
+  gadget_plan() {
+    rm -f -- "$work/notes.md"
+    : > "$work/npm-calls"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+          bash "$root/release-plan.sh" gadget-v plugins/gadget "$work/notes.md" --npm example -- plugins/gadget/ 2> "$work/error"
+    ) || status=$?
+  }
+  npm_latest=missing
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.0 previous=0.0.0 tag=gadget-v0.1.0 notes=true resolved_version=0.1.0 ||
+    fail 'expected the first gadget version, 0.1.0, past an npm E404'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=0.1.0
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.1 previous=0.0.0 tag=gadget-v0.1.1 notes=true resolved_version=0.1.1 ||
+    fail 'expected 0.1.1 after a version npm already holds'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=unreadable
+  gadget_plan
+  expect_failure
+  npm_latest=1.1.0
+}
+
+previous_only_reads_the_published_ancestor() {
+  remote "1.0.0:$initial:public" "1.1.0:$older:draft" "2.0.0:$newer:bare" "9.0.0:$side:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        bash "$root/release-plan.sh" --previous-only widget-v 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] && [ "$result" = 1.0.0 ] && [ ! -e "$work/notes.md" ] ||
+    fail 'expected the published ancestor alone, with no release planning'
+  plan
+  [ "$status" -eq 0 ] && grep -Fxq 'previous=1.0.0' <<< "$result" ||
+    fail 'expected normal planning to use the same previous release'
+}
+
+rollback_target() {
+  : > "$work/output"
+  : > "$work/summary"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" \
+        bash "$root/release-rollback-target.sh" widget-v "$work/source" "$1" 2>&1
+  ) || status=$?
+  : > "$work/error"
+}
+
+a_test_image_names_its_rollback_target() {
+  local answer note tag
+  remote "0.9.0:$initial:public" "1.0.0:$initial:public" "1.0.1:$older:bare" "1.0.2:$older:draft" \
+    "1.0.3:$older:prerelease" "1.2.0:$newer:public"
+  checkout "$newer"
+  git clone -q "$origin" "$work/source"
+  git -C "$work/source" checkout -q --detach "$older"
+  while IFS='|' read -r tag answer note; do
+    rollback_target "$tag"
+    [ "$status" -eq 0 ] && [ "$(< "$work/output")" = "version=$answer" ] && grep -Fq "$note" "$work/summary" ||
+      fail "expected ${tag:-no tag} to give $answer and a summary that says: $note"
+  done <<'ROWS'
+|1.2.0|`widget-v1.2.0`, the newest published release.
+widget-v1.0.0|1.0.0|`widget-v1.0.0`, which rollback_target names. The newest published release is `widget-v1.2.0`.
+ROWS
+  for tag in widget-v0.9.0 widget-v1.0.1 widget-v1.0.2 widget-v1.0.3 widget-v1.2.0 widget-v7.0.0 1.0.0 'widget-v1.0.0;id'; do
+    rollback_target "$tag"
+    [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] &&
+      grep -Fq 'must be widget-v1.0.0, the newest published release that the source commit contains' <<< "$result" ||
+      fail "expected $tag to be refused"
+  done
+  git -C "$work/source" checkout -q --detach "$newer"
+  rollback_target widget-v1.2.0
+  [ "$status" -eq 0 ] && grep -Fq ', the newest published release.' "$work/summary" ||
+    fail 'expected the newest release by name to be called the newest'
+  remote "1.2.0:$newer:public"
+  git -C "$work/source" checkout -q --detach "$older"
+  rollback_target widget-v1.2.0
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && grep -Fq 'contains no published widget-v* release' <<< "$result" ||
+    fail 'expected a source older than every release to be refused'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
     only_public_releases_bound_the_notes
+    previous_only_reads_the_published_ancestor
+    a_test_image_names_its_rollback_target
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
@@ -345,6 +448,7 @@ if [ "$#" -eq 0 ]; then
     npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
+    a_first_release_under_plugins_plans_past_e404_alone
   )
 fi
 for scenario in "${scenarios[@]}"; do

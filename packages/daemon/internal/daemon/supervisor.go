@@ -341,7 +341,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if unfinishedLaunch {
+		if unfinishedLaunch || c.BootRelaunchOwed {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -385,7 +385,11 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 				s.beforeDecision(token, ev)
 			}
 			if err := m.Handle(working, ev); err != nil {
-				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				retry := s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				if spawn, ok := ev.(supervise.RequestSpawn); retry && ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
+					errors.Is(err, supervise.ErrRetryOwedRelaunch) {
+					s.deps.Clock.AfterFunc(s.deps.Timeouts.Probe, func() { s.post(token, spawn) })
+				}
 			}
 		}
 	}()
@@ -696,10 +700,44 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 	}
 }
 
+func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, generation uint64, pid int) error {
+	verifier, ok := s.deps.Runtime.(interface {
+		VerifyTaskScopePeer(context.Context, runtime.Locator, int) error
+	})
+	if !ok {
+		return errors.New("the runtime cannot verify the task scope's Unix peer")
+	}
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
+	launches, err := s.store.TaskProcessLaunches(ctx, token, generation)
+	if err != nil {
+		return err
+	}
+	recorded := false
+	for _, launch := range launches {
+		if launch.ProcessLocator == nil || !isOutsideTaskLaunch(launch) {
+			continue
+		}
+		loc := *launch.ProcessLocator
+		if err := verifier.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
+			return err
+		}
+		if err := s.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
+			Locator: loc, Kind: runtime.Gone, At: s.deps.Clock.Now(),
+		}); err != nil {
+			return err
+		}
+		recorded = true
+	}
+	if !recorded {
+		return store.ErrTaskCustodyChanged
+	}
+	return nil
+}
+
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation}
+		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds}
 		if ev.AgentSecrets != nil {
 			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
 		}
@@ -707,7 +745,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.TurnStart:
 		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
 	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim}, nil
+		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
@@ -720,7 +758,8 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
 			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, nil
 	case stream.Answered:
-		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
+		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model),
+			Generation: ev.Generation, ConnSequence: ev.ConnSequence}, nil
 	case stream.Closed:
 		return supervise.StreamClosed{Claim: ev.Claim}, nil
 	}
@@ -830,4 +869,12 @@ func (b *inbox) close() {
 	b.items = nil
 	b.mu.Unlock()
 	b.signal()
+}
+
+func (s *supervisor) claimView(token claim.Token) (supervise.Claim, bool) {
+	m, held := s.supervisedMachine(token)
+	if !held {
+		return supervise.Claim{}, false
+	}
+	return m.View().Claim, true
 }

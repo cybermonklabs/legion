@@ -16,11 +16,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { type PopSide, popPlace } from "../../lib/pop-place";
 import {
   focusBorder,
   pageHairBorder,
@@ -39,7 +41,9 @@ import {
   applyInsertion,
   pickerWordsFor,
   REF_PICKER_DEFAULT_WORDS,
+  type RefPickerDoor,
   type RefPickerInsertion,
+  type RefPickerRow,
   type RefPickerWords,
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -172,6 +176,47 @@ function onlyAdded(before: string, after: string): boolean {
   return true;
 }
 
+function FloatingList({
+  anchor,
+  children,
+}: {
+  readonly anchor: HTMLElement | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const side = useRef<PopSide | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null || anchor === null) return;
+    const place = () => {
+      const placed = popPlace(anchor.getBoundingClientRect(), box, side.current);
+      side.current = placed.side;
+      box.style.left = `${placed.left}px`;
+      box.style.top = `${placed.top}px`;
+    };
+    place();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    sizes?.observe(box);
+    sizes?.observe(anchor);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("scroll", place, { capture: true });
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor, box]);
+  return createPortal(
+    <div
+      className="absolute top-0 left-2 z-(--layer-popup) w-80 max-w-[calc(100vw-1rem)] rounded-lg shadow-[0_12px_30px_var(--color-menu-shadow)]"
+      data-ref-picker-float=""
+      ref={setBox}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
+
 export interface SharedDraft {
   readonly askId: string;
   readonly store: "answer" | "reply";
@@ -197,6 +242,8 @@ export function MentionField({
   body,
   className,
   describedBy,
+  doors,
+  extraRows,
   fieldClassName,
   fieldRef,
   held = false,
@@ -216,6 +263,7 @@ export function MentionField({
   onPaste,
   onPickerOpenChange,
   pickerWords,
+  pickerFloats = false,
   placeholder,
   project,
   readOnly = false,
@@ -228,6 +276,8 @@ export function MentionField({
   readonly body: string;
   readonly className?: string;
   readonly describedBy?: readonly string[];
+  readonly doors?: readonly RefPickerDoor[];
+  readonly extraRows?: readonly RefPickerRow[];
   readonly fieldClassName?: string;
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -247,6 +297,7 @@ export function MentionField({
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onPickerOpenChange?: (open: boolean) => void;
   readonly pickerWords?: RefPickerWords;
+  readonly pickerFloats?: boolean;
   readonly placeholder?: string;
   readonly project?: string;
   readonly readOnly?: boolean;
@@ -285,6 +336,8 @@ export function MentionField({
   const picker = useRefPicker({
     caret,
     delivers: delivered,
+    doors,
+    extraRows,
     enabled: !readOnly && !held && focused,
     issueKey,
     project,
@@ -394,6 +447,7 @@ export function MentionField({
     });
   }, [fitInline, inline, look]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the look's line to the box, which the effect reads from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
@@ -402,6 +456,7 @@ export function MentionField({
     lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
   }, [body, look]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the inline box again, and the effect reads the text from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
     if (!inline || look !== undefined || node === null) return;
@@ -488,11 +543,15 @@ export function MentionField({
           picker={picker}
           words={words}
         />
-      ) : open ? (
+      ) : !open ? null : pickerFloats ? (
+        <FloatingList anchor={element.current}>
+          <RefPickerList id={listboxId} onTake={takePick} pageStill picker={picker} words={words} />
+        </FloatingList>
+      ) : (
         <div className="order-last min-w-0 basis-full">
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
-      ) : null}
+      )}
     </>
   );
 }

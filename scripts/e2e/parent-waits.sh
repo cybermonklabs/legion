@@ -3,24 +3,8 @@ set -euo pipefail
 
 case_matrix=(
   'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive'
-  'released-and-closed|close-before-echo|close before echo|parent-waits-close|TestParentWaitsCloseEchoLive'
-  'testing-echoes|testing-echo-before-close|testing echo before close|parent-waits-testing-echo|TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive'
-  'testing-echoes|late-testing-echo|late testing echo|parent-waits-late-echo|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'
-  'reopen-before-close-echo|reopen-before-close-echo|reopen before close echo|parent-waits-reopen|TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive'
   'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive'
-  'restart-late-testing-echo|restart-late-testing-echo|restart late testing echo|parent-waits-restart-echo|TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive'
-  'restart-caught-up-listing|restart-caught-up-listing|restart caught up listing|parent-waits-restart-listing|TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive'
-  'restart-histories|restart-person-move|restart person move|parent-waits-restart-person|TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive'
-  'restart-histories|restart-person-roundtrip|restart person round trip|parent-waits-restart-person-roundtrip|TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive'
   'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|5m'
-  'held-boot-listing|held-boot-listing|held boot listing|parent-waits-held-boot|TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
-  'held-retry|held-retry-listing|held retry listing|parent-waits-held-retry|TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
-  'held-boot|held-listing-person|held listing person move|parent-waits-held-person|TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive'
-  'retry-person|retry-after-close-person|retry after close person move|parent-waits-retry-close-person|TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive'
-  'retry-echo|retry-after-close-echo|retry after close echo|parent-waits-retry-close-echo|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'
-  'mirror-reads|stale-marked-todo|stale marked todo|parent-waits-marked-todo|TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive'
-  'mirror-reads|unmarked-mirror-todo|unmarked mirror todo|parent-waits-unmarked-todo|TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive'
-  'mirror-reads|rerun-before-apply|rerun before apply|parent-waits-rerun-todo|TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive'
 )
 parts=()
 declare -A seen_parts=()

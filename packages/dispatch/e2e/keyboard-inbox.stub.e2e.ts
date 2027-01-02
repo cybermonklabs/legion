@@ -32,19 +32,19 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
-import { hasReadingPane } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/fc4e6d62-2541-4e77-a3a0-22784b1090b0",
+    request: "GET //stub/api/v1/artifacts/ec072540-1f4a-42b0-82cd-9c17785b1d8c",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/359c3a9d-c33a-4952-9f0e-fcc25af8ac75",
+    request: "GET //stub/api/v1/artifacts/67c516e7-365e-4b68-80c7-9dfa30c949b7",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
@@ -242,7 +242,7 @@ test.describe("inbox selection", () => {
         attribute
       );
 
-    const checkboxes = await named("input[type=checkbox]");
+    const checkboxes = await named('[role="checkbox"]');
     expect(checkboxes).toContain("Select CORE-2: Ship it?");
     expect(checkboxes.filter((name) => name.startsWith("Select CORE-1")).sort()).toEqual([
       "Select CORE-1, ask 1 of 2: Which of the two long-running migration strategi…",
@@ -412,12 +412,12 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane",
+  "l moves no focus below the split width, where the Inbox draws no reading pane",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
-    await page.setViewportSize({ height: 900, width: 1279 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);

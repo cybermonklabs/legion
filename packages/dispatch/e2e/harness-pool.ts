@@ -210,6 +210,11 @@ function parseStartBody(
       refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
     };
   }
+  if (binary !== undefined && harnessProcessCount === 1) {
+    return {
+      refusal: `POST ${pathname} field binary requires DISPATCH_E2E_PROCESSES=2; a one-server restart keeps its original binary.`,
+    };
+  }
   if (
     settleDelayMs !== undefined &&
     (typeof settleDelayMs !== "number" ||

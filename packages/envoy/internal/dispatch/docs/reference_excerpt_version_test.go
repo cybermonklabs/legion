@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -173,7 +176,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("load version %d of the document again: %v", older, err)
 	}
 	olderText := storedVersionMarkdown(t, database, document, older)
-	if rendered, err := foldLoaded(document, probe); err != nil || rendered.read == nil || rendered.read.markdown != olderText {
+	if rendered, err := foldLoaded(document, probe, pmdoc.ServedSchema()); err != nil || rendered.read == nil || rendered.read.markdown != olderText {
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's stored text %q", rendered.read, err, older, olderText)
 	}
 
@@ -209,7 +212,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target, cut := range before {
 		if cuts[target].Text == cut.text {
 			t.Fatalf("version %d cuts the mention of %v as version %d did, %q; want every cut changed", listed, target, older, cut.text)
@@ -653,7 +656,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	if err != nil {
 		t.Fatalf("load version %d of the document again: %v", older, err)
 	}
-	if rendered, err := foldLoaded(document, probe); err != nil || rendered.read == nil || rendered.read.markdown != "" || len(rendered.read.blocks) != 0 {
+	if rendered, err := foldLoaded(document, probe, pmdoc.ServedSchema()); err != nil || rendered.read == nil || rendered.read.markdown != "" || len(rendered.read.blocks) != 0 {
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's empty text with no blocks", rendered.read, err, older)
 	}
 
@@ -680,7 +683,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target := range owedRows {
 		if cuts[target].Text == "" {
 			t.Fatalf("version %d cuts no excerpt for the mention of %v; want one for every mention", listed, target)

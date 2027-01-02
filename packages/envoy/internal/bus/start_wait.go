@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type streamStep int
@@ -107,6 +108,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 	limits := readLimitOf(ctx)
 	for attempt := 1; ; attempt++ {
 		info, wait, answered, err := limitedRead(ctx, limits, func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+		eventline.APIError("awaitStream", "STREAM.INFO", err)
 		switch {
 		case !answered && ctx.Err() != nil:
 			return leaderless.named(fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx)))
@@ -132,7 +134,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 				slog.String("behind", behind),
 				slog.String("retry_in", againAfter(err).String()))
 		}
-		awaitStreamReconnect(ctx, limits.clock, js, err)
+		awaitReconnect(ctx, limits.clock, streamConn(js), err)
 		if ended := pause(ctx, againAfter(err)); ended != nil {
 			return leaderless.named(fmt.Errorf("%s %s: %s when the wait ended: %s: %w", step, stream, want, behind, ended))
 		}
@@ -155,21 +157,6 @@ func streamConn(js nats.JetStreamContext) *nats.Conn {
 		default:
 			return nil
 		}
-	}
-}
-
-func awaitStreamReconnect(ctx context.Context, clk clock.Clock, js nats.JetStreamContext, err error) {
-	if errors.Is(err, ErrRequestLostWithConnection) {
-		awaitReconnect(ctx, clk, err)
-		return
-	}
-	if !errors.Is(err, ErrReconnecting) {
-		return
-	}
-	if conn := streamConn(js); conn != nil {
-		waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
-		defer cancel()
-		_ = awaitConnected(waitCtx, conn)
 	}
 }
 
@@ -199,24 +186,25 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 	return sentAgainWhile(ctx, logger, request, func(err error) bool { return NoLeader(err) || unanswered(err) }, send)
 }
 
-// AgainWhileNoLeader sends a request again each time a member answers it that JetStream has no
-// leader (NoLeader), 250 ms after that answer, until another answer comes, which it returns, or
-// ctx ends. The request must be one that may be done twice. A send that draws no answer is not
-// repeated. The error at ctx's end names the last such answer. The first one is logged at WARN
-// under request, by the logger of the client that owns conn.
-func AgainWhileNoLeader[T any](ctx context.Context, conn *nats.Conn, request string, send func() (T, error)) (T, error) {
-	return sentAgainWhile(ctx, loggerOwning(conn), request, NoLeader, send)
-}
-
 func sentAgainWhile[T any](ctx context.Context, logger *slog.Logger, request string, again func(error) bool, send func() (T, error)) (T, error) {
 	var last T
 	var lastErr error
 	var leaderless noLeaderAnswer
 	unansweredSends := 0
-	for {
+	for sends := 1; ; sends++ {
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
 			return last, leaderless.until(unansweredSends, lastErr, context.Cause(ctx))
+		}
+		if sends > 1 && refusedUnsent(err) {
+			sends--
+			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
+				slog.String("request", request), slog.Int("sent", sends))
+			awaitReconnect(ctx, readLimitOf(ctx).clock, nil, err)
+			if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+				return last, leaderless.until(unansweredSends, lastErr, ended)
+			}
+			continue
 		}
 		if !again(err) {
 			if unanswered(err) {
@@ -229,7 +217,7 @@ func sentAgainWhile[T any](ctx context.Context, logger *slog.Logger, request str
 			last, lastErr = answer, err
 			logger.Warn("envoy nats stream request unanswered; sending it again",
 				slog.String("request", request), slog.Int("sent", unansweredSends), slog.String("error", err.Error()))
-			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
+			awaitReconnect(ctx, readLimitOf(ctx).clock, nil, err)
 		}
 		if ended := pause(ctx, againAfter(err)); ended != nil {
 			return last, leaderless.until(unansweredSends, lastErr, ended)
@@ -286,13 +274,29 @@ func (a *noLeaderAnswer) until(sends int, last, ended error) error {
 	return a.named(unansweredUntil(sends, last, ended))
 }
 
-func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
-	if !errors.Is(err, ErrRequestLostWithConnection) {
+func awaitReconnect(ctx context.Context, clk clock.Clock, conn *nats.Conn, err error) {
+	lost := errors.Is(err, ErrRequestLostWithConnection)
+	var refused reconnectingSend
+	if errors.As(err, &refused) && refused.conn != nil {
+		conn = refused.conn
+	}
+	if !lost && (conn == nil || !errors.Is(err, ErrReconnecting)) {
 		return
 	}
 	waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	Reconnected(waitCtx, err)
+	if lost {
+		Reconnected(waitCtx, err)
+		return
+	}
+	_ = awaitConnected(waitCtx, conn)
+}
+
+func refusedUnsent(err error) bool {
+	var refused reconnectingSend
+	return errors.As(err, &refused) &&
+		(errors.Is(refused.refusal, nats.ErrReconnectBufExceeded) || errors.Is(refused.refusal, nats.ErrConnectionReconnecting) ||
+			errors.Is(refused.refusal, ErrNoServerVersion))
 }
 
 func unansweredUntil(sends int, last, ended error) error {
@@ -358,11 +362,21 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 }
 
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
+	return readAgainEach(ctx, logger, request, limit, sendUnwrapped, read)
+}
+
+func sendUnwrapped[T any](send func() (T, error)) (T, error) {
+	return send()
+}
+
+func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, each func(send func() (T, error)) (T, error), read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
-		value, wait, answered, err := limitedRead(ctx, limit, read)
-		if !answered {
-			err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
-		}
-		return value, err
+		return each(func() (T, error) {
+			value, wait, answered, err := limitedRead(ctx, limit, read)
+			if !answered {
+				err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
+			}
+			return value, err
+		})
 	})
 }

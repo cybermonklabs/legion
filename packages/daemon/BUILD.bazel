@@ -22,8 +22,8 @@ workspace_sources(
 )
 
 workspace_sources(
-    name = "go_validations",
-    kind = "go_validation",
+    name = "go_files_tree",
+    kind = "go_files",
 )
 
 workspace_sources(
@@ -100,9 +100,13 @@ tool_harness_test(
         "worker_omp_pin_test",
     ],
     data = [
+        "docker/claude-code/package.json",
+        "docker/claude-code/package-lock.json",
         "docker/worker.Dockerfile",
         "docker/worker_omp_pin_test.py",
+        "//:.claude-code-pin",
         "//:.github/ci-tools.yaml",
+        "//bazel/tools:tools.MODULE.bazel",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
@@ -113,6 +117,7 @@ harness_test(
     size = "small",
     src = "docker/worker-notice-sources-test.py",
     data = [
+        "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
@@ -201,6 +206,7 @@ exports_files(
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
 )

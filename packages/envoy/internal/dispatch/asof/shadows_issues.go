@@ -102,6 +102,38 @@ func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
 }
 
+// IssueRowsAtCut selects every issue that existed at the cut, with the columns that a list filters
+// and orders its issues by. An issue that nobody touched since the cut (IssueUnchangedAfter) gives
+// them from its row as it stands, and only the others are built from their events, so a list
+// builds the issues that changed and not its whole project.
+//
+// The row can speak for the cut because an issue is inserted with its issue.created event, and
+// because each write of these columns raises updated_at to at least the time of the event that
+// records it. The time an issue closed is the exception: the row can hold it some seconds from the
+// event's, so closed_at reads the event, and open, which costs no such read, says only whether the
+// issue was open. A column that is not here can differ too, as repo does on old issues: read it from
+// issues.
+//
+// The statement around it goes through Bind, which gives issues and events as they stood at the
+// cut.
+func IssueRowsAtCut(cut string) string {
+	return `(
+			select r.key, r.project_key, r.status, (r.rank collate "C") as rank, r.labels, r.priority, r.parent_key,
+				r.created_at, r.updated_at, r.closed_at is null as open,
+				case when r.closed_at is not null then (
+					select (e.payload->>'closed_at')::timestamptz from events e
+					where e.issue_key = r.key and e.type in ` + issueStateList + `
+					order by e.seq desc limit 1) end as closed_at
+			from public.issues r
+			where ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select i.key, i.project_key, i.status, i.rank, i.labels, i.priority, i.parent_key,
+				i.created_at, i.updated_at, i.closed_at is null, i.closed_at
+			from issues i
+			where i.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)
+		)`
+}
+
 func IssueAtCut(key, cut string) string {
 	return `(exists (select 1 from events state_event
                             where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
@@ -122,21 +154,26 @@ func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		case when l.created_at <= ` + cut + ` then l.created_at else s.created_at end as created_at,
+		l.project_key, l.target_project_key, l.target_owner_required, l.target_parties,
+		l.copied_project_keys, l.copied_owner_required, l.copied_parties
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
-		and l.target_key = b.target_key and l.created_at <= ` + cut
+		and l.target_key = b.target_key`
 }
 
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
+		current_keys.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
+	left join public.issue_external_links current_keys on current_keys.issue_key = i.key
+		and current_keys.url = x.link->>'url'
 	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 
@@ -144,11 +181,12 @@ func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
-		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		case when c.updated_at <= ` + cut + ` then c.created_at else s.created_at end as created_at,
+		case when c.updated_at <= ` + cut + ` then c.updated_at else s.created_at end as updated_at,
+		c.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
+	left join public.issue_components c on c.issue_key = i.key
 	where jsonb_typeof(s.payload->'components') = 'object'
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`

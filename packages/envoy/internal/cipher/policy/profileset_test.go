@@ -74,8 +74,8 @@ func robotKey() memory.Secret {
 }
 
 // everySource is one source of each kind a profile names: the three Apps, a stored value, a second
-// stored value whose name a profile may take, a google-login and an azure-login secret, and a
-// google-service-account one.
+// stored value whose name a profile may take, a google-login, an azure-login and a
+// tailscale-federation secret, and a google-service-account one.
 func everySource() []memory.Secret {
 	return []memory.Secret{
 		appSource(), humanApp(), listedApp(), robotKey(),
@@ -83,6 +83,7 @@ func everySource() []memory.Secret {
 		policytest.Secret("TAKEN_KEY", appOwner, policy.TierAgent, "taken-v1"),
 		policytest.TypeSecret("LOGIN_KEY", appOwner, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 		policytest.TypeSecret("AZURE_KEY", appOwner, policy.TierAgent, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)),
+		policytest.TypeSecret("TAILNET_KEY", appOwner, policy.TierAgent, policy.TypeTailscaleFederation, policytest.TypeValue(policy.TypeTailscaleFederation)),
 	}
 }
 
@@ -183,6 +184,8 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 		{"no proxy on a stored value", `{"name": "PLAIN_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"no proxy on a google-login source", `{"name": "LOGIN_READ", "source": "LOGIN_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"no proxy on an azure-login source", `{"name": "AZURE_READ", "source": "AZURE_KEY"}`, policy.ReasonProfileSourceNotProxied},
+		{"an allow of its own on a tailscale-federation source", `{"name": "TAILNET_READ", "source": "TAILNET_KEY", "allow": []}`, policy.ReasonProfileSourceNotProxied},
+		{"a kind on a tailscale-federation source", `{"name": "TAILNET_READ", "source": "TAILNET_KEY", ` + apiProxy + `}`, policy.ReasonProxyWay},
 		{"an allow of its own and no proxy", `{"name": "ALLOWED_READ", "source": "LEGION_IMPLEMENT_APP", ` + acmeRead + `, "allow": []}`, policy.ReasonProfileSourceNotProxied},
 		{"an app value behind no kind", `{"name": "APP_JWT", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`, policy.ReasonProfileSourceNotProxied},
 		{"an app value on a github-installations source", `{"name": "TOKENS_JWT", "source": "APP_TOKENS", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, ` + apiProxy + `}`, policy.ReasonProfileBlockMismatch},
@@ -1255,5 +1258,45 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 				t.Errorf("RefreshOne(%s).Moved = %v; want %v", row.reread, got, row.want)
 			}
 		})
+	}
+}
+
+// TestTheLegionSlackBotTokenIsKnownByItsSource: LEGION_SLACK_BOT_TOKEN serves the Legion Slack bot
+// token (Secret.ServesLegionSlackBotToken), which the airlock holds to posts in channels, whether
+// it is served as the stored secret, as a profile of its own name, or as a profile of it under
+// another name; a stored value of another name, and a profile of one, do not.
+func TestTheLegionSlackBotTokenIsKnownByItsSource(t *testing.T) {
+	t.Parallel()
+	token := policytest.Secret(policy.LegionSlackBotToken, policy.OwnerShared, policy.TierAgent, "xoxb-v1")
+	bare, _ := profiled(t, []memory.Secret{token})
+	if got, served := bare.Get().Secrets[policy.LegionSlackBotToken]; !served || got.Profile != nil || !got.ServesLegionSlackBotToken() {
+		t.Errorf("with no profile, %s is served %t as %+v; want the stored secret, serving the Legion Slack bot token", policy.LegionSlackBotToken, served, got)
+	}
+
+	cur, _ := profiled(t, []memory.Secret{
+		token,
+		policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1"),
+		policytest.Secret("OTHER_KEY", appOwner, policy.TierAgent, "other-v1"),
+	},
+		`{"name": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "SLACK_POSTER", "source": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "OTHER_READ", "source": "OTHER_KEY", `+apiProxy+`}`)
+	set := cur.Get()
+	for _, row := range []struct {
+		name string
+		want bool
+	}{
+		{policy.LegionSlackBotToken, true},
+		{"SLACK_POSTER", true},
+		{"PLAIN_KEY", false},
+		{"OTHER_READ", false},
+	} {
+		secret, served := set.Secrets[row.name]
+		if !served {
+			t.Fatalf("%s is not served; refused %+v, as a profile %+v", row.name, set.Refused[policytest.ID(row.name)], set.Refused[profileKey(row.name)])
+		}
+		if got := secret.ServesLegionSlackBotToken(); got != row.want {
+			t.Errorf("%s.ServesLegionSlackBotToken() = %t; want %t", row.name, got, row.want)
+		}
 	}
 }

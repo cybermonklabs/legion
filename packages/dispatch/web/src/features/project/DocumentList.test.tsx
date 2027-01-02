@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, ArtifactUploadResponse } from "../../api/types";
+import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -43,6 +46,19 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
+function summary(overrides: Partial<ArtifactV2> = {}): ArtifactV2 {
+  const { versions, ...artifact } = document();
+  return {
+    ...artifact,
+    latest_version: 1,
+    latest_version_at: "2026-09-10T00:05:00Z",
+    latest_version_size: null,
+    version_count: versions?.length ?? 0,
+    unsettled: null,
+    ...overrides,
+  };
+}
+
 function Location() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
@@ -56,8 +72,19 @@ function uploadResponse() {
   return { artifact, version };
 }
 
-function renderList(artifacts: Artifact[]) {
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
+function renderList(artifacts: ArtifactV2[]) {
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_key, query) => {
+      const offset = query.offset ?? 0;
+      const limit = query.limit ?? 50;
+      return {
+        items: artifacts.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: artifacts.length,
+      };
+    }
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -70,18 +97,38 @@ function renderList(artifacts: Artifact[]) {
   return { listProjectArtifacts, queryClient, view };
 }
 
-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
-  const { listProjectArtifacts, view } = renderList([document()]);
+test("Documents reads every project page and links a document to its project page", async () => {
+  const documents = [
+    ...Array.from({ length: 200 }, (_, index) =>
+      summary({ id: `other-${index}`, slug: `other-${index}`, name: `Other ${index}` })
+    ),
+    summary({
+      approval: { state: "approved", latest_version: 2, version: 2, carries_version: null },
+      latest_version: 2,
+      latest_version_at: "2026-09-11T00:05:00Z",
+      version_count: 2,
+    }),
+  ];
+  const { listProjectArtifacts, view } = renderList(documents);
 
   try {
     const unlinked = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(unlinked).toHaveTextContent("doc");
     expect(unlinked.querySelector("time")).not.toBeNull();
+    expect(unlinked.querySelector("time")).toHaveAttribute("dateTime", "2026-09-11T00:05:00Z");
+    expect(unlinked).toHaveTextContent("Approved");
+    expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("aria-label"))).toEqual([
+      ...Array.from({ length: 200 }, (_, index) => `Other ${index}`),
+      "Design notes",
+    ]);
     expect(screen.getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", limit: 200, offset: 200 }],
+    ]);
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -89,19 +136,32 @@ test("Documents requests unlinked project artifacts and links a document to its 
 });
 
 test("a document's row names its latest version's stored size", async () => {
-  const [first] = document().versions ?? [];
-  if (first === undefined) {
-    throw new Error("document fixture requires a version");
-  }
-  const latest = { ...first, number: 2, size: 1_048_475 };
   const { listProjectArtifacts, view } = renderList([
-    document({ versions: [{ ...latest, number: 1, size: 12 }, latest] }),
+    summary({ latest_version: 2, version_count: 2, latest_version_size: 1_048_475 }),
   ]);
 
   try {
     const row = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(row).toHaveTextContent("1023.9 KB");
-    expect(row.textContent).not.toContain("12 B");
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("a document without a latest version uses its creation time and omits a size", async () => {
+  const { listProjectArtifacts, view } = renderList([
+    summary({
+      latest_version: null,
+      latest_version_at: null,
+      latest_version_size: null,
+      version_count: 0,
+    }),
+  ]);
+  try {
+    const row = await screen.findByRole("listitem", { name: /Design notes/ });
+    expect(row.querySelector("time")).toHaveAttribute("dateTime", "2026-09-10T00:00:00Z");
+    expect(row).not.toHaveTextContent(" · ");
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -134,6 +194,26 @@ test("New document makes an empty document and opens its document page", async (
     view.unmount();
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  try {
+    const opener = await screen.findByRole("button", { name: "New document" });
+    act(() => opener.focus());
+    expect(await pressArms(() => user.keyboard("{Enter}"))).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    expect(opener).not.toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Cancel" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    listProjectArtifacts.mockRestore();
   }
 });
 
@@ -179,7 +259,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
 
 test("New document refuses a title the project already holds, as a name and as a slug", async () => {
   const user = userEvent.setup();
-  const { listProjectArtifacts, view } = renderList([document()]);
+  const { listProjectArtifacts, view } = renderList([summary()]);
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
 
   try {
@@ -301,6 +381,84 @@ test("Create pressed again with the title a stopped create carried goes under a 
     view.unmount();
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
+    realClock();
+  }
+});
+
+test("a file is uploaded as it is chosen, with the summary typed before it, which goes once it is stored", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+
+  try {
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(uploadArtifact.mock.calls[0]?.[1].summary).toBe("First draft");
+    await waitFor(() => expect(screen.getByLabelText("Summary (optional)")).toHaveValue(""));
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("a failed upload starts with the name of its file", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }))
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }));
+
+  try {
+    const input = await screen.findByLabelText("Upload artifact");
+    await user.upload(input, [new File(["b"], "data.bin")]);
+    expect((await screen.findByRole("alert")).textContent).toBe("data.bin: the file is too large");
+    await user.upload(input, [new File(["b"], "notes.bin")]);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "notes.bin: Upload the file again. it is gone"
+      )
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("an upload in doubt keeps its message and the documents while the read of the list is refused", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { listProjectArtifacts, view } = renderList([summary()]);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockImplementationOnce((_owner, _input, bounds) => {
+      bounds.sent?.({ method: "POST", path: "/api/v1/projects/CORE/artifacts" });
+      return Promise.reject(new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError()));
+    })
+    .mockRejectedValue(refusedBeforeKey());
+
+  try {
+    await tick(0);
+    listProjectArtifacts.mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+
+    expect(screen.getByText(/^Dispatch has not confirmed the upload of data.bin/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    expect(screen.getByRole("listitem", { name: /Design notes/ })).toBeInTheDocument();
+    expect(screen.getByText("Could not load documents.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
     realClock();
   }
 });

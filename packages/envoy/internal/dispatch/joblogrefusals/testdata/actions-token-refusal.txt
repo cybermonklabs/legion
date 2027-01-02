@@ -1,0 +1,20 @@
+﻿2026-12-20T21:49:38.4865312Z ##[group]Run bash .github/scripts/lane-state.sh read
+2026-12-20T21:49:38.4866143Z bash .github/scripts/lane-state.sh read
+2026-12-20T21:49:38.4876258Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-20T21:49:38.4876936Z env:
+2026-12-20T21:49:38.4881263Z   GH_TOKEN: ***
+2026-12-20T21:49:38.4881736Z   REPO: example/widgets
+2026-12-20T21:49:38.4883861Z ##[endgroup]
+2026-12-20T21:49:44.9250138Z retry: newer-jobs attempt 1/5 at 0s
+2026-12-20T21:49:45.1507657Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-20 21:49:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-20T21:49:45.1539640Z retry: newer-jobs withheld 534 bytes of stdout from attempt 1 (status 1)
+2026-12-20T21:49:55.1576934Z retry: newer-jobs attempt 2/5 at 11s
+2026-12-20T21:49:55.3706368Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1440:6B63A:1C5BBB2:51AE5D4:6B284D83 and timestamp 2026-12-20 21:49:55 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-20T21:50:15.3752493Z retry: newer-jobs attempt 3/5 at 31s
+2026-12-20T21:50:15.5859673Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1440:23C2A3:EB235E:29CAA6F:6B284D97 and timestamp 2026-12-20 21:50:15 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-20T21:50:55.5952056Z retry: newer-jobs attempt 4/5 at 71s
+2026-12-20T21:50:55.8367280Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1440:6B63A:1C6C495:51DDC37:6B284DBF and timestamp 2026-12-20 21:50:55 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-20T21:51:55.8429494Z retry: newer-jobs attempt 5/5 at 131s
+2026-12-20T21:51:56.0903186Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1440:23C2A3:ECDAC2:2A193A3:6B284DFB and timestamp 2026-12-20 21:51:56 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-20T21:51:56.0984468Z retry: newer-jobs failed after 5 attempts over 132s (last status 1)
+2026-12-20T21:51:56.1039677Z ##[error]Process completed with exit code 2.

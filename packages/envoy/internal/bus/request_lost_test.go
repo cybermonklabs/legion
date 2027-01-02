@@ -55,7 +55,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(consumers.Close)
 	conn := consumers.client.Connection()
 
-	relay.Arm(1)
+	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, err := consumers.Info(ctx, session)
 		return err
@@ -944,7 +944,7 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			}
 			flushConn(t, "the responder's subscription", responder)
 			clk := clocktest.New(time.Now())
-			client := sharedServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+			client := testServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 			type ownRequest struct{}
 			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
 			defer end()
@@ -1086,6 +1086,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				flushConn(t, "the core responder", owner.Connection())
 				return func(t *testing.T, client *Client) int {
 					reachedServer(t, client, owner)
+					done := make(chan struct{})
+					if err := owner.Connection().Barrier(func() { close(done) }); err != nil {
+						t.Fatalf("queue the core request observation barrier: %v", err)
+					}
+					testwait.Receive(t, "queued core request observations to finish", done)
 					return int(taken.Load())
 				}
 			},

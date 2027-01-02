@@ -13,8 +13,7 @@
 // round      measures one four-arm round: no plugin, pi-envoy, pi-legion, both, in a fixed order;
 // attribute  takes thirteen rounds and prints each arm's median, each plugin's part, the overlap.
 //
-// README.md beside this file gives every option, the protocol these implement, what the output
-// means and the refusals.
+// README.md beside this file gives every option.
 //
 //   bun scripts/plugin-start-memory/plugin-start-memory.ts <subcommand> [options]
 

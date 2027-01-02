@@ -157,6 +157,13 @@ async function alicePage(browser: Browser, options: BrowserContextOptions = {}) 
   return { alice, page };
 }
 
+async function loadedAnsweredBlock(page: Page): Promise<Locator> {
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
+  await expect(block.locator("[data-dispatch-ask-answered]")).toBeVisible();
+  await expect(block.locator("[data-dispatch-ask-asked] > [title]")).toBeVisible();
+  return block;
+}
+
 async function changing(host: Locator): Promise<Locator> {
   await host.getByRole("button", { name: "Change answer" }).click();
   await expect(host.getByRole("button", { name: "Save answer" })).toBeVisible();
@@ -214,6 +221,27 @@ test("an open ask's narrow header clears a long question, for a person and a tok
     const asked = ownedHeader.locator("[data-ask-card-asked]");
     await expect(asked.locator("button[aria-expanded]")).toBeVisible();
     await expect(asked).toContainText(`${planner.title} (for alice)`);
+    const shown = await asked.evaluate((element) => {
+      const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
+      const before = part?.previousElementSibling ?? null;
+      if (part === null || before === null) return null;
+      const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      const node = walk.nextNode();
+      const at = (node?.textContent ?? "").indexOf("(");
+      if (node === null || at < 0) return null;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return {
+        gap: range.getBoundingClientRect().left - before.getBoundingClientRect().right,
+        text: (element as HTMLElement).innerText,
+      };
+    });
+    expect(shown, "the card draws the name and the part after it").not.toBeNull();
+    expect(
+      shown?.gap ?? 0,
+      `the card draws no space before "(for alice)": ${JSON.stringify(shown?.text)}`
+    ).toBeGreaterThan(1);
     await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
     await holdsAt(
       ownedHeader,
@@ -429,8 +457,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await holdsNarrow(openSweeps);
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
@@ -567,8 +594,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
       ANSWERED_BLOCK,
@@ -705,8 +731,7 @@ test("a press of the copy control changes no line of the header and moves no par
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
       ANSWERED_BLOCK,

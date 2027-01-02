@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package main
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -42,7 +43,8 @@ func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTh
 		{"RefusalsUntilContextEnds", repairRewriteRefusals},
 		{"SessionReaper", func(t *testing.T) { repairRewriteCaller(t, "reaper") }},
 		{"CleanStop", func(t *testing.T) { repairRewriteCaller(t, "clean stop") }},
-		{"RegistrationRepairAsksForNoRewrite", repairRewriteRegistration},
+		{"RegistrationRepairCreatesAndRewrites", func(t *testing.T) { repairRewriteRegistration(t, true) }},
+		{"RegistrationRepairKeepsAndWritesNothing", func(t *testing.T) { repairRewriteRegistration(t, false) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -155,8 +157,10 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 		_, state := r.a.harness.sessions.Lookup(r.s.id)
 		return state == session.Gone
 	})
+	awaitRegistrationMemory(t, r.a, 0, "the session's entry was deleted")
 	r.register(t, r.s, "A's registration between B's record read and its consumer delete", wantFullPath)
 	awaitPulled(t, r.a.consumers, []string{r.s.id})
+	r.register(t, r.s, "A's next heartbeat, which finds the consumer there again", wantFullPath)
 	if between {
 		r.releasePull = r.holdBetweenPulls(t, r.s)
 	}
@@ -229,7 +233,7 @@ func repairRewritePullWaiting(t *testing.T) {
 	r.await(t, done)
 	testwait.Eventually(t, "A's relay to finish reacting to the consumer delete", func() bool {
 		info, err := r.a.consumers.Info(testwait.Context(t), r.s.id)
-		return err == nil && info.NumWaiting > 0 || r.a.logCount(causeRelayPausedNoConsumer, r.s.id) > 0
+		return err == nil && info.NumWaiting > 0 || r.a.logCount(relayFoundNoConsumer, r.s.id) > 0
 	})
 	r.window.requireCounted(t, "a delete while A's pull waited", 1)
 	r.next(t, "a delete that answered its waiting pull", false)
@@ -250,7 +254,7 @@ func repairRewritePullAfterDelete(t *testing.T) {
 	if got, _ := lines[len(lines)-1]["error"].(string); !strings.Contains(got, bus.ErrSessionConsumerNotFound.Error()) {
 		t.Errorf("the pull sent after the delete ended with %q, want the missing-consumer error produced by a 503", got)
 	}
-	awaitCauseLog(t, r.a, r.s, causeRelayPausedNoConsumer, 0)
+	awaitCauseLog(t, r.a, r.s, relayFoundNoConsumer, 0)
 	between.release()
 	r.await(t, done)
 	r.window.requireCounted(t, "a pull after delete and before repair", 1)
@@ -323,7 +327,11 @@ func repairRewriteStop(t *testing.T) {
 	t.Cleanup(server.Close)
 	cancelled, stopped := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	loops := listenerLoops{stop: func() { cancelPass(); once.Do(func() { close(cancelled) }) }, kvLoopsDone: []<-chan struct{}{done}}
+	loops := listenerLoops{
+		stop:        func() { cancelPass(); once.Do(func() { close(cancelled) }) },
+		receiver:    &durableReceiver{},
+		kvLoopsDone: []<-chan struct{}{done},
+	}
 	fence.release()
 	r.awaitFirstRead(t, done, sentBefore)
 	go func() {
@@ -569,18 +577,24 @@ func repairRewriteCaller(t *testing.T, caller string) {
 	r.next(t, "the repair through the "+caller, true)
 }
 
-func repairRewriteRegistration(t *testing.T) {
+func repairRewriteRegistration(t *testing.T, creates bool) {
 	r := newRepairRewriteRow(t, shortRepairPulls)
 	r.releasePull = r.holdBetweenPulls(t, r.s)
+	consumerBefore, err := r.a.consumers.Info(testwait.Context(t), r.s.id)
+	if err != nil {
+		t.Fatalf("read the consumer before B's registration: %v", err)
+	}
 	var once sync.Once
 	var w *rewriteWindow
 	var before storedEntry
 	var sequence uint64
 	r.deleter.hooks.afterRepairPlan.set(func(string) {
 		once.Do(func() {
-			if err := r.store.js.DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
-				t.Errorf("delete the consumer under B's registration repair: %v", err)
-				return
+			if creates {
+				if err := r.store.js.DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+					t.Errorf("delete the consumer under B's registration repair: %v", err)
+					return
+				}
 			}
 			before = r.store.entry(t, r.s.id)
 			sequence = r.store.writes(t)
@@ -594,12 +608,31 @@ func repairRewriteRegistration(t *testing.T) {
 	}
 	r.deleter.rewrites.await(testwait.Context(t))
 	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
+	consumerAfter, err := r.a.consumers.Info(testwait.Context(t), r.s.id)
+	if err != nil {
+		t.Fatalf("read the consumer after B's registration: %v", err)
+	}
 	sent, outcomes := w.sent()
-	requireOutcomes(t, "the registration repair", sent, outcomes, map[string]int{})
-	w.requireCounted(t, "the registration repair", 0)
+	if creates {
+		requireOutcomes(t, "the registration repair that recreated the consumer", sent, outcomes, map[string]int{"answered": 1})
+		w.requireCounted(t, "the registration repair that recreated the consumer", 1)
+		r.store.requireRewritten(t, r.s.id, before, "the registration repair that recreated the consumer")
+		if stored := r.store.writes(t) - sequence; stored != 1 {
+			t.Errorf("the registration repair stored %d session-bucket messages, want one unchanged rewrite", stored)
+		}
+		if consumerAfter.Created.Equal(consumerBefore.Created) {
+			t.Error("the registration repair kept the deleted consumer's incarnation")
+		}
+		r.next(t, "B's registration repair that recreated the consumer", true)
+		return
+	}
+	requireOutcomes(t, "the registration repair that kept its consumer", sent, outcomes, map[string]int{})
+	w.requireCounted(t, "the registration repair that kept its consumer", 0)
 	after := r.store.entry(t, r.s.id)
 	if after.revision != before.revision || r.store.writes(t) != sequence {
-		t.Errorf("the registration repair rewrote its entry from revision %d to %d; the registration's own write had already moved it", before.revision, after.revision)
+		t.Errorf("the registration repair that created nothing rewrote its entry from revision %d to %d", before.revision, after.revision)
 	}
-	r.next(t, fmt.Sprintf("B's registration repair at entry revision %d", before.revision), true)
+	requireSameConsumer(t, "the registration repair that created nothing", consumerBefore, consumerAfter)
+	r.register(t, r.s, "A's heartbeat after B's registration that kept the consumer", wantFullPath)
+	r.register(t, r.s, "A's next heartbeat without a consumer repair", wantUnchangedPath)
 }

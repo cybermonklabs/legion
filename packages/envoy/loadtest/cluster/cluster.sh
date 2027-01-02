@@ -4,6 +4,8 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
+#   cluster.sh -h | --help
+#       Print this help. It calls no kubectl and needs no --namespace.
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -75,7 +77,9 @@
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused.
+#       template of the same seed dump is reused. The block-index wait leaves out the same four
+#       documents of the same seed dump as stack.sh replay-prepare, and replay-prepared.json names
+#       them as block_index_excluded.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
@@ -109,10 +113,11 @@
 #       runs it); then each
 #       phase's step directories, and the results (curves/, TABLES.md,
 #       STORED-ORDER.md, each step's CODEPATHS.md and codepaths.json), as zstd tar parts under
-#       24 MiB in <run>/upload/; with --upload-issue, each part goes to that Dispatch issue. A
-#       failure is reported, the rest still runs, and collect exits 1. It reads the run's
-#       directory on this pod and touches nothing of the copy, so --run may name a run the lock
-#       does not.
+#       24 MiB in <run>/upload/; with --upload-issue, each part goes to that Dispatch issue. When
+#       a table, the curves or a codepaths report fails, collect says so, runs the rest and exits
+#       1. When a pack or an upload fails, it stops there: the later phases and the results are
+#       not packed. It reads the run's directory on this pod and touches nothing of the copy, so
+#       --run may name a run the lock does not.
 #   cluster.sh status --namespace NS          the lock, the run, its hold, its daemons and its pods.
 #   cluster.sh down --namespace NS [--run ID] deletes everything labelled with the run id and the
 #       lock, removes the run's hold, and waits until nothing of the run is left. A lock of
@@ -121,17 +126,61 @@
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
-#       calls it stale. Refused when no run is up.
+#       calls it stale. Without --run it is refused when no run is up. With --run and no lock it
+#       does not check that the run is up: it starts the daemons and says that the run is held.
 #   cluster.sh all --namespace NS <up's flags> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
 #       quick: 2 min steps, a 5 min hour, replays over 0-5m; full: 10 and 60 min, replays over
 #       0-39m. A manifest whose seed is null or fails its check skips the replay phases, one
-#       line each. all runs no browser typing; with --browsertype-commit and --keep, the run
+#       line each. A seed too old for the build fails replay-prepare, then skips both replays.
+#       all runs no browser typing; with --browsertype-commit and --keep, the run
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
+#
+# The flags. Each is taken by the subcommands whose lines above name it, and --run by more:
+#   --namespace NS            the copy's Kubernetes namespace; every subcommand needs it (below).
+#   --run ID                  the run to act on, in place of the one the lock names (below);
+#                             every subcommand but up and all takes it.
+#   --storage-class SC        the storage class of the Postgres and NATS claims; for GKE, premium-rwo.
+#   --dispatch-commit SHA     the full 40-hex commit whose envoy image Dispatch runs.
+#   --pg-major N              Postgres's major version, which must equal production's (above).
+#   --production-repo OWNER/REPO
+#                             the deployment repository, where up reads production's databaseVersion
+#                             and listenerImage.
+#   --pg-volume SIZE          the Postgres data volume, a whole number of Gi (default 100Gi, at most
+#                             240Gi).
+#   --dispatch-memory SIZE    Dispatch's memory request and limit, 1Gi to 96Gi (default 32Gi).
+#   --listener-image REF      the listener's image (default: production's listenerImage).
+#   --stored-order-source SHA the commit whose INFRA-707 files build the stored-order checker into
+#                             the --dispatch-commit tree (The stored-order checker, below).
+#   --stored-order-checker-commit SHA
+#                             build the stored-order checker wholly from SHA instead (below).
+#   --browsertype-commit SHA  the commit whose browsertype types for --typing (Browser typing, below).
+#   --attribute-spend         require the copy's billing label (below).
+#   --profile quick|full      all's step and replay lengths, and whether it refines (above).
+#   --manifest FILE           the replay's manifest (default ../replay-2026-10-26.json).
+#   --from-dir DIR            copy the replay's parts from DIR instead of downloading them.
+#   --upload-issue KEY        the Dispatch issue that each of collect's tar parts goes to.
+#   --keep                    all leaves the run up and held instead of running down at its end.
+#   --keep-for DURATION       how long --keep holds the run (default 2h).
+#   --for DURATION            how long hold holds the run (default 2h).
+#   --duration D              the window of a step (default 10m), of each series step (10m) and of
+#                             soak (60m), or the drive's measured time in open-docs (1h).
+#   --schedule S              a step's rate inside the window, segment by segment: F1x:D1,F2x:D2,...
+#   --reads-only              a step's load with no events, only requests.
+#   --typing                  browser typing beside a step or a replay (below).
+#   --typing-peers N          browser typing's peers (default 2).
+#   --typing-rate R           each peer's keystroke updates per second (default 5).
+#   --typing-docs K           the documents typed into (default 20).
+#   --open-docs M             the open-documents drive at M × the reading beside a step or a replay
+#                             (below).
+#   --from D, --to D          a replay's sub-window, from the bundle's instant (default 0 and 39m).
+#   --multiple M              open-docs: M × the reading's documents held open, M from 1 to 100.
+#   --warmup D                open-docs: the drive's warm-up (default 5m).
+#   --updates-per-minute U    open-docs: each socket's typing rate (default 1).
 #
 # The deployment can set LOADTEST_BILLING_LABEL_KEY to attribute the copy's spend to a session.
 # up and all accept --attribute-spend to require that setting. With no key, the copy has no
@@ -169,7 +218,8 @@
 # The stored-order check (INFRA-707's oracle): after each step's and each replay's loadgen run,
 # while Dispatch still runs, the runner runs the checker's `stored-order --since <meta.json
 # window_start>`, with the copy's DATABASE_URL on its standard input (never on a command line),
-# within STORED_ORDER_SECONDS. A step that typed runs it twice inside that bound: first over the
+# within LOADTEST_STORED_ORDER_SECONDS (a whole number of seconds, default 7200). A step that typed
+# runs it twice inside that bound: first over the
 # typed documents alone (one --artifact of each), into <step>/stored-order-typed.txt and
 # stored-order-typed.json, so their result stands even when the run that follows times out; then
 # over every document, into <step>/stored-order.txt and <step>/stored-order.json (the checker's
@@ -196,8 +246,8 @@
 # reads a person from (manifests/dispatch.yaml's DISPATCH_IDENTITY), since Dispatch admits only
 # a person into a document room (sjawhar/legion#2541). browsertype is given no token of the
 # copy: its peers are the people the header names, and all it holds of the step is the document
-# list under /work/typing, removed when typing stops. (The runner does hold the copy's tokens:
-# loadgen run is given them on its command line.) A
+# list under /work/typing, removed when typing stops. (The runner does hold the copy's tokens, in
+# files of mode 600: loadgen run is given the paths of the files on its command line.) A
 # replay's documents are the artifacts with the most agent
 # writes (artifact.version events the replay sends) in the bundle's window.jsonl over the
 # sub-window, mapped to the copy's ids through public.loadtest_replay_ids; a load step's are the K
@@ -211,8 +261,8 @@
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
 #
-# The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
-# documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
+# The open-documents drive (open-docs, and step and replay --open-docs M; README.md, Cluster copy):
+# loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
 # (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
 # its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the
 # copy's namespace, the Job drive (manifests/drive.yaml: 4 CPU / 8Gi, its container asleep until
@@ -297,7 +347,7 @@
 # end by themselves after the step's window, grace and drain, still loading the copy. down ends
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
 # step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
-# (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
+# (README.md, Cluster copy). What the killed step leaves on this pod ends on its
 # own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
 # pid and start time, and each ends at its next poll once that shell is gone, recording nothing
@@ -365,9 +415,9 @@
 # directory ${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/ (state.json, mode
 # 600, holds the digests and the run's random credentials; cgroup.jsonl; steps/; logs/); --run ID
 # names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
-# sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
-# with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
-# --from-dir, since the manifest names none).
+# sha256sum, uv (collect), git (up), python3 3.9 or later (up --stored-order-source), dispatch
+# (collect --upload-issue), and LOADTEST_REPLAY_ISSUE with DISPATCH_URL and DISPATCH_TOKEN_FILE
+# (replay-prepare's downloads; the issue even with --from-dir, since the manifest names none).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -377,6 +427,11 @@ ENVOY_DIR=$(cd -- "$here/../.." && pwd)
 REPO_DIR=$(cd -- "$ENVOY_DIR/../.." && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/../common.sh"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help) help_text ;;
+  esac
+fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
@@ -920,7 +975,7 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
     -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }
@@ -1244,7 +1299,7 @@ psql_at() {
   kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c 'set statement_timeout = 0' -c "$2"
 }
 
 copy_exec() {
@@ -1632,7 +1687,7 @@ check_dispatch_identity() {
   elif [ "$status" = 400 ] && jq -e '.expected == ["target_session"]' <<<"$body" >/dev/null 2>&1; then
     note "the listener admits Dispatch's token ($principal, issued by $(state .oidc_issuer)); its build reads no send's role mark, so the replay's role-routed sends reach their targets unmarked"
   else
-    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener still starting or one that cannot read its issuer. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
+    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener that cannot read its issuer or a listener build without the delivery lease still starting. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
   fi
 }
 
@@ -1792,9 +1847,15 @@ prebuilt_valid() {
 }
 
 build_at_commit() {
-  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0
+  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0 module_files path
+  local archive_paths=(packages/envoy)
+  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum) || return 1
+  while IFS= read -r path; do
+    [ -z "$path" ] || archive_paths+=("$path")
+  done <<<"$module_files"
   src=$(mktemp -d "${out%/*}/.build-src.XXXXXX") || return 1
-  { git -C "$REPO_DIR" archive "$commit" packages/envoy | tar -C "$src" -xf - &&
+  { git -C "$REPO_DIR" archive "$commit" "${archive_paths[@]}" | tar -C "$src" -xf - &&
+    in_tree_go_module "$src" "$commit" &&
     { [ -z "$source" ] || stored_order_overlay "$src" "$commit" "$source"; } &&
     (cd -- "$src/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -buildvcs=false -o "$out" "$pkg"); } || rc=$?
   rm -rf -- "$src"
@@ -1834,7 +1895,8 @@ stored_order_register() {
 }
 
 stored_order_overlay() {
-  local dir=$1 commit=$2 source=$3 entry
+  local dir=$1 commit=$2 source=$3 entry envoy_prefix
+  local target_go_dir=${1%/*}/.target-go
   if ! entry=$(stored_order_entry "$source"); then
     printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$STORED_ORDER_REGISTRY" >&2
     return 1
@@ -1843,6 +1905,13 @@ stored_order_overlay() {
     printf 'the overlay: git archive of %s from source commit %s failed\n' "${STORED_ORDER_FILES[*]}" "$source" >&2
     return 1
   fi
+  # shellcheck source=scripts/e2e/lib/target-go.sh
+  declare -F target_go_prefix >/dev/null || . "$ENVOY_DIR/../../scripts/e2e/lib/target-go.sh"
+  envoy_prefix=$(target_go_prefix "$dir" packages/envoy) || return 1
+  local -a sources=()
+  target_go_pairs sources "$dir" "$dir" "${STORED_ORDER_FILES[@]}"
+  target_go_rewrite github.com/sjawhar/envoy "$envoy_prefix" "${sources[@]}" || return 1
+  target_go_rewrite github.com/cybermonklabs/legion/packages/envoy "$envoy_prefix" "${sources[@]}" || return 1
   stored_order_register "$dir/$STORED_ORDER_REGISTRY" "$entry" "$commit"
 }
 
@@ -3167,8 +3236,17 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
-  if pg_has_table "$db" document_block_versions; then counts="(select count(*) from document_block_versions where version is null)"; fi
+  local db=$1 skip='' counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  BLOCK_INDEX_EXCLUDED=null
+  if pg_has_table "$db" document_block_versions; then
+    skip=$(replay_block_index_skip "$2")
+    if [ -n "$skip" ]; then
+      BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$2" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+        --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+      note "seed dump $2: the block-index wait leaves out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
+    fi
+    counts="(select count(*) from document_block_versions where version is null$skip)"
+  fi
   if pg_has_table "$db" block_grammar_owed; then counts="${counts:+$counts+}(select count(*) from block_grammar_owed)"; fi
   if [ -z "$counts" ]; then
     note "database $db has no block-index backfill tables"
@@ -3292,14 +3370,13 @@ replay_prepare_run() {
   [[ $schema =~ ^[0-9]+$ ]] || die "Dispatch's /healthz reports no schema_version: $HEALTHZ"
   s_migrate=$(elapsed_since "$t0")
   t0=$EPOCHREALTIME
-  wait_block_index dispatch
+  wait_block_index dispatch "$dump_sha"
   s_backfill=$(elapsed_since "$t0")
   wait_dispatch_quiet
   stop_copy
 
   t0=$EPOCHREALTIME
-  postgres_exec psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -c 'set statement_timeout = 0' -c 'vacuum analyze' >/dev/null ||
-    die "vacuum analyze of database dispatch failed"
+  psql_write dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
   s_vacuum=$(elapsed_since "$t0")
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"
@@ -3316,10 +3393,11 @@ replay_prepare_run() {
     --argjson inputs "$s_inputs" --argjson stream "$s_stream" --argjson restore "$s_restore" \
     --argjson migrate "$s_migrate" --argjson backfill "$s_backfill" --argjson quiet "$QUIET_SECONDS" \
     --argjson vacuum "$s_vacuum" --argjson csum "$s_checksum" --argjson total "$(elapsed_since "$total0")" \
+    --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     '{template: $template, manifest: $manifest, seed_dump_sha256: $dump, bundle_tar_zst_sha256: $tar,
       bundle_meta_sha256: $meta, dispatch_commit: $commit, dispatch_image: $image,
       migration_before: $before, migration_after: $after, schema_version: $schema, checksum: $checksum,
-      postgres_version: $pg, prepared_at: $at,
+      postgres_version: $pg, prepared_at: $at, block_index_excluded: $excluded,
       seconds: {inputs: $inputs, stream: $stream, restore: $restore, migrate: $migrate, backfill: $backfill,
         quiet: $quiet, vacuum: $vacuum, checksum: $csum, total: $total}}' >"$rec"
   note "replay-prepare done: template $REPLAY_TEMPLATE; $(jq -c '{migration_before, migration_after, schema_version, checksum, seconds}' "$rec")"

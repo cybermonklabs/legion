@@ -369,8 +369,8 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build the missing search index: %v", err)
 		}
-		if len(built) != 1 || built[0] != index.Name {
-			t.Fatalf("BuildSearchIndexes built %q, want only %s", built, index.Name)
+		if len(built) != 1 || built[0] != (store.SearchIndexBuildResult{Name: index.Name, Outcome: store.SearchIndexBuilt}) {
+			t.Fatalf("BuildSearchIndexes returned %+v, want only %s built", built, index.Name)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {
@@ -527,10 +527,13 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			defer close(done)
 			legionfacts.Run(running, deps)
 		}()
-		stop := sync.OnceFunc(func() {
-			cancel()
-			testwait.Receive(t, "the actual facts consumer to stop", done)
-		})
+		var stopOnce sync.Once
+		stop := func() {
+			stopOnce.Do(func() {
+				cancel()
+				testwait.Receive(t, "the actual facts consumer to stop", done)
+			})
+		}
 		t.Cleanup(stop)
 		defer stop()
 		testwait.Until(t, "the actual facts consumer to commit its mark, drain and read through every feed", func() (bool, bool) {

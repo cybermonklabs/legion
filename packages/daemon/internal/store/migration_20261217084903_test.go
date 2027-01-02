@@ -4,12 +4,22 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const coreRunnerVersion = 20261217084903
+
+func severalMergesRollbackResidue(line string) bool {
+	return strings.HasPrefix(line, "column task_retros.") ||
+		strings.HasPrefix(line, "constraint task_retros.") && !strings.HasPrefix(line, "constraint task_retros.task_retros_issue_generation_fkey ") ||
+		strings.HasPrefix(line, "index task_retros_pkey ") ||
+		strings.HasPrefix(line, "index task_retros_open_tree ") ||
+		line == "column plan_tasks.does_not_merge boolean NO false" ||
+		line == "constraint plan_tasks.plan_tasks_does_not_merge_not_null NOT NULL does_not_merge"
+}
 
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
@@ -37,23 +47,40 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q: each row the release before cannot decode deleted, the start's three keys taken off and every other row and key kept", got, want)
 	}
+	checkWaysBackLeaveTheReleaseBefore(t, coreRunnerVersion-1)
+}
+
+// lastVersionBeforeTaskImport is the newest schema that a project may roll back from:
+// docs/rollbacks/20261228153458_task_workflow_imports.md forbids a rollback past that migration.
+// It carries no way back and calls legion_tree_fence, which the way back of 20261222035058 drops, so
+// no schema below the fence takes it. The ways back from the newest schema down to
+// idleReleaseRemovedVersion have their own comparison, in
+// TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward.
+const lastVersionBeforeTaskImport = taskWorkflowImportsVersion - 1
+
+// checkWaysBackLeaveTheReleaseBefore runs the ways back from lastVersionBeforeTaskImport to below, and
+// compares the schema with that of below and the migrations between them that carry no way back.
+func checkWaysBackLeaveTheReleaseBefore(t *testing.T, below int) {
+	t.Helper()
+	rolledBack := emptyStore(t)
+	migrateThrough(t, rolledBack, lastVersionBeforeTaskImport)
+	runTheWaysBack(t, openWayBackConn(t, rolledBack), below, lastVersionBeforeTaskImport, "LEGION")
 	before := emptyStore(t)
-	migrateThrough(t, before, coreRunnerVersion-1)
-	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
-	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
-		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+	migrateThrough(t, before, below)
+	applyNoWayBackAbove(t, before, below, lastVersionBeforeTaskImport)
+	if extra, missing := shapeDiff(schemaShape(t, rolledBack), schemaShape(t, before)); len(extra)+len(missing) != 0 {
+		t.Fatalf("the ways back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
 	}
 }
 
-func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
+func applyNoWayBackAbove(t *testing.T, store *Store, version, through int) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version <= version {
+		if migration.Version <= version || through != 0 && migration.Version > through {
 			continue
 		}
 		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {

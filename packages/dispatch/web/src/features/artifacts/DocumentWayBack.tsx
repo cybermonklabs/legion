@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -12,7 +13,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
@@ -25,6 +26,9 @@ export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to c
 
 export const CLOSED_ISSUE_DELETE_REFUSAL =
   "This issue is closed. Reopen it to delete this document.";
+
+export const CLOSED_ISSUE_NAME_VERSION_REFUSAL =
+  "This issue is closed. Reopen it to name a version.";
 
 const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
@@ -102,16 +106,19 @@ export function CorrectTitle({
       busyLabel="Saving…"
       formLabel="Correct title"
       idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
-            setTitle(artifact.name);
-            setCorrecting(true);
-          }}
-          refusal={refusal}
+        <Button
+          data-acts-at-once=""
+          onClick={
+            heldPress(false, () => {
+              setTitle(artifact.name);
+              setCorrecting(true);
+            }).onClick
+          }
+          refused={refusal ?? undefined}
+          variant="secondary-compact"
         >
           Correct title
-        </RefusableButton>
+        </Button>
       }
       onCancel={() => {
         setCorrecting(false);
@@ -185,14 +192,14 @@ export function RemoveDocument({
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        busy={busy}
-        look="secondary-compact"
-        onPress={() => setConfirming(true)}
-        refusal={refusal}
+      <Button
+        onClick={heldPress(remove.isPending, () => setConfirming(true)).onClick}
+        pending={remove.isPending}
+        refused={refusal ?? undefined}
+        variant="secondary-compact"
       >
-        Delete
-      </RefusableButton>
+        {busy ?? "Delete"}
+      </Button>
       {problem === undefined || confirming ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}

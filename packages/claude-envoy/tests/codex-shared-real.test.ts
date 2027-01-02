@@ -29,14 +29,15 @@ import { dropsWaiting } from "@legion/test-fixtures/postgres"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
+import type { NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { Server, Subprocess } from "bun"
-import { connect, type NatsConnection, StringCodec } from "nats"
 import {
   type DispatchStack,
   startDispatchStack,
   useDispatchStackDirectory,
 } from "../../envoy-client/test/dispatch-stack"
-import { codexServersDirectory, currentOwner } from "../src/codex/codex-owner"
+import { codexServersDirectory, currentOwner, hasStandbyServer } from "../src/codex/codex-owner"
 import {
   codexSessionRecordFile,
   readCodexSessionRecord,
@@ -46,12 +47,12 @@ import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
+  LEGION_TEST_CODEX,
   LEGION_TEST_CODEX_SHARED_CASE: activeCase,
-  LEGION_TEST_CODEX_SHARED_BINARY: codex,
+  LEGION_TEST_CODEX_SHARED_BINARY: codex = LEGION_TEST_CODEX,
   LEGION_TEST_CODEX_SHARED_OLD_BINARY: oldCodex,
   LEGION_TEST_CODEX_SHARED_NO_TRUST: noTrust,
   LEGION_TEST_CODEX_SHARED_PLUGIN: prebuiltPlugin,
-  DISPATCH_TEST_DATABASE_URL: database,
   PATH = "",
 } = process.env
 const packageRoot = resolve(import.meta.dir, "..")
@@ -70,10 +71,9 @@ const work = temporaryDirectory(workPrefix, {
 })
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
-const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
-const setupBound = 480_000
+const setupBound = 60_000
 const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
@@ -1251,7 +1251,6 @@ async function setup() {
       write: () => undefined,
     },
   })
-  const codec = StringCodec()
   const delivery = createConsumerDelivery({
     sessionID: peer,
     ledger,
@@ -1266,7 +1265,7 @@ async function setup() {
       },
       log: (message, error) => console.error(message, error),
     },
-    publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+    publish: (reply, body) => nats.publish(reply, body),
     persist: () => true,
   })
   nats.subscribe(delivery.subject, {
@@ -1285,6 +1284,7 @@ async function setup() {
     driving: false,
     selfSubscribed: true,
     plugin: { name: "@legion/envoy-client", version: "codex-shared-verification" },
+    transcriptSources: { kind: "none" },
     delivery: delivery.registration(),
   })
   delivery.answered(answer.delivery)
@@ -1514,13 +1514,22 @@ scenario("delivered", () =>
 scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
+    const servers = async () => codexServersDirectory(home.pluginData, (await a.server()).parent)
+    const first = sharedMcp
+      ? undefined
+      : await untilFound(`an owner entry for thread ${a.id}`, async () =>
+          currentOwner(await servers()),
+        )
     const b = await startThread(home)
-    if (!sharedMcp) {
-      const aServer = await a.server()
-      const bServer = await b.server()
-      const owner = await currentOwner(codexServersDirectory(home.pluginData, aServer.parent))
-      expect(owner?.pid).toBe(aServer.pid)
-      expect(owner?.pid).not.toBe(bServer.pid)
+    if (first !== undefined) {
+      const directory = await servers()
+      const standby = async () => (await hasStandbyServer(directory, first)) || undefined
+      await untilFound(`the entry of thread ${b.id}'s server`, standby)
+      const owner = await untilFound(`an owner entry beside thread ${b.id}`, () =>
+        currentOwner(directory),
+      )
+      expect(owner.pid).toBe((await a.server()).pid)
+      expect(owner.pid).not.toBe((await b.server()).pid)
     }
     const ready = await Promise.all([idle(a), idle(b)])
     await Promise.all(
@@ -2468,9 +2477,9 @@ scenario("own-process", async () => {
   return unknown
 })
 
-describe("the Envoy plugin on the real Codex binary", () => {
-  if (enabled) {
-    beforeAll(setup, 480_000)
+describe("the Envoy plugin on a real Codex app server", () => {
+  if (activeCase !== undefined) {
+    beforeAll(setup, 60_000)
     afterAll(async () => {
       restartRowGuard(teardownBound)
       const failures: unknown[] = []
@@ -2562,7 +2571,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
   }
   for (const { name, run } of scenarios) {
     // If this test fails because it is brittle, delete it.
-    test.skipIf(!enabled || activeCase !== name)(name, async () => {
+    test.skipIf(activeCase !== name)(name, async () => {
       let servedPrinted = false
       try {
         const unknown: Unknown[] = [...((await run()) ?? [])]

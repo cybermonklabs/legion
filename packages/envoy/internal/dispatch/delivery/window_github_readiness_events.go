@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -405,7 +406,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 	case "pr":
 		switch p["action"] {
-		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed":
+		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed", "review_requested", "review_request_removed":
 		default:
 			return nil
 		}
@@ -421,6 +422,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return err
 		}
 		if recorded {
+			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
@@ -467,7 +471,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			where repo = $1 and $5 <> ''
 		) witness
 		cross join lateral (
-			select coalesce(v.observation->'rules'->>'ref' = w.default_branch and
+			select coalesce(v.observation->'rules'->>'ref' =
+				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref) and
 				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
 				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
@@ -501,6 +506,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	})
 	if err != nil {
 		return err
+	}
+	if kind == "push" {
+		after := p["after"]
+		if commitid.Zero(after) {
+			after = ""
+		}
+		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
+			return err
+		}
 	}
 	changed := false
 	for _, h := range found {
@@ -562,6 +576,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if known && !s.requiredBy(rules, h.required, h.apps) {
 				continue
 			}
+			// Keep the delivery while rules are unread, but only a known
+			// required check can make a targeted readiness read due.
 			invalidate = known && !s.answeredBy(checks)
 			if !h.f.rememberStatus(s) {
 				continue
@@ -575,12 +591,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeChecks = "UNKNOWN", nil
+				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
 				h.o.NonCandidate = false
 			}
 		}
@@ -668,7 +684,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		}
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
-		}} rateLimit{cost}}`, map[string]any{"id": d.Node}, &data, cost); err != nil {
+		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
 			continue
 		}

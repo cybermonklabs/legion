@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -40,10 +41,13 @@ func startSweep(t *testing.T, sweeper *redeliver.Sweeper, interval time.Duration
 		defer close(done)
 		sweeper.Run(ctx, interval, leases)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the running sweep to return after cancellation", done)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
+		})
+	}
 	t.Cleanup(stop)
 	return stop
 }
@@ -87,7 +91,7 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	state := openState(t)
 	sweeper := &redeliver.Sweeper{
 		GitHub: github,
-		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		Logger: slog.New(slog.DiscardHandler),
 	}
 	stop := startSweep(t, sweeper, time.Hour, leases)
@@ -216,7 +220,9 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 				logs := &lockedBuffer{}
 				lease := &sweepLease{}
 				sweeper := &redeliver.Sweeper{
-					Open:   func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNoStateInABubble },
+					Open: func(context.Context) (envoybustest.KeyValue, error) {
+						return envoybustest.KeyValue{}, errNoStateInABubble
+					},
 					Logger: slog.New(slog.NewTextHandler(logs, nil)),
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -277,6 +283,83 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger (captureDefaultLogs), where the lease logs.
+func TestAPassThatSpentItsRequestsIsFollowedAtOnceUnderTheLease(t *testing.T) {
+	leases := redeliverTestLeases(t)
+	logs := captureDefaultLogs(t)
+	h := newHarnessWithoutRateStore(t)
+	h.clock.Set(h.clock.Now().Truncate(redeliver.Interval))
+	h.sweptUpToNow()
+	for i := range 5 {
+		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+	}
+	const pace = time.Minute
+	sweeper := h.sweeper()
+	sweeper.MaxRequests, sweeper.Pace = 2, pace
+	start := h.clock.Now()
+	stop := startSweep(t, sweeper, redeliver.Interval, leases)
+	for request := 1; request <= 5; request++ {
+		h.clock.AwaitArmedAt(t, fmt.Sprintf("the pause after request %d", request), h.clock.Now().Add(pace))
+		if got := len(h.requests()); got != request {
+			t.Fatalf("%s after the first request %d were sent, want %d: one each minute, across the passes", h.clock.Now().Sub(start), got, request)
+		}
+		h.clock.Advance(pace)
+	}
+	testwait.Next(t, "the third pass to end", h.logs.Stream(), func(line string) bool {
+		return strings.Contains(line, `msg="webhook redelivery sweep"`) && strings.Contains(line, " capped=false")
+	})
+	h.clock.AwaitArmed(t, "the wait after a pass with requests to spare", 1)
+	stop()
+	if got := h.logs.count("webhook redelivery sweep", " capped=true"); got != 2 {
+		t.Errorf("%d passes ended at their cap, want 2:\n%s", got, h.logs)
+	}
+	if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
+		t.Errorf("%d passes were skipped, want none: each pass that spent its requests lasts longer than the lease's period\n%s", skipped, logs)
+	}
+}
+
+func TestACappedPassWaitsAnIntervalWhereAnotherProcessTookTheLease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		listed func(*harness)
+	}{
+		{"after a pass that read the whole list", func(*harness) {}},
+		{"after a pass whose listing failed", func(h *harness) { h.webhook.FailListingAfter(0, http.StatusBadGateway) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutRateStore(t)
+			h.sweptUpToNow()
+			for i := range 3 {
+				h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+			}
+			tc.listed(h)
+			sweeper := h.sweeper()
+			sweeper.MaxRequests = 1
+			var tries atomic.Int64
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sweeper.RunUnderLease(ctx, redeliver.Interval, func(ctx context.Context, _ *slog.Logger, _ duty.Leases, _ string, _ time.Time, _ time.Duration, pass func(context.Context)) bool {
+					if tries.Add(1) == 2 {
+						return false
+					}
+					pass(ctx)
+					return true
+				})
+			}()
+			h.clock.AwaitArmed(t, "the wait of the process that lost the lease", 1)
+			if got, asked := tries.Load(), len(h.requests()); got != 2 || asked != 1 {
+				t.Errorf("before its wait the process tried the lease %d times and sent %d requests, want 2 and 1: one capped pass, one try the other process won, then the wait", got, asked)
+			}
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
+		})
+	}
+}
+
 //nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter) and replaces the default logger (captureDefaultLogs).
 func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	const sweeps = 4
@@ -294,7 +377,7 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
-		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		Logger: slog.New(slog.NewTextHandler(io.MultiWriter(events, swept), nil)),
 		Clock:  fake,
 	}

@@ -3,22 +3,16 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
+import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
-import {
-  borderStrong,
-  dismissButtonText,
-  focusVisibleRing,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  surfaceBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
@@ -36,12 +30,6 @@ interface NavigateEvent extends Event {
 interface Navigation {
   addEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
-}
-
-declare global {
-  interface Window {
-    readonly navigation?: Navigation;
-  }
 }
 
 async function deploymentChanged(): Promise<boolean> {
@@ -158,8 +146,6 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-/**
- */
 function chunkReloadRecordable(now: number): boolean {
   try {
     const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
@@ -209,7 +195,7 @@ declare global {
 }
 
 export function installChunkFailureRecovery(): () => void {
-  const navigation = window.navigation;
+  const { navigation }: Window & { readonly navigation?: Navigation } = window;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
@@ -288,8 +274,6 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
-/**
- */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
@@ -337,42 +321,42 @@ export function DeploymentResilience(): ReactNode {
     return () => window.removeEventListener("focus", checkForUpdate);
   }, []);
 
-  if (!updateAvailable) {
-    return null;
-  }
-
   return (
-    <section
-      aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
-      ref={bannerRef}
-      role="status"
-    >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {reload.held
-          ? UNSAVED_HOLD_WORDS
-          : "A new version is available - Reload to receive all updates"}
-      </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <button
-          className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={reload.press}
-          type="button"
+    <div aria-live="off" className="contents">
+      {updateAvailable ? (
+        <section
+          aria-label="A new version is available"
+          className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 ${NOTICE_LAYER} mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+          ref={bannerRef}
+          role="status"
         >
-          Reload
-        </button>
-        <button
-          aria-label="Dismiss update notice"
-          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
-          onClick={() => {
-            dismissed.current = true;
-            setUpdateAvailable(false);
-          }}
-          type="button"
-        >
-          Dismiss
-        </button>
-      </div>
-    </section>
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            {reload.held
+              ? UNSAVED_HOLD_WORDS
+              : "A new version is available - Reload to receive all updates"}
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button onClick={reload.press} type="button" variant="primary">
+              Reload
+            </Button>
+            <Button
+              aria-label="Dismiss update notice"
+              onClick={() => {
+                const modal = innermostModal();
+                if (modal !== null && bannerRef.current?.contains(document.activeElement)) {
+                  focusOwnStop(modal);
+                }
+                dismissed.current = true;
+                setUpdateAvailable(false);
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }

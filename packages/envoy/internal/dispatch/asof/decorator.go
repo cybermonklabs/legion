@@ -14,10 +14,10 @@ import (
 // Decorate is inner under the cut decorator, which a pool is opened with (store.WithDecorator,
 // store.NewPool). Under a context that carries no cut (CutFrom), each call goes to inner as the
 // caller made it. Under a cut, the decorator binds each statement that it sends to the cut (Bind)
-// before it sends it: a statement of Query, QueryRow, Exec or SendBatch, and each statement of a
-// transaction that BeginTx opens and of its savepoints (cutTx). Each of them runs in a read-only
-// transaction, so the database refuses a write that Bind cannot see, such as a read that calls
-// nextval. A statement that Bind refuses is not sent, and the call returns the refusal. The
+// before it sends it: a statement of Query, QueryRow, Exec, SendBatch or SendBatchInOneTrip, and
+// each statement of a transaction that BeginTx opens and of its savepoints (cutTx). Each of them
+// runs in a read-only transaction, so the database refuses a write that Bind cannot see, such as a
+// read that calls nextval. A statement that Bind refuses is not sent, and the call returns the refusal. The
 // decorator refuses each connection the pool would hand out and a copy (CheckContext).
 func Decorate(inner store.Conn) store.Conn { return decorator{inner: inner} }
 
@@ -187,6 +187,8 @@ type cutTx struct {
 	pgx.Tx
 	cut Cut
 }
+
+func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	savepoint, err := t.Tx.Begin(ctx)
@@ -400,6 +402,7 @@ func (b errBatchResults) Tx() pgx.Tx                       { return nil }
 // The pool's methods that hand out a connection or copy are refused (decorator.CheckContext), and
 // so is a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because that
 // query sets its own access mode, and the decorator opens each transaction under a cut read-only. A
+// one-trip batch under a cut is refused on a transaction opened with none, which reads the present. A
 // transaction opened under a cut refuses its CopyFrom, Prepare, LargeObjects and Conn for the same
 // reasons; LargeObjects and Conn return no error, so they panic with this error.
 type RefusedAtCutError struct {

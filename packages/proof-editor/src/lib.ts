@@ -12,6 +12,7 @@ import {
 } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
@@ -41,7 +42,6 @@ import {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
-import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -52,8 +52,6 @@ import {
   heatmapCtx,
   heatmapPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
-import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
   marksPlugins,
@@ -79,6 +77,7 @@ import {
   creatableDomParser,
   type HostBlockRenderer,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -96,16 +95,22 @@ import {
   dispatchActionBarPlugin,
   setAccess,
 } from "./dispatch-action-bar";
+import {
+  dispatchLinkOpenPlugin,
+  linkAtCaret,
+  type OpenLink,
+  openLinkAtCaret,
+} from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
-import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import type { NativeLinkPath } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -145,6 +150,8 @@ import {
   configureDispatchLinks,
   dispatchMarkPlugins,
   frontmatterSchema,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
@@ -161,16 +168,19 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { quotePosition } from "./quote-anchor";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
   remarkRecordMark,
   removeRecordMark,
+  resolveRecordMarkRange,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
+  updateReferenceTabStops,
 } from "./reference-decorations";
 import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
 import {
@@ -223,9 +233,9 @@ export type {
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
+export type { OpenLink } from "./dispatch-link-open";
 export type {
   MarkAction,
-  PopoverActionKind,
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
@@ -315,6 +325,10 @@ export interface CreateProofEditorOptions {
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
+  openLink?: OpenLink;
+  caretShortcutInHost?: boolean;
+  nativeLinkPath?: NativeLinkPath;
+  webLinkReference?: (href: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -345,6 +359,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
+  linkAtCaret(): string | null;
+  openLinkAtCaret(): boolean;
+  focusComment(anchor: {
+    mark_id?: string;
+    occurrence?: number;
+    placement?: RecordMarkPlacement;
+    quote: string;
+  }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
   focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   setActiveMarks(markIds: readonly string[]): void;
@@ -521,12 +543,13 @@ async function theConstruction(
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, "");
-      configureDispatchLinks(ctx);
+      configureDispatchLinks(ctx, opts.webLinkReference);
       configureListTab(ctx);
     })
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
+    .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(
@@ -554,6 +577,7 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)
     .use(heatmapCtx)
@@ -563,13 +587,12 @@ async function theConstruction(
     .use(agentCursorPlugin)
     .use(suggestionsPlugins);
 
-  const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
-  if (marginMode) {
+  if (opts.openLink !== undefined)
+    builder.use(dispatchLinkOpenPlugin(opts.openLink, opts.caretShortcutInHost === true));
+  if (opts.onMarkClick || opts.onMarkHover) {
     builder.use(
       dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
     );
-  } else if (proofMarks) {
-    builder.use(markPopoverPlugin).use(arrowCommentPlugin);
   }
   if (proofMarks)
     builder.use(
@@ -590,7 +613,6 @@ async function theConstruction(
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
-    .use(markdownLinkClickPlugin)
     .use(marksPlugins)
     .use(tableKeyboardPlugin)
     .use(wholeTextInputPlugin)
@@ -599,6 +621,7 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
+    .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
@@ -656,11 +679,11 @@ async function theConstruction(
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
     setAccess(view, access);
+    const editable = view.editable;
     view.setProps({ editable: () => access === "edit" });
+    if (view.editable !== editable) updateReferenceTabStops(view);
   };
   applyAccess(currentAccess);
-
-  opts.beforeBuild?.(view);
 
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
@@ -669,8 +692,6 @@ async function theConstruction(
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
-  const unregisterPopoverHook =
-    marginMode || !proofMarks ? () => {} : registerPopoverHookInstance(view, opts.onMarkAction);
 
   const typedBlockCommands = createTypedBlockCommands({
     blockSchema: opts.blockSchema,
@@ -778,6 +799,34 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return defineSelection(view);
     },
+    linkAtCaret() {
+      return view.isDestroyed || !view.editable ? null : (linkAtCaret(view) ?? null);
+    },
+    openLinkAtCaret() {
+      return opts.openLink !== undefined && openLinkAtCaret(view, opts.openLink);
+    },
+    focusComment({ mark_id: markId, occurrence, placement, quote }) {
+      if (view.isDestroyed) return;
+      const { state } = view;
+      const marked =
+        markId === undefined
+          ? undefined
+          : resolveRecordMarkRange(state, markId, quote, placement ?? null);
+      const position =
+        marked !== undefined && !("refused" in marked)
+          ? marked.from
+          : occurrence === undefined
+            ? undefined
+            : quotePosition(state.doc, { occurrence, quote });
+      if (position !== undefined) {
+        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(position))));
+      }
+      if (!view.editable) {
+        if (!view.dom.hasAttribute("tabindex")) view.dom.tabIndex = -1;
+        view.dom.focus({ preventScroll: true });
+      }
+      view.focus();
+    },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
@@ -854,7 +903,6 @@ async function theConstruction(
         show(root);
         delete root.dataset.writePath;
       }
-      unregisterPopoverHook();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
@@ -865,6 +913,13 @@ async function theConstruction(
       return torndown;
     },
   };
+
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    void handle.destroy();
+    throw error;
+  }
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -45,7 +46,12 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 	if b.Person != pilot.Person || b.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(b.Projects, []string{pilot.Project}) {
 		return oauthstore.ActorBinding{}, ErrActorGrantBeyondAuthority
 	}
-	return p.store.RegisterActorBinding(ctx, b)
+	stored, from, err := p.store.RegisterActorBinding(ctx, b, pilot.Principal())
+	if err == nil && from != "" {
+		slog.Warn("broker: the actor binding's registration took the pilot's session name from its holder",
+			"session", b.Session, "from", from, "generation", b.Generation)
+	}
+	return stored, err
 }
 
 func (p *Provider) EndActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) error {
@@ -137,7 +143,7 @@ func stampActorClaims(claims *oauthwire.Claims, b oauthstore.ActorBinding) {
 	if b.ProjectScope == oauthwire.ProjectScopeNamed && len(b.Projects) == 1 {
 		claims.LegacyProject = b.Projects[0]
 	}
-	claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
+	claims.ActorUID, claims.Owner, claims.BindingGeneration, claims.BindingID = b.ActorUID, b.Owner, b.Generation, b.ID
 }
 
 func (p *Provider) trackActorResponse(ctx context.Context, b oauthstore.ActorBinding, response oauth2.AccessResponder) error {
@@ -194,15 +200,24 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 	at := p.exchange.lifetimeClock().Now()
-	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at)
+	useNumber, err := p.tellSessionUse(ctx, pilot.Principal(), claims, at.UTC().Truncate(time.Second))
 	if err != nil {
+		p.writeError(ctx, w, nil, err)
+		return
+	}
+	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at, useNumber)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	if err := p.tellPath(ctx, request, response, true); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 
-func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
+func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time, useNumber int64) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 	fail := func(err error) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 		return nil, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -242,8 +257,8 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
-	if err := p.store.Commit(tx); err != nil {
-		return fail(err)
+	if err := p.commitSessionUse(ctx, tx, claims.Session, useNumber); err != nil {
+		return nil, nil, err
 	}
 	return request, response, nil
 }

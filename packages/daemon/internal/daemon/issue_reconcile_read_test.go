@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,12 +14,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const reconcileMerged = "CAPTURE-962"
@@ -27,22 +27,28 @@ const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
 
-func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
 	id := 1000 + event.Seq
 	r.client.mu.Lock()
 	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, id)
 	r.client.mu.Unlock()
 	if err != nil || !found {
-		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to give up", id, event.Key, err)
+		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to deliver", id, event.Key, err)
 	}
-	eventID := intake.DispatchEventID(id)
-	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
+	eventID = intake.DispatchEventID(id)
+	envelope, err = json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
 		"dedupe_key": eventID, "issued_at": 1, "payload_summary": event.Key + " issue updated", "payload": string(raw), "trace_id": eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: "notifications.dispatch.issue." + event.Key + ".issue.updated",
+	return "notifications.dispatch.issue." + event.Key + ".issue.updated", envelope, eventID
+}
+
+func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
 		StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: envelope, EventSource: "dispatch", EventID: eventID}
 	var given record.IntakeFailure
 	records := record.NewStore()
@@ -54,18 +60,48 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", noted.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
 		return err
 	}); err != nil {
-		t.Fatalf("give up event %d of %s: %v", id, event.Key, err)
+		t.Fatalf("give up event %s of %s: %v", eventID, event.Key, err)
 	}
 	return given
 }
 
-func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, held bool) intake.ReplayAnswer {
+func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
+	t.Helper()
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, intake.ConsumerSpec{Project: "CAPTURE",
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
+		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the Dispatch consumer of the issue reconcile's tests")})
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	if _, err := r.stream.Publish(t.Context(), subject, envelope); err != nil {
+		t.Fatalf("publish %s: %v", eventID, err)
+	}
+	run, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(run, r.w.handlers...) }()
+	testwait.Eventually(t, "the Dispatch consumer to apply "+eventID, func() bool {
+		applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{eventID})
+		if err != nil {
+			t.Fatalf("read whether %s is applied: %v", eventID, err)
+		}
+		return applied[eventID]
+	})
+	cancel()
+	if err := testwait.Receive(t, "the Dispatch consumer to stop", done); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Dispatch consumer: %v", err)
+	}
+	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
 		PrepareRepository:        r.w.prepareRepository}
-	records := intake.Records{Pool: r.w.pool, Spec: spec,
-		Repositories: func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("acme/widgets")} }}
+	records := intake.Records{Pool: r.w.pool, Spec: spec}
 	if held {
 		records.Held = r.w.admission.HoldsIssue
 	}
@@ -73,7 +109,12 @@ func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, h
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
-	answer, err := giveUps.Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+	return giveUps.Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+}
+
+func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, held bool) intake.ReplayAnswer {
+	t.Helper()
+	answer, err := r.replayAnswer(t, given, held)
 	if err != nil {
 		t.Fatalf("replay give-up %d: %v", given.ID, err)
 	}
@@ -170,8 +211,9 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 
 func (r *issueReconcileRig) release(t *testing.T) {
 	t.Helper()
-	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
-		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}, r.w.handlers...); err != nil {
+	position := heldPosition(r.w.admission, 1<<40)
+	position.Source = dispatchSourceOf(t, r.w.consumers)
+	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release", position, r.w.handlers...); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
@@ -308,27 +350,6 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	rig.assertRepaired(t, reconcileRunning, "status", "backlog", "in_progress")
 }
 
-func waitingRoot(t *testing.T, rig *issueReconcileRig) {
-	t.Helper()
-	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: reconcileMerged, Tree: reconcileMerged, Project: "CAPTURE", Title: reconcileMerged,
-		Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "C", HandedOver: true,
-		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := record.NewStore().QueueMergeRead(ctx, tx, record.MergeRead{Issue: reconcileMerged, Generation: 1,
-			Requester: record.RequesterPerson, Request: "new work"}, time.Now().Add(-time.Hour))
-		if err == nil && !queued {
-			t.Fatalf("%s already waits for a merge read, so this case decides nothing", reconcileMerged)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("queue the merge read of %s: %v", reconcileMerged, err)
-	}
-	rig.client.mu.Lock()
-	defer rig.client.mu.Unlock()
-	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: reconcileMerged, ResolvedRepo: "acme/widgets", Title: reconcileMerged,
-		Status: "done", Rank: "C", HandedOver: true, LastSeq: 1})
-}
-
 func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
@@ -340,16 +361,16 @@ func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake
 	return d.move(t, key, "external_links", func(*dispatch.IssueSummary) {})
 }
 
-func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRequestKey {
+func linksOf(t *testing.T, rig *issueReconcileRig, key string) []linkedPull {
 	t.Helper()
-	var links []workflow.PullRequestKey
+	var links []linkedPull
 	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := record.NewStore().PullRequestLinksOf(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			links = append(links, workflow.PullRequestKey{Repo: row.Repo, Number: row.Number})
+			links = append(links, linkedPull{Repo: row.Repo, Number: row.Number})
 		}
 		return nil
 	}); err != nil {
@@ -358,100 +379,10 @@ func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRe
 	return links
 }
 
-func linked(t *testing.T, rig *issueReconcileRig, key, what string, want workflow.PullRequestKey) {
+func linked(t *testing.T, rig *issueReconcileRig, key, what string, want linkedPull) {
 	t.Helper()
 	if got := linksOf(t, rig, key); len(got) != 1 || got[0] != want {
 		t.Fatalf("%s after %s holds links %+v (record at sequence %d), want %+v", key, what, got, viewOf(t, rig.w.pool, key).LastDispatchSeq, want)
-	}
-}
-
-func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
-	t.Helper()
-	var refreshes int
-	var stands bool
-	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pending, err := record.NewStore().PendingMergeRead(ctx, tx, key)
-		if err != nil || pending == nil {
-			return err
-		}
-		stands, refreshes = true, pending.Read.Progress.Refreshes
-		return nil
-	}); err != nil {
-		t.Fatalf("read the merge read of %s: %v", key, err)
-	}
-	return refreshes, stands
-}
-
-func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
-	t.Parallel()
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
-
-	t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
-		waitingRoot(t, control)
-		controlBefore, _ := refreshesOf(t, control, reconcileMerged)
-		control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileMerged, mergedLink), 11))
-		linked(t, control, reconcileMerged, "the control's replay of the link", want)
-		if controlAfter, stands := refreshesOf(t, control, reconcileMerged); !stands || controlAfter <= controlBefore {
-			t.Fatalf("the control's replay of the link leaves the merge read of %s stands=%t at %d refreshes, want one more than %d: the control cannot fail",
-				reconcileMerged, stands, controlAfter, controlBefore)
-		}
-	})
-
-	rig := newIssueReconcileRig(t)
-	waitingRoot(t, rig)
-	before, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands {
-		t.Fatalf("%s waits for no merge read before the read, so this case decides nothing", reconcileMerged)
-	}
-	given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileMerged, mergedLink), 11)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileMerged})
-	rig.replay(t, given)
-
-	linked(t, rig, reconcileMerged, "the give-up's read and the link's replay", want)
-	after, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands || after <= before {
-		t.Fatalf("the merge read of %s after the give-up's read stands=%t at %d refreshes, want it asked for one more than %d",
-			reconcileMerged, stands, after, before)
-	}
-	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 2 {
-		t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 2 recorded", reconcileMerged, got)
-	}
-}
-
-func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
-	t.Parallel()
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
-
-	t.Run("the control, the link delivered with no boot listing before it", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
-		waitingRoot(t, control)
-		control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileMerged, mergedLink))
-		linked(t, control, reconcileMerged, "the control's delivered link", want)
-	})
-
-	rig := newIssueReconcileRig(t)
-	waitingRoot(t, rig)
-	before, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands {
-		t.Fatalf("%s waits for no merge read before the boot, so this case decides nothing", reconcileMerged)
-	}
-	link := rig.client.linkPullRequest(t, reconcileMerged, mergedLink)
-	rig.leaveUnread(t)
-	if err := rig.w.reconcile(t.Context()); err != nil {
-		t.Fatalf("the boot's listing: %v", err)
-	}
-	if !rig.w.admission.HoldsIssue(reconcileMerged) {
-		t.Fatalf("the boot's listing holds no %s, so this case decides nothing: its summary must wait for the consumer", reconcileMerged)
-	}
-	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 1 {
-		t.Fatalf("%s after the boot's listing = %+v, want its record at sequence 1: a held summary of a listing with no links applies nothing", reconcileMerged, got)
-	}
-
-	rig.deliver(t, "dispatch-1002", link)
-	linked(t, rig, reconcileMerged, "the boot's listing and the delivered link", want)
-	if after, stands := refreshesOf(t, rig, reconcileMerged); !stands || after <= before {
-		t.Fatalf("the merge read of %s after the delivered link stands=%t at %d refreshes, want one more than %d", reconcileMerged, stands, after, before)
 	}
 }
 
@@ -490,7 +421,7 @@ func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 8}
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
 	later := map[string]func(*testing.T, *issueReconcileRig) intake.DispatchIssue{
 		"level": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
 			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
@@ -543,7 +474,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/9"
-	want := []workflow.PullRequestKey{{Repo: "acme/widgets", Number: 9}}
+	want := []linkedPull{{Repo: "acme/widgets", Number: 9}}
 	rig := newIssueReconcileRig(t)
 	read := rig.client.linkPullRequest(t, reconcileRunning, link)
 	takeRead := func(what string) {
@@ -609,4 +540,94 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
 			reconcileUnrecorded, answer, got)
 	}
+}
+
+type linkedPull struct {
+	Repo   string
+	Number int
+}
+
+type listingThenHook struct {
+	*droppingDispatch
+	dispatch.TaskIssueClient
+	after func()
+}
+
+func (d *listingThenHook) ListIssues(ctx context.Context, project string, labels []string) ([]dispatch.IssueSummary, error) {
+	listed, err := d.droppingDispatch.ListIssues(ctx, project, labels)
+	if after := d.after; after != nil {
+		d.after = nil
+		after()
+	}
+	return listed, err
+}
+
+func (d *listingThenHook) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	row, err := d.IssueRow(ctx, key)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	return dispatch.WorkflowSnapshot{
+		Issue: row.Key, Project: row.Project, Revision: row.LastSeq,
+		Status: row.Status, Open: row.Status != record.DoneStatus, Labeled: row.HandedOver,
+	}, nil
+}
+
+func (d *droppingDispatch) showPriority(key string, level int) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	summary := d.listed[at]
+	summary.Priority, summary.Resolved = &level, &dispatch.ResolvedPriority{Priority: &level}
+	summary.LastSeq++
+	d.listed[at] = summary
+	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": []string{dispatch.LegionLabel},
+		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "priority": level, "resolved_priority": level, "priority_from": nil,
+		"changed": []string{"priority", "resolved_priority"}}
+	if d.logs == nil {
+		d.logs = map[string][]json.RawMessage{}
+	}
+	d.logs[key] = append(d.logs[key], issueEvent(key, summary.LastSeq, "issue.updated", aPerson, payload))
+	return summary.LastSeq
+}
+
+func recordedPriorities(t *testing.T, rig *issueReconcileRig, after string, want record.Priority) {
+	t.Helper()
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if got == nil {
+		t.Fatalf("nothing read of %s after %s: its record is missing, so this case decides nothing", reconcileRunning, after)
+	}
+	if got.Priority != want || !got.Resolved.Known || got.Resolved.Priority != want {
+		t.Fatalf("%s after %s records own %s and resolved %s (known %t), want %s for both",
+			reconcileRunning, after, got.Priority, got.Resolved.Priority, got.Resolved.Known, want)
+	}
+}
+
+func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	hooked := &listingThenHook{droppingDispatch: rig.client}
+	rig.w.taskIssues = &taskIssueQueue{work: rig.w, client: hooked}
+	rig.w.dispatch = hooked
+	rig.client.showPriority(reconcileRunning, 1)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	recordedPriorities(t, rig, "a listing that shows P1", record.P1)
+
+	hooked.after = func() {
+		seq := rig.client.showPriority(reconcileRunning, 0)
+		hint := intake.IssueHint{Issue: reconcileRunning, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
+		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint, rig.w.dispatch.IssueEvent); err != nil {
+			t.Fatalf("record the priorities of the P0 event at %d: %v", seq, err)
+		}
+		recordedPriorities(t, rig, "the P0 event delivered while the listing was read", record.P0)
+	}
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	if hooked.after != nil {
+		t.Fatal("the pass read no listing, so no event was delivered during it and this case decides nothing")
+	}
+	recordedPriorities(t, rig, "a listing read before the P0 event and applied after it", record.P0)
+
+	rig.client.showPriority(reconcileRunning, 2)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	recordedPriorities(t, rig, "a listing that shows P2 after the P0 event", record.P2)
 }

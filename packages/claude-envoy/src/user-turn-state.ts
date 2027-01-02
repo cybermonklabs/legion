@@ -2,8 +2,10 @@ import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { readKeptFile } from "./kept-file"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -12,7 +14,6 @@ import {
   writeAtomicStateFile,
   writtenLongAgo,
 } from "./session-state"
-import { readStateFile } from "./state-file"
 import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
@@ -27,10 +28,24 @@ const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
+const WaitingPostSchema = z.object({
+  attempt: z.string(),
+  message_id: z.string(),
+  body: z.string(),
+  mode: z.enum(["aside", "steer"]),
+})
+
+export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
+export type WaitingPost = z.infer<typeof WaitingPostSchema>
+
+const AttemptKeySchema = z.string().regex(/^.+#[1-9][0-9]{0,14}$/)
+
 export const UserTurnStateSchema = z.object({
-  handled: z.array(z.string()).default([]),
-  commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  handled: z.array(AttemptKeySchema).default([]),
+  commands: z.array(z.tuple([AttemptKeySchema, CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  host_records: z.array(z.string()).optional(),
+  waiting: z.array(WaitingPostSchema).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -43,13 +58,47 @@ export function userTurnStateFile(stateDirectory: string, sessionId: string): st
   )
 }
 
+export function firstAttempts(
+  handled: readonly string[],
+  others: Iterable<string> = [],
+): ReadonlyMap<string, number> {
+  const first = new Map<string, number>()
+  for (const key of [...handled, ...others]) {
+    const end = key.lastIndexOf("#")
+    const id = key.slice(0, end)
+    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+  }
+  if (handled.length < HANDLED_ATTEMPTS_MAX) return first
+  return new Map([...first].filter(([, attempt]) => attempt === 1))
+}
+
+const readKeptTurns = (file: string): Promise<UserTurnStateFile | undefined> =>
+  readKeptFile(file, (state) => UserTurnStateSchema.parse(state))
+
 export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
-  return await readStateFile(
-    file,
-    UserTurnStateSchema,
-    { handled: [], commands: [], rows: [] },
-    "holds no record of this session's turns",
-  )
+  return (await readKeptTurns(file)) ?? { handled: [], commands: [], rows: [] }
+}
+
+export async function markCommandStarted(file: string, key: string): Promise<void> {
+  const { host_records: own = [], ...state } = await readUserTurnState(file)
+  const commands = new Map(state.commands)
+  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+  const marked: UserTurnStateFile = {
+    ...state,
+    commands: [...commands],
+    host_records: [...own, key].filter((mark) => commands.has(mark)),
+  }
+  await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
+}
+
+export async function readOlderUserTurnState(file: string): Promise<UserTurnStateFile | undefined> {
+  const kept = await readKeptTurns(file)
+  if (kept === undefined) return undefined
+  const { host_records: own, ...state } = kept
+  if (own === undefined) return state
+  const commands = state.commands.filter(([key]) => !own.includes(key))
+  const isEmpty = state.handled.length + commands.length + state.rows.length === 0
+  return isEmpty ? undefined : { ...state, commands }
 }
 
 export interface UserTurnState {
@@ -64,8 +113,13 @@ export interface UserTurnState {
     guardStart: (start: () => void) => Promise<void>,
   ): Promise<void>
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  waiting(key: string): AcceptedUserTurn | undefined
+  wait(key: string, turn: AcceptedUserTurn): Promise<void>
+  endWait(messageId: string): Promise<void>
   messageOf(row: string): string | undefined
+  rowsOf(messageId: string): string[]
   delivered(row: string, messageId: string): Promise<void>
+  refusalsSettled(): Promise<void>
   idle(): Promise<void>
 }
 
@@ -74,6 +128,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  const waiting = new Map(
+    (restored.waiting ?? []).map(({ attempt, message_id: messageId, body, mode }) => [
+      attempt,
+      { messageId, body, mode },
+    ]),
+  )
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
 
@@ -82,6 +142,14 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       commands: [...commands],
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
+      ...(waiting.size > 0 && {
+        waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
+          attempt,
+          message_id: messageId,
+          body,
+          mode,
+        })),
+      }),
     }
     return `${JSON.stringify(state)}\n`
   }
@@ -93,6 +161,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const dropWaiting = (messageId: string): boolean => {
+    for (const [key, turn] of waiting) {
+      if (turn.messageId === messageId) return waiting.delete(key)
+    }
+    return false
+  }
 
   return {
     handled: (key) => handled.has(key),
@@ -141,11 +215,21 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       refusing.set(key, refusal)
       return refusal
     },
+    waiting: (key) => waiting.get(key),
+    wait(key, turn) {
+      rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
     messageOf: (row) => rows.get(row),
+    rowsOf: (messageId) => [...rows].flatMap(([row, id]) => (id === messageId ? [row] : [])),
     delivered(row, messageId) {
       if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
+    },
+    async refusalsSettled() {
+      while (refusing.size > 0) await Promise.allSettled(refusing.values())
     },
     idle: () => settled,
   }

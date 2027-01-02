@@ -15,7 +15,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -134,6 +134,7 @@ function openBar(
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -324,6 +325,9 @@ test.each([
               ...pending,
               envelope_id: state === "failed" ? null : "envelope-one",
               error,
+              ...(error === null
+                ? {}
+                : { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-27T10:02:42Z" }),
               session_id: session,
               state,
             },
@@ -361,7 +365,11 @@ test.each([
       await waitFor(() =>
         expect(screen.getByTestId("search-send-to-agent-said").textContent).toContain(text)
       );
-      if (error !== null) expect(screen.getByRole("alert").textContent).toContain(error);
+      if (error !== null) {
+        expect(screen.getByRole("alert").textContent).toEndWith(
+          `: ${error} Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+        );
+      }
       expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
     } finally {
       getMessage.mockRestore();

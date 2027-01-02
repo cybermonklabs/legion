@@ -25,7 +25,11 @@ if [[ $bazel == */* && $bazel != /* ]]; then
   bazel=$PWD/$bazel
 fi
 
-EXCLUDED='
+excluded_patterns=()
+while read -r pattern _; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<'EXCLUDED'
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in their isolated PromQL parser module
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
@@ -33,19 +37,26 @@ packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client c
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
+packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
+packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
+packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
+packages/claude-envoy/tests/codex-shared-real.test.ts no job runs it today: packages/claude-envoy/scripts/check-codex-shared.sh runs it by hand against pinned Codex binaries and the Envoy and Dispatch stacks that it builds
+packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnApprovalCarriesAcross and the server of that release at $TMPDIR/base-dispatch
+packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootReadsNoCI
+packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
+packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release
+packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go
+packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds and starts the release that BASELINE_SHA names, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> BASELINE_SHA=<commit> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestTheStoreCensus
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
+packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
+packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
+packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease in builds Jobs (docs/testing/the-store-audit.md)
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
-'
-
-excluded_patterns=()
-while read -r pattern _; do
-  [ -n "$pattern" ] || continue
-  excluded_patterns+=("$pattern")
-done <<< "$EXCLUDED"
+EXCLUDED
 
 excluded() {
   local pattern
@@ -107,6 +118,7 @@ sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
 from go_name_lists import (  # noqa: E402
@@ -154,13 +166,47 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
                           and graph.rules[name].kind == "sh_binary"}
 test_file_targets = test_names | service_shell_binaries
 
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+BUN_BINARY = "$(rlocationpath @bun//:bun)"
+
+
+def bun_runs(name):
+    """The tracked files a Bun target runs where its own args say which, or None where they are
+    the test files of its data. A bun_script_test (no tag bun-case-cap) that runs Bun is no test
+    run, as a type check: it runs only the files its command names. One that runs a shell script
+    may run the test files of its data, as codegraph-text-test.sh does, so its data counts. A
+    bun_test whose command is `bun test` followed by files alone runs only those. A target whose
+    args are on its service wrapper holds no command, and none of these rules applies to it."""
+    if not graph.listed(name, "tags", rf"\b{BUN_TAG}\b"):
+        return None
+    args = list(graph.values(name, "args"))
+    if BUN_BINARY not in args:
+        return None
+    start = args.index(BUN_BINARY)
+    if "--" not in args[start:]:
+        return None
+    directory = args[start + 2]
+    command = args[args.index("--", start) + 1:]
+    named = [os.path.normpath(os.path.join(directory, word)) for word in command]
+    if not graph.listed(name, "tags", r"\bbun-case-cap\b"):
+        if command[:1] != ["bun"]:
+            return None
+        return {path for path in named if path in tracked}
+    if command[:2] == ["bun", "test"] and named[2:] and all(path in tracked for path in named[2:]):
+        return set(named[2:])
+    return None
+
+
 holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
+    runs = bun_runs(name)
+    data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
+    for label in graph.values(name, "srcs") + data:
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
+    holders.update((path, name) for path in runs or ())
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
@@ -176,7 +222,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
             wrappers.write(graph.rules[name].line + "\n")
 
 problems = []
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
 # One loader owns every package.json this run reads: it opens, reads and shapes each path once,
 # and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
@@ -269,14 +314,25 @@ if not problems:
     print("every Bun test target that installs holds the lock inputs")
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
 # the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
-result = check_test_sizes(
-    graph, scratch, check_cases=check_test_cases,
-    base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
-)
-problems.extend(result.errors)
-for warning in result.warnings:
-    print(f"::warning::{warning}")
-if root_manifest[0] is None:
+# The ratchet runs while its lists are in the tree; the change that deletes them leaves the limits
+# to bazel/slow_tests.py below, so that this checker, replayed as the base's, does not judge a tree
+# without its lists.
+result = None
+old_lists = [Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv")]
+if any(old_lists) and not all(old_lists):
+    problems.append("test size ratchet: bazel/test-size-exceptions.tsv and bazel/test-case-exceptions.tsv "
+                    "go together; this tree holds only one of them")
+elif all(old_lists):
+    result = check_test_sizes(
+        graph, scratch, check_cases=check_test_cases,
+        base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
+    )
+    problems.extend(result.errors)
+    for warning in result.warnings:
+        print(f"::warning::{warning}")
+else:
+    print("test size ratchet: its lists are not in this tree, so bazel/slow_tests.py alone judges the limits")
+if result is None or root_manifest[0] is None:
     # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
     # it too, so it cannot run, and it adds no second UNKNOWN of its own.
     pass
@@ -292,6 +348,25 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
+base = os.environ.get("LEGION_BASE_SHA", "")
+if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
+    problems.append("slow tests: comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
+try:
+    if result is not None and result.base_graph is not None:
+        base_graph = result.base_graph
+    elif base and sys.argv[3]:
+        # Read the saved answer itself: RuleGraph.load would query this tree where the file is absent.
+        with open(sys.argv[3]) as answer:
+            base_graph = RuleGraph(line for line in answer if line.strip())
+    elif base:
+        base_graph = slow_tests.base_graph_at(base, scratch)
+    else:
+        base_graph = None
+    problems.extend(f"slow tests: {problem}" for problem in
+                    slow_tests.check(graph, base_graph, slow_tests.Tree(), slow_tests.Tree(base) if base else None))
+except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
+        subprocess.CalledProcessError) as error:
+    problems.append(f"slow tests: comparison UNKNOWN: {error}")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
@@ -304,7 +379,7 @@ if go_name_problems:
     problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
 else:
     print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
-if result.caps is not None:
+if result is not None and result.caps is not None:
     deadline_problems = []
     status = check_deadlines(graph, result.caps, deadline_problems)
     if status == 2:
@@ -332,6 +407,12 @@ done < "$scratch/go-missing"
 while IFS= read -r path; do
   inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
+
+# Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
+python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
+while IFS= read -r path; do
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so no target runs it without that tag: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
+done < "$scratch/needs-testhooks-off"
 
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }

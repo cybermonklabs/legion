@@ -4,7 +4,7 @@
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
 // keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// pass itself reads the rows a write left unread (ListStalePullRequestHeads). A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
@@ -16,11 +16,10 @@
 // expires. A failed GitHub authority transaction retries without a cap
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
 // at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
-// importer (PushImports), so a component source's branch is imported when it moves, and the
-// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
-// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+// importer (PushImports), which marks each component source on the branch for the importer's next
+// pass before it answers; that pass otherwise leaves a source unread for an hour, and one whose
+// notes its last sync refused unread until a push marks it, so a hand-off that fails is handed back
+// as well, under the head write's bound (errPushNotHandedOver).
 package delivery
 
 import (
@@ -39,10 +38,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -58,26 +59,6 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const IntakeCaller = "webhook_intake"
 
-// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
-// before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
-// .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
-// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
-// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
-// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
-// if its subject and payload name different repositories.
-//
-// A PR runs under its subject's repository and number; a branch push runs under its subject's
-// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
-// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
-// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
-// without changing last_event_at or writing issue.deployed. A failed hand-off
-// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover.
-//
-// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool              *store.Pool
 	github            *githubapp.Client
@@ -92,26 +73,46 @@ type Intake struct {
 	records           heldRecordWatch
 	openHeads         openHeadMarks
 	mergedHeadRecords CIRecords
+	projections       *ProjectionTimer
 	heldDurable
 }
 
+func (in *Intake) readTime() time.Time {
+	if in.clock == nil {
+		return time.Now()
+	}
+	return in.clock.Now()
+}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		if tuning.repository != "" {
+			tokens := strings.SplitN(msg.Subject, ".", 5)
+			if len(tokens) < 5 || !subjectNamesRepo(tokens, tuning.repository) {
+				return "", nil, false
+			}
+		}
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
+	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
-	in.openHeads = openHeadMarks{pool: pool, log: tuning.log, durable: bus.DispatchDeliveryDurable}
-	in.bound = func() {
-		in.openHeads.start(in.records.ctx, in.hold)
-		in.records.start(in.hold)
-	}
-	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
+	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
+	if recorded == 0 {
+		return in.recordTipCreateGap(ctx)
+	}
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	return recordWindowGap(ctx, in.pool, "", fmt.Sprintf("the delivery durable's saved start at stream sequence %d precedes the stream's retained messages", recorded))
 }
 
 func (in *Intake) recordTipCreateGap(ctx context.Context) error {
@@ -149,9 +150,11 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
-// so Pushed may read through the pool. A failure it answers is errPushNotHandedOver's, and deliver
-// hands the message back for redelivery, as it does one whose head row was not stored.
+// returns without waiting for the import it starts. It marks each source of the push for the
+// importer's next pass before it returns, so a push the intake acknowledges is imported even when
+// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
+// may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
+// the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
@@ -209,7 +212,10 @@ func (in *Intake) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	in.records.ctx = ctx
+	in.bound = func() {
+		in.openHeads.start(ctx, in.hold)
+		in.records.start(ctx, in.hold)
+	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
@@ -231,6 +237,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
@@ -257,8 +264,12 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
+	if fencedOut(ctx) {
+		return handled, err
+	}
 	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
+	case fencedOut(ctx):
 	case kind == "merge_group" && len(in.cancels) != 0:
 		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
@@ -287,19 +298,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}
 	return nil
-}
-
-func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
-	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
-	if written > 0 {
-		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
-	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil {
-		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
-	}
 }
 
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
@@ -404,9 +402,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
+	contracts.GithubFilter("*.*.stream.*.merge_conflict"),
+	contracts.GithubFilter("*.*."+contracts.GithubReadinessKind))
 
 const intakeMessageTimeout = time.Minute
 
@@ -434,7 +432,7 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubject = contracts.GithubFilter(">")
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
 	return config
@@ -450,23 +448,26 @@ func consumerGenerationMetadata() map[string]string {
 
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	notStored := false
+	end := deliverAcknowledge
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
 			d.handBack(msg)
 			return
 		}
-		if notStored {
+		switch end {
+		case deliverHandBack:
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
-			return
+		case deliverGiveUp:
+			d.acknowledge(msg, eventline.AckGiveUp)
+		default:
+			d.acknowledge(msg, eventline.AckAck)
 		}
-		d.acknowledge(msg)
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 	if meta, err := msg.Metadata(); err == nil {
-		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+		ctx = withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
 	}
 
 	envelope := message.envelope
@@ -474,54 +475,110 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
-			notStored = in.windowUndecodable(ctx, msg.Subject, err)
+			end = deliverGiveUp
+			if in.windowUndecodable(ctx, msg.Subject, err) {
+				end = deliverHandBack
+			}
 			return
 		}
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
-	if errors.Is(err, errWindowNotRecorded) {
-		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
+	if fencedOut(handling) {
 		return
 	}
+	routeErr := err
+	var window *windowDeliveryError
+	if errors.As(err, &window) {
+		parts := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			parts = joined.Unwrap()
+		}
+		err = nil
+		for _, part := range parts {
+			if part != window {
+				err = errors.Join(err, part)
+			}
+		}
+	}
+	if window != nil && errors.Is(window, errWindowNotRecorded) && in.windowNotRecorded(msg, routeErr) == deliverHandBack {
+		end = deliverHandBack
+		return
+	}
+	recordFreshness := false
+	defer func() {
+		if !recordFreshness || handling.Err() != nil || end == deliverHandBack {
+			return
+		}
+		if err := RecordEventAt(ctx, in.pool); err != nil {
+			in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
+		}
+	}()
+	defer func() {
+		if handling.Err() != nil || end == deliverHandBack || window == nil {
+			return
+		}
+		applied, parkErr := in.parkPastCap(withDeliveryID(ctx, envelope.SourceEventID), msg.Subject, window)
+		if parkErr != nil {
+			recordFreshness = false
+			if errors.Is(parkErr, duty.ErrFenced) {
+				end = deliverHandBack
+				return
+			}
+			if in.windowNotRecorded(msg, parkErr) == deliverHandBack {
+				end = deliverHandBack
+				return
+			}
+			in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+				"subject", msg.Subject, "error", parkErr)
+		}
+		if errors.Is(window, errWindowMalformed) || !applied {
+			end = deliverGiveUp
+		}
+	}()
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
-		notStored = in.windowUndecodable(ctx, msg.Subject, err)
+		end = deliverGiveUp
+		if in.windowUndecodable(ctx, msg.Subject, err) {
+			end = deliverHandBack
+		}
 		return
 	case errors.Is(err, errTimelineNotStored) ||
 		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
-		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
+		end = in.handBackOrOweDelivery(handling, msg, envelope, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
-		notStored = in.notStoredHandBack(msg, err,
+		end = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
-			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+			headRowHandBackLine)
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
-		notStored = in.notStoredHandBack(msg, err,
+		end = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
-		notStored = true
+		end = deliverHandBack
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
-		notStored = in.notStoredHandBack(msg, err,
+		end = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
 			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
 		return
 	case errors.Is(err, errPushNotHandedOver):
-		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
+		end = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer's pass reads each once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
-		notStored = in.notStoredHandBack(msg, err,
+		end = in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
+		return
+	case err == nil && window != nil && errors.Is(window, errWindowNotRecorded):
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -529,21 +586,27 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case !handled:
 		return
 	}
-	if err := RecordEventAt(ctx, in.pool); err != nil {
-		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
-	}
+	recordFreshness = true
 }
 
-func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
+type deliverEnd int
+
+const (
+	deliverAcknowledge deliverEnd = iota
+	deliverHandBack
+	deliverGiveUp
+)
+
+func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) deliverEnd {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
 	if done {
 		in.tuning.log.Error(spent, append(attrs, "deliveries", delivered, "error", err)...)
-		return false
+		return deliverGiveUp
 	}
 	in.tuning.log.Warn(handBack, append(attrs, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)...)
-	return true
+	return deliverHandBack
 }
 
 func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid string) {
@@ -584,7 +647,12 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	marked := time.Now()
+	if err := in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
+		return err
+	}
+	projectionCommitted(ctx, projectionCheckStatesOwed, marked)
+	return nil
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")
@@ -637,6 +705,9 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
+		if fencedOut(ctx) {
+			return false, headErr
+		}
 		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
@@ -683,6 +754,10 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, err
 	}
 
+	var readFrom time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
+		return false, fmt.Errorf("read the time before the read of merged PR %s#%d: %w", repoFull, number, err)
+	}
 	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
@@ -697,7 +772,11 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, pool, repoFull, number)
+		left, err := DeletePullRequest(ctx, pool, settings, repoFull, number, readFrom)
+		if err == nil && left {
+			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
+		}
+		return false, err
 	}
 
 	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -778,6 +857,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
+	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
+		return true, err
+	}
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
@@ -854,15 +936,22 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
 // two pull requests of one read whose commits are of one head and base compare once.
+//
+// Its flights are no singleflight group, which forgets a call when it ends: a caller that comes after
+// a read ended takes that read's answer, or its error.
 type CommitMessageReads struct {
-	mu       sync.Mutex
-	reads    map[pullRequestKey]*commitMessageRead
-	compares map[comparedCommits]*commitMessageRead
+	reads    commitMessageMemo[pullRequestKey]
+	compares commitMessageMemo[comparedCommits]
 }
 
 type comparedCommits struct {
 	repo       string
 	base, head string
+}
+
+type commitMessageMemo[K comparable] struct {
+	mu    sync.Mutex
+	reads map[K]*commitMessageRead
 }
 
 type commitMessageRead struct {
@@ -871,16 +960,12 @@ type commitMessageRead struct {
 	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
-	if m == nil {
-		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
+func (m *commitMessageMemo[K]) read(ctx context.Context, key K, fetch func() (githubapp.CommitList, error)) (githubapp.CommitList, error) {
 	m.mu.Lock()
 	held, found := m.reads[key]
 	if !found {
 		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
+			m.reads = map[K]*commitMessageRead{}
 		}
 		held = &commitMessageRead{done: make(chan struct{})}
 		m.reads[key] = held
@@ -893,12 +978,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 			return githubapp.CommitList{}, ctx.Err()
 		}
 	} else {
-		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		held.list, held.err = fetch()
 		close(held.done)
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
 	return list, held.err
+}
+
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
+		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
+	}
+	if m == nil {
+		return fetch()
+	}
+	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
 func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
@@ -926,30 +1021,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 	if m == nil {
 		return fetch()
 	}
-	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
-	m.mu.Lock()
-	held, found := m.compares[key]
-	if !found {
-		if m.compares == nil {
-			m.compares = map[comparedCommits]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.compares[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
-		}
-	} else {
-		held.list, held.err = fetch()
-		close(held.done)
-	}
-	list := held.list
-	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return m.compares.read(ctx, comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}, fetch)
 }
 
 func sessionTrailers(messages []string) []string {

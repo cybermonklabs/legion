@@ -16,6 +16,7 @@ import (
 )
 
 func TestMergeBotOneJobLandRead(t *testing.T) {
+	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		t.Skip("this test does not plant a runtime control")
 	}
@@ -43,6 +44,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_without_failure_detail", "build-no-detail", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_command_identity", "unstamped", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -82,12 +84,13 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 }
 
 const (
-	runtimeGroupCheck      = "workflow-inventory"
-	runtimeGroupCheckRun   = "bazel test //packages/envoy/internal/dispatch/mergebot/runner:checks_inventory_test"
+	runtimeGroupCheck      = "group-code-check"
+	runtimeGroupCheckRun   = "bazel test //acme/widgets:widgets_test"
 	runtimeGroupCheckProof = "v-merge-group-check"
 )
 
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
+	t.Parallel()
 	requireGroupProofDatabase(t)
 	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
 		for _, row := range []struct {
@@ -130,9 +133,9 @@ func requireGroupProofDatabase(t *testing.T) {
 
 func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	t.Helper()
-	const negativeControl = "Rename the captured workflow's Build and test step; the inventory test rejects the unmapped step."
+	const negativeControl = "Break the code the test covers; the test fails."
 	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
-		"The merge-group workflow's job steps have an inventory entry.\n:::\n"
+		"The group's code passes its test.\n:::\n"
 	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}}
 	if red {
 		scenario.Failure = "missing"

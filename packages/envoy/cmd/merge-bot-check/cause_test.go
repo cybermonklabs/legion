@@ -22,7 +22,7 @@ const (
 	incidentHead    = "c0426cbaa99465f6eea2b92969d42a7a1df99e5b"
 	incidentBase    = "c9b3c10d15566cdb726721ac7e0c70fc69d2ef8e"
 	incidentMember  = "0123456789012345678901234567890123456789"
-	incidentMD      = "docs/solutions/github/join-a-job-to-the-ci-router.md"
+	incidentMD      = "README.md"
 	incidentBuild   = "packages/design/BUILD.bazel"
 	incidentTarget  = "//:gazelle_test"
 	incidentLeg     = "test-arm64 (10)"
@@ -55,7 +55,38 @@ func incidentArtifact(t *testing.T, file *mergebot.FailedTargetsFile) []byte {
 	return b.Bytes()
 }
 
+func TestCauseMembersTakeAFullCommitIDOfEitherFormat(t *testing.T) {
+	for _, tc := range []struct {
+		head  string
+		taken bool
+	}{
+		{head: strings.Repeat("a", 40), taken: true},
+		{head: strings.Repeat("a", 64), taken: true},
+		{head: strings.Repeat("a", 39)},
+		{head: strings.Repeat("a", 41)},
+		{head: strings.Repeat("a", 63)},
+		{head: strings.Repeat("a", 65)},
+		{head: strings.Repeat("A", 64)},
+		{head: strings.Repeat("g", 64)},
+	} {
+		members, err := parseCauseMembers("12269@" + tc.head)
+		if taken := err == nil && len(members) == 1 && members[0].head == tc.head; taken != tc.taken {
+			t.Errorf("--members 12269@%s: members %+v, error %v; want taken %t", tc.head, members, err, tc.taken)
+		}
+	}
+}
+
 func TestCauseReplaysRecordedStaging(t *testing.T) {
+	replayRecordedStaging(t, incidentHead, incidentBase, incidentMember)
+}
+
+func TestCauseReplaysTheRecordedStagingOfASHA256Repository(t *testing.T) {
+	rest := strings.Repeat("0", 24)
+	replayRecordedStaging(t, incidentHead+rest, incidentBase+rest, incidentMember+rest)
+}
+
+func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
+	t.Helper()
 	baseFile := incidentFailedTargets()
 	stagedFile := incidentFailedTargets()
 	baseZip, stagedZip := incidentArtifact(t, baseFile), incidentArtifact(t, stagedFile)
@@ -68,13 +99,13 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch p := req.URL.Path; p {
 		case stagingRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, incidentHead, branch)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, stagingHead, branch)
 		case baseRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, incidentBase)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, baseHead)
 		case stagingRunPath + "/attempts/1/jobs", baseRunPath + "/attempts/1/jobs":
-			check, head := int64(158392847779), incidentHead
+			check, head := int64(158392847779), stagingHead
 			if p == baseRunPath+"/attempts/1/jobs" {
-				check, head = 158392847780, incidentBase
+				check, head = 158392847780, baseHead
 			}
 			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":%q,"head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure","number":1}]}]}`, check, incidentLeg, head, fmt.Sprintf("%s%s/check-runs/%d", origin, repoPath, check))
 		case stagingRunPath + "/artifacts", baseRunPath + "/artifacts":
@@ -94,7 +125,7 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 		case "/base.zip":
 			_, _ = w.Write(baseZip)
 		case repoPath + "/pulls/12269":
-			fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"state":"open","changed_files":1}`, incidentMember)
+			fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"state":"open","changed_files":1}`, member)
 		case repoPath + "/pulls/12269/files":
 			fmt.Fprintf(w, `[{"filename":%q,"status":"modified"}]`, incidentMD)
 		case "/api/v2/merge-bot/staging":
@@ -106,7 +137,7 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 			default:
 				t.Errorf("staging query: %s", req.URL)
 			}
-			fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d,"base_runs":[{"run":%d,"attempt":1}]}]}]}`, incidentStaging, incidentHead, incidentBase, incidentMember, incidentRun, incidentBaseRun)
+			fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d,"base_runs":[{"run":%d,"attempt":1}]}]}]}`, incidentStaging, stagingHead, baseHead, member, incidentRun, incidentBaseRun)
 		default:
 			t.Errorf("unexpected read %s %s", req.Method, req.URL)
 			http.NotFound(w, req)
@@ -119,11 +150,66 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	t.Setenv("DISPATCH_TOKEN", "replay-test-token")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", server.URL,
-		"--run", fmt.Sprint(incidentRun), "--members", "12269@" + incidentMember}, &stdout, &stderr)
+		"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "//:gazelle_test") ||
 		!strings.Contains(stdout.String(), "51269423827 attempt 1") || !strings.Contains(stdout.String(), "verdict: lands") {
 		t.Fatalf("replay exit %d; want Gazelle omitted using base %d attempt 1, lands\nstdout: %s\nstderr: %s", code, incidentBaseRun, &stdout, &stderr)
 	}
+	t.Run("one-job archive names a different staging base", func(t *testing.T) {
+		var archive bytes.Buffer
+		z := zip.NewWriter(&archive)
+		stream, err := z.Create("bep.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprintln(stream, `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=`+member+`"]}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprint(stream, strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, stagingHead, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts, err := z.Create("oom-kills.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprint(counts, `{"vmstat":{"before":4,"after":4}}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var auditURL string
+		audit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case stagingRunPath:
+				fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"event":"push","run_attempt":1}`, incidentRun, stagingHead)
+			case stagingRunPath + "/attempts/1/jobs":
+				fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":1,"name":"ci","head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, stagingHead, auditURL+repoPath+"/check-runs/1")
+			case stagingRunPath + "/artifacts":
+				fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":903,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x","workflow_run":{"id":%d,"head_sha":%q}}]}`, archive.Len(), sha256.Sum256(archive.Bytes()), incidentRun, stagingHead)
+			case repoPath + "/actions/artifacts/903/zip":
+				http.Redirect(w, req, auditURL+"/reader.zip", http.StatusFound)
+			case "/reader.zip":
+				_, _ = w.Write(archive.Bytes())
+			case "/api/v2/merge-bot/staging":
+				fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d}]}]}`, incidentStaging, stagingHead, baseHead, member, incidentRun)
+			default:
+				server.Config.Handler.ServeHTTP(w, req)
+			}
+		}))
+		defer audit.Close()
+		auditURL = audit.URL
+		t.Setenv("DISPATCH_URL", auditURL)
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", auditURL,
+			"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
+		if code == 0 || !strings.Contains(stdout.String(), "//tools/tagged-tests:ci_acceptance_failure") ||
+			!strings.Contains(stdout.String()+stderr.String(), "different comparison bases") {
+			t.Fatalf("wrong staging base: exit %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+		}
+	})
 }
 
 func TestCauseRefusesUnrecordedRerun(t *testing.T) {

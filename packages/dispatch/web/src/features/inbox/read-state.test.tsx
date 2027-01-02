@@ -20,7 +20,7 @@ import { api, NetworkError } from "../../api/client";
 import {
   inboxQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesOwnerQuery,
   userAgentStateQuery,
   whoAmIQuery,
@@ -41,6 +41,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { mockCommentThreadReads } from "./inbox-fixture";
+import { widenToReadingPane } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 beforeAll(async () => {
@@ -118,7 +119,12 @@ function seeded(rows: readonly MyReplyRow[]): QueryClient {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, []);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: rows.length,
+    threads_unread: rows.length,
+  });
   client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, threadsRead(rows));
   return client;
 }
@@ -140,16 +146,6 @@ function newestTurn(id: string): Element {
   const watched = turn?.parentElement;
   if (watched === null || watched === undefined) throw new Error(`${id} is not drawn`);
   return watched;
-}
-
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
 }
 
 function mockCommentReads(): void {
@@ -242,6 +238,7 @@ test("a row read in the column stays in the list after the selection moves off i
     expect(document.querySelector('[data-inbox-row="reply:comment-1"]')).not.toBeNull();
   } finally {
     viewport.restore();
+    cleanup();
     narrow();
   }
 });

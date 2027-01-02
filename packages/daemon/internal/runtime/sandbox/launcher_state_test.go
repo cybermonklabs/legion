@@ -61,6 +61,74 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	}
 }
 
+func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
+	session := r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+		t.Fatal(err)
+	}
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	retry := r.retryIssuedStop(rootToken, "root", "pod", 7)
+	cached := map[string]shimwire.LauncherStopResult{}
+	for attempt := 1; attempt <= 3; attempt++ {
+		stopped := make(chan error, 1)
+		go func() {
+			if attempt == 1 {
+				stopped <- r.stopIssuedChild(ctx, rootToken, "pod", 7, errors.New("lost Start reply"))
+				return
+			}
+			stopped <- retry(ctx)
+		}()
+		line, err := reader.ReadLine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := shimwire.Decode(line)
+		stop, ok := frame.(shimwire.LauncherStop)
+		if err != nil || !ok || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
+			t.Fatalf("attempt %d sent %+v, %v, want a stop of generation 7", attempt, frame, err)
+		}
+		reply, seen := cached[stop.ID]
+		if !seen {
+			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt == 3}
+			if !reply.OK {
+				reply.Error = "the generation did not exit"
+			}
+			cached[stop.ID] = reply
+		}
+		if err := writer.WriteFrame(reply); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "the generation stop", stopped); (err == nil) != (attempt == 3) || seen {
+			t.Fatalf("attempt %d returned %v, reused a cached refusal %t", attempt, err, seen)
+		}
+	}
+	state, connected := r.launchers.state(rootToken, "pod")
+	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
+		t.Fatalf("launcher state after the confirmed stop = %+v, connected %t", state, connected)
+	}
+	if r.launchers.nativeScopeEnded(rootToken, "pod", 7, false) {
+		t.Fatal("the successful stop reply was mistaken for a native scope observation")
+	}
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 7 drained", func() bool {
+		return r.launchers.nativeScopeEnded(rootToken, "pod", 7, false)
+	})
+	if r.launchers.nativeScopeEnded(rootToken, "replacement", 7, false) || r.launchers.nativeScopeEnded(rootToken, "pod", 8, false) {
+		t.Fatal("the launcher reported a drain for another pod or generation")
+	}
+}
+
 func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -196,7 +264,7 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })

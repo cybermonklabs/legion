@@ -2,21 +2,31 @@
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout> [rounds]\n' "$0" >&2
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<database> %s <base-checkout> [rounds]\n' "$0" >&2
   exit 2
 fi
-: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
+: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a disposable corpus database restored from production data}"
 readonly base_envoy="$1/packages/envoy"
 readonly rounds="${2:-5}"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
-[[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+readonly search_tests=internal/dispatch/api/tests/search
+base_mod=
+if [[ -d "${base_envoy}" ]]; then
+  base_root="$(cd -- "$1" && pwd -P)"
+  base_mod="$(GOWORK=off go -C "$base_root/packages/envoy" env GOMOD 2>/dev/null || true)"
+  [[ "$base_mod" == "$base_root/"* ]] || base_mod=
+fi
+[[ -f "$base_mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+base_package="$search_tests"
+[[ -d "${base_envoy}/${search_tests}" ]] || base_package=internal/dispatch/api
+readonly base_package
 command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+(cd "$base_envoy" && go test -c -tags testhooks -o "${workdir}/base.test" "./${base_package}")
+(cd "$head_envoy" && go test -c -tags testhooks -o "${workdir}/head.test" "./${search_tests}")
 
 readonly corpus_benchmark='^BenchmarkSearchLatencyOnRestoredCorpus$'
 base_selector=(-test.run '^TestSearchLatencyOnCorpus$')
@@ -26,9 +36,9 @@ if base_list="$("${workdir}/base.test" -test.list "$corpus_benchmark")" &&
 fi
 
 measure() {
-  local round="$1" name="$2" envoy="$3" measured
+  local round="$1" name="$2" package="$3" measured
   shift 3
-  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" "$@" -test.count=1 -test.v) \
+  if ! (cd "$package" && "${workdir}/${name}.test" "$@" -test.count=1 -test.v) \
     >"${workdir}/${name}.log" 2>&1 ||
     ! measured="$(grep -o 'p50=[^ ]* p95=[^ ]*' "${workdir}/${name}.log")"; then
     printf '%s produced no measurement; its log:\n' "$name" >&2
@@ -39,8 +49,8 @@ measure() {
 }
 
 for round in $(seq 1 "$rounds"); do
-  measure "$round" base "$base_envoy" "${base_selector[@]}"
-  measure "$round" head "$head_envoy" -test.run '^$' -test.bench "$corpus_benchmark" -test.benchtime=1x
+  measure "$round" base "${base_envoy}/${base_package}" "${base_selector[@]}"
+  measure "$round" head "${head_envoy}/${search_tests}" -test.run '^$' -test.bench "$corpus_benchmark" -test.benchtime=1x
 done
 
 python3 - "${workdir}/runs.txt" <<'PY'

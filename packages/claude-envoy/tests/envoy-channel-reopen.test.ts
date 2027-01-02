@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
   count,
+  prepareTranscript,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
@@ -43,15 +47,62 @@ function startServer(
   })
 }
 
-async function sessionMod(run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">) {
-  const mod = await startSessionMod(run, SESSION)
-  releases.push(mod.stop)
+async function sessionMod(
+  run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
+  writeGate?: Promise<void>,
+  transcriptSession = SESSION,
+) {
+  const transcript = await prepareTranscript(run.stateDirectory, transcriptSession)
+  const result = await startSessionMod(run, transcriptSession, transcript, writeGate)
+  releases.push(result.mod.stop)
   const notices = (heading: string) =>
-    mod
+    result.mod
       .madeOf("session.message")
       .filter((args) => args.eventId === undefined && args.message.text.includes(heading))
-  return { mod, notices }
+  return { mod: result.mod, notices, transcriptWritten: result.transcriptWritten.bind(result) }
 }
+
+test("a session without records, served under another id than its transcript's, answers done once its card's line is stored", async () => {
+  useRowGuard(60_000)
+  const transcriptSession = "ses_transcript"
+  const run = await startServer({
+    env: { CLAUDE_CODE_SESSION_ID: transcriptSession, ENVOY_SESSION_ID: SESSION },
+  })
+  const { broker, state } = run
+  const writeGate = Promise.withResolvers<void>()
+  const { mod, transcriptWritten } = await sessionMod(run, writeGate.promise, transcriptSession)
+  await waitFor(async () => run.relaySubscriptions() === 1, "the relay subscription", state)
+  broker.deliverRelay(SESSION, {
+    subject: DIRECT,
+    seq: 1,
+    payload: JSON.stringify({
+      event_id: "evt-without-records",
+      source: "agent",
+      source_session: "ses_peer",
+      topic: DIRECT,
+      dedupe_key: "delivery-without-records",
+      issued_at: 1_760_000_000_000,
+      payload_summary: "peer message",
+    }),
+    reply: "_INBOX.without-records",
+  })
+  const answers = () =>
+    broker.published
+      .filter((frame) => frame.subject === "_INBOX.without-records")
+      .map((frame) => frame.payload)
+  await waitFor(
+    async () =>
+      mod.madeOf("session.message").some((args) => args.eventId === "evt-without-records"),
+    "the mod to show the card",
+    state,
+  )
+  expect(answers()).toEqual(["received"])
+  writeGate.resolve()
+  await transcriptWritten()
+  await waitFor(async () => answers().includes("done"), "the frame to be answered done", state)
+  const records = claudeHostRecordsFile(join(run.stateDirectory, ".claude"), SESSION)
+  expect(existsSync(records)).toBe(false)
+}, 60_000)
 
 // If this test fails because it is brittle, delete it.
 test(
@@ -60,7 +111,8 @@ test(
     useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
-    const { mod, notices } = await sessionMod(run)
+    const writeGate = Promise.withResolvers<void>()
+    const { mod, notices, transcriptWritten } = await sessionMod(run, writeGate.promise)
     const shown = (eventId: string) =>
       mod.madeOf("session.message").filter((args) => args.eventId === eventId)
     const controlSubscriptions = () =>
@@ -131,11 +183,23 @@ test(
       broker.published
         .filter((frame) => frame.subject === "_INBOX.after-reopen")
         .map((frame) => frame.payload)
+    let gateResolved = false
+    let doneBeforeGate: boolean | undefined
+    const doneArrived = broker.until(() => {
+      if (!answers().includes("done")) return false
+      doneBeforeGate = !gateResolved
+      return true
+    })
     await waitFor(
-      async () => answers().includes("done"),
-      "the frame relayed on the new connection to be written and answered done",
+      async () => shown("evt-after-reopen").length === 1 && answers().includes("received"),
+      "the mod to have shown the event and received to be answered, before the transcript row",
       state,
     )
+    writeGate.resolve()
+    await transcriptWritten()
+    gateResolved = true
+    await doneArrived
+    expect(doneBeforeGate).toBe(false)
     expect(shown("evt-after-reopen")).toHaveLength(1)
     expect(answers()).toEqual(["received", "done"])
 

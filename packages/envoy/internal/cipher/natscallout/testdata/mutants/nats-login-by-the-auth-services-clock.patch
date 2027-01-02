@@ -1,0 +1,30 @@
+# nats-login-by-the-auth-services-clock: a login's end is written by the auth service's clock, not by the hub's.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/a_session_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/a_service_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/the_operator_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/the_reader_of_ClickHouse_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/a_session_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/a_service_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/the_operator_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_ahead/the_reader_of_ClickHouse_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/a_session_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/a_service_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/the_operator_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/the_reader_of_ClickHouse_with_1h0m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/a_session_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/a_service_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/the_operator_with_3m0s_left
+# must fail: TestALoginEndsItsSpanAfterTheHubsRequest/a_clock_of_the_auth_service_2_minutes_behind/the_reader_of_ClickHouse_with_3m0s_left
+# must fail: TestTheServerEndsALoginOnTheOldPathInTime/the_clocks_of_the_auth_service_and_of_the_client_5_minutes_ahead
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -500,7 +500,7 @@
+ 		}
+ 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+ 	}
+-	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
++	return received.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+ }
+ 
+ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {

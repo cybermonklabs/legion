@@ -64,7 +64,7 @@ export function AskAsker({
           )}
           {tmuxTarget === undefined ? null : (
             <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
-              {tmuxTarget}
+              <code className="font-mono">{tmuxTarget}</code>
             </CopyButton>
           )}
         </div>
@@ -97,7 +97,7 @@ export function AskAsker({
       }
       onOpenChange={onOpenChange}
       open={open}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      panelClassName={`z-50 flex w-80 flex-col gap-3 overflow-y-auto rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
     >
       {() => askerPanel}

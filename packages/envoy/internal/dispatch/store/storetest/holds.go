@@ -14,6 +14,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// LetSitIdle lets tx sit idle until it ends, for a test that holds it open longer than store.IdleTransactionTimeout. It
+// stands for a session that Dispatch did not open, such as a pg_dump's.
+func LetSitIdle(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		return fmt.Errorf("let the held transaction sit idle: %w", err)
+	}
+	return nil
+}
+
+// HoldUpkeepSlot takes in tx the search upkeep slot of owner's items of kind, as a write of one of them does, and holds
+// it until tx ends.
+func HoldUpkeepSlot(t testing.TB, tx pgx.Tx, kind, owner string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`, kind, owner); err != nil {
+		t.Fatalf("take the search upkeep slot of %s %s: %v", kind, owner, err)
+	}
+}
+
+var storesSitIdle bool
+
+// LetStoresSitIdle takes store.IdleTransactionTimeout off the sessions of each store that this package gives a test, for a
+// package whose tests hold a transaction open while a server starts. Its TestMain calls it before the tests. Product code
+// that runs on such a store has no limit either, so a test that passes there does not show that a transaction ends in time.
+// A server started from the store's connection string keeps the limit.
+func LetStoresSitIdle() { storesSitIdle = true }
+
+func idleLimit() time.Duration {
+	switch {
+	case storesSitIdle:
+		return 0
+	case raceEnabled:
+		return 4 * store.IdleTransactionTimeout
+	default:
+		return store.IdleTransactionTimeout
+	}
+}
+
 type AdvisoryHold struct {
 	PID         uint32
 	XactStart   time.Time

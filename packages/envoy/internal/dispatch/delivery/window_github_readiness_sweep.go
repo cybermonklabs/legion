@@ -1,10 +1,11 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +27,9 @@ const (
 	windowReadinessCheckBatch    = 20
 )
 
-const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName}`
+const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
+
+const windowReadinessIdentity = `number ` + windowReadinessPullIDs + ` state headRefOid baseRefName baseRefOid isDraft mergeable reviewDecision reviewRequests{totalCount} stack{number baseRefName}`
 
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
@@ -87,85 +90,90 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
 		return err
 	}
-	scope := windowReadinessRepo{windowRepo: repo, trunk: queue.branch}
-	var cursor *string
-	seen := map[int]bool{}
-	candidates := make([]int, 0, windowReadinessCheckBatch)
-	population := -1
-	var uncovered error
-	account := func(err error) error {
-		if errors.Is(err, errReadinessIncomplete) {
-			uncovered = cmp.Or(uncovered, err)
-			return nil
-		}
+	scope, err := r.readinessRepo(ctx, repo, queue.branch, nil)
+	if err != nil {
 		return err
 	}
-	for {
-		var data struct {
-			Repository *struct {
-				Name  string `json:"nameWithOwner"`
-				Pulls *struct {
-					Total *int               `json:"totalCount"`
-					Page  *windowPage        `json:"pageInfo"`
-					Nodes []windowGitHubPull `json:"nodes"`
-				} `json:"pullRequests"`
-			} `json:"repository"`
-		}
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){
-		  repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){
-		  totalCount pageInfo{hasNextPage endCursor} nodes{`+windowReadinessSubjectSelection+`}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
-		if err != nil {
-			return err
-		}
-		if data.Repository == nil || !strings.EqualFold(data.Repository.Name, repo.gitHubName()) {
-			return errors.New("the readiness census did not answer its repository")
-		}
-		page := data.Repository.Pulls
-		if page == nil || page.Page == nil || page.Total == nil || page.Nodes == nil || *page.Total < 0 || (population >= 0 && population != *page.Total) {
-			return errors.New("the readiness census did not answer a complete page of a stable population")
-		}
-		population = *page.Total
-		observations := make([]windowReadinessSubject, 0, len(page.Nodes))
-		for _, p := range page.Nodes {
-			if p.Number <= 0 || p.State != "OPEN" || seen[p.Number] {
-				return fmt.Errorf("readiness census: invalid or repeated pull request #%d", p.Number)
-			}
-			seen[p.Number] = true
+	candidates := make([]int, 0, windowReadinessCheckBatch)
+	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
+	uncovered := map[int]error{}
+	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
+		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
+		maps.Copy(uncovered, missing)
+		return err
+	}
+	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
+		observations := make([]windowReadinessSubject, 0, len(pulls))
+		for _, p := range pulls {
 			cost.readinessSubjects++
 			if scope.candidate(p) {
 				cost.readinessCandidates++
 				candidates = append(candidates, p.Number)
+				listed[p.Number] = scope.censusHead(p)
 				if len(candidates) == cap(candidates) {
-					if err := account(r.readReadinessBatch(ctx, scope, candidates, cost)); err != nil {
+					if err := readBatch(candidates, listed); err != nil {
 						return err
 					}
 					candidates = candidates[:0]
+					clear(listed)
 				}
 				continue
 			}
 			observations = append(observations, windowReadinessSubject{pull: p, started: started})
 		}
-		if err := account(r.storeReadinessSubjects(ctx, scope, observations, cost)); err != nil {
-			return err
-		}
-		if !page.Page.HasNextPage {
-			if len(seen) != population {
-				return fmt.Errorf("readiness census: saw %d of %d open pull requests", len(seen), population)
-			}
-			break
-		}
-		if cursor, err = nextWindowCursor(cursor, *page.Page); err != nil {
-			return err
-		}
+		missing, err := r.storeReadinessSubjects(ctx, scope, observations, cost)
+		maps.Copy(uncovered, missing)
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	if len(candidates) != 0 {
-		if err := account(r.readReadinessBatch(ctx, scope, candidates, cost)); err != nil {
+		if err := readBatch(candidates, listed); err != nil {
 			return err
 		}
+		candidates = candidates[:0]
 	}
-	if uncovered != nil {
-		return uncovered
+	if census.multiplePages {
+		identity := `number state headRefOid baseRefName`
+		if len(scope.taskSubjects) != 0 {
+			identity += " " + windowReadinessPullIDs
+		}
+		confirmed, err := r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
+			for _, p := range pulls {
+				head := scope.censusHead(p)
+				if head.head == "" || head.baseRef == "" {
+					return fmt.Errorf("the readiness census did not answer the head and target branch of #%d", p.Number)
+				}
+				if census.heads[p.Number] != head || uncovered[p.Number] != nil {
+					candidates = append(candidates, p.Number)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if confirmed.countChanged {
+			return fmt.Errorf("%w: open pull request membership changed during confirmation", errReadinessIncomplete)
+		}
+		for _, number := range slices.Sorted(maps.Keys(uncovered)) {
+			if _, listed := confirmed.heads[number]; !listed {
+				candidates = append(candidates, number)
+			}
+		}
+		for i := 0; i < len(candidates); i += windowReadinessCheckBatch {
+			batch := candidates[i:min(i+windowReadinessCheckBatch, len(candidates))]
+			for _, number := range batch {
+				delete(uncovered, number)
+			}
+			if err := readBatch(batch, confirmed.heads); err != nil {
+				return err
+			}
+		}
+	}
+	if err := readinessCoverageError(uncovered); err != nil {
+		return err
 	}
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
@@ -176,9 +184,131 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	return err
 }
 
+type windowReadinessCensus struct {
+	heads                       map[int]windowReadinessCensusHead
+	multiplePages, countChanged bool
+}
+
+type windowReadinessCensusHead struct {
+	head, baseRef        string
+	repositoryID, pullID int64
+}
+
+func (repo windowReadinessRepo) censusHead(p windowGitHubPull) windowReadinessCensusHead {
+	head := windowReadinessCensusHead{head: p.Head, baseRef: p.BaseRef}
+	if _, native := repo.taskSubjects[p.Number]; native {
+		head.repositoryID, head.pullID = p.readinessPullIDs()
+	}
+	return head
+}
+
+func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowReadinessRepo, cost *windowPassCost, selection string,
+	visit func([]windowGitHubPull, time.Time) error) (windowReadinessCensus, error) {
+	query := `query($owner:String!,$name:String!,$cursor:String){
+		repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){
+		totalCount pageInfo{hasNextPage endCursor} nodes{` + selection + `}}}rateLimit{cost}}`
+	out := windowReadinessCensus{heads: map[int]windowReadinessCensusHead{}}
+	cursors := map[string]bool{}
+	var cursor *string
+	population := -1
+	for {
+		var data struct {
+			Repository *struct {
+				Name  string `json:"nameWithOwner"`
+				Pulls *struct {
+					Total *int `json:"totalCount"`
+					Page  *struct {
+						Next   *bool  `json:"hasNextPage"`
+						Cursor string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []windowGitHubPull `json:"nodes"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
+		}
+		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
+		if err != nil {
+			return windowReadinessCensus{}, err
+		}
+		if data.Repository == nil || !strings.EqualFold(data.Repository.Name, repo.gitHubName()) {
+			return windowReadinessCensus{}, errors.New("the readiness census did not answer its repository")
+		}
+		pulls := data.Repository.Pulls
+		if pulls == nil || pulls.Page == nil || pulls.Page.Next == nil || pulls.Total == nil || *pulls.Total < 0 ||
+			pulls.Nodes == nil || len(pulls.Nodes) > 100 || *pulls.Page.Next && len(pulls.Nodes) == 0 {
+			return windowReadinessCensus{}, errors.New("the readiness census did not answer a complete page")
+		}
+		if population >= 0 && population != *pulls.Total {
+			out.countChanged = true
+		}
+		population = *pulls.Total
+		for _, p := range pulls.Nodes {
+			_, repeated := out.heads[p.Number]
+			if p.Number <= 0 || p.State != "OPEN" || repeated {
+				return windowReadinessCensus{}, fmt.Errorf("readiness census: invalid or repeated pull request #%d", p.Number)
+			}
+			out.heads[p.Number] = repo.censusHead(p)
+		}
+		if err := visit(pulls.Nodes, started); err != nil {
+			return windowReadinessCensus{}, err
+		}
+		if !*pulls.Page.Next {
+			if !out.countChanged && len(out.heads) != population {
+				return windowReadinessCensus{}, fmt.Errorf("readiness census: saw %d of %d open pull requests", len(out.heads), population)
+			}
+			return out, nil
+		}
+		next := pulls.Page.Cursor
+		if next == "" || cursors[next] {
+			return windowReadinessCensus{}, errors.New("a readiness census page cursor did not advance")
+		}
+		cursors[next] = true
+		cursor = &next
+		out.multiplePages = true
+	}
+}
+
 type windowReadinessRepo struct {
 	windowRepo
-	trunk string
+	trunk        string
+	taskSubjects map[int]windowReadinessTaskSubject
+}
+
+type windowReadinessTaskSubject struct {
+	head, base           string
+	repositoryID, pullID int64
+}
+
+func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, trunk string, numbers []int) (windowReadinessRepo, error) {
+	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk}
+	// Resolve the current head before checking the same task ownership as the readiness wake writer.
+	rows, err := r.pool.Query(ctx, `
+		select h.number, h.head_sha, h.base_ref, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
+		from (
+			select distinct on (number) number, head_sha, base_ref, state, issue_key, attribution_complete, pull_repository_id, pull_request_id
+			from pull_request_heads where lower(repo) = $1 and ($2::integer[] is null or number = any($2))
+			order by number, event_at desc nulls last, checked_at desc nulls last, repo collate "C"
+		) h
+		join workflow_task_readiness_repositories watched on watched.repo = $1
+		left join workflow_task_pull_requests b on b.repo = $1 and b.number = h.number
+		join issues i on i.key = coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
+		where h.state = 'open' and h.head_sha <> '' and h.base_ref <> '' and i.closed_at is null
+			and exists (select from workflow_task_slots s where s.issue_key = i.key)`, repo.full, numbers)
+	if err != nil {
+		return scope, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var number int
+		var subject windowReadinessTaskSubject
+		if err := rows.Scan(&number, &subject.head, &subject.base, &subject.repositoryID, &subject.pullID); err != nil {
+			return scope, err
+		}
+		if scope.taskSubjects == nil {
+			scope.taskSubjects = make(map[int]windowReadinessTaskSubject)
+		}
+		scope.taskSubjects[number] = subject
+	}
+	return scope, rows.Err()
 }
 
 func windowReadinessRulesRef(p windowGitHubPull) string {
@@ -192,9 +322,17 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 }
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
-	review := windowReviewDecision(p.ReviewDecision)
-	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" &&
-		(review == "APPROVED" || review == "NONE") && repo.trunk != "" && windowReadinessRulesRef(p) == repo.trunk
+	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
+	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
+		(review != "APPROVED" && review != "NONE") || ref == "" {
+		return false
+	}
+	if ref == repo.trunk {
+		return true
+	}
+	// Other policy refs need a full read only for an exact current native task pull.
+	task, ok := repo.taskSubjects[p.Number]
+	return ok && task.head == p.Head && task.base == p.BaseRef
 }
 
 type windowReadinessSubject struct {
@@ -202,60 +340,71 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
-func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) error {
-	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
-	if err != nil {
-		return err
+func readinessCoverageError(uncovered map[int]error) error {
+	if len(uncovered) == 0 {
+		return nil
 	}
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	first := slices.Min(slices.Collect(maps.Keys(uncovered)))
+	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
+}
+
+func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
+	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessIdentity + windowReadinessSelection
-		if len(reviewFences[number].requests) != 0 {
-			selection += ` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
-		}
+		selection := windowReadinessIdentity + windowReadinessSelection +
+			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
 		repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo.gitHubName()) {
-		return errors.New("the readiness batch did not answer its repository")
+		return nil, errors.New("the readiness batch did not answer its repository")
 	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
-	var missing error
+	missing := map[int]error{}
 	for i, number := range numbers {
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
-			if missing == nil {
-				missing = fmt.Errorf("%w: the batch did not answer #%d", errReadinessIncomplete, number)
-			}
+			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
+			continue
+		}
+		if head, ok := expected[number]; ok && (p.State != "OPEN" || head != repo.censusHead(*p)) {
+			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
-	if err := r.storeReadinessSubjects(ctx, repo, observations, cost); err != nil {
-		return err
-	}
-	return missing
+	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
+	maps.Copy(missing, uncovered)
+	return missing, err
 }
 
-func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
+func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {
 	if len(subjects) == 0 {
-		return nil
+		return nil, nil
 	}
 	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var incomplete error
+	incomplete := map[int]error{}
 	for _, subject := range subjects {
 		p := subject.pull
+		if task, native := repo.taskSubjects[p.Number]; native && p.State != "OPEN" {
+			repositoryID, pullID := p.readinessPullIDs()
+			if p.State != "CLOSED" && p.State != "MERGED" ||
+				repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID {
+				incomplete[p.Number] = fmt.Errorf("#%d has no terminal answer for its native pull identity", p.Number)
+				continue
+			}
+		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
 		if p.State == "OPEN" {
@@ -263,26 +412,46 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
+					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !covered && incomplete == nil {
+		if !covered {
 			if observation == nil {
-				incomplete = fmt.Errorf("%w: #%d has no observation for its head and target base", errReadinessIncomplete, p.Number)
+				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.ReviewsUnread {
-				incomplete = fmt.Errorf("%w: #%d: %s", errReadinessIncomplete, p.Number, p.Causes[mergewindow.UnreadReviews])
+				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
 			} else {
-				incomplete = fmt.Errorf("%w: evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
-					errReadinessIncomplete, p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
+					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
 			}
 		}
 	}
-	return incomplete
+	return incomplete, nil
+}
+
+func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+	approvals := make(map[string]bool)
+	allCurrent = true
+	for _, review := range p.Reviews.Nodes {
+		if review.State != "APPROVED" {
+			continue
+		}
+		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
+			return 0, false
+		}
+		if review.Commit.OID != p.Head {
+			allCurrent = false
+			continue
+		}
+		approvals[strings.ToLower(review.Author.Login)] = true
+	}
+	return len(approvals), allCurrent && len(approvals) > 0
 }
 
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
@@ -297,14 +466,21 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if o == nil || o.Review == "" {
 		return false
 	}
+	if task, native := repo.taskSubjects[p.Number]; native && (p.Mergeable == "CONFLICTING" || o.Conflict == "CONFLICTING") {
+		repositoryID, pullID := p.readinessPullIDs()
+		return p.Mergeable == "CONFLICTING" && o.Conflict == "CONFLICTING" &&
+			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
+			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
+			o.RepositoryID == repositoryID && o.PullID == pullID
+	}
 	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
 		return true
 	}
 	ref := windowReadinessRulesRef(p)
-	if ref != "" && repo.trunk != "" && ref != repo.trunk {
+	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
-	return o.Rules != nil && o.HeadChecks != nil && (p.Mergeable != "MERGEABLE" || o.MergeChecks != nil)
+	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
@@ -345,7 +521,21 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
-		return true, tx.Commit(ctx)
+		_, native := repo.taskSubjects[p.Number]
+		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
+	}
+	if held != nil && held.Head != p.Head {
+		var holdsCurrentHead bool
+		if err := tx.QueryRow(ctx, `
+			select coalesce((select head_sha = $3 from pull_request_heads
+				where lower(repo) = $1 and number = $2
+				order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1), false)`,
+			repo.full, p.Number, held.Head).Scan(&holdsCurrentHead); err != nil {
+			return false, err
+		}
+		if holdsCurrentHead {
+			return false, tx.Commit(ctx)
+		}
 	}
 	newerHeld := held != nil && held.ReadAt.After(started)
 	if newerHeld {
@@ -378,6 +568,17 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	covered := repo.covered(p, o)
 	if fence != nil {
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+	}
+	if o != nil && o.BaseRef != "" && o.Base != "" {
+		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+		if err != nil {
+			return false, err
+		}
+		if moved {
+			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {
+				return false, err
+			}
+		}
 	}
 	var checksUnchanged bool
 	err = tx.QueryRow(ctx, `

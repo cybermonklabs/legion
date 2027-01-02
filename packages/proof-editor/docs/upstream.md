@@ -36,7 +36,7 @@ No TypeScript program may open the fork's sources, which do not type-check, and 
 
 ## Editor and parser patches
 
-Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other seven (`nats`, `nats.ws`, `playwright`, `@assistant-ui/react`, `@base-ui/react`, `@biomejs/biome`, `vite`) change neither.
+Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other seven (`@nats-io/nats-core`, `@nats-io/transport-node`, `playwright`, `@assistant-ui/react`, `@base-ui/react`, `@biomejs/biome`, `vite`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 
@@ -164,6 +164,12 @@ It reads only where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` fr
 So for keyboard focus without a recent pointer act, ProseMirror still writes the editor's selection over a caret at the document's start.
 `tests/progressive-build-host.test.ts`'s `a focus of the built editor over a caret the browser has not reported` holds these cases, and its click row fails without the module.
 In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document table edits the clicked cells and saves their words` types into each cell right after its click.
+
+`src/break-before-the-last.ts` is legion's own module, not a patch.
+Milkdown's `InsertHardbreak` asks whether the block ends with a line break, not whether the caret stands right behind it, and replaces the character before the caret with a new paragraph.
+The module's binding of Shift+Enter has a higher priority than Milkdown's and takes the key only while the caret stands before that break; every other Shift+Enter runs Milkdown's command.
+It changes no file of `@milkdown/preset-commonmark`, which legion does not patch, so a new version of it needs no patch made again.
+`tests/break-before-the-last.test.ts` fails without the module in the four rows whose caret stands before the last break.
 
 ## The prosemirror-view internals the folds read
 

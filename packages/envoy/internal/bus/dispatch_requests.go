@@ -49,10 +49,11 @@ const (
 )
 
 type roleReplies struct {
-	state   ReplyState
-	refusal error
-	probed  connWatch
-	changed chan struct{}
+	state      ReplyState
+	refusal    error
+	probed     connWatch
+	maxPayload int64
+	changed    chan struct{}
 }
 
 func (p roleReplies) settled() bool {
@@ -68,6 +69,33 @@ func (e *repliesRefused) Error() string {
 func (e *repliesRefused) Is(target error) bool { return target == ErrPublishDenied }
 
 func (e *repliesRefused) Unwrap() error { return e.refusal }
+
+type roleRequestInDoubt struct {
+	subject      string
+	ended, doubt error
+}
+
+func (e *roleRequestInDoubt) Error() string {
+	return fmt.Sprintf("bus: request to %q: no answer, and it may have been taken: %v: %v", e.subject, e.ended, e.doubt)
+}
+
+func (e *roleRequestInDoubt) Unwrap() error { return e.ended }
+
+// ServerRefusal gives the server's own words where err, an error of RoleServiceRequester.Request,
+// holds its refusal of a send or of the subscription that the answer arrives on. Beside ctx's own
+// error the refusal can be another request's, so errors.Is does not find it there.
+func ServerRefusal(err error) (words string, refused bool) {
+	if inDoubt, ok := errors.AsType[*roleRequestInDoubt](err); ok {
+		err = inDoubt.doubt
+	}
+	if denied, ok := errors.AsType[*publishDenied](err); ok {
+		return denied.violation.Error(), true
+	}
+	if replies, ok := errors.AsType[*repliesRefused](err); ok {
+		return replies.refusal.Error(), true
+	}
+	return "", false
+}
 
 type roleClientClosed struct{}
 
@@ -139,8 +167,9 @@ type RoleServiceRequester struct {
 	ended       chan struct{}
 	sends       roleSends
 
-	mu      sync.Mutex
-	replies roleReplies
+	mu           sync.Mutex
+	replies      roleReplies
+	wasConfirmed bool
 }
 
 const (
@@ -193,6 +222,18 @@ func (r *RoleServiceRequester) ReplyState() (ReplyState, string) {
 	return replies.state, replies.refusal.Error()
 }
 
+// WasConfirmed says whether the state was RepliesConfirmed at any time. ReplyState answers the last
+// state alone, so its caller can miss one that a refusal followed.
+func (r *RoleServiceRequester) WasConfirmed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.wasConfirmed
+}
+
+// MaxPayload is the server's limit for one message as the last probed connection had it, or 0 before
+// the first probe. It takes no lock of nats.go's, which a handshake can hold for seconds.
+func (r *RoleServiceRequester) MaxPayload() int64 { return r.readReplies().maxPayload }
+
 // AwaitReplies returns nil once the state is RepliesConfirmed or RepliesRefused, ctx's error where
 // ctx ends first, and ErrRequestLostWithConnection where the requester is closed first.
 func (r *RoleServiceRequester) AwaitReplies(ctx context.Context) error {
@@ -223,6 +264,7 @@ func (r *RoleServiceRequester) setReplies(replies roleReplies) {
 	defer r.mu.Unlock()
 	close(r.replies.changed)
 	r.replies = replies
+	r.wasConfirmed = r.wasConfirmed || replies.state == RepliesConfirmed
 }
 
 func closedUnsent() error {
@@ -267,7 +309,7 @@ func (r *RoleServiceRequester) probeEachConnection(ctx context.Context, conn *na
 		if refusal != nil {
 			state = RepliesRefused
 		}
-		r.setReplies(roleReplies{state: state, refusal: refusal, probed: watch})
+		r.setReplies(roleReplies{state: state, refusal: refusal, probed: watch, maxPayload: conn.MaxPayload()})
 		r.awaitNextConnection(ctx, watch, state)
 	}
 }
@@ -292,7 +334,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 		if errors.Is(after, nats.ErrMaxSubscriptionsExceeded) {
 			return after, true
 		}
-		if sameError(after, before) {
+		if SameError(after, before) {
 			return nil, true
 		}
 		if refused, ok := readSubscriptionRefusal(after); ok && refused.subject == probe {
@@ -370,7 +412,7 @@ func roleRequestError(ctx context.Context, subject string, err error, doubt *err
 	case ended != nil && errors.Is(err, ErrReconnecting):
 		return roleRequestUnsent(ctx)
 	case ended != nil && doubt != nil:
-		return fmt.Errorf("bus: request to %q: no answer, and it may have been taken: %w: %v", subject, ended, *doubt)
+		return &roleRequestInDoubt{subject: subject, ended: ended, doubt: *doubt}
 	case ended != nil:
 		return fmt.Errorf("bus: request to %q: no answer, and it may have been taken: %w", subject, ended)
 	default:

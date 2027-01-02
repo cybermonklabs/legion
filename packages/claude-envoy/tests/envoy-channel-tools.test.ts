@@ -28,6 +28,7 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
       inbox: () => [],
     },
     topics: () => ["notifications.agent.ses_claude", ...followed],
+    role: () => "none",
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
@@ -106,7 +107,7 @@ function listedValues(node: unknown): unknown[] {
 }
 
 // If this test fails because it is brittle, delete it.
-test("envoy_send's schema offers exactly the expects_reply values the call takes", async () => {
+test("envoy_send offers three expects_reply values and also reads the spellings agents write", async () => {
   const send = channelToolDefinitions().find(({ name }) => name === "envoy_send")
   const field = JSON.stringify(send?.inputSchema.properties?.["expects_reply"] ?? null)
   const offered = listedValues(JSON.parse(field))
@@ -143,23 +144,24 @@ test("envoy_send's schema offers exactly the expects_reply values the call takes
     clientInstanceID: INSTANCE,
   }
 
-  for (const value of offered) {
+  for (const value of [...offered, "false", "none", true, "true"]) {
     await executeEnvoyTool(runtime, "envoy_send", {
       session_id: "ses_receiver",
       message: "ready",
       expects_reply: value,
     })
   }
-  expect(sent).toEqual(offered)
+  const received = [...offered, false, false, "required", "required"]
+  expect(sent).toEqual(received)
 
   await expect(
     executeEnvoyTool(runtime, "envoy_send", {
       session_id: "ses_receiver",
       message: "ready",
-      expects_reply: "none",
+      expects_reply: "no",
     }),
   ).rejects.toThrow("expects_reply")
-  expect(sent).toEqual(offered)
+  expect(sent).toEqual(received)
 })
 
 test("a send or a publish whose key another sender's message holds is not delivered, and says so", async () => {
@@ -519,6 +521,12 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
             `the Slack stand-in refused ${request.method} ${new URL(request.url).pathname}: it carries no granted bearer`,
           )
           return Response.json({ ok: false, error: "not_authed" })
+        }
+        if (new URL(request.url).pathname === "/api/conversations.info") {
+          return Response.json({
+            ok: true,
+            channel: { id: "C00000000", is_im: false, is_mpim: false },
+          })
         }
         const { body, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
