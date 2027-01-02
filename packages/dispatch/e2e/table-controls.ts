@@ -1056,13 +1056,6 @@ async function openPriorityFault(
   };
 }
 
-export function barChips(bar: Locator): { line: Locator; more: Locator } {
-  return {
-    line: bar.locator("[data-chip-strip]").getByRole("button", { name: REMOVE_CHIP }),
-    more: bar.getByRole("button", { name: MORE_CHIPS }),
-  };
-}
-
 interface BarControl {
   readonly background: string;
   readonly border: number;

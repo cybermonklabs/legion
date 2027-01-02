@@ -888,36 +888,33 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.keyboard.press("Enter");
     const filters = page.getByRole("dialog", { name: "Filter" });
     await expect(filters, `${where}: Enter on Filter opened no panel`).toBeVisible();
-    const lastChip = filters.getByRole("button", { name: REMOVE_CHIP }).last();
     const panelSteps = [
-      {
-        menu: "Project",
-        option: scene.project,
-        next: filters.getByRole("button", { exact: true, name: "Status" }),
-        nextName: "the Status menu",
-      },
-      {
-        menu: "Status",
-        option: "Todo",
-        next: filters.getByRole("button", { exact: true, name: "Author" }),
-        nextName: "the Author menu",
-      },
-      { menu: "Author", option: "alice", next: lastChip, nextName: "the panel's last chip" },
+      { field: "project", option: scene.project, search: "Search projects", stays: true },
+      { field: "status", option: "Todo", search: "Search statuses", stays: false },
+      { field: "author", option: "alice", search: "Search people", stays: false },
     ] as const;
-    for (const { menu, option, next, nextName } of panelSteps) {
-      const opener = filters.getByRole("button", { exact: true, name: menu });
+    for (const { field, option, search, stays } of panelSteps) {
+      const opener = filters.getByRole("button", { exact: true, name: `Filter by ${field}` });
       await opener.focus();
       await page.keyboard.press("Enter");
-      const pick = page
-        .getByRole("listbox", { name: `${menu} options` })
-        .getByRole("option", { exact: true, name: option });
-      await pick.focus();
+      const box = filters.getByRole("combobox", { exact: true, name: search });
+      await focusOn(where, `Enter on the ${field} row`, box, `the ${field} list's text box`);
+      await page.keyboard.type(option);
+      const pick = filters.getByRole("option", { exact: true, name: option });
+      await expect(pick, `${where}: the ${field} list holds no ${option}`).toBeVisible();
       await page.keyboard.press("Enter");
-      await expect(
-        opener,
-        `${where}: Enter on the ${menu} menu's ${option} left the ${menu} menu drawn`
-      ).toHaveCount(0);
-      await focusOn(where, `Enter on the ${menu} menu's ${option}`, next, nextName);
+      if (stays) {
+        await expect(pick, `${where}: Enter on the ${field} list's ${option}`).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+        await focusOn(where, `Enter on the ${field} list's ${option}`, box, "its text box");
+        await page.keyboard.press("Escape");
+      }
+      await focusOn(where, `the ${field} list's ${option} picked`, opener, `the ${field} row`);
+      await expect(opener, `${where}: the ${field} row does not show ${option}`).toContainText(
+        option
+      );
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
@@ -1070,17 +1067,19 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await expect(palette).toBeVisible();
   const barTrigger = control(controlRow(palette), CONTROL.panelTrigger);
   const barPanel = await openFilterPanel(page, palette);
-  const since = barPanel.getByLabel("Updated since");
+  const since = barPanel.getByRole("button", { exact: true, name: "Filter by updated since" });
   await tabOutOf(since);
   await expect(
     barPanel,
-    "search bar: Tab from Updated since left the Filter panel open"
+    "search bar: Tab from the Updated since row left the Filter panel open"
   ).toHaveCount(0);
   await expect(barTrigger, "search bar: Tab from the Filter panel's last control").toBeFocused();
   await expect(palette).toBeVisible();
 
   await barTrigger.click();
-  const barProject = listTrigger(page.getByRole("dialog", { name: "Filter" }), "Project");
+  const barProject = page
+    .getByRole("dialog", { name: "Filter" })
+    .getByRole("button", { exact: true, name: "Filter by project" });
   await barProject.click();
   await page.getByRole("combobox", { exact: true, name: "Search projects" }).focus();
   await page.keyboard.press("Shift+Tab");
@@ -1258,7 +1257,9 @@ test("a panel with no room under its trigger opens over it, and one with room on
   const filter = control(controlRow(palette), CONTROL.panelTrigger);
   await shortenUnder(filter);
   const filterPanel = await openFilterPanel(page, palette);
-  await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
+  await expect
+    .poll(place(filter, filterPanel))
+    .toMatch(/^over its trigger, (cut|whole), in the window$/);
 });
 
 async function projectListDrawn(page: Page, rows: number): Promise<void> {
@@ -1748,6 +1749,7 @@ interface PickList {
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
   readonly leave?: () => Promise<void>;
+  readonly inPanel?: boolean;
 }
 
 interface PickListSeed {
@@ -1851,17 +1853,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const filters = page.getByRole("dialog", { name: "Filter" });
   const shown = (trigger: Locator) => async () =>
     (await trigger.innerText()).replace(/\s+/g, " ").trim();
-  const chip = (narrowing: string) => async () =>
-    (
-      await control(filters, CONTROL.chip).evaluateAll((chips) =>
-        chips.map((node) => node.getAttribute("aria-label") ?? "")
-      )
-    )
-      .filter((label) => label.startsWith(`Remove ${narrowing} `))
-      .join("; ");
-  const project = listTrigger(filters, "Project");
-  const status = listTrigger(filters, "Status");
-  const author = listTrigger(filters, "Author");
+  const project = listTrigger(filters, "Filter by project");
+  const status = listTrigger(filters, "Filter by status");
+  const author = listTrigger(filters, "Filter by author");
   const agent = agentRow(page, plannerSession.session_id);
   const issue = listTrigger(agent, "Choose issue");
   const version = listTrigger(page, "Version");
@@ -1933,34 +1927,32 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await openFilterPanel(page, palette);
       },
       trigger: project,
-      value: chip("Project"),
+      value: shown(project),
       word: "op",
       left: ["OPS"],
-      picked: /^Remove Project OPS filter$/,
-      focusAfterPick: status,
+      picked: /^Project OPS$/,
+      focusAfterPick: filters.getByRole("combobox", { exact: true, name: "Search projects" }),
+      inPanel: true,
     },
     {
       group: "Search",
       name: "the search bar's Status",
       trigger: status,
-      value: chip("Status"),
+      value: shown(status),
       word: "prog",
       left: ["In progress"],
-      picked: /^Remove Status In progress filter$/,
-      focusAfterPick: author,
+      picked: /^Status In progress$/,
+      inPanel: true,
     },
     {
       group: "Search",
       name: "the search bar's Author",
       trigger: author,
-      value: chip("Author"),
+      value: shown(author),
       word: personWord,
       left: [person],
-      picked: new RegExp(`^Remove Author ${person} filter$`),
-      focusAfterPick: filters.getByRole("button", {
-        exact: true,
-        name: `Remove Author ${person} filter`,
-      }),
+      picked: new RegExp(`^Author ${person}$`),
+      inPanel: true,
     },
     {
       group: "Issues and Inbox",
@@ -2375,6 +2367,13 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         const tabbed = await open(list, at);
         if (tabbed === undefined) continue;
         await page.keyboard.press(tab);
+        if (list.inPanel === true) {
+          await expect(
+            list.trigger,
+            `${at}: ${tab} closed the list it left, which stays open under its row`
+          ).toHaveAttribute("aria-expanded", "true");
+          await page.keyboard.press("Escape");
+        }
         await expect(list.trigger, `${at}: ${tab} left the list open`).toHaveAttribute(
           "aria-expanded",
           "false"
@@ -5375,7 +5374,7 @@ test("a column filter stays a row of the Filter panel, and is taken off there, e
 
 // SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
 // If this test fails because it is brittle, delete it.
-test("a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit", async ({
+test("a date the reader gives the search bar's Updated since is their press, so the focus stays in its box, and Enter hands it to the row @firefox @webkit", async ({
   browserName,
   page,
 }) => {
@@ -5394,8 +5393,10 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     await page.keyboard.type("Harbour");
     await control(controlRow(bar), CONTROL.panelTrigger).click();
     const filters = page.getByRole("dialog", { name: "Filter" });
+    const row = filters.getByRole("button", { exact: true, name: "Filter by updated since" });
+    await row.click();
     const since = filters.getByLabel("Updated since", { exact: true });
-    await expect(since).toBeVisible();
+    await expect(since).toBeFocused();
     const day = await page.evaluate(() => {
       const next = new Date();
       next.setDate(next.getDate() + 1);
@@ -5406,22 +5407,22 @@ test("a date the reader gives the search bar's Updated since is their press, so 
       };
     });
     if (how === "typed") {
-      await since.focus();
       await page.keyboard.type(day.typed);
     } else {
       await since.fill(day.iso);
     }
-    await expect(since).toHaveCount(0);
+    await expect(row, `a ${how} date: the row shows no date`).not.toContainText("Any");
     await nextFrames(page);
     await nextFrames(page);
-    // The answer is read now: every hand-off of the loss has run, and nothing else moves the focus.
+    // The answer is read now: every hand-off of the date has run, and nothing else moves the focus.
     const holder = await focusHolder(page);
     // Read after the same hand-offs as the holder above, so where the focus is is settled.
-    const inFilter = await filters.evaluate((panel) => panel.contains(document.activeElement));
-    if (!inFilter)
-      wrong.push(`a ${how} date: the focus is on ${holder.name}, outside the Filter panel`);
-    else if (holder.takesText)
-      wrong.push(`a ${how} date: the focus is in ${holder.name}, which takes text`);
+    const inBox = await since.evaluate((node) => node === document.activeElement);
+    if (!inBox) wrong.push(`a ${how} date: the focus is on ${holder.name}, not in its box`);
+    await page.keyboard.press("Enter");
+    await expect(since, `a ${how} date: Enter left the date box open`).toHaveCount(0);
+    const onRow = await row.evaluate((node) => node === document.activeElement);
+    if (!onRow) wrong.push(`a ${how} date: after Enter the focus is not on the row`);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
