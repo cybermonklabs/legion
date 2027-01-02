@@ -12,7 +12,8 @@ token, a GitHub workflow run's token, an AWS role's token.
    Implement only the optional interfaces beside `ProviderConfig` in `settings.go` whose question the provider really answers, and assert each one the package implements (`var _ identity.ServingConfig = Config{}`), so a method that drifts fails to compile.
    Document each `BROKER_*` variable in a comment that opens with its name.
 
-2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`:
+2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`
+   (`cipher_no_aws_roles` for `aws`, since `cipher_no_aws` leaves out the AWS Secrets Manager store):
    its kind; its rank, the order the broker reads the providers' settings and asks them its
    questions in; its listingRank, the order its listed identities join the exchange's policy and
    the order the providers are built in; its zero configuration and its loader; and the account

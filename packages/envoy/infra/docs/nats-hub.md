@@ -607,7 +607,9 @@ The broker does not start with a second entry of either kind, or with two entrie
 Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
 
 On AWS, the account of fan-out is the role of its ECS tasks, and so is the account of the read service.
-Give each of the two services a role that ECS alone can take on and that no other task uses.
+Give fan-out a role of its own and the read service another one, each a role that ECS alone can take on and that no other task uses.
+An entry for a role that both used would give each of them the rights of the other.
+The two entries of one service, such as `fanout` and `fanout-answer`, name the same role.
 The broker sees only the role's name, so it cannot check this.
 The role of an EC2 instance does not do, since every program on the machine has it.
 Neither does a role that a person or a CI job can assume.
@@ -857,7 +859,7 @@ A login of the operator or of the broker's own `connection-cut` entry lasts one 
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
 A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
-The operator also ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+The operator also ends a pod, or the tokens of a Google service account or an AWS role, with `POST /v1/nats/ends`, at the hub and on every route of the broker.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -898,9 +900,9 @@ Unset, they stand in the broker's own database, and rows that are there stay.
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
-  `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. The two pools that serve logins also name
-  `enable_seqscan`, with `off`. A pooler on the way has to pass all four.
+  `search_path`, `default_transaction_isolation`, `jit` and `idle_in_transaction_session_timeout`:
+  `jit` with `off`, and the last with a minute unless the URL sets another time. The two pools that
+  serve logins also name `enable_seqscan`, with `off`. A pooler on the way has to pass all five.
 - **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
   `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`
   with `state` `ready`, but not where the address is unset. Before that line stands the warning
@@ -1288,9 +1290,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. If it is the broker's own, run `envoy-broker after-restore` on it before any
+2. Restore the database. If it is the broker's own, end each right that the backup brought back before any
    broker or auth process starts on it: "After a restore of the broker's database" in
-   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
+   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs only that each end
+   of a pod or an account since the backup is sent again.
    Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of

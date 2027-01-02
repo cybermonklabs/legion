@@ -121,7 +121,7 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
 	const role = "arn:aws:iam::111122223333:role/envoy/example-listener"
 	task := "listener/example-task/*=" + role
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+task, noIssuers)
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+task, withRoles(t))
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -597,14 +597,53 @@ func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	}
 }
 
+var roleSettings = map[string]string{
+	"BROKER_AWS_OIDC_ISSUER":   "https://0a1b2c3d-1111-4222-8333-444455556666.tokens.sts.global.api.aws",
+	"BROKER_NATS_AWS_AUDIENCE": "envoy-nats",
+}
+
+func withRoles(t *testing.T) boot.Settings {
+	t.Helper()
+	settings, err := boot.Load(func(name string) string { return roleSettings[name] })
+	require.NoError(t, err)
+	return settings
+}
+
+func TestAnAWSRoleIsAnAccountOfTheHubAlone(t *testing.T) {
+	const role = "arn:aws:iam::111122223333:role/envoy/example-listener"
+	_, err := ParseNATSServices("listener/example/*="+role, noIssuers)
+	require.ErrorContains(t, err, "BROKER_NATS_AWS_AUDIENCE", "a broker without the settings")
+	_, err = ParseNATSServices("listener/example/*=arn:aws:sts::111122223333:assumed-role/example/task", withRoles(t))
+	require.ErrorContains(t, err, aws.AccountForm, "the session of a role")
+	_, err = ParseNATSServices("listener/example/*=example", noIssuers)
+	require.ErrorContains(t, err, aws.AccountForm, "an account of no form")
+
+	e := validEnv()
+	maps.Copy(e, roleSettings)
+	e["BROKER_NATS_URLS"], e["BROKER_NATS_SERVICES"] = "nats://hub-a:4222", "listener/example/*="+role
+	e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"], _ = natsSeeds(t)
+	e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "example"
+	_, err = Load(env(e))
+	require.NoError(t, err)
+	for setting, value := range map[string]string{"BROKER_PANE_REGISTRARS": role, "BROKER_API_ACCOUNTS": "listener=" + role} {
+		set := maps.Clone(e)
+		set[setting] = value
+		_, err = Load(env(set))
+		require.ErrorContains(t, err, setting)
+		require.ErrorContains(t, err, role)
+		require.NotContains(t, err.Error(), aws.AccountForm, "the forms that %s takes", setting)
+	}
+}
+
 func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
 	const role = "arn:aws:iam::111122223333:role/example-service"
+	settings := withRoles(t)
 	for entry, taken := range map[string]bool{
 		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
 		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
 		"connection-cut/-/*": false, "session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
 	} {
-		services, err := ParseNATSServices(entry+"="+role, noIssuers)
+		services, err := ParseNATSServices(entry+"="+role, settings)
 		if !taken {
 			require.ErrorContains(t, err, "must name a Kubernetes ServiceAccount", entry)
 			continue

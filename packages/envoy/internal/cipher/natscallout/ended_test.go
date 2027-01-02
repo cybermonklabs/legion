@@ -112,7 +112,11 @@ func TestAnEndOfARoleRefusesItsTokensFromBeforeAndLetsInANewerOne(t *testing.T) 
 	key := issuer.PublishKey(t, "sts-key")
 	keys, err := oidc.NewKeys(t.Context(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	require.NoError(t, err)
-	services, err := config.ParseNATSServices("fanout/-/*="+role, boot.Settings{})
+	settings, err := boot.Load(func(name string) string {
+		return map[string]string{"BROKER_AWS_OIDC_ISSUER": issuer.URL(), "BROKER_NATS_AWS_AUDIENCE": audience}[name]
+	})
+	require.NoError(t, err)
+	services, err := config.ParseNATSServices("fanout/-/*="+role, settings)
 	require.NoError(t, err)
 	end := time.Now().Add(-time.Minute)
 	deps := Deps{

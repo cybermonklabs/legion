@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/api/delivery/BUILD.bazel
+index 75554b9340619f1039451c518acaa7a219d12cdf..fc79f34238f0c729de0116d894883e2a9a1bc469 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/delivery/BUILD.bazel
+@@ -13,6 +13,9 @@ go_library(
+         "check_states.go",
+         "check_states_ci.go",
+         "check_states_ci_marks.go",
++        "check_states_compute.go",
++        "check_states_publish.go",
++        "check_states_rows.go",
+         "ci_reconcile_passes.go",
+         "ci_reconcile_passes_read.go",
+         "ci_verification.go",

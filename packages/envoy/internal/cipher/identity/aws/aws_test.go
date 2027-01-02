@@ -118,3 +118,33 @@ func TestARoleSignsInToTheHubAlone(t *testing.T) {
 		t.Error("EntryIssuers took an issuer's name on a role's entry, want a refusal")
 	}
 }
+
+func TestTheOpenedProviderTakesOneIssuerAndOneAudience(t *testing.T) {
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "sts-key")
+	c, err := aws.LoadConfig(func(name string) string {
+		return map[string]string{"BROKER_AWS_OIDC_ISSUER": issuer.URL(), "BROKER_NATS_AWS_AUDIENCE": audience}[name]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := c.Open(t.Context(), func(url string) (*oidc.Keys, error) {
+		return oidc.NewKeys(t.Context(), url, oidc.WithWaitArm(testwait.BoundArm(t)))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := opened.Callers[identity.UseNATS]
+	for iss, want := range map[string]bool{issuer.URL(): true, "https://accounts.google.com": false, "https://kubernetes.default.svc": false} {
+		if got := verifier.TakesIssuer(iss); got != want {
+			t.Errorf("TakesIssuer(%s) = %t, want %t", iss, got, want)
+		}
+	}
+	for aud, want := range map[string]bool{audience: true, "sts.amazonaws.com": false, "envoy-broker": false} {
+		claims := maps.Clone(issuer.Claims(role, aud))
+		claims[stsClaim] = map[string]any{"aws_account": "111122223333"}
+		if caller, err := verifier.VerifyCaller(t.Context(), issuer.Mint(t, key, claims)); (err == nil) != want {
+			t.Errorf("a token for %s: VerifyCaller = %+v, %v, want it taken: %t", aud, caller, err, want)
+		}
+	}
+}

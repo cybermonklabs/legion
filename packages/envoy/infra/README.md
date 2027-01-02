@@ -69,9 +69,13 @@ Register `webhook-listener/<machineId>/*` for a listener that receives GitHub we
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
 An entry admits every task that runs as the role, because the token names the role and not the task.
 To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
-Its open connections end with their logins, within about an hour.
+Its open connections end with their logins, 10 to 15 minutes after each login began.
+To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
+A role whose name or path holds `=` or `,` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
+The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
 No test has signed in with a token that AWS made.
 Before a stack depends on this way, start one listener with it on your account and check that it connects.
+Give that listener's role a path, such as `/envoy/`, since AWS's pages do not say that a token names the role with its path.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -398,10 +402,17 @@ Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket 
 No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
 The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
 
-Nothing but `envoy-infra fanout sign` removes a note.
+`envoy-infra fanout sign` ends a note, and so does a recovery of the store that the note names, since its new identity leaves the note without a meaning.
 Do not delete one by hand: fan-out would go on over a loss.
 Restart no NATS server while a note stands.
 A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+**A deployment without an operator,** such as one for tests whose messages may be lost, can't run this command.
+There, set up the servers of the mailboxes anew and empty, all of them together, and make their stores again with `envoy-infra topology apply --set native`.
+The log can stay.
+Where one set of servers holds everything, set up that one anew, with `--set one`.
+Fan-out then starts as after the loss of all three servers.
+Do not empty `envoy_fanout` alone: fan-out compares the copies in the mailboxes with the log again, and can stop once more.
 
 ### Run the command
 

@@ -3,6 +3,7 @@ body: |-
   The NATS auth service takes the tokens of AWS roles, so a task on Amazon ECS can sign in to the hub with no static key.
   Set `BROKER_AWS_OIDC_ISSUER` to the issuer of your AWS account and `BROKER_NATS_AWS_AUDIENCE` to the audience of the tokens.
   Then name a role by its whole ARN in an entry of `BROKER_NATS_SERVICES`, such as `listener/example/*=arn:aws:iam::111122223333:role/example-listener`.
+  `POST /v1/nats/ends` ends the tokens of a role too, and its good tasks then stay out until each has a newer token.
   Both settings are unset by default, and the broker then takes no AWS role, as before.
   No token that AWS made has tested this yet, so check it with one listener on your account first.
 time: 2027-01-02T02:59:00Z
