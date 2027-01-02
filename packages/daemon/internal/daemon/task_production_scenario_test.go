@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -475,8 +477,17 @@ func (s *productionStory) replay(issues ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var last uint64
-	var replayed int
+	conn := r.js.Conn()
+	acks := make(chan *nats.Msg, 1024)
+	watch, err := conn.ChanSubscribe("$JS.ACK.>", acks)
+	if err != nil {
+		t.Fatalf("watch the daemon's acknowledgements: %v", err)
+	}
+	defer func() { _ = watch.Unsubscribe() }()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	pending := map[uint64]string{}
 	for _, issue := range issues {
 		events, err := s.client.EventsAfter(t.Context(), issue, 0)
 		if err != nil {
@@ -501,23 +512,30 @@ func (s *productionStory) replay(issues ...string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			last = max(last, message.Sequence)
-			replayed++
+			pending[message.Sequence] = intake.DispatchEventID(event.ID)
 		}
 	}
-	if consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-dispatch"); err == nil {
-		info := consumer.CachedInfo()
-		var next []string
-		for seq := info.AckFloor.Stream + 1; seq <= min(info.AckFloor.Stream+6, last); seq++ {
-			if message, err := stream.GetMsg(t.Context(), seq); err == nil {
-				next = append(next, fmt.Sprintf("%d %s", seq, message.Subject))
+	consumer := "legion-go-" + r.cfg.Project + "-dispatch"
+	replayed := len(pending)
+	deadline := time.NewTimer(stepRecordsWait)
+	defer deadline.Stop()
+	for len(pending) != 0 {
+		select {
+		case ack := <-acks:
+			tokens := strings.Split(ack.Subject, ".")
+			at := slices.Index(tokens, consumer)
+			if at < 0 || at+2 >= len(tokens) {
+				continue
 			}
+			seq, err := strconv.ParseUint(tokens[at+2], 10, 64)
+			if body := string(ack.Data); err == nil && (body == "" || strings.HasPrefix(body, "+ACK") || strings.HasPrefix(body, "+TERM")) {
+				delete(pending, seq)
+			}
+		case <-deadline.C:
+			t.Fatalf("the daemon acknowledged no replay of the stored reports %v within %s", pending, stepRecordsWait)
 		}
-		t.Logf("replayed %d reports through stream message %d: floor %d, delivered %d, %d acknowledgements pending, %d redelivered, next %q",
-			replayed, last, info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending, info.NumRedelivered, next)
 	}
-	dispatchHandled(t, r.js, r.cfg.Project, last)
-	s.stage("replay")
+	s.stage(fmt.Sprintf("replay of %d reports", replayed))
 }
 
 func (s *productionStory) checkout(task attestationTask, revision string) string {

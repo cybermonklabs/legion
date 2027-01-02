@@ -1,0 +1,15 @@
+Fault: the daemon never starts the assigned agent of a task its team already holds, so the assigned start is missing.
+Expect: the native verify prompt
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1563f6429962..5ed8fe96040c 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -72,7 +72,7 @@ func Decide(issue Issue) []Action {
+ 		if !(issue.Runnable && issue.Admitted || afterClose && own) {
+ 			continue
+ 		}
+-		if slot.Ready || own && slot.LaunchReady {
++		if slot.Ready {
+ 			action.Kind = Launch
+ 			actions = append(actions, action)
+ 		}
