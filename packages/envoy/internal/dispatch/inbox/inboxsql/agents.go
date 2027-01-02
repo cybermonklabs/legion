@@ -119,7 +119,8 @@ func MyAgentRootFilter(row string) string {
 
 // AgentDismissals is the relation of the dismissals of the person $1 that stand for viewer: comment_id and dismissed_at.
 // One with no list in uncovered covers every reply that the conversation has. One with a list leaves those replies out, and
-// stands while viewer may read none of them. The list is compared by id and by no time: the trigger
+// stands while ReplyRead passes none of them for viewer. Whether viewer may read the conversation at all is
+// access.ConversationClause, which a statement asks too. The list is compared by id and by no time: the trigger
 // user_agent_comment_thread_dismissed_clear writes it, or deletes the row, in the transaction that writes a session's reply.
 //
 // It names the few dismissals that do not stand, by the index on those with a list, so that a read of all the others is a
@@ -151,6 +152,7 @@ func endedAgentDismissals(viewer string) string {
 					select w.writer from (select distinct writer from left_out) w
 					where ` + access.EveryRowSeen(viewer) + ` or ` + access.PartyClause("array['person:' || $1, w.writer]", viewer) + `
 				), candidates as materialized (
+					-- The asked agent's own answers come first: of them, ReplyRead asks the rule about no agent.
 					select comment_id, addressed, array_agg(id order by author is distinct from addressed) as answers
 					from left_out
 					where addressed in (author, ` + viewer + `::jsonb->>'session') or writer in (select writers.writer from writers)
