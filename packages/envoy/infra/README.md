@@ -418,6 +418,7 @@ The cut needs three things:
 - `BROKER_NATS_SERVER_NAMES` holds the name of every server of the hub, parted by commas.
   The output `serverNames` of `aws:NatsService` has these names.
   With `nativeNatsUrls`, `BROKER_NATIVE_NATS_SERVER_NAMES` holds the names of those servers in the same way.
+  Where it is missing, nothing is cut at those servers, and the preview warns of that too.
   While one name is wrong or missing, no end counts as done.
 
 - `natsUrls` holds all of the hub's `internalUrls`.

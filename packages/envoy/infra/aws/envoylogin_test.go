@@ -209,18 +209,35 @@ func (e *warnedEngine) Log(_ context.Context, request *pulumirpc.LogRequest) (*e
 	return &emptypb.Empty{}, nil
 }
 
-func TestThePreviewWarnsOfALoginThatCutsNothing(t *testing.T) {
-	warnings := func(settings map[string]string) []string {
-		engine := &warnedEngine{Engine: pulumitest.NewEngine()}
-		_, err := pulumitest.ConstructOn(t, engine, fake.NewResourceMonitorServer(newMocks()), loginType, "login",
-			inputs(t, loginArgsWith(settings), unknownFromUpstream), true, map[tokens.Package]p.ProviderReference{"aws": {Urn: resource.URN(providerURN), ID: "example-aws-id"}})
-		require.NoError(t, err)
-		return engine.warnings
+func TestThePreviewWarnsOfAListOfServersWithoutItsNames(t *testing.T) {
+	const first, second = "BROKER_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_SERVER_NAMES"
+	for what, row := range map[string]struct {
+		native   bool
+		settings map[string]string
+		want     string
+	}{
+		"no names":                     {false, nil, first},
+		"the names of the one list":    {false, map[string]string{first: "example-nats"}, ""},
+		"no names for the second list": {true, map[string]string{first: "example-nats"}, second},
+		"the names of both lists":      {true, map[string]string{first: "example-nats", second: "example-mailboxes"}, ""},
+	} {
+		t.Run(what, func(t *testing.T) {
+			args := loginArgsWith(row.settings)
+			if row.native {
+				args.NativeNatsUrls = pulumi.ToStringArray([]string{"nats://example-mailboxes.internal.example:4222"})
+			}
+			engine := &warnedEngine{Engine: pulumitest.NewEngine()}
+			_, err := pulumitest.ConstructOn(t, engine, fake.NewResourceMonitorServer(newMocks()), loginType, "login",
+				inputs(t, args, unknownFromUpstream), true, map[tokens.Package]p.ProviderReference{"aws": {Urn: resource.URN(providerURN), ID: "example-aws-id"}})
+			require.NoError(t, err)
+			if row.want == "" {
+				require.Empty(t, engine.warnings)
+				return
+			}
+			require.Len(t, engine.warnings, 1)
+			require.Contains(t, engine.warnings[0], "settings."+row.want+" is not given")
+		})
 	}
-	require.Empty(t, warnings(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats"}))
-	said := warnings(nil)
-	require.Len(t, said, 1)
-	require.Contains(t, said[0], "settings.BROKER_NATS_SERVER_NAMES is not given")
 }
 
 func TestTheLoginStartsAfterItsSeedsAndItsTables(t *testing.T) {
