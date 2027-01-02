@@ -529,7 +529,7 @@ const brokenCIChecks = [
 const heldCICheck = `:::check{#c-old ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check that already holds a result.\n:::\n`;
 
 // SLOW(>=2s): 4.6 s - a project, its default repository, a pull request in the fake GitHub, a
-test("a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule", async ({
+test("a pasted check block whose ci_check breaks a rule loses it, one whose result was recorded against other words keeps it, and the Activity names each rule", async ({
   browser,
 }) => {
   const issue = await seedIssue("CI refusals", secondHead);
