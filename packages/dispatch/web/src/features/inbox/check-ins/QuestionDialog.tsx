@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
 import { ModalForm } from "../../shell/ModalForm";
-import { DEFAULT_PROMPT } from "./words";
+import { DEFAULT_PROMPT, ownPrompt, STANDARD_FORM_NOTE } from "./words";
 
 const PROMPT_MAX = 4000;
 
@@ -23,11 +23,11 @@ export function QuestionDialog({
   restoreFocusTo: () => HTMLElement | undefined;
 }): ReactNode {
   const box = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState(prompt);
+  const [text, setText] = useState(() => ownPrompt(prompt));
   const trimmed = text.trim();
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (trimmed !== "" && !pending) onSave(trimmed);
+    if (!pending) onSave(trimmed === "" ? DEFAULT_PROMPT : trimmed);
   };
   return (
     <ModalForm
@@ -37,7 +37,7 @@ export function QuestionDialog({
       restoreFocusTo={restoreFocusTo}
       title="The question for this check-in"
     >
-      <Field label="Question">
+      <Field description={STANDARD_FORM_NOTE} label="Question">
         <Textarea
           maxLength={PROMPT_MAX}
           onChange={(event) => setText(event.target.value)}
@@ -48,18 +48,8 @@ export function QuestionDialog({
       </Field>
       {failure === undefined ? null : <QueryError {...failure} />}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {trimmed === DEFAULT_PROMPT ? null : (
-          <Button onClick={() => setText(DEFAULT_PROMPT)} variant="ghost">
-            Use the usual question
-          </Button>
-        )}
         <Button onClick={onCancel}>Cancel</Button>
-        <Button
-          pending={pending}
-          refused={trimmed === "" ? "Write a question first." : undefined}
-          type="submit"
-          variant="primary"
-        >
+        <Button pending={pending} type="submit" variant="primary">
           Save
         </Button>
       </div>
