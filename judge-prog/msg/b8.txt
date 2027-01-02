@@ -1,0 +1,5 @@
+Test envoy-login as it answers, with a real broker and a real hub
+
+The program takes the broker's place at the hub and answers each kind of
+login alike, never joins with a wrong setting, comes back while the broker
+is away or slow, and joins and leaves without anybody refused.

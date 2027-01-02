@@ -1,0 +1,1 @@
+feat(envoy): the login's database and paths log where their program says, and a missing address is an error

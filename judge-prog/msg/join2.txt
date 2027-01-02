@@ -1,0 +1,4 @@
+Join envoy-login as the judge with the newer part that starts the auth services
+
+With one list of servers the layout that a server names decides which rules hold there. The judge takes the same rule as
+the broker.

@@ -1,0 +1,3 @@
+cd /legion/scratch/tmp/impl/judge-prog; E=//packages/envoy; export LEGION_REMOTE_TEST_SRC_BUNDLE=off
+bash tools/shipto.sh judge-prog-b3 refs/keep/judge-prog-b2 b3 b3.txt legion/INFRA-9351.wip-judge-prog-answers-3 || exit 1
+TITLE="part 7 B on 7 A and part 6" LINES_MAX=90 bash tools/run.sh b3 $(git -C ../w-lossj rev-parse refs/keep/judge-prog-b3) //:gazelle_test $E:go_vet_linux $E:go_vet_darwin $E/internal/cipher/natslogin:natslogin_test $E/internal/envoylogin:envoylogin_test $E/cmd/envoy-login:envoy-login_test $E/internal/cipher/natscallout:natscallout_postgres_test $E/internal/cipher/natscallout:natscallout_test_shard_1 $E/checks/subject-order:subject_order_test $E/cmd/cipherd:cipherd_test $(bash ../login-answer/apply.sh)

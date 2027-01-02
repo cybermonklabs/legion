@@ -1,0 +1,41 @@
+feat(envoy): envoy-login judges each sign-in at the hub beside the broker, and answers nobody (INFRA-9351)
+
+The login of the NATS hub is to leave the secrets broker and become a program of its own, `envoy-login`. Before that program may answer anybody, a stack has to see that both decide alike. This change adds the program in its first mode, `judge`: it gets a copy of each question that the hub asks the broker, decides it by the same code, and writes the decision into its log. It answers nobody.
+
+**Nothing changes on a stack until someone starts the program.** The hub's second queue is off by default, and the broker runs as before.
+
+**How the judge is kept from doing harm**
+
+- It has no function that sends an answer. `natscallout.StartJudge` takes none, so no setting can give it one.
+- It stores nothing. It asks for a mail path and a list of projects by `WouldAdmit` and `WouldHold`, which share their rules with the functions that store. Beside that, the database refuses each write over its pools.
+- It makes no table. It waits until the broker has made them, and says so.
+- It starts to listen only after two looks have passed: the program, its setting and the broker mean one database, and the hub's file has the keys whose seeds the program reads. Each look that fails has a line in the log, a number in `/readyz` and a series, `envoy_login_look_failed`.
+- It follows the layout that each server of the hub names, as the broker does. Otherwise the two would differ at the new servers.
+
+**What else is in here**
+
+- `envoy-login migrate` makes the login's tables for a setup that runs no broker.
+- The image has the program, at `/usr/local/bin/envoy-login`.
+- The broker's guide gets "A judge beside the broker": what has to stand before it starts, what its lines mean, how to compare the two logs, and every setting that it reads. A test holds that list against the settings that the program really reads.
+- The hub's guide says how long each kind of login lasts.
+
+**Choices that a reviewer may want to check**
+
+- The program reads the broker's settings by the same names and through the same code (`config.LoadNATSLogin`). A setting that only makes sense at the broker is named in the guide with "Nothing".
+- The program does not start with `BROKER_NATS_HOLD_READ=true`. It does not know whom the broker holds back, and would let in writers that the broker keeps out.
+- The row of `BROKER_NATS_PATH_POOL_SIZE` stays in package `config`, because the broker's reference is made from the rows there.
+- `natslogin.OpenDatabase` answers an error that names the setting where there is neither an address nor the broker's own database. Before, that was a crash.
+- The judge counts in the series `broker_nats_callout_...`, since the same code counts. Its `login_level` is always -1, so an alert on these series has to select the broker's job. The guide says so.
+
+**Tests**
+
+- `TestTheJudgeDecidesAsCipherDoes` runs the real programs at a real hub of three servers: every kind of service, sessions on each path, and every refusal that the stand can make. For each sign-in the two lines are equal.
+- `TestTheJudgeTakesTheRulesOfTheServersLayout` does the same where the servers name the new layout.
+- `TestADifferenceIsFound` shows that the comparison notices one.
+- `TestAJudgeStoresNothing` compares the login's tables before and after.
+- Three tests measure that sign-ins take no longer while a judge runs, while it is frozen, and while it has no database.
+- The stored faults follow the lines that moved.
+
+Each new test was seen red without its change.
+
+Part of INFRA-9351.

@@ -1,0 +1,3 @@
+feat(envoy): a login can ask for a path and a list and store nothing
+
+WouldAdmit and WouldHold answer what Admit and Hold would answer, in one statement each that takes no lock.

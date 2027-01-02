@@ -1,0 +1,3 @@
+test(envoy): envoy-login judges each sign-in at a real hub as the broker does, and holds up nobody
+
+The stand is a hub of three servers whose file has both queues of the login. The names of the program's settings gain the two of Amazon's identities.

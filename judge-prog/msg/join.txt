@@ -1,0 +1,3 @@
+Merge part 5 on today's main into the program envoy-login
+
+The image names envoy-follow and envoy-login, and the guide lists the two settings by which the program takes an AWS role's token.

@@ -1,0 +1,1 @@
+test(envoy): the guide of envoy-login need not name a setting that the broker reads only to say that it is retired

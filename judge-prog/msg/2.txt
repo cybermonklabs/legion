@@ -1,0 +1,4 @@
+envoy: a login that decides each sign-in and answers nobody
+
+natscallout.StartJudge listens in the hub's second queue alone, decides
+as the auth service does and has no function that sends an answer.

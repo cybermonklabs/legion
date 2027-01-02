@@ -1,0 +1,5 @@
+feat(envoy): envoy-login answers the hub beside the broker
+
+With ENVOY_LOGIN_MODE=answer the program makes its three looks, joins the broker's queue and answers. It cuts
+connections where the hub's servers are named, sweeps the login's tables, and leaves its queue before it ends.
+The copies of both programs tell each other in nats_cut_looks what holds of them.

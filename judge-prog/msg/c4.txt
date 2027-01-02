@@ -1,0 +1,3 @@
+feat(envoy): the image has envoy-login, and the broker's guide says how to run it as a judge
+
+The guide lists each setting of the program in two tables. A test holds them to the names that the code asks for.

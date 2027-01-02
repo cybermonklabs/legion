@@ -1,0 +1,3 @@
+feat(envoy): a login of the hub that decides each sign-in and answers nobody
+
+natscallout.StartJudge listens in the hub's second queue alone, decides as the auth service does and has no function that sends an answer. natslogin.OpenToJudge opens the login's database for it, where each pool only reads. OpenToAnswer opens it for a program that answers. Neither makes a table: both wait for the broker to make them.

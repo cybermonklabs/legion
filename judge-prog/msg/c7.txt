@@ -1,0 +1,3 @@
+fix(envoy): the guide of envoy-login names no setting that the program does not read
+
+BROKER_POD_REGISTRARS stands for the broker alone. The live test of the judge holds no writers, since the program does not start with the hold.

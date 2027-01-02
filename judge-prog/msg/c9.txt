@@ -1,0 +1,3 @@
+fix(envoy): the broker's reference finds the default and the bounds of BROKER_NATS_PATH_POOL_SIZE again
+
+The reference reads them from a row in the package config, so the row stands there, and the broker and envoy-login both read the setting by it.
