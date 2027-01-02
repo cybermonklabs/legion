@@ -3,6 +3,7 @@ import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal"
 import { decodeString } from "micromark-util-decode-string";
 import type { Processor } from "unified";
 import { wholeLinkedImage } from "./editor/schema/linked-image.js";
+import { settleItemSpacing } from "./item-spacing.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { keepAddressesWhole } from "./whole-addresses.js";
 
@@ -45,10 +46,6 @@ const BLANK = /^[\t\n\r ]*$/;
 const ENDS_IN_HARD_BREAK = /[^\t ] {2,}$/;
 
 const HOLDS_NO_TEXT = new Set(["footnoteReference", "html", "image", "link"]);
-
-const SPACES_A_LIST = new Set<string | undefined>(["blockquote", "footnoteDefinition", "list"]);
-
-const SPACED_WITH_ITS_ITEM = new Set(["containerDirective", "footnoteDefinition"]);
 
 function collectDefinitions(node: MdastNode, found: Map<string, Definition>): void {
   if (isDefinition(node) && !found.has(node.identifier)) found.set(node.identifier, node);
@@ -130,65 +127,16 @@ function asParagraph(definition: Definition): MdastNode {
   return paragraph;
 }
 
-function holdsOnlyBreaks(node: MdastNode): boolean {
-  return node.type === "break" || node.children?.every(holdsOnlyBreaks) === true;
-}
+const holdsDefinition = (node: MdastNode): boolean =>
+  isDefinition(node) || node.children?.some(holdsDefinition) === true;
 
-function writtenBlocks(blocks: readonly MdastNode[]): MdastNode[] {
-  return blocks.filter((block) => block.type !== "paragraph" || !holdsOnlyBreaks(block));
-}
-
-function standsApart(block: MdastNode, previous: MdastNode): boolean {
-  if (previous.type !== "paragraph" || previous.data?.directiveLabel === true) return false;
-  return (
-    block.type === "paragraph" ||
-    (block.type === "list" && block.children?.[0]?.children?.length === 0)
-  );
-}
-
-function holdsBlocksApart(blocks: readonly MdastNode[]): boolean {
-  return writtenBlocks(blocks).some(
-    (block, index, written) =>
-      (index > 0 && standsApart(block, written[index - 1])) ||
-      (SPACED_WITH_ITS_ITEM.has(block.type) && holdsBlocksApart(block.children ?? []))
-  );
-}
-
-function settleDefinitions(
-  node: MdastNode,
-  used: ReadonlySet<MdastNode>,
-  inFootnote = false,
-  followed = false
-): boolean {
-  const { children } = node;
-  if (children === undefined) return false;
-  let held = false;
-  const settled = children.flatMap((child) => {
+function dropDefinitions(node: MdastNode, used: ReadonlySet<MdastNode>): void {
+  if (node.children === undefined) return;
+  node.children = node.children.flatMap((child) => {
     if (!isDefinition(child)) return [child];
-    held = true;
     return used.has(child) ? [] : [asParagraph(child)];
   });
-  node.children = settled;
-  for (const [index, child] of settled.entries()) {
-    const next = settled[index + 1];
-    const childHeld = settleDefinitions(
-      child,
-      used,
-      inFootnote || node.type === "footnoteDefinition",
-      node.type === "list" ? followed || next !== undefined : SPACES_A_LIST.has(next?.type)
-    );
-    held ||= childHeld;
-  }
-  if (node.type !== "listItem" || !held) return held;
-  if (holdsBlocksApart(settled)) node.spread = true;
-  else if (
-    writtenBlocks(settled).length < Math.min(children.length, 2) &&
-    !settled.some((child) => SPACED_WITH_ITS_ITEM.has(child.type)) &&
-    !(inFootnote && followed)
-  ) {
-    node.spread = false;
-  }
-  return held;
+  for (const child of node.children) dropDefinitions(child, used);
 }
 
 export function remarkLinkDefinitions(this: Processor) {
@@ -201,6 +149,8 @@ export function remarkLinkDefinitions(this: Processor) {
     if (definitions.size === 0) return;
     const used = new Set<MdastNode>();
     inlineReferences(tree, markdownSource(file), definitions, used);
-    settleDefinitions(tree, used);
+    const spaced = (tree.children ?? []).filter(holdsDefinition);
+    dropDefinitions(tree, used);
+    for (const block of spaced) settleItemSpacing(block, (text) => this.parse(text));
   };
 }
