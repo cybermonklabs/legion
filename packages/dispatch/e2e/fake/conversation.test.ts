@@ -494,7 +494,7 @@ test("the comment reads of the issue answer empty lists, while the plain decisio
   expect((await read(running, unknown)).status).toBe(501);
 
   expect(running.fake.unanswered).toEqual([
-    `GET /api/v1/issues/${KEY}/decisions: expected view=spec-marks`,
+    `GET /api/v1/issues/${KEY}/decisions: the fixture does not model full Decisions for this issue`,
     `GET ${unknown}: issue absent from the fixture`,
   ]);
 });
