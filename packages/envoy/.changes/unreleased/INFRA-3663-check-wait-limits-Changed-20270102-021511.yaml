@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  `GET /v1/github/checks/wait` now refuses a new wait past two limits before it makes the wait's
+  consumer: 125 open waits for one caller, a broker token's person or service (as the relay
+  sockets count callers; an identity token's principal counts as that service), answered `429`
+  with code `check_waits_caller_full`, and 500 open waits
+  for the listener, answered `503` with code `check_waits_full`. Both answers carry
+  `Retry-After: 10`. Each wait holds one consumer of `ENVOY_NOTIFICATIONS` for up to 24 hours, and
+  so do the sessions: the limits keep the check waits of six listeners on one hub to an eighth of
+  the stream's 24,000 consumers. A wait gives its slot back when it ends, after it deletes its
+  consumer, also when its client goes away. A wait whose consumer the listener could not delete
+  keeps its slot until the listener, asking every 10 seconds, deletes the consumer or reads that
+  the server has removed it; a wait whose create got no answer, or a server error answer, keeps
+  it so for at least a minute after the create, since the create can still make the consumer. A
+  wait that sends a request body is refused `400`
+  before it takes a slot, since the server would not notice its client go away.
+time: 2027-01-02T02:15:11Z
+custom:
+  Issue: INFRA-3663
