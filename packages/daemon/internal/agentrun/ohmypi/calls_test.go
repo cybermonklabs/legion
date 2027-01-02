@@ -53,6 +53,10 @@ func TestCallSaysWhatOhMyPiTellsOfATool(t *testing.T) {
 			`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"wait","title":"wait","kind":"other","rawInput":{}}`,
 			agentrun.ToolCall{Name: "wait", Waits: true},
 		},
+		"a message to another agent": {
+			`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"write","title":"write: agent://Reader","kind":"other","status":"pending","rawInput":{"path":"agent://Reader"}}`,
+			agentrun.ToolCall{Name: "write"},
+		},
 		"a tool with a limit in another unit": {
 			`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"query","rawInput":{"timeout":5000}}`,
 			agentrun.ToolCall{Name: "query"},

@@ -96,6 +96,8 @@ go_library(
         "lostedit.go",
         "marks.go",
         "measured_text.go",
+        "moved_block_texts.go",
+        "moved_window_marks.go",
         "mutation.go",
         "new_document.go",
         "new_document_testhooks.go",
@@ -245,6 +247,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/refusalform",
@@ -777,6 +780,11 @@ go_test(
         "marks_hooks_test.go",
         "marks_test.go",
         "markup_with_inside_span_test.go",
+        "moved_block_texts_test.go",
+        "moved_owed_test.go",
+        "moved_posts_copy_test.go",
+        "moved_posts_rig_test.go",
+        "moved_window_marks_test.go",
         "mutation_hooks_test.go",
         "mutation_test.go",
         "newer_content_test.go",
@@ -796,6 +804,7 @@ go_test(
         "outlived_fork_test.go",
         "owed_parts_test.go",
         "own_text_link_whole_find_test.go",
+        "owner_lock_waiters_hooks_test.go",
         "owner_moves_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
@@ -1172,7 +1181,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 56,  # keep
+    shards = 55,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1222,6 +1231,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
@@ -1231,7 +1241,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/xidwindowtest",
