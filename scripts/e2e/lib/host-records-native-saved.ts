@@ -34,19 +34,22 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
   const mark = then === "goes-on" ? command?.marks[0] : undefined;
   const ran = (): number => (mark === undefined ? 0 : command!.ran(mark));
   const inTheOld = (words: string): Promise<number> => rowsWith(session, old, words);
+  const sends = async (number: number): Promise<void> => {
+    const isCommand = number === MESSAGES && mark !== undefined;
+    const words = isCommand ? command!.text(mark!) : marker(`of-a-person-${number}`);
+    const { id } = await relay.person(old, words, "steer");
+    await inTheMailbox(stores, words);
+    all.push({ words, id: String(id), isCommand });
+  };
+  /** A program without a server of its own runs a command beside the turn, so the person sends it only once the newer conversation is open. */
+  const isSentLater = mark !== undefined && session.terminal?.silencesTheServer === undefined;
   let goesOn = await session.heldTurn();
   let serverGoesOn: (() => boolean) | undefined;
   let isTheSameServer = true;
   let fresh: string;
   try {
     serverGoesOn = session.terminal?.silencesTheServer();
-    for (let number = 1; number <= MESSAGES; number += 1) {
-      const isCommand = number === MESSAGES && mark !== undefined;
-      const words = isCommand ? command!.text(mark!) : marker(`of-a-person-${number}`);
-      const { id } = await relay.person(old, words, "steer");
-      await inTheMailbox(stores, words);
-      all.push({ words, id: String(id), isCommand });
-    }
+    for (let number = 1; number <= (isSentLater ? MESSAGES - 1 : MESSAGES); number += 1) await sends(number);
     await Bun.sleep(REACHES_MS);
     for (const { words } of all) if ((await inTheOld(words)) > 0 || session.requests(words) > 0 || ran() > 0) throw new Refusal("The old conversation took a message before the clear, so the new one does not handle it");
     fresh = (await session.clear(goesOn)).session;
@@ -55,6 +58,12 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     isTheSameServer = serverGoesOn?.() ?? true;
   }
   if (!isTheSameServer) throw new Refusal("Claude Code replaced the server that stood still, so none of them went to the new conversation");
+  if (isSentLater) {
+    await sends(MESSAGES);
+    await until("the newer conversation to run the command", () => (ran() > 0 ? true : undefined), AFTER_A_KILL_MS, session.log).catch((error: unknown) => {
+      throw new Refusal(`The newer conversation did not run the command that its person sent to the older one: ${String(error).slice(0, 900)}`);
+    });
+  }
   const plain = all.filter(({ isCommand }) => !isCommand);
   await until("the new conversation to show the messages", async () => ((await Promise.all(plain.map(({ words }) => rowsWith(session, fresh, words)))).every((count) => count > 0) ? true : undefined), AFTER_A_KILL_MS, session.log);
   await asks(session);
