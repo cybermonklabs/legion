@@ -64,6 +64,7 @@ export type NativeSessionPayload = {
   readonly connectedAtEnvoy?: number | undefined;
   readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
+  readonly knewList?: true | undefined;
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
@@ -80,6 +81,7 @@ export type NativeSession = MissingMailFacts & {
   readonly connectedAtEnvoy?: number | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly recordLostAt?: number | undefined;
+  readonly knewList?: true | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
   readonly returned: readonly ReplacedSession[];
@@ -157,6 +159,7 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         connectedAtEnvoy: time.optional(),
         connectedAtUnsure: z.literal(true).optional(),
         recordLostAt: time.optional(),
+        knewList: z.literal(true).optional(),
         repeats: z.array(text).optional(),
         replaces: z
           .array(
@@ -248,6 +251,7 @@ export function createNativeProjection(): NativeProjection {
       native.recordLostAt = news.recordLostAt;
       native.connectedAt = "not-known";
     }
+    if (news.knewList === true) native.knewList = true;
     for (const id of news.repeats ?? []) messageIds.add(id);
     if (news.replaces !== undefined) {
       const before = [...native.replaced, ...native.returned];

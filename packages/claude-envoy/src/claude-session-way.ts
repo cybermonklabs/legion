@@ -41,6 +41,7 @@ export function openClaudeSessionWay({
       records,
       hold,
       startsFirst: setup.replaces !== undefined || (await runtime.isFirstStart()),
+      isRecordNew: runtime.isRecordNew(),
       recordOf,
     }),
     async startRelay(given) {

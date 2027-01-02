@@ -779,8 +779,7 @@ describe("on Envoy's native path", () => {
     })
   );
 
-  test(
-    "a wake that waits for the open stays out of the conversation that a /new began in that time",
+  test.each(["/new", "/clear"])("a wake that waits for the open stays out of the conversation that a %s began in that time", (how) =>
     withAdmissionSocket(async (socket) => {
       const { host, envoy } = await startAdmitted("wake-left");
       const wakes = () => host.shown("arrived with no turn to read");
@@ -791,11 +790,12 @@ describe("on Envoy's native path", () => {
       await request(socket, "close");
       await host.switchTo(left.reopened("all"), "resume");
       await until("the wake to wait", async () => (await request(socket, "status")).turn_running);
-      await host.switchTo(new ConfirmedJournal([], "ses_after"), "new");
+      if (how === "/clear") host.journal().append("reset_boundary", {});
+      else await host.switchTo(new ConfirmedJournal([], "ses_after"), "new");
       await request(socket, "open");
       await settle();
       expect(wakes()).toHaveLength(before);
-    })
+    })()
   );
 
   test(
