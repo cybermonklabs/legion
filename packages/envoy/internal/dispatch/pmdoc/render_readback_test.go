@@ -136,6 +136,7 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"bold opening on a zero-width no-break space after a letter", texts("a **x**\n", "a", "\ufeffb"), "&#97;**&#xFEFF;b**\n"},
 		{"bold ending in a zero-width no-break space before a letter", texts("**x** a\n", "b\ufeff", "a"), "**b&#xFEFF;**&#97;\n"},
 		{"bold ending in a backslash and a no-break space", texts("**x** a\n", "b\\\u00a0", " a"), "**b\\\\&#xA0;** a\n"},
+		{"a letter behind a backslash before bold words, and one before bold code", texts("a **x** c **`y`**\n", "a\\b", "x", " c", "y"), "a\\b**x** &#99;**`y`**\n"},
 		{"a letter behind a backslash before bold code", texts("a **`x`**\n", "a\\b", "x"), "a\\\\&#98;**`x`**\n"},
 		{"bold ending in a backslash and a zero-width no-break space", texts("**x** a\n", "b\\\ufeff", " a"), "**b\\\\&#xFEFF;** a\n"},
 		{"bold opening on a form feed", texts("a **x**\n", "a ", "\fb"), "a **&#xC;b**\n"},
