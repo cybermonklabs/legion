@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -77,41 +76,12 @@ func CheckDecisionBlocks(ctx context.Context, texts *doctext.Texts, field, body 
 	if !strings.Contains(body, ":::") {
 		return nil
 	}
-	bodies := []string{body}
-	if asTheReaderReadsIt, readDifferently := readerCopy(body); readDifferently {
-		bodies = append(bodies, asTheReaderReadsIt)
-	}
-	read, err := texts.Places(ctx, doctext.Whole, bodies...)
+	read, err := texts.Places(ctx, doctext.Whole, body)
 	if err != nil {
 		return err
 	}
-	for _, places := range read {
-		if card := places.Decision; card.Position > 0 {
-			return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
-		}
+	if card := read[0].Decision; card.Position > 0 {
+		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 	}
 	return nil
-}
-
-func readerCopy(body string) (string, bool) {
-	marked := strings.HasPrefix(body, text.ByteOrderMark)
-	if firstLoneCarriageReturn(body) < 0 {
-		return body, marked
-	}
-	return lineending.ToLF(body), true
-}
-
-func firstLoneCarriageReturn(body string) int {
-	for from := 0; from < len(body); {
-		index := strings.IndexByte(body[from:], '\r')
-		if index < 0 {
-			return -1
-		}
-		at := from + index
-		if at+1 == len(body) || body[at+1] != '\n' {
-			return at
-		}
-		from = at + 2
-	}
-	return -1
 }

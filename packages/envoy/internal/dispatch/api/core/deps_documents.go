@@ -9,6 +9,5 @@ type DocumentsDeps struct {
 	// no document.
 	SpecForm SpecForm
 	Text     doctext.Codec
-	// Texts reads the texts of comments, questions and messages with Text.
-	Texts *doctext.Texts
+	Texts    *doctext.Texts
 }
