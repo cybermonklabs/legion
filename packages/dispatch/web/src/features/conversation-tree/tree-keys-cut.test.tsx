@@ -606,6 +606,38 @@ test("one Ctrl+Z after a split does not remove the new row once it changed in an
     expect(serverWords(server)).toEqual([FIRST, WORDS, CHANGED]);
   }));
 
+const DRAFT = " Local draft.";
+
+const readAgainNow = async (tree: Tree) => {
+  await act(() => tree.client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+  await rest(50);
+};
+
+test("a draft typed in the lower post, then another tab's words read, then Backspace at its start: the draft goes up, the other tab's words stay in the lower post, also after a reload", () =>
+  withServer(async (server) => {
+    server.nodes = twoRows();
+    server.reply = cutting();
+    const tree = await openTree(READER.id, undefined, ONE);
+    const box = await caretIn(tree, TWO, WORDS.length);
+    await tree.user.keyboard(DRAFT);
+    changeInAnotherTab(server, "c-two");
+    await readAgainNow(tree);
+    act(() => box.setSelectionRange(0, 0));
+    await tree.user.keyboard("{Backspace}");
+    await tree.user.keyboard("{Escape}");
+    const joined = `${FIRST} ${WORDS}${DRAFT}`;
+    await waitFor(() => expect(serverWords(server)).toContain(joined), { timeout: 5000 });
+    await rest(500);
+    expect(serverWords(server)).toEqual([joined, CHANGED]);
+    await waitFor(() => expect(drawn(tree)).toEqual([joined, CHANGED]));
+    expect(noteOf(tree.row(TWO))).toBe(TREE_WORDS.notes.changed);
+    leavePage(tree);
+    const again = await openTree(READER.id, undefined, ONE);
+    await waitFor(() => expect(drawn(again)).toEqual([joined, CHANGED]));
+    await rest(300);
+    expect(serverWords(server)).toEqual([joined, CHANGED]);
+  }));
+
 test("Enter in the words of a new row not yet sent cuts it into two new rows, each sent once, in their order", () =>
   withServer(async (server) => {
     server.nodes = twoRows();
