@@ -127,6 +127,7 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
 	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
+	p.makesMoves(t)
 
 	p.startAuthService(t, keys)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
@@ -197,7 +198,10 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 			"dispatch-listener/" + dispatchIdentity + "/*=" + besideAccount,
 			"daemon/-/-=" + daemonAccount,
+			"session-move/-/*=" + moverAccount,
 		}, " "),
+		"BROKER_NATS_SESSION_PROFILES=legacy,native",
+		"BROKER_NATS_NATIVE_INSTALL=example-host 1.2.3",
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
 	}
@@ -422,7 +426,7 @@ func (p *programs) newSession(t *testing.T, sessionID, account, registrar string
 	require.NoError(t, err)
 	broker, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(p.broker), Key: key, Session: sessionID, HTTP: p.http,
-		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)),
+		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)), Paths: []string{"legacy", "native"},
 	})
 	require.NoError(t, err)
 	token, err := broker.Token(testwait.Context(t))
