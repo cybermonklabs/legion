@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +161,56 @@ func TestTheSettingsHoldOneSnapshotForTheAccessAndTheRows(t *testing.T) {
 	if got != `{"label":"","session":""}` {
 		t.Errorf("a person is answered %s after the project turned private", got)
 	}
+}
+
+func TestTheSettingsHideASessionWhoseProjectTurnsPrivateDuringTheWaitForTheBroker(t *testing.T) {
+	t.Parallel()
+	for range 5 {
+		newIssue, waited := newIssueReadWhileItsProjectTurnsPrivate(t)
+		if !waited {
+			continue
+		}
+		if newIssue != `{"label":"","session":""}` {
+			t.Errorf("a person is answered %s after the project turned private", newIssue)
+		}
+		return
+	}
+	t.Fatal("UNKNOWN: in each of five tries the request stopped waiting for the broker before the project was private")
+}
+
+func newIssueReadWhileItsProjectTurnsPrivate(t *testing.T) (newIssue string, waited bool) {
+	t.Helper()
+	asked, release := make(chan struct{}, 1), make(chan struct{})
+	broker := http.NewServeMux()
+	broker.HandleFunc(brokerMetadataGet, func(w http.ResponseWriter, _ *http.Request) {
+		asked <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(`{}`))
+	})
+	held := httptest.NewServer(broker)
+	testcleanup.Add(t, held.Close)
+	letGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letGo)
+	database := storetest.Open(t)
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, NewIssueSession: "ses-turning", AgentSecretsURL: held.URL})
+	apitest.CreateTestProject(t, handler, "TURNS")
+	apitest.SeedExec(t, database, "place the session in it", `insert into session_projects (session_id, project_key) values ('ses-turning', 'TURNS')`)
+	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/new-issue", nil, "bob")
+	if !strings.Contains(before.Body.String(), `"session":"ses-turning"`) {
+		t.Fatalf("a person is answered %d %s while the project is public", before.Code, before.Body)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath, nil, "bob") }()
+	select {
+	case <-asked:
+	case early := <-answered:
+		t.Fatalf("the settings answered %d %s and asked no broker", early.Code, early.Body)
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "TURNS")
+	letGo()
+	parts, _ := settingsOf(t, "read while the project turns private", <-answered)
+	return string(parts["new_issue"]), string(parts["credential_broker"]) != "null"
 }
 
 func TestTheSettingsGiveNullForABrokerThatDoesNotAnswer(t *testing.T) {
