@@ -1323,7 +1323,9 @@ test("copy from a sorted and filtered comment preserves every row the view keeps
       has: page.getByRole("table"),
     });
     await expectIssueReference(body.locator(`a[data-dispatch-ref="${address}"]`), reference);
-    await expect(tableFrame(body.getByRole("table")).getByText("1 row", { exact: true })).toBeVisible();
+    await expect(
+      tableFrame(body.getByRole("table")).getByText("1 row", { exact: true })
+    ).toBeVisible();
     const { clipboard, stored } = await expectCommentTablePaste(
       page,
       body,
@@ -1569,7 +1571,7 @@ test("a document table's page size choice takes no edits until it is 50 again", 
     const { doc, selection, tr } = view.state;
     if (selection.toJSON().type !== "text") throw new Error("The editor has no text caret");
     const TextSelection = selection.constructor as unknown as {
-      create(doc: typeof doc, anchor: number): typeof selection;
+      create(target: typeof doc, anchor: number): typeof selection;
     };
     view.dispatch(tr.setSelection(TextSelection.create(doc, at)));
     const transaction = view.state.tr.insertText(" blocked");
@@ -1612,16 +1614,19 @@ test("a document table's page size choice takes no edits until it is 50 again", 
 });
 
 // SLOW(>=2s): waits for the author's edit on a second connection while the first reader searches.
-test("a table keeps its state through repaint and reload", async ({ browser, page }) => {
+test("a table keeps its state through repaint and reload @phone", async ({ browser, page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two tables in one comment" });
+  const siblingOrder = [
+    "Zebra",
+    "Apple",
+    ...Array.from({ length: 180 }, (_, index) => `Sibling ${index + 1}`),
+  ];
   const sibling = tableMarkdown(
     ["Item", "Note"],
-    [
-      ["Zebra", "fruit"],
-      ["Apple", "fruit"],
-    ]
+    siblingOrder.map((item) => [item, "fruit"])
   );
+  const siblingFirstPage = siblingOrder.slice(0, 50);
   const body = `${source}\n${sibling}`;
   const comment = await createComment(issue.key, { body }, { login: "bob" });
   const card = await openTableComment(page, issue.key, comment.id);
@@ -1633,7 +1638,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   const values = shownColumn(first, 1);
   const siblingValues = shownColumn(second, 1);
   await expect(values).toHaveText(sourceOrder);
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
 
   const sort = sortButton(first, "Item");
   await sort.click();
@@ -1641,7 +1646,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expect(
     siblingValues,
     "sorting the first table leaves the second in source order"
-  ).toHaveText(["Zebra", "Apple"]);
+  ).toHaveText(siblingFirstPage);
   await expect(second.locator("th[aria-sort]")).toHaveCount(0);
   const search = await openTableSearch(frame);
   await search.fill("a");
@@ -1656,29 +1661,59 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expect(search).toBeFocused();
   const originalSearch = await search.elementHandle();
   const originalTable = await first.elementHandle();
+  const focusedSearch = { caret: [1, 1], focused: true, sameInput: true };
+  const searchState = (afterTwoFrames = false) =>
+    search.evaluate(
+      async (element, { original, afterTwoFrames }) => {
+        if (afterTwoFrames) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          await promise;
+        }
+        const input = element as HTMLInputElement;
+        return {
+          caret: [input.selectionStart, input.selectionEnd],
+          focused: input.ownerDocument.activeElement === input,
+          sameInput: input === original,
+        };
+      },
+      { original: originalSearch, afterTwoFrames }
+    );
 
   await withPeer(browser, async (peer) => {
     const peerCard = await openTableComment(peer, issue.key, comment.id);
-    await savePeerComment(
-      peer,
-      peerCard,
-      comment.id,
-      body.replace("| apple | fruit |", "| apricot | fruit |")
+    await peerCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await peerCard
+      .getByRole("textbox", { name: "Edit comment", exact: true })
+      .fill(body.replace("| apple | fruit |", "| apricot | fruit |"));
+    await search.focus();
+    await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(1, 1));
+    expect(await searchState(), "reader's search immediately before Save").toEqual(focusedSearch);
+    const saved = peer.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
+    await peerCard.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await saved).ok()).toBe(true);
     await expect(values).toHaveText(["apricot", "Banana"]);
   });
   expect(await originalTable.evaluate((element) => element.isConnected)).toBe(false);
   await expect(search).toHaveValue("a");
   await expect(search).toBeFocused();
+  expect(await searchState(), "reader's search after repaint").toEqual(focusedSearch);
   expect(await search.evaluate((element, original) => element === original, originalSearch)).toBe(
     true
+  );
+  expect(await searchState(true), "reader's search after two animation frames").toEqual(
+    focusedSearch
   );
   await expect(chip).toBeVisible();
   await expect(first.getByRole("columnheader", { name: /^Item\b/ })).toHaveAttribute(
     "aria-sort",
     "ascending"
   );
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
   await page.keyboard.type("p");
   await expect(search).toHaveValue("ap");
   await expect(values).toHaveText(["apricot"]);
@@ -1686,7 +1721,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await page.reload();
   await expandTableComment(page, comment.id);
   await expect(values).toHaveText(["10", "item-1075", "", "Banana", "9", "item-998", "apricot"]);
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
   await expect(search).toHaveCount(0);
   await expect(chip).toHaveCount(0);
   await expect(tables.locator("th[aria-sort]")).toHaveCount(0);

@@ -95,7 +95,8 @@ const tableParts = tableMarks.map(markSelector).join(", ");
 
 function stripTableChrome(copy: DocumentFragment): DocumentFragment {
   for (const control of copy.querySelectorAll(tableChrome)) control.remove();
-  for (const body of copy.querySelectorAll(`[${TABLE_FRAME_MARKS.projected}][hidden]`)) body.remove();
+  for (const body of copy.querySelectorAll(`[${TABLE_FRAME_MARKS.projected}][hidden]`))
+    body.remove();
   for (const wrapper of copy.querySelectorAll(tableWrappers)) {
     wrapper.replaceWith(...wrapper.childNodes);
   }
