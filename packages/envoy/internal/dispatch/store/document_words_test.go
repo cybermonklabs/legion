@@ -18,6 +18,7 @@ import (
 
 func storeDocumentWords(t *testing.T, database *Store, document string, number int) bool {
 	t.Helper()
+	makeVersionWords(t, database)
 	stored, err := database.StoreDocumentWords(t.Context(), DocumentWithoutWordRows{ArtifactID: document, Number: number})
 	if err != nil {
 		t.Fatalf("StoreDocumentWords: %v", err)
@@ -228,6 +229,7 @@ func untilWaitingForLock(t *testing.T, database *Store, what string, objid, clas
 
 func startStep(t *testing.T, database *Store, document DocumentWithoutWordRows) <-chan error {
 	t.Helper()
+	makeVersionWords(t, database)
 	ctx := t.Context()
 	ended := make(chan error, 1)
 	go func() {
@@ -398,6 +400,7 @@ func TestAStepThatCannotReadTheOldWordsWritesEveryRowUnderANewNumber(t *testing.
 				t.Fatal("the words of version 1 are not stored in rows")
 			}
 			insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
+			makeVersionWords(t, database)
 			number := func() (no int) {
 				t.Helper()
 				if err := database.Pool.QueryRow(t.Context(), `select words_no from document_search where artifact_id = $1::uuid`, document).Scan(&no); err != nil {
@@ -409,8 +412,8 @@ func TestAStepThatCannotReadTheOldWordsWritesEveryRowUnderANewNumber(t *testing.
 			if lose != "" {
 				asReplica(t, database, lose, document)
 			}
-			if !storeDocumentWords(t, database, document, 2) {
-				t.Fatal("the words of version 2 are not stored in rows")
+			if stored, err := database.StoreDocumentWords(t.Context(), DocumentWithoutWordRows{ArtifactID: document, Number: 2}); err != nil || !stored {
+				t.Fatalf("the words of version 2 are stored in rows: %t, %v", stored, err)
 			}
 			if kept := number() == before; kept != (lose == "") {
 				t.Errorf("the document keeps the number of its rows: %t", kept)
@@ -436,9 +439,9 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 	current := seedPrimaryDocument(t, database, "DEM-2", "The sextant lies aft.")
 	storeDocumentWords(t, database, current, 1)
 	first := seedPrimaryDocument(t, database, "DEM-3", "The belaying pin lies aft.")
-	wordless := seedPrimaryDocument(t, database, "DEM-4", "The anchor lies aft.")
-	takeVersionWordsOut(t, database, wordless)
-	lost := seedPrimaryDocument(t, database, "DEM-5", "The orlop lies below.")
+	lost := seedPrimaryDocument(t, database, "DEM-4", "The orlop lies below.")
+	makeVersionWords(t, database)
+	seedPrimaryDocument(t, database, "DEM-5", "The anchor lies aft, and its words are not made yet.")
 	asReplica(t, database, `delete from artifact_versions where artifact_id = $1::uuid`, lost)
 	for _, read := range []struct {
 		name   string
@@ -491,6 +494,7 @@ func TestOneFirstFillGoesOnAtATime(t *testing.T) {
 	ctx := t.Context()
 	database := openTestStore(t)
 	document := DocumentWithoutWordRows{ArtifactID: seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft."), Number: 1, First: true}
+	makeVersionWords(t, database)
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

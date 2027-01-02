@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	documentsWithoutRows = `select count(*) from document_search where search is not null and words_version is null`
-	documentsBehind      = `select count(*) from document_search where search is not null and words_version <> number`
+	documentsWithoutRows = `select count(*) from document_search where words_version is null`
+	documentsBehind      = `select count(*) from document_search where words_version <> number`
 	documentRowsFailure  = "dispatch: store the search words of a document in rows"
 	documentFillRests    = "dispatch: the first fill of document_words rests, because the server writes more write-ahead log than the fill allows"
 )
@@ -82,6 +82,7 @@ func TestOnlyTheFirstBuilderOfAProcessFillsDocumentWords(t *testing.T) {
 	var document string
 	r := startVersionWords(t, func(r versionWordsRun) {
 		document = r.upload("saved.md", "# Saved\n\nThe marlinspike lies aft.\n")
+		storetest.MakeVersionWords(t, r.database)
 		if stored, err := r.database.StoreDocumentWords(t.Context(), store.DocumentWithoutWordRows{ArtifactID: document, Number: 1}); err != nil || !stored {
 			t.Fatalf("store the words of a document in rows: %t, %v", stored, err)
 		}
@@ -106,6 +107,7 @@ func TestTwoBuildersShareTheDocumentsOfTheirProcess(t *testing.T) {
 	look, storeOne := search.DocumentWordsForTest(r.database, r.clock)
 	storeEvery := func(what string) {
 		t.Helper()
+		storetest.MakeVersionWords(t, r.database)
 		for range 2 + documents/store.DocumentsWithoutWordRowsLimit {
 			look()
 			var builders sync.WaitGroup
@@ -141,6 +143,7 @@ func TestADocumentWithoutItsNewestVersionHoldsUpNoOther(t *testing.T) {
 	r := startVersionWords(t, func(r versionWordsRun) {
 		lost := r.upload("lost.md", "# Lost\n\nThe marlinspike lies aft.\n")
 		r.seedDocuments(t, 3)
+		storetest.MakeVersionWords(t, r.database)
 		storetest.PastTheTriggers(t, r.database, "delete the newest version", `delete from artifact_versions where artifact_id = '`+lost+`'`)
 	}, search.VersionWordsLoopForTest)
 	apitest.RestAfter(t, r.Run, 1, "the builder's rest beside a document whose newest version is gone")

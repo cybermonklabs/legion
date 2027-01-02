@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -176,7 +177,7 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.publish(session, instruction, "legion-daemon", "instruction"); err != nil {
+		if err := c.publish(session, instruction, "legion-daemon", "instruction", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -219,4 +220,46 @@ func (c *copying) requireCounted(t *testing.T, p *replica) string {
 		t.Errorf("the program keeps to %v quiet copies and is set to %v, want one and four", limit, setting)
 	}
 	return answer
+}
+
+// Dispatch writes the list of private projects. Where nobody has, an event of a project waits, and mail of none goes out.
+func TestWithoutDispatchTheProgramCopiesMailOfNoProject(t *testing.T) {
+	t.Parallel()
+	c := newCopying(t, 1)
+	c.createRecords(t)
+	if err := c.logJS.PurgeStream("KV_" + topology.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
+	c.start(t).awaitReady(t)
+	c.awaitPlaces(t)
+	follows := map[string]string{}
+	for session := range c.sessions {
+		follows[session] = fmt.Sprintf("OPEN-%d", len(follows)+1)
+		c.list(t, session, "notifications.dispatch.issue.OPEN."+follows[session]+".issue.updated")
+		if err := c.mail(session, session+" names no project"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.requireEachOnce(t)
+
+	withoutProject := c.copies(t)
+	for session, issue := range follows {
+		err := c.publish(session, "notifications.dispatch.issue.OPEN."+issue+".issue.updated", "dispatch", issue+" has changed",
+			fmt.Sprintf(`{"project":"OPEN","type":"issue.updated","issue_key":%q,"actor":{"kind":"user","id":"alice"},"payload":{}}`, issue))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := c.readState(t)
+	for session, slice := range c.sessions {
+		await(t, c, session+" to wait until somebody says which projects are private", func() (string, bool) {
+			mark, _, err := keys.ReadBehind(testwait.Context(t), slice, session)
+			return fmt.Sprintf("%s %v", mark.Reason, err), err == nil && mark.Reason == native.FanoutBehindRightsNotReadable
+		})
+	}
+	if got := c.copies(t); got != withoutProject {
+		t.Errorf("%d events of a project were copied although nobody has said which projects are private", got-withoutProject)
+	}
+	c.log.statePrivateProjects(t)
+	c.requireEachOnce(t)
 }

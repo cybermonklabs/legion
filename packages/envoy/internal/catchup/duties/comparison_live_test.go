@@ -5,10 +5,12 @@ package duties
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -585,17 +587,161 @@ func TestANameStaysOpenWhileTheListsAreComparedForANewLog(t *testing.T) {
 	require.NoError(t, err)
 	hub.put(t, recordsPrefix+"duty.lists", body)
 	var during []string
+	var from json.RawMessage
 	keeper := &seenLists{during: func(string) error {
 		_, duty, err := hub.store.ReadDuty(testnats.Context(t), "lists")
-		during = duty.Open
+		during, from = duty.Open, duty.OpenFrom
 		return err
 	}}
 	only.compares(t, hub.open, only.take(t, "lists"), comparison(only.clock, keeper, serves))
 	require.ElementsMatch(t, []string{"ses_a", "ses_b"}, keeper.take())
 	require.Equal(t, []string{"ses_b"}, during, "the name that is still to be given back is open no more, and it is not given back yet")
+	require.Nil(t, from, "the key of an older build does not tell in which stores the session was last compared")
 	require.Equal(t, []string{"ses_b"}, keeper.named)
 	_, duty := hub.duty(t, "lists")
 	require.Empty(t, duty.Open)
+}
+
+type failingLists struct {
+	*lists.Keeper
+	fails atomic.Bool
+}
+
+func (k *failingLists) Compare(ctx context.Context, store *stores.Store, session string) error {
+	if k.fails.Load() {
+		return errors.New("the list cannot be read")
+	}
+	return k.Keeper.Compare(ctx, store, session)
+}
+
+func TestASessionLeftOpenIsComparedFromTheStoresBefore(t *testing.T) {
+	t.Parallel()
+	const session = "ses_a"
+	lostAt := time.Now().Add(-5 * time.Hour).UnixMilli()
+	for name, kind := range map[string]struct {
+		log, records          string
+		copied, asked, before bool
+		whole                 bool
+		since                 func(now int64) int64
+	}{
+		"the log and the records came back": {log: "2", records: "records-b", whole: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
+		"the records came back":             {log: "1", records: "records-b", since: func(int64) int64 { return lostAt }},
+		"the log lost something":            {log: "2", records: "records-a", copied: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
+		"a run that somebody asked for":     {log: "1", records: "records-a", asked: true},
+		"the first comparison":              {log: "1", records: "records-a", before: true, whole: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := startHub(t)
+			hub.createLists(t)
+			seq := hub.list(t, session)
+			hub.row(t, session, seq)
+			if kind.copied {
+				hub.copyList(t, session, seq, nil)
+			}
+			if kind.copied || kind.asked {
+				record, err := stores.EncodeSession(stores.Session{MailboxID: "mail-a." + strings.Repeat("1", 32), LogID: logName("1"), RecordsID: "records-a", FanoutID: "fanout-a"})
+				require.NoError(t, err)
+				hub.put(t, recordsPrefix+"session."+session, record)
+			}
+			only := hub.replica(t, "a")
+			done, err := stores.EncodeCompared(stores.Compared{LogID: logName("1"), RecordsID: "records-a"})
+			require.NoError(t, err)
+			seen, err := stores.EncodeCompared(stores.Compared{LogID: logName("1"), RecordsID: "records-a", LogLast: seq})
+			require.NoError(t, err)
+			word := stores.Duty{Holder: only.settings.Holder, DoneFor: done, UncopiedFor: done, FirstSeen: seen}
+			if kind.before {
+				word.DoneFor, word.UncopiedFor = nil, nil
+			}
+			body, err := stores.EncodeDuty(word)
+			require.NoError(t, err)
+			hub.put(t, recordsPrefix+"duty.lists", body)
+			if kind.asked {
+				hub.ask(t, session)
+			}
+			if kind.log != "1" {
+				hub.renews(t, kind.log, lostAt)
+			}
+			if kind.records != "records-a" {
+				hub.recovers(t, recordsStream, kind.records, lostAt)
+			}
+			hub.places(t, kind.log)
+
+			keeper := &failingLists{Keeper: only.keeper()}
+			keeper.fails.Store(true)
+			only.compares(t, hub.open, only.take(t, "lists"), comparison(only.clock, keeper, serves))
+			_, duty := hub.duty(t, "lists")
+			hub.requireStores(t, "done_for", logName(kind.log), kind.records, duty.DoneFor)
+			require.Equal(t, []string{session}, duty.Open)
+			if kind.before {
+				require.Nil(t, duty.OpenFrom)
+			} else {
+				hub.requireStores(t, "open_from", logName("1"), "records-a", duty.OpenFrom)
+			}
+
+			keeper.fails.Store(false)
+			only.compareLooks(t)
+			_, duty = hub.duty(t, "lists")
+			require.Empty(t, duty.Open)
+			require.Nil(t, duty.OpenFrom, "the stores of before outlive the sessions that were open")
+			_, copied, err := hub.store.ReadListCopy(testnats.Context(t), session)
+			require.NoError(t, err)
+			require.NotNil(t, copied.Newest)
+			require.Equal(t, kind.whole, copied.WholeWanted != nil && copied.WholeWanted.Every, "the session is asked for its whole list")
+			_, record, err := hub.store.ReadSession(testnats.Context(t), session)
+			require.NoError(t, err)
+			gaps, err := stores.DecodeGaps(record.Gaps)
+			require.NoError(t, err)
+			if kind.since == nil {
+				require.Empty(t, gaps)
+				return
+			}
+			require.Len(t, gaps, 1)
+			require.Equal(t, kind.since(only.clock.Now().UnixMilli()), gaps[0].Since)
+		})
+	}
+}
+
+func TestANameIsGivenBackWhereAHandoverOfItsReaderNeverCame(t *testing.T) {
+	t.Parallel()
+	const replaced, reader = "ses_a", "ses_b"
+	handed := strings.Replace(listBody, `"sign_in":true`, `"sign_in":false,"handover":{"to":"ses_b","since":1,"of_write":"`+writeID(99)+`","own_end":false}`, 1)
+	ended := strings.NewReplacer(`"sign_in":true`, `"sign_in":false,"ended":"session"`, `"topics":["notifications.github.>"]`, `"topics":[]`).Replace(listBody)
+	for name, entry := range map[string]string{"its reader has ended": ended, "its reader has no entry": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := startHub(t)
+			hub.createLists(t)
+			follows := func(session, body string) {
+				seq := hub.entry(t, session, body, 0)
+				hub.row(t, session, seq)
+				hub.copyWith(t, session, seq, body, stores.ListCopy{})
+			}
+			follows(replaced, handed)
+			if entry != "" {
+				follows(reader, entry)
+			}
+			hub.places(t, "1")
+			closed, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: new(uint64(1))})
+			require.NoError(t, err)
+			hub.put(t, recordsPrefix+"replaced."+reader, closed)
+
+			only := hub.replica(t, "a")
+			only.compares(t, hub.open, only.take(t, "lists"), Comparison(only.clock, only.keeper(), serves))
+			_, duty := hub.duty(t, "lists")
+			require.Equal(t, []string{replaced}, duty.Open, "the handover can still come")
+			only.step(2 * time.Minute)
+			only.compareLooks(t)
+			_, duty = hub.duty(t, "lists")
+			require.Empty(t, duty.Open, "the name is tried for ever")
+			require.Zero(t, only.lastOpen(t))
+			_, names, err := hub.store.ReadReplaced(testnats.Context(t), reader)
+			require.NoError(t, err)
+			require.Nil(t, names.ClosedAt)
+			require.Len(t, names.Sessions, 1)
+			require.Equal(t, replaced, names.Sessions[0].Session)
+		})
+	}
 }
 
 func TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild(t *testing.T) {
