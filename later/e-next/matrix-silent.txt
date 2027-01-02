@@ -1,4 +1,2 @@
-silent-server-in-a-turn|claude||2.1.355||handled/silent-server-in-a-turn|
-silent-server-with-a-message|claude||2.1.355||handled/silent-server-with-a-message|
-silent-server-while-idle|claude||2.1.355||handled/silent-server-while-idle|
-idle-for-a-while|claude||2.1.355||handled/idle-for-a-while|
+pi-native-silent|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=180000|follows/native-order-at-a-silent-dispatch|
+pi-relay-silent|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=180000|follows/relay-order-at-a-silent-dispatch|
