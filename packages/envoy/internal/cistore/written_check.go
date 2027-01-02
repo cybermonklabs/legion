@@ -1,9 +1,21 @@
+//go:build testhooks || cistore_check_written
+
 package cistore
 
 import (
 	"fmt"
 	"reflect"
 )
+
+// checkWritten, where set, is handed each state a write takes from writtenRecords in place of
+// decoding the bytes, and each row the store's copy takes, with the decode it saves.
+var checkWritten func(key string, taken any, decode func() (any, error))
+
+func checkTaken(key string, taken any, decode func() (any, error)) {
+	if checkWritten != nil {
+		checkWritten(key, taken, decode)
+	}
+}
 
 // failWrittenDifference is checkWritten's check, as the package's tests and a build with the
 // cistore_check_written tag set it: it decodes what the store took in place of a decode and panics

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { issueSummary } from "../__tests__/issue-picks";
 import { eventRefreshTargets } from "./event-refresh";
 import { documentIssueQuery } from "./issue-query";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const labelQuery = documentIssueQuery({
   projects: [],

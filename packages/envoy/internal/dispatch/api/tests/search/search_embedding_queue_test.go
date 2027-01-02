@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	searchmodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -245,7 +244,7 @@ func queuedHash(t *testing.T, db *store.Store, kind, id string) string {
 	return hash
 }
 
-func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
+func TestCoverageKeepsTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	ctx := t.Context()
@@ -292,20 +291,14 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	})
 	for _, embedder := range []embed.Embedder{embed.NewDev(), nil} {
 		api, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: db, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			response := apitest.DispatchRequest(t, api, http.MethodGet, path, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-			}
-			counts := apitest.DecodeBody[searchmodel.SearchCoverage](t, response).Kinds.DocumentBlock
-			var age int64
-			if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
-				t.Fatal(err)
-			}
-			if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
-				counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
-				t.Fatalf("%s answered %+v, want one window lacking since %v (age %d s)", path, counts, written, age)
-			}
+		counts := apitest.SearchCoverageResponse(t, api).Kinds.DocumentBlock
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
+			t.Fatal(err)
+		}
+		if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
+			counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
+			t.Fatalf("the coverage is %+v, want one window lacking since %v (age %d s)", counts, written, age)
 		}
 	}
 }

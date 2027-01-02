@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -140,7 +141,7 @@ func cspReportFormatOf(contentType string) string {
 
 func (r *router) refuseCSPReports(w http.ResponseWriter, req *http.Request, code apicode.Code, message, reason string) {
 	r.ctx.cspReportsRefused.Inc([2]string{"reason", reason})
-	apirefusal.Write(w, req, apirefusal.V1, code, message)
+	apirefusal.Write(w, req, refusalform.V1, code, message)
 }
 
 func readCSPReport(body []byte) ([]cspReport, error) {

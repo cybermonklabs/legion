@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -129,7 +130,7 @@ func (kind ItemKind) WindowKind() string {
 
 // refsHoldBlockLinks is whether an item's own refs rows hold every mention its blocks hold: a
 // comment's and a message's do, since their rows and their blocks are read from the one body,
-// and an ask's do not, since its row holds its question's links alone (itemBlockLinks), so a
+// and an ask's do not, since its row holds its question's links alone, so a
 // link written in an option or in the answer is in ask_block_refs and in no refs row of the
 // ask. The out statement of the references read reads the links of an item's blocks from its
 // block mentions table where this is false, and from its refs rows alone where it is true
@@ -358,7 +359,7 @@ type ItemIndex struct {
 // the target, the columns the reconciliation matches a link on.
 type itemBlockLink struct {
 	blockID string
-	kind    string
+	kind    graphstore.LinkKind
 	target  Target
 }
 
@@ -416,7 +417,7 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
 // caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err
@@ -430,15 +431,17 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		return nil
 	})
 	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		var err error
-		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-			return err
-		}
-		read.index.refsRead = refsRead
-		return nil
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+			var err error
+			if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+				return err
+			}
+			read.index.refsRead = refsRead
+			return nil
+		})
 	})
-	return read, nil
+	return read, err
 }
 
 // Index is what ReadItemIndex answers, once the batch QueueItemIndex queued the state read on has
@@ -844,12 +847,18 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 	if i.changed {
 		i.queueBlocks(b)
 		if i.replyShown {
-			queueReplyListsRaise(b, i.kind, i.itemID)
+			store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueReplyListsRaise(b, i.kind, i.itemID) })
 		}
 	}
-	i.queueBlockRefs(b)
-	i.queueRecordIndexed(b)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueBlockRefs)
+	if i.settles() {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueRecordIndexed)
+	} else {
+		i.queueRecordIndexed(b)
+	}
 }
+
+func (i ItemIndexing) settles() bool { return i.settleForms || i.settleGrammar }
 
 // replyListsRaise is the key under which every index of a batch names its item for the batch's
 // one mark of the replies naming the items' blocks (store.WriteBatch.QueueLast).
@@ -977,7 +986,7 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms || i.settleGrammar {
+	if i.settles() {
 		args = append(args, string(i.kind))
 		var settles []string
 		if i.settleGrammar {
@@ -999,10 +1008,15 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	}
 }
 
-func itemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
+// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
+// empty ids when only the window text is needed.
+func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
+		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
+		if ids != nil {
+			windowed[i].ID = ids[i]
+		}
 	}
 	return itemblocks.Windows(context, windowed)
 }
@@ -1105,7 +1119,7 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 // these rows rather than a read of its own (ItemIndex.HeldRefs).
 func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
-	rows, err := q.Query(ctx, query, args...)
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, query, args...)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 	}
@@ -1145,7 +1159,7 @@ func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]item
 			refs = append(refs, target)
 			continue
 		}
-		held = append(held, itemBlockLink{blockID: *blockID, kind: *linkKind, target: target})
+		held = append(held, itemBlockLink{blockID: *blockID, kind: graphstore.SchemaLink(*linkKind), target: target})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
@@ -1558,7 +1572,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		itemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
+		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context

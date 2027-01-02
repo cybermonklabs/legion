@@ -822,8 +822,8 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 }
 
 // A Log installed for a test ends once its output takes lines again, though its restore found the
-// queue full and gave up waiting after 5 seconds: the end reaches the Log's writer apart from the
-// queue, so the writer writes every queued line and ends. synctest.Test fails where it is left
+// queue full and gave up waiting after 5 seconds: the end waits for room in the queue behind every
+// queued line, so the writer writes those lines and ends. synctest.Test fails where it is left
 // waiting.
 //
 //nolint:paralleltest // eventline.InstallForTest replaces the process's Log.

@@ -160,6 +160,7 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 	return InterestPlan{
 		Roles:      roles,
 		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
+		Held:       cur.Topics,
 		Revision:   revision,
 		WasStopped: cur.Stopped,
 		read:       read,
@@ -183,12 +184,12 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 //
 // A full registration usually re-sends the topics its session's row holds, so it returns the
 // current row without writing when the encoding of the merged row equals that of the row it read,
-// apart from UpdatedAt, the row is younger than InterestRefreshAge (interestRow), and no removal
-// of topics sent at the row's revision went without an answer (RemovalUnanswered), as a role
-// claim's merge does (mergeStoredRow). Such a removal can still reach the bucket, and it names the
-// revision it read, so a write of the unchanged row at that revision settles which of the two
-// stands: either the bucket refuses the removal, or it refuses this write and the caller plans
-// again. Any other unchanged row is rewritten at most once per
+// apart from UpdatedAt, the row is younger than InterestRefreshAge (interestRow), and no write of
+// the row sent at its revision went without an answer (RemovalUnanswered), as a role claim's merge
+// does (mergeStoredRow). Such a write can still reach the bucket, and it names the revision it
+// read, so a write of the unchanged row at that revision settles which of the two stands: either
+// the bucket refuses the earlier one, or it refuses this write and the caller plans again. Any
+// other unchanged row is rewritten at most once per
 // InterestRefreshAge by these writes, and by no heartbeat that takes the listener's unchanged
 // path, which writes no row, so while the session changes nothing a live row's UpdatedAt lags its
 // last heartbeat until the listener's next full registration of it. Reap counts a row's age from
@@ -472,7 +473,7 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 			case errors.Is(err, ErrMalformedRoleClaim), errors.Is(err, bus.ErrRefused):
 				holders[role] = ""
 			case err != nil:
-				return nil, err
+				return nil, &laneHolderError{role: role, cause: err}
 			case claim.Revision == 0:
 				holders[role] = ""
 			default:
@@ -560,7 +561,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), err)
+		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), release.FailedAtRow(topics, err))
 	}
 	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded, TookTopic: took}, nil
 }
@@ -865,49 +866,46 @@ func (r *Registry) writeChangedRow(ctx context.Context, sessionID string, item I
 		return false, false, err
 	}
 	stored, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, layout, sent)
-	if err != nil {
-		if !kvchunk.Refused(err) {
-			r.noteUnansweredRemoval(sessionID, revision)
-		}
+	if err != nil || !stored.Stored {
 		return false, false, err
-	}
-	if !stored.Stored {
-		return false, false, nil
 	}
 	r.recordInterest(storedRow{Interest: item, layout: stored.Layout}, stored.Revision, epoch, nil)
 	return true, len(item.Topics) < previousTopics, nil
 }
 
-type unansweredRemoval struct {
+type unansweredWrite struct {
+	epoch    uint64
 	revision uint64
 	at       time.Time
 }
 
-func (r *Registry) noteUnansweredRemoval(sessionID string, revision uint64) {
+func (r *Registry) noteUnansweredWrite(sessionID string, epoch, revision uint64) {
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	maps.DeleteFunc(r.unanswered, func(_ string, noted unansweredRemoval) bool {
+	maps.DeleteFunc(r.unanswered, func(_ string, noted unansweredWrite) bool {
 		return now.Sub(noted.at) > InterestRefreshAge
 	})
-	if revision < r.unanswered[sessionID].revision {
+	if noted := r.unanswered[sessionID]; epoch < noted.epoch || epoch == noted.epoch && revision < noted.revision {
 		return
 	}
 	if r.unanswered == nil {
-		r.unanswered = make(map[string]unansweredRemoval)
+		r.unanswered = make(map[string]unansweredWrite)
 	}
-	r.unanswered[sessionID] = unansweredRemoval{revision: revision, at: now}
+	r.unanswered[sessionID] = unansweredWrite{epoch: epoch, revision: revision, at: now}
 }
 
-// RemovalUnanswered says whether this registry sent a removal of topics from the session's interest
-// row at revision and got no answer, so that the bucket can still take the removal over the row as
-// it stands there. A registration or a role claim that finds nothing to change then writes the row
+// RemovalUnanswered says whether this registry sent a write of the session's interest row at
+// revision and got no answer, so that the bucket can still take it over the row as it stands there.
+// Every such write counts as a removal of topics, since a registration takes off the topics that its
+// plan withholds. A registration or a role claim that finds nothing to change then writes the row
 // all the same (UpsertPlanned). Every stored write of the row moves its revision, and so ends this.
 //
-// The registry forgets such a removal once it is more than InterestRefreshAge old and another one
-// goes without an answer. By then the row at that revision is as old, so a registration rewrites it
-// for its age, and a session that sent no registration since is no longer live, so its next one
-// takes the listener's full path.
+// The registry forgets such a write once it is more than InterestRefreshAge old and another one
+// goes without an answer. By then the row at that revision is as old, so a registration on the
+// listener's full path rewrites it for its age. A session that sent no registration since takes that
+// path too, unless the operator holds sessions live for longer than InterestRefreshAge
+// (session.LiveWindow): a write that lands so late can then still take its topics off.
 func (r *Registry) RemovalUnanswered(sessionID string, revision uint64) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

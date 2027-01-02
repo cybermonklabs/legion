@@ -23,7 +23,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	event := aMarkedComment(t, database)
 	var published time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		update events set published_at = now(), published_destinations = $2 where id = $1 returning published_at
+		update event_delivery_state set published_at = now(), published_destinations = $2 where id = $1 returning published_at
 	`, event.ID, []string{
 		contracts.DispatchIssueSubject("TT", "T-1", event.Type),
 		contracts.LegacyAgentSubject("session-route"), contracts.LegacyAgentSubject("session-other"),
@@ -79,7 +79,7 @@ func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testi
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}},
 	})
 	current, previous := contracts.LegacyAgentSubject("session-new"), contracts.LegacyAgentSubject("session-old")
-	if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $1 where id = any($2)`,
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $1 where id = any($2)`,
 		[]string{current}, []int64{checkIn.ID, comment.ID}); err != nil {
 		t.Fatalf("record the subject each event reached before the older outbox backed off: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	if err != nil {
 		t.Fatalf("the write's recipients answer: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`,
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`,
 		event.ID, []string{contracts.LegacyAgentSubject("session-other")}); err != nil {
 		t.Fatalf("record the session an older outbox reached before it backed event %d off: %v", event.ID, err)
 	}

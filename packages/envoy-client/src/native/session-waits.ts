@@ -1,4 +1,4 @@
-import { ask, isDue, pause, recall, repeatPause, startAgain, type Wait } from "./wait";
+import { ask, isDue, PAUSES, pause, recall, repeatPause, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
@@ -12,17 +12,17 @@ export function sent(
   call: number,
   now: number,
   random: () => number,
-  most = 30_000
+  pauses = PAUSES
 ): Pace {
   const { refused } = before;
   const { wait: last } = before.hold === "repair" ? heard(before, now) : before;
-  const wait = ask(call, now, random, last, most);
+  const wait = ask(call, now, random, last, pauses);
   return { wait, ...(refused === undefined ? {} : { refused }) };
 }
 
 export function refusedAgain(before: Pace, call: number, now: number, random: () => number): Pace {
   const { wait, refused = 0, closedUntil = now } = before;
-  const pause = ask(call, now, random, wait && { ...wait, tries: refused }, 30_000);
+  const pause = ask(call, now, random, wait && { ...wait, tries: refused }, PAUSES);
   const until = Math.max(Math.min(wait?.until ?? Infinity, pause.until), closedUntil);
   return { ...before, wait: { ...pause, until }, refused: pause.tries };
 }

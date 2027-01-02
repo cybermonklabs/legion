@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, canReadAgain } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ConversationPage } from "./conversation-wire";
 import { KEY, samplePage } from "./tree-fixtures";
@@ -12,6 +12,7 @@ import { useConversationHere } from "./tree-here";
 import {
   CURSOR_RESTARTS,
   readWholeTree,
+  treeReadError,
   treeRetry,
   useConversationTree,
 } from "./useConversationTree";
@@ -63,15 +64,20 @@ test("a refused cursor reads the tree again from the first page, and answers eve
 test("a cursor refused on every read gives up after the last restart and answers the refusal", async () => {
   const cursors = serve((cursor) => (cursor === null ? first : refused()));
   const read = readWholeTree("CORE-1", new AbortController().signal);
-  await expect(read).rejects.toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  const refusal = await read.catch((error: Error) => error);
+  expect(refusal).toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  expect(canReadAgain(treeReadError(refusal as Error)), "a read from the first page can help").toBe(
+    true
+  );
   expect(cursors).toHaveLength(2 * (CURSOR_RESTARTS + 1));
 });
 
 test("a refusal of the first page is answered at once", async () => {
   const cursors = serve(() => refused());
-  await expect(readWholeTree("CORE-1", new AbortController().signal)).rejects.toMatchObject({
-    status: 400,
-  });
+  const read = readWholeTree("CORE-1", new AbortController().signal);
+  const refusal = await read.catch((error: Error) => error);
+  expect(refusal).toMatchObject({ status: 400 });
+  expect(canReadAgain(treeReadError(refusal as Error))).toBe(false);
   expect(cursors).toEqual([null]);
 });
 

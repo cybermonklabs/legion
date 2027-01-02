@@ -10,5 +10,5 @@
 -func NextGivenAt(now, last int64) int64 { return max(now, last+1) }
 +func NextGivenAt(now, last int64) int64 { return max(now, last) }
  
- // SelectGiveAgain marks an interval without enumerating or counting its copies.
- // A new showing is dated after every earlier showing, so an old receipt cannot end it.
+ // RefuseGiveAgain is the answer where no mailbox can be given again from, whatever its record holds. Its Status is empty
+ // where one can.

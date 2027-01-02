@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 )
 
 const (
@@ -49,7 +50,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		passedOver: registry.NewFixedCounter("envoy_role_service_copies_passed_over_total",
 			"Copies that a page left out because they could not be read, counted again at each page"),
 		ended: registry.NewFixedCounter("envoy_role_service_messages_ended_total",
-			"Role messages that ended, by receipt, by refusal of the holder, or by age", metrics.Label{
+			"Role messages that ended, by receipt, by refusal of the holder, or by age, each counted by the call that deleted it", metrics.Label{
 				Name: "how", Values: []string{endedByReceipt, endedByRefusal, endedByAge},
 			}),
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
@@ -95,6 +96,20 @@ func (s *Signals) GroupStoresDiffer(differ bool) {
 func (s *Signals) tidyIsDue(now time.Time) bool {
 	last := s.tidied.Load()
 	return now.Sub(time.Unix(0, last)) >= tidyEvery && s.tidied.CompareAndSwap(last, now.UnixNano())
+}
+
+func (s *Signals) endedBy(end rolemailbox.End) {
+	if s == nil {
+		return
+	}
+	how := endedByRefusal
+	switch {
+	case end.Confirmed:
+		how = endedByReceipt
+	case end.Expired:
+		how = endedByAge
+	}
+	s.ended.Inc(how)
 }
 
 func (s *Signals) sideOf(group string, side Side) {

@@ -338,6 +338,11 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftCheckNotProven is a member of a landing whose issue lists a check that the staging run
+	// did not prove: the check did not run, or it did not pass. The departure's Test names the
+	// check ID. The member leaves the landing alone while the others merge from the same staging
+	// commit, and later groups leave its head out until the head changes.
+	LeftCheckNotProven = "check_not_proven"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.
@@ -353,6 +358,10 @@ const (
 )
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
+//
+// TestRecordedAt is merge_bot_stagings.tested_at as stored: the database time at which the bot
+// stored a passed or lands verdict, zero where it stored none. TestedAt is when the run passed:
+// TestRecordedAt, or EndedAt for a passing staging that an earlier build ended without it.
 type Staging struct {
 	Repo                string
 	ID                  uuid.UUID
@@ -374,6 +383,7 @@ type Staging struct {
 	EndedAt             time.Time
 	EndedMode           string
 	TestedAt            time.Time
+	TestRecordedAt      time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
 
@@ -422,7 +432,24 @@ type StagingPush struct {
 	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
-	CancelNamed  []int
+	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
+	// null (an earlier build stored the lost work), empty where the bot stored no names.
+	CancelNamed []int
+	// StoredCancelReason is merge_bot_staging_pushes.cancel_reason as stored, nil where an earlier
+	// build stored the lost work with no reason; CancelReason reads such lost work as an outside
+	// cancel's. Only the reads of a day's stagings fill it.
+	StoredCancelReason *string
+	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
+	// from and when the bot stored it. Only the reads of a day's stagings fill it.
+	CancelWorks []StagingCancelWork
+}
+
+// StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from
+// Run, a run of the push, at ObservedAt, the database time of that store.
+type StagingCancelWork struct {
+	Work       string
+	Run        int64
+	ObservedAt time.Time
 }
 
 func (p StagingPush) isKeyedRetry() bool {

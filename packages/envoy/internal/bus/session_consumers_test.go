@@ -808,7 +808,7 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 			_, err := consumers.Delete(ctx, session, nil)
 			return err
 		}},
-		{"filter", ErrSessionConsumerNotFound, func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
+		{"filter", ErrSessionConsumerNotFound, func(session string) error { _, err := consumers.UpdateFilter(ctx, session, twoFollows); return err }},
 		{"restart", ErrSessionConsumerNotFound, func(session string) error {
 			_, err := consumers.RestartAtFloor(ctx, session, twoFollows)
 			return err
@@ -849,7 +849,10 @@ func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T
 	held := hold.Hold(consumerAPI("CREATE", name))
 	giveUpUpdate(t, fake, func() {
 		testwait.Receive(t, "the server's answer to the update to be withheld", held.Withheld())
-	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows) })
+	}, func(call context.Context) error {
+		_, err := consumers.UpdateFilter(call, session, twoFollows)
+		return err
+	})
 	hold.Release()
 
 	calls := spyOnConsumerCalls(t, owner.Connection())
@@ -883,11 +886,17 @@ func TestAReadByNameKeepsTheMarkOfAnUnansweredUpdate(t *testing.T) {
 	if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
 		t.Fatalf("delete the consumer: %v", err)
 	}
-	if info, err := consumers.InfoByName(ctx, name); !errors.Is(err, ErrSessionConsumerNotFound) {
-		t.Fatalf("the read of a consumer that is gone = %+v, %v; want ErrSessionConsumerNotFound", info, err)
-	}
-	if left := consumers.filterUnanswered(name).filters; !slices.Equal(left, sent) {
-		t.Errorf("after the read the update marked as unanswered has the filters %q, want %q", left, sent)
+	for read, gone := range map[string]func() error{
+		"InfoByName":  func() error { _, err := consumers.InfoByName(ctx, name); return err },
+		"NotReturned": func() error { _, err := consumers.NotReturned(ctx, SessionConsumerStart{Name: name}, 0); return err },
+	} {
+		if err := gone(); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("%s of a consumer that is gone = %v, want ErrSessionConsumerNotFound", read, err)
+		}
+		if left := consumers.filterUnanswered(name).filters; !slices.Equal(left, sent) {
+			t.Errorf("after %s the update marked as unanswered has the filters %q, want %q", read, left, sent)
+		}
+		consumers.setFilterUnanswered(name, unansweredFilter{filters: sent})
 	}
 }
 
@@ -924,7 +933,7 @@ func TestARestartThatOutlivesItsRelayWritesOverItsUnansweredUpdate(t *testing.T)
 			giveUpUpdate(t, fake, func() {
 				testwait.Receive(t, "the server's answer to the first update to be withheld", held.Withheld())
 				hold.Release()
-				if err := other.UpdateFilter(ctx, session, topics); err != nil {
+				if _, err := other.UpdateFilter(ctx, session, topics); err != nil {
 					t.Fatalf("the other listener's topics: %v", err)
 				}
 				requireAckWait(t, other, session, requeueAckWait)
@@ -1537,7 +1546,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != after {
 		t.Fatalf("next message = %d %q, want %d (stored after the follow)", msg.StreamSeq, msg.Data, after)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, session, []string{agent}) }); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, session, []string{agent}); return err }); err != nil {
 		t.Fatalf("update filter: %v", err)
 	}
 	var info *jetstream.ConsumerInfo
@@ -1558,7 +1567,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if !slices.Equal(info.Config.FilterSubjects, want) {
 		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, "ses_missing", []string{agent}); return err }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
 }
@@ -1585,7 +1594,7 @@ func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 			consumers.SetNarrowed(func(_ string, dropped []string, _ bool) {
 				reports = append(reports, slices.Clone(dropped))
 			})
-			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+			if _, err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
 				t.Fatalf("change the filters: %v", err)
 			}
 			switch {
@@ -2119,7 +2128,7 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 			const candidate = SessionConsumerNamePrefix + "~NOTGRANTED"
 			ctx := testwait.Context(t)
 			err = madeAgainOnceBack(ctx, func() error {
-				return consumers.client.ConsumerAdoptable(ctx, candidate, consumers.freshConfig(candidate, "ses_notgranted", 1, nil))
+				return consumers.client.ConsumerAdoptable(ctx, candidate, consumers.freshConfig(candidate, "ses_notgranted", 1, nil, 0))
 			})
 			if tc.granted {
 				if err == nil || errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), candidate) {
@@ -3954,6 +3963,7 @@ func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {
 	withoutStream := []string{
 		prefix + ".body", prefix + ".body.>",
 		prefix + ".ci", ci,
+		prefix + ".pr_workflow", prefix + ".pr_workflow.>",
 		prefix + ".readiness", prefix + ".readiness.>",
 	}
 	allNamed := append(slices.Clone(withoutStream), prefix+".stream", eventStream)

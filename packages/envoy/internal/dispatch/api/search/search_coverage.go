@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
@@ -26,9 +27,9 @@ func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !everyProject {
+	if !everyProject || !viewer.Open {
 		core.WriteError(w, r, apicode.NotFound,
-			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project or every item of one")
 		return
 	}
 	identity := ""
@@ -49,6 +50,6 @@ func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, report)
+		routing.WriteJSON(w, http.StatusOK, report)
 	}
 }

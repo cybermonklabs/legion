@@ -35,7 +35,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
 		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
 		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
-		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
+		"The check's text keeps bare URLs, autolinks and dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by insertion time, or created_at for older rows, then by id descending. Their created_at is the historical timestamp shared with result.recorded. " +
 		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
@@ -245,7 +245,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + " after the claim, whichever " +
 		"comes first, where Dispatch applied a GitHub pull_request delivery within the last " +
 		core.CountInWords(core.WholeDurationUnits(delivery.PullRequestEventsHeardWithin, time.Hour), "hour") + ", the repository read is no " +
-		"fork and keeps its name, and GitHub named no pull request of another repository. Otherwise the hold ends " +
+		"fork and keeps its name, and GitHub named no pull request of another repository. Under the same conditions " +
+		"it lasts " + core.CountWord(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost/2, 24*time.Hour)) + " to " +
+		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost, 24*time.Hour), "day") + " where GitHub named " +
+		"at least one pull request, and each one is merged and belongs to an issue. Otherwise the hold ends " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +
 		"When the hold ends, the next eligible Results read asks GitHub " +
@@ -264,7 +267,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"attribution was stored from a read missing a source (pull_request_heads.attribution_complete false) " +
 		"and names another issue or none, since the source it missed may name this issue. If GitHub does not identify " +
 		"a pull request with that head, Dispatch applies the completed and settled claim rules above. " +
-		"A later pull request can still open at the commit.\n\n" +
+		"A later pull request can still open at the commit. " +
+		"GitHub lists the first 250 commits of a pull request, and Dispatch reads no more of a merged one, so an " +
+		"issue that only a later commit's message names is not found.\n\n" +
 		"A discovery that does not answer leaves every check it could change not known, never a commit no " +
 		"pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, " +
 		"a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), " +
@@ -371,10 +376,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"JSON message, not the response body or token.\n\n" +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
-		"(<case>). The line applies the same word and length rules as a recorded result. text can keep an " +
-		"issue key that line drops. Dispatch joins retained run-name words with single spaces. If any word " +
-		"must be removed, line uses the CI run the check names instead. ci_check and ci.run retain the name " +
-		"rather than that replacement.\n\n" +
+		"(<case>). The line applies the same rules as a recorded result. Dispatch joins the run name's words with single spaces. " +
+		"If the name is empty, contains a detected credential or exceeds the scan limit, the line reads the CI run the check names instead. " +
+		"ci_check and ci.run retain the name rather than that replacement.\n\n" +
 		"Each selected run that yields a pass or fail contributes a derived result. Its id is ci-run:<check run id>, role is " +
 		"ci and actor is {kind: github_app, id: <app slug>}. session is empty. run names the run. surface, " +
 		"negative_control and check_sha256 come from the check. commit_sha is the head and created_at is " +

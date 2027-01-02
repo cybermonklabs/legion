@@ -152,11 +152,7 @@ func TestMarkAnchorSuggestionProjectsBrowserKind(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Browser suggestion", "The quick brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, "quick")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), "quick")
 
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":       "new text",
@@ -260,9 +256,7 @@ func TestSuggestionActionsAreRefusedOnlyForAnAskAnAcceptBroke(t *testing.T) {
 			}
 			anchor := map[string]any{"artifact": "spec", "quote": test.quote}
 			if test.browserInsert {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-				}, test.quote)
+				apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}
 			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -685,27 +679,37 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 func TestAnchorInputRequiresQuoteXorMarkID(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		anchor map[string]any
-		code   string
+		name       string
+		ofDocument bool
+		anchor     map[string]any
+		code       string
 	}{
 		{name: "artifact only", anchor: map[string]any{"artifact": "spec"}, code: "INVALID_ANCHOR"},
 		{name: "quote and mark id", anchor: map[string]any{"artifact": "spec", "quote": "brown", "mark_id": "m-1"}, code: "INVALID_ANCHOR"},
 		{name: "empty quote", anchor: map[string]any{"artifact": "spec", "quote": ""}, code: "INVALID_ANCHOR"},
 		{name: "legacy range", anchor: map[string]any{"artifact": "spec", "from": 0, "to": 3}, code: "INVALID_ANCHOR"},
+		{name: "block range", anchor: map[string]any{"artifact": "spec",
+			"block_range": map[string]any{"block_id": "a-block", "from": 0, "to": 9, "quote": "The quick"}}, code: "INVALID_ANCHOR"},
+		{name: "source snapshot", ofDocument: true, anchor: map[string]any{"source_snapshot": "AQ=="}, code: "INVALID_ANCHOR"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Invalid anchor", "The quick brown fox")
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			path := "/api/v1/issues/" + issue.Key + "/asks"
+			if test.ofDocument {
+				document := testserver.CreateProjectDocument(t, handler, "TEST", "anchored.md", "The quick brown fox")
+				path = "/api/v1/artifacts/" + document.ID + "/asks"
+				test.anchor["artifact"] = document.ID
+			}
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 				"question": "Why?",
 				"anchor":   test.anchor,
 			}, "alice")
 			if created.Code != http.StatusBadRequest || !strings.Contains(created.Body.String(), `"code":"`+test.code+`"`) {
 				t.Fatalf("invalid anchor: status=%d body=%s", created.Code, created.Body.String())
 			}
-			asks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
+			asks := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 			if asks.Code != http.StatusOK || strings.TrimSpace(asks.Body.String()) != "[]" {
 				t.Fatalf("asks after a refused anchor: status=%d body=%s, want none", asks.Code, asks.Body.String())
 			}

@@ -3,6 +3,7 @@
 package lists
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -124,6 +126,159 @@ func TestAWritingIsFinishedByWhoeverMeetsIt(t *testing.T) {
 		require.Equal(t, []string{r.mailID(), r.logID(), "records-a", "fanout-a"}, []string{record.MailboxID, record.LogID, record.RecordsID, record.FanoutID})
 		require.Empty(t, gaps)
 	})
+}
+
+func TestACallFinishesTheWritingInItsHandAfterTheRecordChanged(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	finishes := func(t *testing.T, before State, call func(s service) (State, error)) {
+		t.Helper()
+		session := before.Session
+		network := testnats.StartProxy(t, r.cluster.URLs()[0])
+		slow := r.replica(network.URL())
+		last := network.Withhold(recordsSubject+"session."+session, "")
+		type answer struct {
+			at  State
+			err error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			at, err := call(slow)
+			answered <- answer{at, err}
+		}()
+		testwait.Receive(t, "the call to come to its last step", last.Held())
+		_, err := r.Note(r.ctx(), r.store, before, movesTo(3))
+		require.NoError(t, err)
+		require.Len(t, r.entries(session), 2)
+		r.reads(session)
+		last.Release()
+
+		got := testwait.Receive(t, "the call", answered)
+		require.NoError(t, got.err)
+		entries := r.entries(session)
+		require.Len(t, entries, 2)
+		require.Equal(t, entries[1].seq, got.at.Newest.Number)
+		require.Equal(t, []string{"two"}, got.at.NewestList.Topics)
+		_, copied := r.copyOf(session)
+		require.Nil(t, copied.Writing)
+		require.Equal(t, entries[1].Write, copied.Newest.Write)
+		_, record, gaps := r.recordOf(session)
+		require.Equal(t, uint64(3), record.Place.Seq)
+		require.Empty(t, gaps)
+		cases, _, _ := slow.heard.take()
+		require.Empty(t, cases)
+	}
+	next := Next{List: list("two"), Kind: "list", Why: Change}
+	t.Run("it began the writing", func(t *testing.T) {
+		before, ctx := r.stores("ses_a", "one"), r.ctx()
+		finishes(t, before, func(s service) (State, error) { return s.Write(ctx, s.store, before, next) })
+	})
+	t.Run("it has taken the writing up", func(t *testing.T) {
+		before, ctx := r.stores("ses_b", "one"), r.ctx()
+		first := r.losing(native.SessionListPrefix+"ses_b", 0)
+		_, err := first.Write(r.short(), first.store, before, next)
+		requireAgain(t, err)
+		r.clock.Advance(WriterHas)
+		finishes(t, before, func(s service) (State, error) {
+			return s.Settle(ctx, s.store, "ses_b", Ask{AllSlices: true})
+		})
+	})
+}
+
+func TestASlowCallLeavesARecordThatIsNewerThanItsCopy(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	given := fmt.Sprintf(`{"mailbox_id":%q,"next":1,"to":2,"since":1,"given_at":2}`, r.mailID())
+	goesOn := func(t *testing.T, session string, meanwhile func(State) State) error {
+		t.Helper()
+		before, err := r.HandOver(r.ctx(), r.store, r.stores(session, "one"), "ses_z")
+		require.NoError(t, err)
+		network := testnats.StartProxy(t, r.cluster.URLs()[0])
+		slow, ctx := r.replica(network.URL()), r.ctx()
+		last := network.Withhold(recordsSubject+"session."+session, "")
+		answered := make(chan error, 1)
+		go func() {
+			_, err := slow.Write(ctx, slow.store, before, Next{List: list("two"), Kind: "list", Why: Change})
+			answered <- err
+		}()
+		testwait.Receive(t, "the call to come to its last step", last.Held())
+		_, err = r.Note(r.ctx(), r.store, before, movesTo(3))
+		require.NoError(t, err)
+		copied := network.Withhold("", recordsSubject+"list."+session)
+		last.Release()
+		testwait.Receive(t, "the call to read the copy again", copied.Held())
+		recorded := network.Withhold("", recordsSubject+"session."+session)
+		copied.Release()
+		testwait.Receive(t, "the call to read the record after it", recorded.Held())
+
+		r.clock.Advance(WriterHas)
+		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
+		require.NoError(t, err)
+		require.Equal(t, []string{"two"}, at.NewestList.Topics)
+		_, err = r.Note(r.ctx(), r.store, meanwhile(at), func(record *stores.Session) error {
+			record.GivenAgain = json.RawMessage(given)
+			return nil
+		})
+		require.NoError(t, err)
+		recorded.Release()
+
+		err = testwait.Receive(t, "the call", answered)
+		cases, _, _ := slow.heard.take()
+		require.Empty(t, cases)
+		_, record, _ := r.recordOf(session)
+		require.Equal(t, given, string(record.GivenAgain))
+		return err
+	}
+	t.Run("somebody else has finished its list", func(t *testing.T) {
+		require.NoError(t, goesOn(t, "ses_a", func(at State) State { return at }))
+	})
+	t.Run("a newer list stands over it", func(t *testing.T) {
+		require.ErrorIs(t, goesOn(t, "ses_b", func(at State) State {
+			at, err := r.Write(r.ctx(), r.store, at, Next{List: list("three"), Kind: "list", Why: Change})
+			require.NoError(t, err)
+			return at
+		}), ErrChanged)
+	})
+}
+
+func TestAListThatSomebodyElseFinishesNamesTheGapOfItsLoss(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	base := mailrules.LogPosition{LogID: r.logID(), LogSeq: r.last() + 1}
+	marked, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: &base, BaseWrite: hex32("ff")})
+	require.NoError(t, err)
+	require.NotNil(t, marked.Mark)
+	r.confirms("ses_a")
+	r.others(1)
+	before, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+
+	network := testnats.StartProxy(t, r.cluster.URLs()[0])
+	slow, ctx := r.replica(network.URL()), r.ctx()
+	last := network.Withhold(recordsSubject+"session.ses_a", "")
+	type answer struct {
+		at  State
+		err error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		at, err := slow.Write(ctx, slow.store, before, Next{List: list("one", "two"), Kind: "list", Why: Change, Base: &base})
+		answered <- answer{at, err}
+	}()
+	testwait.Receive(t, "the call to come to its last step", last.Held())
+	r.clock.Advance(WriterHas)
+	_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	_, _, gaps := r.recordOf("ses_a")
+	require.Len(t, gaps, 1)
+	last.Release()
+
+	got := testwait.Receive(t, "the call", answered)
+	require.NoError(t, got.err)
+	require.Nil(t, got.at.Mark)
+	require.NotNil(t, got.at.Gap, "the list ends the mark, and its answer tells no loss")
+	require.Equal(t, gaps[0].ID, got.at.Gap.ID)
 }
 
 func TestAListThatLandsWhileASessionIsReadIsNoLoss(t *testing.T) {

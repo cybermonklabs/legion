@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -27,12 +26,8 @@ var ServerCommentListAnswerForTest = func(s *server, ctx context.Context, who mo
 	return conversationkit.Of(s.Server).CommentListAnswer(ctx, who, owner, filter, name, trees, basis)
 }
 
-var ServerCreateBroadcastForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
-	(&conversations.Server{Server: s.Server}).CreateBroadcast(arg0, arg1)
-}
-
-var ServerCreateStoredMessageForTest = func(s *server, ctx context.Context, chosenID string, issueKey *string, input core.CreateMessageInput, delivery string, connectedOnly bool, actor model.Actor) (model.Message, *displaymodel.WriteAdvice, error) {
-	return conversationkit.Of(s.Server).CreateStoredMessage(ctx, chosenID, issueKey, input, delivery, connectedOnly, actor)
+var ServerCreateStoredMessageForTest = func(s *server, ctx context.Context, chosenID string, issueKey *string, input core.CreateMessageInput, delivery string, connectedOnly bool, actor model.Actor, recovery *core.RecoveryHandle[core.MessageRecovery]) (model.Message, *displaymodel.WriteAdvice, error) {
+	return conversationkit.Of(s.Server).CreateStoredMessage(ctx, chosenID, issueKey, input, delivery, connectedOnly, actor, recovery)
 }
 
 func ServerEscapeNoticePartiesForTest(v *server) *func(string) string { return &v.EscapeNoticeParties }

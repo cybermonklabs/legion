@@ -1,4 +1,8 @@
 {
+  "bot": {
+    "login": "legion-implementer[bot]",
+    "id": 343353655
+  },
   "synthetic": true,
   "repo": "cybermonklabs/legion",
   "ref_prefix": "automation/merge-bot/",

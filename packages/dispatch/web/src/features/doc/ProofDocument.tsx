@@ -108,7 +108,7 @@ import {
   onLeaving,
 } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AnchoredThread } from "./AnchoredThread";
@@ -263,7 +263,7 @@ export interface ProofDocumentProps {
   highlight: Highlight | undefined;
   highlightTerm?: string;
   hostedBlockId?: string;
-  insertMenus?: boolean;
+  insertions?: "files" | "menus";
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -359,7 +359,7 @@ export function ProofDocument({
   highlight,
   highlightTerm = "",
   hostedBlockId,
-  insertMenus = false,
+  insertions,
   isClosed,
   owner,
   onAskAnswered,
@@ -554,6 +554,8 @@ export function ProofDocument({
     newerContent ||
     removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  const awaitsEditor =
+    version === undefined && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
@@ -908,9 +910,6 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // The document each row this page saves names, as it stands when the row is saved: the writer
-  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
-  // keeps the artifact's id and reconnects nothing, name the new name.
   const writerDocument = useEffectEvent(() => ({
     issue: owner.kind === "issue" ? owner.key : null,
     name: artifact.name,
@@ -1556,13 +1555,15 @@ export function ProofDocument({
           {rebuild.isError ? (
             <p className={failedText}>
               {}
-              {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
-                  })
-                : rebuild.error instanceof Error
+              {doubtedNote(
+                rebuild.error,
+                `the rebuild of ${artifact.name}`,
+                "made",
+                "Rebuilding again sends a new rebuild."
+              ) ??
+                (rebuild.error instanceof Error
                   ? rebuild.error.message
-                  : "Could not rebuild this document."}
+                  : "Could not rebuild this document.")}
             </p>
           ) : null}
         </div>
@@ -1636,14 +1637,17 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
-      {insertMenus && page ? (
+      {insertions !== undefined && page ? (
         <DocumentInsertions
           editor={editorHandle}
+          menus={insertions === "menus"}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
           owner={uploadOwner}
+          session={sessionRef}
         />
       ) : null}
       <article
+        aria-busy={(!page && awaitsEditor && editorHandle === undefined) || undefined}
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
@@ -1664,14 +1668,7 @@ export function ProofDocument({
           />
         ) : null}
         {}
-        <ReadTogether
-          waiting={
-            version === undefined &&
-            shownLoadError === undefined &&
-            !admissionHidesEditor &&
-            !syncGivenUp
-          }
-        >
+        <ReadTogether waiting={awaitsEditor}>
           <DocumentReferences editor={editorHandle} source={textSource} />
           {version === undefined && !admissionHidesEditor ? (
             <DocumentParagraphs

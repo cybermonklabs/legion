@@ -1,7 +1,7 @@
 # import-daemon-dispatch-skew-pack.sh
 
 Check a pack that [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md) made, and fetch its commit into a scratch repository as a shallow commit.
-[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) imports the two packs of the manual Bazel test with it.
+[`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) imports the two packs of the Bazel test with it in a build action.
 
 ```sh
 scripts/e2e/import-daemon-dispatch-skew-pack.sh <scratch-repo> <pack> <commit-id> <tree-id>

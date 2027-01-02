@@ -13,10 +13,10 @@ import (
 // ActLimit is how long after a read of the groups' records an act that goes by it can still write.
 const ActLimit = 30 * time.Second
 
-const (
-	groupsAge  = 10 * time.Second
-	clockLimit = 10 * time.Second
-)
+// ClockLimit is how far apart two clocks may be.
+const ClockLimit = 10 * time.Second
+
+const groupsAge = 10 * time.Second
 
 // ErrListenerServes says that a listener serves the role. The program passes a send and a read of the
 // holder on to one.
@@ -65,7 +65,7 @@ func (g *groups) read(ctx context.Context) (answer Groups, asked time.Time, cloc
 // ClockAgrees says whether the time of a store that was asked between before and after differs from those by no
 // more than the ten seconds that the rules of a lease allow for.
 func ClockAgrees(store, before, after time.Time) bool {
-	return !store.Before(before.Add(-clockLimit)) && !store.After(after.Add(clockLimit))
+	return !store.Before(before.Add(-ClockLimit)) && !store.After(after.Add(ClockLimit))
 }
 
 // Of is the group of a role.

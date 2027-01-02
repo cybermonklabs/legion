@@ -660,13 +660,18 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 	if person == "" {
 		return false
 	}
-	switch v := s.deps.Hold.Decide(r.Context(), person); v.Kind {
+	return writeVerdictRefusal(w, s.deps.Hold.Decide(r.Context(), person))
+}
+
+// writeVerdictRefusal is refuseHeld's answer for the verdict v.
+func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
+	switch v.Kind {
 	case hold.Served:
 		return false
 	case hold.Held:
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
-		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
+		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", v.Person, "error", v.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
 	}
 	return true
@@ -678,6 +683,25 @@ func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route 
 		return caller{}, false
 	}
 	return who, true
+}
+
+// heldAgain is the verdict that refuses a release which its route's hold step let in, found as the
+// release asked the hold again (recheckHold).
+type heldAgain struct{ hold.Verdict }
+
+func (h heldAgain) Error() string { return h.Words() }
+
+// recheckHold is the hold step of a release that waited (requests.ReleaseCall.Recheck): it asks
+// Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
+// a person whom the hold step would refuse.
+func (s *server) recheckHold(ctx context.Context, person string) error {
+	if person == "" {
+		return nil
+	}
+	if v := s.deps.Hold.Decide(projectaccess.Fresh(ctx), person); v.Kind != hold.Served {
+		return heldAgain{v}
+	}
+	return nil
 }
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the

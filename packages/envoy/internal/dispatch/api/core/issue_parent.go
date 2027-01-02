@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
 
 	"slices"
@@ -64,9 +64,17 @@ type dependencyKey struct {
 	private      bool
 }
 
-func (named dependencyKey) SeenBy(caller ProjectTie, credential access.Credential, seen func(project string) bool) bool {
-	return seen(named.project) &&
-		(!caller.Tied() || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
+// DependencySight says of an issue that ReadDependencyKeys read whether the request's viewer sees it and
+// caller covers it. A request that holds no viewer gets an error.
+func DependencySight(ctx context.Context, caller ProjectTie) (func(named dependencyKey) bool, error) {
+	if _, held := ViewerFrom(ctx); !held {
+		return nil, errors.New("api: issues were looked up by key on a request that holds no viewer")
+	}
+	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
+	return func(named dependencyKey) bool {
+		return seen(named.project) &&
+			(!caller.Tied() || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
+	}, nil
 }
 
 func ReadDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]dependencyKey, error) {
@@ -95,7 +103,8 @@ func ReadDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 }
 
 func VisibleBlockers(ctx context.Context, q Queryer, caller ProjectTie, keys []string) ([]string, error) {
-	if len(keys) == 0 || !ViewerHidesRows(ctx) {
+	viewer, held := ViewerFrom(ctx)
+	if len(keys) == 0 || held && access.SeesEveryRow(viewer) {
 		return keys, nil
 	}
 	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
@@ -110,14 +119,20 @@ func ParentSeen(ctx context.Context, parent *string) bool {
 }
 
 func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	sees, err := DependencySight(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
 	named, err := ReadDependencyKeys(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
 	visible := make(map[string]bool, len(named))
 	for _, issue := range named {
-		visible[issue.Key] = issue.project != "" && issue.SeenBy(caller, credential, seen)
+		visible[issue.Key] = issue.project != "" && sees(issue)
 	}
 	return visible, nil
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 var ErrInvalidSend = errors.New("the send cannot be taken")
 
 const daemonNotices = "notifications.envoy.kept.daemon."
+
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type message struct {
 	id      string
@@ -122,5 +125,10 @@ func deliveryOf(payload string) rolelease.Delivery {
 func mentionsOf(origin string, text []byte) rolelease.Mentions {
 	read := frameprojects.Read(text)
 	named, err := read.Projects()
+	for _, project := range read.Undelivered {
+		if projectKey.MatchString(project) {
+			named = append(named, project)
+		}
+	}
 	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 }

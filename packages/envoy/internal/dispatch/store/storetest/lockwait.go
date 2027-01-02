@@ -85,7 +85,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 			if before := StatementTimeoutIn(t, waiter, "in the waiter's transaction before the wait"); before != LockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, LockWaitRoleDefault)
 			}
-			pid := store.BackendPID(waiter)
+			pid := waiter.Conn().PgConn().PID()
 			waited := make(chan error, 1)
 			go func() { waited <- wait.Wait(ctx, waiter) }()
 			if err, early := WaitForQueuedBehind(t, holder, pid, waited); early {

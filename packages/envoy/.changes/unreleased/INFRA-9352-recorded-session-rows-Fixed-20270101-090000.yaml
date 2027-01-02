@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The Dispatch web app offers each delivery mode to a session that the listener knows by its stored record alone and whose record lists no capabilities, as the server already accepts.
   Before, the app left such a session out of a broadcast, warned that a message to it records a failed attempt, and hid Retry on a failed mention.
-  `GET /api/v1/agents`, `GET /api/v2/agents` and `GET /api/v1/agents/states` (and its `/api/v2` form) answer `from_record: true` on such a session and leave the key out of every other row.
+  `GET /api/v1/agents`, `GET /api/v2/agents` and `GET /api/v1/agents/states` (and its `/api/v2` form) answer `from_record: true` on each session that the listener knows by its record alone, also on one whose record lists modes, and leave the key out of every other row.
 time: 2027-01-01T09:00:00Z
 custom:
   Issue: INFRA-9352

@@ -13,8 +13,8 @@ const (
 	ModeConnectedOnly = "connected_only"
 )
 
-// The results of a send. SendEnded answers a repeat whose message has ended meanwhile. No outcome
-// holds SendUnavailable or SendEnded as its answer.
+// The results of a send. SendEnded answers a repeat whose message has ended meanwhile without a receipt.
+// No outcome holds SendUnavailable or SendEnded as its answer.
 const (
 	SendDelivered   = "delivered"
 	SendStored      = "stored"
@@ -99,12 +99,18 @@ type SendDecision struct {
 //
 // A message with other words than the first one under its id is another message, and is refused with SendKeyTaken
 // where its sender sees the project. It leaves no outcome, since the one that is there tells of the first message.
-// A copy that is there decides before an outcome, which another try can have left. Dispatch takes a taken key for a
+// That holds also where the first one was lost with its mailbox: a late receipt of it names an id and a number that a
+// copy of the other words could get again.
+// A copy that is there decides before an outcome, which another try can have left, but for an outcome whose message
+// has ended: the copy beside it is the one that ended, or was stored after that end, and it goes. Dispatch takes a taken key for a
 // message that is stored, so it hears of the first one. Dispatch knows the notice of the end by the event id, so a
-// repeat hears that of the stored message. An outcome of an earlier release names none, and then this try's counts.
+// repeat hears that of the stored message. Where nobody could read that text it has none, and then this try's counts.
 func Send(in SendInput) SendDecision {
 	if !in.By.Reaches(in.Lease.Role.Project) {
 		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
+	}
+	if in.Recorded.EndedIn(in.Mailbox) {
+		in.Found, in.There, in.ThereEventID = false, "", ""
 	}
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
@@ -157,7 +163,7 @@ func (in SendInput) otherWords() bool {
 		return false
 	case in.Found:
 		first = in.There
-	case in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox:
+	case in.Recorded != nil:
 		first = in.Recorded.Words
 	}
 	return first != "" && first != in.Words

@@ -33,14 +33,18 @@ type workerRequest interface {
 	secrets() []string
 }
 
+// ErrUnanswered is a call that ended with no answer from the worker, which may still be at work on it.
+var ErrUnanswered = errors.New("the conflict worker gave no answer")
+
 type workerRequestError struct {
 	message    string
 	contextErr error
+	unanswered bool
 }
 
 func (e workerRequestError) Error() string { return e.message }
 func (e workerRequestError) Is(target error) bool {
-	return e.contextErr != nil && target == e.contextErr
+	return e.contextErr != nil && target == e.contextErr || e.unanswered && target == ErrUnanswered
 }
 
 func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {
@@ -64,7 +68,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		}
 		return text
 	}
-	failure := func(prefix string, err error) error {
+	failure := func(prefix string, err error) workerRequestError {
 		end := ctx.Err()
 		if end != nil {
 			if context.Cause(ctx) != end {
@@ -79,7 +83,9 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return failure("call the conflict worker: ", err)
+		unanswered := failure("call the conflict worker: ", err)
+		unanswered.unanswered = true
+		return unanswered
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {

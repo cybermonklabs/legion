@@ -7,15 +7,12 @@ import {
   MouseSensor,
   pointerWithin,
   TouchSensor,
-  useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
-  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -28,35 +25,18 @@ import { NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
-import type { IssueSummary, UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
-import { IssueCard } from "../../components/list/IssueCard";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { StatusPill } from "../../components/list/status";
-import { issueIsUnread } from "../../components/list/UnreadDot";
-import { MultiSelect } from "../../components/MultiSelect";
-import { Pill } from "../../components/Pill";
-import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
-import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  listFocusRing,
-  surfaceMutedBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
@@ -64,8 +44,8 @@ import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
+import { BoardColumnView, BoardLaneRow, cardsIn } from "./BoardColumnView";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
-import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";
 import {
   announceMove,
@@ -77,22 +57,18 @@ import {
 } from "./board-keys";
 import {
   type BoardColumn,
-  type BoardLane,
   dropTarget,
   type IssueStatus,
   issueStatuses,
-  laneColumnId,
   laneDropTarget,
   laneFromKey,
   laneKey,
-  laneLabel,
   type PriorityLane,
   priorityLanes,
-  statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
-import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
+import { flagField, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { usePriorityPick } from "./usePriorityPick";
 
@@ -112,270 +88,6 @@ function cardAround(node: Element | null): HTMLElement | null {
 function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
 }
-
-const CARD_PX = 120;
-const CARD_GAP_PX = 12;
-const CARD_OVERSCAN = 6;
-const NEAR_SIDEWAYS_PX = 640;
-
-function columnPlace(column: HTMLElement): { near: boolean; onScreen: boolean } {
-  const box = column.getBoundingClientRect();
-  const clip = column.closest('[data-layout-scroll="board"]')?.getBoundingClientRect();
-  const left = clip?.left ?? 0;
-  const right = clip?.right ?? window.innerWidth;
-  const screen = window.innerHeight;
-  return {
-    near:
-      box.right >= left - NEAR_SIDEWAYS_PX &&
-      box.left <= right + NEAR_SIDEWAYS_PX &&
-      box.bottom >= -screen &&
-      box.top <= 2 * screen,
-    onScreen: box.right >= left && box.left <= right && box.bottom >= 0 && box.top <= screen,
-  };
-}
-
-function useColumnPlace(column: RefObject<HTMLElement | null>): {
-  near: boolean;
-  onScreen: boolean;
-} {
-  const [near, setNear] = useState(true);
-  const [onScreen, setOnScreen] = useState(true);
-  const measure = useCallback(() => {
-    if (column.current === null) return;
-    const place = columnPlace(column.current);
-    setNear(place.near);
-    setOnScreen(place.onScreen);
-  }, [column]);
-  useLayoutEffect(measure);
-  useEffect(() => {
-    let frame: number | undefined;
-    const measureNextFrame = () => {
-      frame ??= requestAnimationFrame(() => {
-        frame = undefined;
-        measure();
-      });
-    };
-    window.addEventListener("scroll", measureNextFrame, { capture: true, passive: true });
-    window.addEventListener("resize", measureNextFrame);
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", measureNextFrame, { capture: true });
-      window.removeEventListener("resize", measureNextFrame);
-    };
-  }, [measure]);
-  return { near, onScreen };
-}
-
-function BoardRow({
-  onFocus,
-  ...card
-}: {
-  firstScreen: boolean;
-  issue: IssueSummary;
-  onFocus: (key: string) => void;
-  unread: boolean;
-}): ReactNode {
-  return (
-    <li {...useWindowRow()} onFocus={() => onFocus(card.issue.key)}>
-      <IssueCard {...card} />
-    </li>
-  );
-}
-
-const measuredCards = new WeakMap<IssueSummary, number>();
-const lastMeasured = new Map<string, IssueSummary>();
-
-const cardHeights: RowHeights<IssueSummary> = {
-  get(issue) {
-    const last = lastMeasured.get(issue.key);
-    if (!measuredCards.has(issue) && last !== undefined && replaceEqualDeep(last, issue) === last) {
-      const height = measuredCards.get(last);
-      if (height !== undefined) measuredCards.set(issue, height);
-    }
-    return measuredCards.get(issue);
-  },
-  set(issue, height) {
-    measuredCards.set(issue, height);
-    lastMeasured.set(issue.key, issue);
-  },
-};
-
-const NO_CARDS: readonly string[] = [];
-
-function cardsIn(column: BoardColumn, keys: readonly string[]): readonly string[] {
-  const own = keys.filter((key) => column.issues.some((issue) => issue.key === key));
-  return own.length === 0 ? NO_CARDS : own;
-}
-
-const BoardColumnView = memo(function BoardColumnView({
-  column,
-  kept,
-  lane,
-  onCardFocus,
-  scope,
-  userState,
-}: {
-  column: BoardColumn;
-  kept: readonly string[];
-  lane?: PriorityLane;
-  onCardFocus: (key: string) => void;
-  userState: UserState | undefined;
-  scope: BoardReadScope;
-}): ReactNode {
-  const { isOver, setNodeRef } = useDroppable({
-    id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
-  });
-  const end = useRef<HTMLButtonElement>(null);
-  const read = useBoardCellRead(end, scope.project, scope.filters, {
-    status: column.status,
-    ...(lane === undefined ? {} : { lane }),
-  });
-  const section = useRef<HTMLElement>(null);
-  const { near, onScreen } = useColumnPlace(section);
-
-  return (
-    <section
-      aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${listFocusRing}`}
-      data-board-column={column.status}
-      data-board-lane={lane === undefined ? undefined : laneKey(lane)}
-      ref={useCallback(
-        (node: HTMLElement | null) => {
-          section.current = node;
-          setNodeRef(node);
-        },
-        [setNodeRef]
-      )}
-      tabIndex={-1}
-    >
-      <header
-        className={`min-h-[52px] rounded-lg border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
-        data-testid="board-column-header"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <Pill>{column.total ?? "–"}</Pill>
-        </div>
-      </header>
-      {column.total !== 0 && column.issues.length === 0 ? (
-        <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
-      ) : column.issues.length === 0 ? (
-        <div
-          className={`mt-3 min-h-40 rounded-lg border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
-            isOver ? selectedCardBorder : borderStrong
-          }`}
-          {...{ elementtiming: "board-empty" }}
-        >
-          Nothing here
-        </div>
-      ) : (
-        <SortableContext
-          items={column.issues.map((issue) => issue.key)}
-          strategy={verticalListSortingStrategy}
-        >
-          <RowWindow
-            after={read.after}
-            className="mt-3"
-            estimate={() => CARD_PX}
-            gap={CARD_GAP_PX}
-            kept={kept}
-            label={`${statusLabel(column.status)} cards`}
-            mounts={near}
-            overscan={CARD_OVERSCAN}
-            pageButton={{
-              reading: read.reading,
-              ref: end,
-              words: {
-                "next-page": `Loading more ${statusLabel(column.status)} cards…`,
-                ready: `Load more ${statusLabel(column.status)} cards`,
-                refresh: `Refreshing ${statusLabel(column.status)} cards…`,
-              },
-            }}
-            reads={onScreen}
-            rowKey={(issue) => issue.key}
-            rows={column.issues}
-            sharedScroll={cardHeights}
-            total={column.total}
-          >
-            {(issue) => (
-              <BoardRow
-                firstScreen={issue === column.issues[0]}
-                issue={issue}
-                onFocus={onCardFocus}
-                unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
-              />
-            )}
-          </RowWindow>
-        </SortableContext>
-      )}
-    </section>
-  );
-});
-
-const BoardLaneRow = memo(function BoardLaneRow({
-  boardLane,
-  dragging,
-  isCollapsed,
-  kept,
-  onCardFocus,
-  userState,
-  scope,
-}: {
-  boardLane: BoardLane;
-  dragging: boolean;
-  isCollapsed: (status: IssueStatus) => boolean;
-  kept: readonly string[];
-  onCardFocus: (key: string) => void;
-  userState: UserState | undefined;
-  scope: BoardReadScope;
-}): ReactNode {
-  const count = boardLane.columns.reduce((total, column) => total + (column.total ?? 0), 0);
-  const drawsCard = boardLane.columns.some(
-    (column) => column.issues.length > 0 && !isCollapsed(column.status)
-  );
-  return (
-    <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
-      <h2
-        className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
-      >
-        {laneLabel(boardLane.lane)}
-        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
-      </h2>
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
-      <div
-        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
-        className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
-        data-layout-scroll="board"
-        data-testid="board-lane-scroll-container"
-        role={drawsCard ? undefined : "group"}
-        tabIndex={drawsCard ? -1 : undefined}
-      >
-        <div className="flex w-max items-stretch gap-4">
-          {boardLane.columns.map((column) =>
-            isCollapsed(column.status) ? (
-              <CollapsedColumn
-                column={column}
-                key={column.status}
-                lane={boardLane.lane}
-                scope={scope}
-              />
-            ) : (
-              <BoardColumnView
-                column={column}
-                kept={cardsIn(column, kept)}
-                key={column.status}
-                lane={boardLane.lane}
-                onCardFocus={onCardFocus}
-                scope={scope}
-                userState={userState}
-              />
-            )
-          )}
-        </div>
-      </div>
-    </section>
-  );
-});
 
 function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element | null> }): null {
   useLayoutEffect(() => {
@@ -404,7 +116,7 @@ export function IssueBoard({
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
   const filters = useIssueFilters();
-  const { activeFilterCount, activeFilters, labels, setLabels } = filters;
+  const { activeFilterCount, labels, setLabels } = filters;
   const scope = useMemo<BoardReadScope>(
     () => ({
       project,
@@ -440,8 +152,6 @@ export function IssueBoard({
     (open) => (open ? "expanded" : "collapsed"),
     { failed: noIdentityFiltersExpanded, pending: noIdentityFiltersExpanded }
   );
-  const filterPanel = useNestedPanels<"labels">(filtersExpanded);
-  const labelsPanel = filterPanel("labels");
   const { data: availableLabels = [] } = useQuery({
     ...projectLabelsQuery(project),
     enabled: filtersExpanded,
@@ -1028,7 +738,6 @@ export function IssueBoard({
   const controls = (
     <>
       <ControlRow
-        chips={activeFilters}
         className="mb-4"
         search={{
           label: "Search issues",
@@ -1037,35 +746,28 @@ export function IssueBoard({
           placeholder: "Search by key or title",
           value: filters.search,
         }}
-        trigger={{
-          children: () => (
-            <>
-              <MultiSelect
-                {...labelsPanel}
-                emptyMessage="No labels yet."
-                label="Labels"
-                onChange={setLabels}
-                options={availableLabels}
-                searchLabel="Search labels"
-                selected={labels}
-              />
-              <IssueFlagChips />
-              <Chip
-                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
-              <Chip onClick={() => filters.setRoots(!filters.roots)} selected={filters.roots}>
-                Roots only
-              </Chip>
-            </>
-          ),
+        filter={{
           count: activeFilterCount,
+          fields: () => [
+            {
+              emptyMessage: "No labels yet.",
+              id: "labels",
+              kind: "many",
+              label: "Labels",
+              name: "Filter by label",
+              onChange: (next) => setLabels([...next]),
+              options: availableLabels,
+              searchLabel: "Search labels",
+              selected: labels,
+            },
+            flagField("needs-you", "Needs you", filters.needsYou, filters.setNeedsYou),
+            flagField("unread", "Unread", filters.unread, filters.setUnread),
+            flagField("unclaimed", "Unclaimed", filters.unclaimed, filters.setUnclaimed),
+            flagField("roots", "Roots", filters.roots, filters.setRoots),
+          ],
           focusOnOpen: pressedOpen,
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
-          stacked: true,
         }}
       />
       <UnclaimedUnchecked reason={projection.claimWarning} />

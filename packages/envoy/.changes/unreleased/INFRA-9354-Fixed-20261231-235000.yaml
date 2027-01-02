@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_ROLE_DELIVERY=service`, a session that takes a role over no longer misses a comment that
+  mentions the role. This happened where the session before it had read the mention that Envoy kept, or
+  where the answer to the first send was lost and the session followed the comment's thread before it took
+  the role: it then had the comment's text alone, without the way to reply. Dispatch now records who held
+  the role at each send, and leaves a copy out only for that session, as long as it has not given the role
+  up since. A copy never takes the place of a mention that Envoy still keeps. Where Dispatch cannot tell,
+  the session can see the comment twice. Two cases are left in which a session can still have the text
+  alone: the role's next holder, where Dispatch could not read who held the role at a send whose answer was
+  lost, and a session that was away while Dispatch stopped just after a send to its role.
+
+  A comment that goes to a follower while a person's Retry of its mention is on its way now waits for that
+  Retry. The session that got it could see the comment twice when it gave the role up at that moment.
+
+  The change adds the columns `delivery_intents.holder_at_send` and `delivery_intents.holder_epoch_at_send`.
+time: 2026-12-31T23:50:00Z
+custom:
+  Issue: INFRA-9354

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (requestkit.ControllerAdmission, bool, error) {
@@ -28,7 +29,7 @@ func (s *Server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 }
 
 func (s *Server) GateControllerRule(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if requestkit.CallerRuleAlternative(route.Caller) != core.ControllerRuleForAPI {
+	if requestkit.CallerRuleAlternative(route.Caller) != routing.ControllerRule {
 		return handler
 	}
 	mounted := route

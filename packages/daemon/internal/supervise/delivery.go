@@ -1444,6 +1444,9 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	}
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
+	if state == StateIdle && m.claim.ServedEntry > 0 && claim.IsTreeArchitect(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		m.report(m.current(), state)
+	}
 }
 
 func (m *Machine) saved(err error) error {

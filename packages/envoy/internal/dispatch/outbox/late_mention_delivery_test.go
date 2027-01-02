@@ -63,7 +63,7 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	nodes, tuples := storeRows(t, database)
 	for _, event := range []model.Event{created, sent, failed} {
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
+			update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
 			where id = $1
 		`, event.ID); err != nil {
 			t.Fatalf("put event %d back as it was before its send: %v", event.ID, err)
@@ -202,7 +202,7 @@ func answerMention(t *testing.T, database *store.Store, broker *events.Broker, c
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.TupleDeliveredTo,
+			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.LinkDeliveredTo,
 			ToKind: graphstore.KindSession, ToID: session,
 			At: answered.CreatedAt, Who: replier, SourceEvent: answered.ID, Asserted: true,
 		}})

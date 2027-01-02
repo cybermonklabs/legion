@@ -1,0 +1,9 @@
+DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_MARKDOWN document's block pointer breaks a rule
+INVALID_MARKDOWN the selected plan version is no valid document
+INVALID_MESSAGE message input invalid
+INVALID_STATUS issue status invalid
+ISSUE_CHANGED issue sequence moved
+MESSAGE_INPUT message target or delivery refused
+NOT_FOUND the selected plan version has no row
+STATUS_CHANGE_INPUT status change options or fields invalid

@@ -5,7 +5,7 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -308,6 +308,9 @@
- 		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
+ 		b.stream(holder(bus.Stream), ClientsAccount, advisory)
  	}
  	for _, bucket := range clientsKeyWrites() {
 +		if bucket == bus.InterestBucket {

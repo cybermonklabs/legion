@@ -137,6 +137,8 @@ Go back in the other order:
 
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
+   A release that does not know the fields `words` and `event_id` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
+   So once a group has moved to the role service, move the group back before you start such a release.
    Leave its stores where they are.
 
 3. The listeners.
@@ -221,7 +223,7 @@ It ends with the first pass after that.
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
-Each page of `holders` names in `unreadable` every role of these whose lease the service cannot decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
+Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
 Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
@@ -305,9 +307,24 @@ A record serves for 10 seconds from the moment its read was sent.
 
 | The record of the role's group | What the listener does with a claim, a release, a send and a lookup |
 | --- | --- |
-| names the listener, or the hub has no stores of the role service | It serves them itself. |
+| names the listener, or the hub has no stores of the role service, also while it is silent afterwards | It serves them itself. |
 | names the service | It passes each on once, with the rights of its caller. It writes nothing for the role on its own side, and its answer has the form of its own answers. |
 | is `moving`, or nothing that counts was read for 10 seconds | It writes nothing and answers `503` with `Retry-After`: the caller tries again. |
+
+- That the hub has no such stores is the one answer that silence does not end, as long as the listener has read neither record and still looks.
+  Only NATS's meta leader can say it, so without that leader each role of a stack that runs no role service goes on.
+  Silence is a question to which no word of the hub came, whatever ended the wait, or the hub's word that JetStream has no leader.
+  Everything else is a sign and ends it for both records, also where silence follows it: no responder, a refused right, a store that is there without a leader, the other stores of the service, and a listener without any connection.
+  A sign stands for its own record until that record is read again as having no such stores.
+  The 10 seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
+  Each of the two buckets is judged by itself, so silence from one hides no sign from the other.
+  An installation that is not finished keeps the 10 seconds too.
+  A listener that goes by that answer has no sample of `envoy_listener_role_group_number`, so move no group while a listener of the stack has none.
+
+- A listener that starts while NATS's meta leader is silent has never heard that there are no such stores, so it answers "try again" for every role until that leader is back.
+  Restart no listener then.
+
+- A listener that was away when a group's move was checked, such as one on a machine that slept, can act by its old answer until its next look, some seconds.
 
 - Once the stores are there, a listener needs one of the two buckets to answer.
   More than 10 seconds without a leader for both stop every role of the stack, also before any group has moved.
@@ -338,13 +355,14 @@ The listener's `/metrics` say how it reads:
 | --- | --- |
 | `envoy_listener_role_group_number` | The `number` of the record that it goes by, by `group` and `side`. The alert `envoy_role_group_listeners_differ` fires where listeners of a stack go by different ones. |
 | `envoy_listener_role_group_read_age_seconds` | How long ago that read was sent. From 10 on, the roles of the group hear "try again". |
-| `envoy_listener_role_group_stopped` | 1 while no record of a `group` counts for the listener, so that the group's roles hear "try again", and 0 while one does, also in a move, and where the hub has no role service. With a fixed key of the hub the listener has no sample. The alert `envoy_role_group_stopped` fires after a minute of 1. |
+| `envoy_listener_role_group_stopped` | 1 while no record of a `group` counts for the listener, so that the group's roles hear "try again", and 0 while one does, also in a move, and where the hub has said that it has no role service and has only been silent since. With a fixed key of the hub the listener has no sample. The alert `envoy_role_group_stopped` fires after a minute of 1. |
 | `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. `spoiled` says that its newest value is no record. Where an earlier good one counts, the roles go on. |
 | `envoy_listener_role_try_again_total` | The answers "try again", by `cause`. A few of `moving` in a move are normal. Every other cause says what is missing. |
 | `envoy_listener_role_lane_messages_elsewhere_total` | The messages that a program wrote straight into the stream for a role that the listener does not serve, by `side`. The listener keeps each for its hour and hands it to nobody. For one on `service` it also logs a line at ERROR. |
 | `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
 
 One line in the listener's log names each change of a side, and one at ERROR says that no record counts.
+That line is at WARN while the listener goes on by the answer that the hub has no such stores.
 
 A listener can wait although both buckets hold a good record: it has read a higher `number` before, or another record under that one.
 Its `envoy_listener_role_group_number` stays at the highest number that it has read, and `said` is `older` for a bucket with a lower one.

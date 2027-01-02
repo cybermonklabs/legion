@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -52,11 +51,11 @@ func (h *heldLeases) end() {
 // call. The watch hears of no deletion, so a key that the leader does not list counts as gone. A watch that
 // ended, or that follows nothing, on a connection that still works is started again, and the next call has its
 // copy. A server that cannot open a block sends the watch nothing of the leases in it, so a lease that the leader
-// lists and the watch did not bring is read by itself. The watch does not say who wrote a value or a removal, so
-// each new one is read once by itself, which also repairs it, and so is a lease that this process has seen and that
-// is not listed. A role whose lease is spoiled, or older than the one that was seen, has a value that nobody can
-// decode, so that it does not hide the others. A leader that does not return a lease that it lists is no such case:
-// nobody knows how many it leaves out. After any other error the next call reads only what this one could not.
+// lists and the watch did not bring is read by itself, also where the copy still has an older one. The watch does
+// not say who wrote a value or a removal, so each new one is read once by itself, which also repairs it, and so is a
+// lease that this process has seen and that is not listed. A role whose lease is spoiled, or older than the one that
+// was seen, or that the leader lists and cannot read, has a value that nobody can decode, so that it does not hide
+// the others. After any other error the next call reads only what this one could not.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
@@ -78,6 +77,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if err := h.watcher.WaitFollowing(firstRead); err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}
+	unread := h.watcher.Unread()
 	stored, err := h.bucket.Keys(ctx, ">")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
@@ -89,7 +89,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	h.mu.Unlock()
 	maps.DeleteFunc(leases, func(key string, _ lease) bool {
 		_, there := slices.BinarySearch(stored, key)
-		return !there
+		return !there || slices.Contains(unread, key)
 	})
 	for _, key := range slices.AppendSeq(stored, maps.Keys(before)) {
 		if _, there := leases[key]; !there {
@@ -116,7 +116,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 		}
 		reads.Go(func() error {
 			switch record, err := h.bucket.Read(ctx, key); {
-			case nobodyKnows(err) && !errors.Is(err, bus.ErrUnreadableSubject):
+			case nobodyKnows(err):
 				add(key, nil)
 			case err != nil:
 				return err

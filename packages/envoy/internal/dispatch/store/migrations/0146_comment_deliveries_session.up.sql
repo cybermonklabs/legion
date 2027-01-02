@@ -1,5 +1,0 @@
--- replaces: 0146_comment_deliveries_session.up.sql sha256:b8ef00da7f17235c9e68331421d65ddfc8bdfb3f634649e26fd87d4c842a0c14
--- replaces: 0146_comment_deliveries_session.up.sql sha256:62c6ea462204931b060dc0e0a6a71250b2f6c7c95d0b1f2af6c13619bcc3a0b8
--- replaces: 0146_comment_deliveries_session.up.sql sha256:7febf9a8b6d98b48c5e38d7d6df617d7481a60f81c7ac4a0dfc6355ec68c4f69
-create index comment_deliveries_session on comment_deliveries (session_id, created_at desc)
-  where session_id is not null;

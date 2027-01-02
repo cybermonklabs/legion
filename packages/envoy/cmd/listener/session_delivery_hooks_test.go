@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -221,7 +222,7 @@ func TestARegistrationRefusedDuringACreateMovesTheStartOfNoLaterOne(t *testing.T
 	if err := json.Unmarshal([]byte(consumerResumeRegistration(sessionID, "epoch-2", c.streamID, c.first-1)), &refused); err != nil {
 		t.Fatal(err)
 	}
-	outcome, refusal, release := c.deps.consumers.consumerFor(testwait.Context(t), c.deps, refused, nil, false, nil, sessionAsked{})
+	outcome, refusal, release := c.deps.consumers.consumerFor(testwait.Context(t), c.deps, refused, store.InterestPlan{}, nil, sessionAsked{})
 	release()
 	if refusal != nil || outcome.consumerStart != c.first {
 		t.Fatalf("control: the registration whose write is refused afterwards had the start %d, refused %v; want %d", outcome.consumerStart, refusal, c.first)

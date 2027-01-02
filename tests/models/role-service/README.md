@@ -6,10 +6,31 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
 
 ## What stands for what
 
-- **An act** reads and decides in one step. Then it does its writes one by one, in the order of the list for its kind, such as `CLAIM_WRITES`. At most two acts are under way, one for each replica. A crash can come before each write. A repeat of the call or the next minute pass then starts a new act.
+- **An act** reads and decides in one step. Then it does its writes one by one, in the order of the list for its kind, such as `END_WRITES`. At most two acts are under way, one for each replica. A crash can come before each write. A repeat of the call or the next minute pass then starts a new act.
+- **A message** has at most one copy in the mailbox, and `stored` counts its copies, so it numbers the newest one.
+  The outcome holds the answer of the send and at most one end, with the number of the copy that the end was decided for.
+  A copy that is stored where no end stands starts a generation of the message, and its sender waits for one end of it.
+  `received` and `told` say how the current generation ended.
+- **The end of a copy** is decided once, in the write `DECIDE`, which reads the outcome again and does what `Outcome.EndFor` says.
+  Where no end stands, the act writes its own end for its copy, but only while that copy is stored at its number.
+  Where the end stands for this copy, the act takes that end and finishes it.
+  Where the end stands for an earlier copy, a send stored this copy again after that end, and the act only deletes it.
+  Where the end stands for a later copy, the act does nothing more.
+  Then the act tells the sender, notes the gap in the lease and deletes the copy, as far as the end needs each of these writes, with a crash possible before each.
+- **Who decides an end:** a receipt decides in a step of its own, so that it can come late.
+  A refusal and the pass decide as they read the copy, since `DECIDE` reads the outcome again.
+  So a receipt, a refusal and the pass each take an end that an act before them decided and left undone.
+  A send that finds an end recorded answers from it, and finishes that end for a copy that is still stored.
+  A send that finds a copy but no outcome stores its copy after its read, so the copy can be stored again after an end.
+- **An act that takes an end** finishes it just as the act that decided it would, as `Box.finish` does: it reads only the end that stands and its own copy number.
+  So two replicas can have the same act under way, and `twin` marks the second of them, since a set holds each act once.
 - **An old read:** the store takes a write of the lease only over the record that the act read. So a claim ends once another act has written the lease. A hand-back and a release are one step each. A delete of a copy names the number of the copy.
 - **The epoch** has no clock in microseconds. The clock counts as higher than each epoch given so far. That the clock of a replica is right is a rule outside this model.
 - **Time** is no state. Each decision that reads it has a free choice: whether the holder has been silent for a live window, and whether one has passed since a hand-back. So a holder can go silent and come back between any two steps. A copy can be 72 hours old at any time.
+  So the pass can end any copy at any time, and it finishes each end that stands.
+- **The age of an outcome:** the step `age` forgets the outcome of a message, its answer and its end, as 72 hours after its last write.
+  The pass finishes each end an hour before that, so `age` comes only while no copy of the message is stored.
+  Unlike a lost store, it ends no act under way.
 - **The destination** is no step, since nothing else reads what it has seen. In each state the property tries each pair of holders: an effect of the later one arrives, and then one of the former.
 - **A lost store** starts empty. It ends each act under way, because a write goes out only on the connection that made its read.
 - **`said`** is the answer or the write of the last step, for a person who reads a trace and for the replay. No rule and no property reads it, and the checker's view leaves it out.
@@ -18,35 +39,57 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
 
 | Property | Claim |
 | --- | --- |
-| `noMessageEndsUntold` | Each copy that was stored is in the mailbox, or has its receipt, or its sender was told. The outcome `stored` stands only for a message that had a copy. A loss of the mailbox is the one exception. |
+| `noMessageEndsUntold` | Each generation of a message that had a copy stored has a copy in the mailbox, was received, or its sender was told. The outcome `stored` stands only for a message that had a copy. A loss of the mailbox is the one exception. |
+| `theFirstEndDecides` | No generation is both received and told. A told sender heard the end that stands, and a received generation has the end `confirmed` of the copy that was received. |
 | `noEffectOfAFormerHolder` | A destination that took an effect of a holder takes no effect of an earlier holder after it. |
 | `noActOfAFormerHolder` | A read, a receipt or a refusal that starts after the lease of a new holder was written gives no page and changes nothing. |
 | `noAgentShutOut` | A session that holds the role by its last answer may act, or hears "claim again" and then wins its soft claim. A role that nobody holds by the answers goes to the first soft claim. |
 
+**`theFirstEndDecides` accepts one case.**
+A loss of the outcomes forgets the end that was decided, while a copy can still be stored.
+The next act then decides the end of that copy again, and its sender can hear of a second end.
+The model counts a copy that outlives its outcome as a new generation, so the property does not compare the two ends.
+
 ## Bounds
 
 `BUDGETS` bounds the messages, the sends, the new holders and the lost stores of one behaviour. Calls, passes and crashes have no bound.
+Only a send stores a copy, so the sends also bound the copy numbers, the generations and the steps `age`.
 
-**`ci`** visits every state of two settings, each with one lost store:
+**`ci`** visits every state of two settings, each with one lost store, the instance in `role_service_ci.qnt`:
 
 | Messages | Sends | New holders |
 | --- | --- | --- |
 | One from a session, one from a daemon | 2 | 2 |
 | One from a session | 1 | 3 |
 
+`role_service_ci.qnt` holds no other instance, because each check at `ci` loads the whole file, and the planted faults run one after another.
+`role_service_checks.qnt` holds the instances of `deep` and of the replay.
+
 **`deep`** takes samples of one setting that holds them all, with up to 5 new holders, 4 sends and 2 lost stores.
 
 ## Planted faults
 
 Each patch in `faults/` breaks the property that the [manifest](../manifest.json) names for it.
-The simulator finds a counterexample for each of them but `delete-of-a-newer-copy`, which needs an order that it does not meet by chance.
-`role_service_test.qnt` holds that order as a scripted run. The run passes on the model, and on the patched model it ends with the broken property.
+The simulator finds a counterexample for 7 of the 12.
+The other 5 need an order that it does not meet by chance.
+`role_service_test.qnt` holds such an order for each as a scripted run.
+The run passes on the model, and on the patched model the broken property fails in an `expect` of its own.
+
+Five of these runs play the order of an engine test in [`pass_test.go`](../../../packages/envoy/internal/roleservice/pass_test.go):
+
+| Run | Engine test | Order | Fault |
+| --- | --- | --- | --- |
+| `storedAgainAfterItsReceiptTest` | `TestARepeatThatStoresItsCopyAgainAfterTheReceiptLeavesNoCopyToHandOut` | A send stores its copy again after the receipt of the copy. | `end-of-an-earlier-copy-is-ignored` |
+| `receiptLeftUndoneTest` | `TestAReceiptWhoseServiceStopsBeforeTheDeleteIsFinishedBeforeItsOutcomeGoes` | A receipt decides and stops, and the pass finishes its end. | `standing-end-is-not-finished` |
+| `refusalLeftUndoneTest` | `TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone` | A refusal decides and stops, and the pass finishes its end. | `standing-end-is-not-finished` |
+| `lateReceiptOfAnOldCopyTest` | `TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne` | A receipt decides late, after the outcome went by its age and the next copy was stored. | `end-without-the-copy-check` |
+| `receiptWhileThePassEndsItsCopyTest` | `TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds` | A receipt decides while the pass ends its copy. | `notice-before-the-end-is-decided` |
 
 ## The rules follow the model
 
 `TestTheRulesFollowTheModel` in [`modelreplay/roleservice`](../../../packages/envoy/modelreplay/roleservice/) takes traces of `role_service_replay`.
 For each step it gives the state before the step to the function of [`rolelease`](../../../packages/envoy/rolelease/) that decides such a step, and compares the decision with what the model did. No engine runs.
-The traces are short and start in any mix of a lease and messages, so that they reach the rare states too.
+The traces are short and start in any mix of a lease and messages, with ends of each kind for either copy number, so that they reach the rare states too.
 
 | Step | Function |
 | --- | --- |
@@ -54,7 +97,8 @@ The traces are short and start in any mix of a lease and messages, so that they 
 | A read, a receipt or a refusal | `MayAct` |
 | A release or a hand-back | `MayAct` and `Release` |
 | A send | `Send`, and `NudgeFor` for a message that is stored |
-| The outcome of a message that ended | `EndOutcome` |
+| The `DECIDE` of a receipt, a refusal or the pass | `Outcome.EndFor` |
+| An end that `DECIDE` writes | `EndOutcome`, and `Send` again with that outcome |
 
 The replay leaves two functions to the tables of `rolelease`, because the model has no step for them:
 
@@ -65,7 +109,8 @@ The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roles
 
 ## What the model leaves out
 
-- Texts, projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
+- Projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
+- A second text under the id of a message. The model takes each repeat as the same message. The code answers `key_taken` to other words, also once the first message has ended, and the tests of `rolelease.Send` and of the engine check it.
 - A role that a listener serves. Its old messages end in the same order, but no lease notes the gap, since the role has none.
 - A second process of one session. It counts as another session.
 - The answer `unavailable`, for a presence or a store that cannot be read. It decides nothing.

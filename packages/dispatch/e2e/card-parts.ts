@@ -1,14 +1,15 @@
 import { expect, type Page } from "./test";
 
 export const CARD_PARTS = {
-  button: "[data-held-foot] button",
+  button: "[data-held-foot-box] button",
   card: ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])",
-  foot: "[data-held-foot]",
+  foot: "[data-held-foot-box]",
   head: "[data-pane-head-line], [data-ask-card-head]",
   kind: "[data-ask-kind]",
+  line: "[data-held-foot] :is([data-foot-line], [data-foot-line-room])",
   options: "[data-ask-card] fieldset",
   question: "[data-ask-question]",
-  reply: "[data-held-foot] textarea",
+  reply: "[data-held-foot-box] textarea",
   state: "[data-inbox-approval-state], [data-ask-state]",
 } as const;
 

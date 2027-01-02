@@ -91,6 +91,10 @@ func TestTheSignalsOfAHolder(t *testing.T) {
 	if len(page.Copies) != 2 {
 		t.Fatalf("the page = %+v, want two copies", page)
 	}
+	s.engine.Receipt(t.Context(), a, native.RoleReceiptRequest{HeldRole: held, Copy: "no-id", Seq: 1})
+	if left := s.waiting("reviewer"); left != 3 {
+		t.Errorf("after a receipt for the copy that no page shows, %d copies are left, want all three", left)
+	}
 	s.wants("envoy_role_service_copies_passed_over_total", 1)
 	ref := func(i int) native.RoleReceiptRequest {
 		return native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[i].Copy, Seq: page.Copies[i].Seq}

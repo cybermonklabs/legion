@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/poolguard"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type transactionViewerTestKey struct{}
@@ -30,7 +34,7 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 		ordinary.Add(1)
 		return Prepare(Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	})
-	ctx = WithOwnerRules(ctx, "GET /boundary", []OwnerRule{OwnerReadsAccess})
+	ctx = WithOwnerRules(ctx, "GET /boundary", []ownerrule.Rule{OwnerReadsAccess})
 	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
 		if options.IsoLevel != pgx.RepeatableRead || options.AccessMode != pgx.ReadOnly {
 			return nil, nil, fmt.Errorf("wrong options: %+v", options)

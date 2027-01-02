@@ -31,10 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			return withholdsStoredConstraint(s, r, stored)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.ConstraintInputInvalid, Code: apicode.ConstraintInput},
 			nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

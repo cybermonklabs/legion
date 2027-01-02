@@ -23,7 +23,7 @@ import (
 // key and the same import under another key announce nothing.
 func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 	t.Parallel()
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask := f.Open(t)
 	revision := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq
 	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(f.Tour.Served).Events, f.Tour.Database)

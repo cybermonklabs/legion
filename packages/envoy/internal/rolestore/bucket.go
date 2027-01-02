@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // KeptValues is how many values of each key the leases, the links and the groups keep, so that a good one
@@ -116,6 +117,9 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 	if nobodyKnows(err) {
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
+	}
+	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
+		err = fmt.Errorf("%w: %w", rolelease.ErrUnreadable, err)
 	}
 	return record, err
 }

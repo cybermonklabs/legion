@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -417,11 +418,11 @@ func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: fakeKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-7",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
-		Body:     json.RawMessage(`{"object":"run-1"}`),
-	})
+	replay := contractstest.Replay{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Delivery: "delivery-7",
+		Of:   contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body: json.RawMessage(`{"object":"run-1"}`),
+	}.Envelope()
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
 	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))

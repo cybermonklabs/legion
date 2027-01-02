@@ -376,7 +376,7 @@ func Declared() []Store {
 			}},
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}, fanoutStores()...)
+	}, append(fanoutStores(), mailboxes())...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -410,7 +410,8 @@ func (s Store) Config() nats.StreamConfig {
 // store made again from the one it replaced. Config does not hold the identity.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
-	case "KV_" + PrivateProjectsBucket,
+	case native.MailboxStream,
+		"KV_" + PrivateProjectsBucket,
 		"KV_" + SessionRecordsBucket,
 		"KV_" + native.FanoutBucket:
 		return true

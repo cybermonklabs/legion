@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	fromDaemon  = "from a daemon"
-	recordEnded = "record the outcome ended"
-	noteGap     = "note the gap in the lease"
+	fromDaemon = "from a daemon"
+	decideEnd  = "decide the end"
 
 	mailbox = "mailbox"
 )
@@ -42,17 +41,21 @@ type world struct {
 		Epoch        int64
 		HandedBack   bool
 	}
-	Mail byName[struct {
-		Copy    bool
-		Outcome string
-	}]
+	Mail   byName[message]
 	Epochs []int64
+}
+
+type message struct {
+	Copy          bool
+	Stored, EndOf int64
+	Outcome, End  string
 }
 
 type act struct {
 	Of     string
 	Number int64
 	Todo   []string
+	End    string
 }
 
 type byName[T any] map[string]T
@@ -174,15 +177,18 @@ func sending(f rolelease.Facts, message string) rolelease.SendInput {
 	}
 }
 
-func recorded(outcome string) *rolelease.Outcome {
-	o := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox}
-	switch outcome {
-	case "none":
+func recorded(x message) *rolelease.Outcome {
+	if x.Outcome == "none" {
 		return nil
-	case "refused":
+	}
+	o := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox}
+	if x.Outcome == "refused" {
 		o.Answer = rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
-	case "ended":
-		o.Ended = rolelease.EndExpired
+	}
+	if x.End != "none" {
+		o.Ended, o.Sequence, o.EndedAt = x.End, uint64(x.EndOf), endedAt
 	}
 	return o
 }
+
+var endedAt = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)

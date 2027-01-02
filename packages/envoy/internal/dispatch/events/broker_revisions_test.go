@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -131,7 +132,7 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 	}
 	requests := storetest.Request(t, db).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PUB"}, Open: true}),
-		"POST /projects", []store.OwnerRule{store.OwnerCreatesProject})
+		"POST /projects", []ownerrule.Rule{store.OwnerCreatesProject})
 	tx, err := requests.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

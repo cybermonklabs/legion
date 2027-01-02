@@ -102,6 +102,7 @@ export function stackBus(options: {
       const stackDir = join(options.dir, `worker-${index}`);
       const store = join(stackDir, "nats-store");
       mkdirSync(store, { recursive: true });
+      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       const what = `stack ${index}'s bus (${natsd})`;
       const supervisor = new Supervisor();
       const interrupt = () => supervisor.interrupt();
@@ -123,7 +124,6 @@ export function stackBus(options: {
         process.env
       );
       const log = logDir === undefined ? undefined : join(logDir, "natsd.log");
-      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       let clientAddress: string | undefined;
       let ready = false;
       const output = watchOutput(running, log, (line) => {

@@ -4,7 +4,7 @@ package refs
 
 // QuestionHooks run between the reads of a question map, each where it is set. A nil set runs
 // nothing.
-type QuestionHooks struct{ AfterScope, BeforeCopy, BeforeCopySnapshot func() }
+type QuestionHooks struct{ BeforeDocument, AfterScope, BeforeCopy, BeforeCopySnapshot func() }
 
 func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
 	if h == nil {
@@ -13,6 +13,10 @@ func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
 	if run := hook(h); run != nil {
 		run()
 	}
+}
+
+func (h *QuestionHooks) RunBeforeDocument() {
+	h.run(func(h *QuestionHooks) func() { return h.BeforeDocument })
 }
 
 func (h *QuestionHooks) RunAfterScope() {

@@ -7,7 +7,7 @@ import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools"
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { faultsBesideOwnCorners, readPresses } from "./press-areas";
+import { faultsBesideOwnCorners, readPresses, TOUCH_PRESS } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -188,8 +188,8 @@ test("a command's row and an edit's row each read as one line, and open to the c
     await expect(edit.getByTestId("agent-diff-file")).toContainText("src/parser.ts+1 −1");
     await expect(edit.getByTestId("agent-diff-line")).toHaveText([
       "40 const header = rows[0];",
-      "41−const order = FIXED;",
-      "41+const order = readOrder(header);",
+      "removed: 41−const order = FIXED;",
+      "added: 41+const order = readOrder(header);",
     ]);
     await expect(edit).toContainText("12 more lines not shown");
     await expect(edit).not.toContainText(RAW_ONLY);
@@ -755,7 +755,7 @@ test('by touch, the "raw", the "result", the "more subagents" and the line of ea
       const calls = frontLiveView(page).getByTestId("agent-tool-call");
       const failed = calls.filter({ hasText: "Run the parser tests" });
       const running = calls.filter({ hasText: STILL_RUNS });
-      for (const call of [failed, running]) await call.getByTestId("agent-tool-header").tap();
+      for (const call of [running, failed]) await call.getByTestId("agent-tool-header").tap();
       await expect(running.getByTestId("agent-tool-body")).toHaveText("raw");
       const one = calls.filter({ hasText: "general-purpose" });
       const several = calls.filter({ hasText: "started 12 subagents" });
@@ -773,7 +773,7 @@ test('by touch, the "raw", the "result", the "more subagents" and the line of ea
         }
         const lines = calls.getByTestId("agent-subagent-line").getByRole("button");
         await expect(lines).toHaveCount(open ? 13 : 9);
-        for (const read of await readPresses(lines)) {
+        for (const read of await readPresses(lines, { least: TOUCH_PRESS })) {
           const where = `the line "${read.name}" at ${width} px, open: ${open}`;
           expect
             .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)

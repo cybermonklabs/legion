@@ -17,10 +17,10 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -53,6 +53,11 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 	}
 	return loaded, rendered, true
 }
+
+const (
+	admissionBound    = 20 * time.Second
+	boundWithLoadWait = loadWait + admissionBound
+)
 
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 
@@ -216,7 +221,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
-	httpanswer.DeclareReadBound(w, loadWait+admissionBound)
+	httpanswer.DeclareReadBound(w, boundWithLoadWait)
 	charge, fits, err := s.reserveRoom(r.Context(), room)
 	if !fits {
 		s.releaseConnection()
@@ -312,7 +317,7 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 
 func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, r, apirefusal.V1, err)
+		identity.WriteError(w, r, refusalform.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -443,6 +448,9 @@ type admittedDocument struct {
 }
 
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
+	if err := s.catchUpForPage(ctx, room); err != nil {
+		return nil, 0, err
+	}
 	admitted, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (admittedDocument, error) {
 		return s.admitUnder(ctx, room, schema)
 	})
@@ -453,6 +461,30 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 		return func() {}, admitted.liveSince, nil
 	}
 	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.liveSince, nil
+}
+
+func (s *Service) catchUpForPage(ctx context.Context, room string) error {
+	live, stored, err := s.residentRoomAndHead(ctx, room)
+	if err != nil || live == nil || s.roomHoldsHead(live, stored) {
+		return err
+	}
+	wait, cancel := s.clock.WithTimeout(ctx, openRoomWait)
+	defer cancel()
+	rooms, err := s.store.Pool.Rooms()
+	var outcome catchUpOutcome
+	if err == nil {
+		outcome, err = s.catchUpRoomFromPool(wait, wait, rooms, room, live)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		s.log().Warn("dispatch: a page joins its document before the document took every stored update", "room", room, "error", LoggedError(err))
+		s.catchUps.request(room, catchUpAsked)
+	case outcome == catchUpReplaced:
+		s.catchUps.closeReplaced(wait, room, live, catchUpAsked)
+	}
+	return nil
 }
 
 func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {

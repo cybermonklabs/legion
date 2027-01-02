@@ -39,11 +39,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			return withholdsStoredRisk(s, r, stored)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RiskInputInvalid, Code: apicode.RiskInput},
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			visibilityWiderRefusal, nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
