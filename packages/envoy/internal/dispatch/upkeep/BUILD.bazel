@@ -89,7 +89,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
