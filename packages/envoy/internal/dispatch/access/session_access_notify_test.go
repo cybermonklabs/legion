@@ -42,22 +42,28 @@ func TestATokensTieAnnouncesItself(t *testing.T) {
 			t.Fatalf("%s announced itself (payload %q) before the marker; want no notification", what, payload)
 		}
 	}
-	announced := func(what string) {
+	announced := func(what, session string) {
 		t.Helper()
-		if payload := next(); payload != "" {
-			t.Fatalf("%s announced %q, want the empty payload", what, payload)
+		if payload, want := next(), events.SessionGroup(session); payload != want {
+			t.Fatalf("%s announced %q, want the group %q of %q", what, payload, want, session)
 		}
 		silent(what + "'s second notification")
 	}
 
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
-		t.Fatalf("tie the session: %v", err)
+	for _, session := range []string{"ses_token", "legion-daemon:QUILL", "séance-会議-🪶"} {
+		if _, err := TieSession(ctx, database.Pool, session, "carol@example.com", ProofUnasked); err != nil {
+			t.Fatalf("tie the session %q: %v", session, err)
+		}
+		announced("the session's first tie", session)
+		if _, err := TieSession(ctx, database.Pool, session, "carol@example.com", ProofUnasked); err != nil {
+			t.Fatalf("tie the session %q again: %v", session, err)
+		}
+		silent("a tie a row already holds")
+		if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id) values ($1)`, session); err != nil {
+			t.Fatalf("write the row of the session %q: %v", session, err)
+		}
+		announced("the session's first row", session)
 	}
-	announced("the session's first tie")
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
-		t.Fatalf("tie the session again: %v", err)
-	}
-	silent("a tie a row already holds")
 }
 
 func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -398,64 +400,133 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 	apitest.WantStatus(t, "alice's token names the session her broker token proved last, here", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
 }
 
-// TestATieWrittenAcrossAForgetIsNotRemembered: a proof ties its session under the person's lock and
-// the session's (access.TieSession), and waits there while another writer holds either. A tie
-// another process announces meanwhile makes this process forget every session it remembered
-// (sessionRecords.forget). The waiting proof read what this process remembered before that, and its
-// tie may stand behind the one the other process wrote, so this process does not remember it and
-// the session's next proof ties it again. A proof that no forget crossed is remembered.
-func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
+// TestAChangedSessionIsForgottenAlone: a notice says which sessions changed, so the next request of every other session writes
+// nothing. A server of an earlier release sends a notice that does not say it, and then each session is forgotten.
+func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 	t.Parallel()
-	p := newSessionPersonRig(t)
-	records := &p.rig.Served.SessionRecords
-	remembered := func() bool {
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
+	const first, second, third = "ses-first", "ses-second", "ses-third"
+	groups := map[string]bool{}
+	for _, session := range []string{first, second, third} {
+		p.brokerSays(session+"-token", p.caller, apitest.BrokerTestPerson, session, false)
+		groups[events.SessionGroup(session)] = true
+	}
+	if len(groups) != 3 {
+		t.Fatalf("control: the three sessions are of %d groups", len(groups))
+	}
+	remembered := func() []string {
+		records := &p.rig.Served.SessionRecords
 		core.SessionRecordsMuForTest(records).Lock()
 		defer core.SessionRecordsMuForTest(records).Unlock()
-		_, held := core.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
-		return held
+		return slices.Sorted(maps.Keys(core.SessionRecordsItemsForTest(records)))
 	}
-	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
-	presented := p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", p.token, nil)
-	records.Forget()
-	holder, err := p.rig.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the lock holder's transaction: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), holder); err != nil {
-		t.Fatalf("hold alice's lock: %v", err)
-	}
-	tied := make(chan error, 1)
-	go func() {
-		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented.WithContext(context.WithoutCancel(t.Context())), proof)
-	}()
-	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
-		select {
-		case err := <-tied:
-			t.Fatalf("the proof answered %v before it queued behind alice's lock", err)
-		default:
+	prove := func(sessions ...string) {
+		t.Helper()
+		for _, session := range sessions {
+			p.proves(t, session, p.caller, session+"-token")
 		}
-		waiting, err := storetest.LockWaiters(t.Context(), holder)
-		if err != nil {
-			t.Fatalf("read whether the proof waits: %v", err)
-		}
-		return waiting > 0
+	}
+	testwait.Eventually(t, "this process remembers the three sessions", func() bool {
+		prove(first, second, third)
+		return slices.Equal(remembered(), []string{first, second, third})
 	})
-	records.Forget()
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatalf("release alice's lock: %v", err)
+
+	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, third, apitest.SessionPersonOther, access.ProofHeld); err != nil {
+		t.Fatalf("another process ties the third session to bob: %v", err)
 	}
-	if err := testwait.Receive(t, "the waiting proof's tie", tied); err != nil {
-		t.Fatalf("the waiting proof ties the session: %v", err)
+	testwait.Eventually(t, "this process forgets the third session", func() bool { return !slices.Contains(remembered(), third) })
+	if left := remembered(); !slices.Equal(left, []string{first, second}) {
+		t.Fatalf("once the third session changed, this process remembers %q, want the first two", left)
 	}
-	if remembered() {
-		t.Fatal("this process remembers the tie a proof wrote across a forget; want the next proof to tie the session again")
+	writes, err := p.rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the sessions' tables: %v", err)
 	}
-	if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented, proof); err != nil {
-		t.Fatalf("the next proof ties the session: %v", err)
+	testcleanup.Add(t, func() { _ = writes.Rollback(context.Background()) })
+	if _, err := writes.Exec(t.Context(), `lock table session_owners, agent_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("hold the sessions' tables: %v", err)
 	}
-	if !remembered() {
-		t.Fatal("this process does not remember the tie of a proof no forget crossed")
+	prove(first, second)
+	if err := writes.Rollback(t.Context()); err != nil {
+		t.Fatalf("release the sessions' tables: %v", err)
+	}
+
+	if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, events.SessionAccessChannel); err != nil {
+		t.Fatalf("send the notice of an earlier release: %v", err)
+	}
+	testwait.Eventually(t, "this process forgets each session on the notice of an earlier release", func() bool { return len(remembered()) == 0 })
+}
+
+// TestATieWrittenAcrossAForgetIsNotRemembered: a proof ties its session under the person's lock and
+// the session's (access.TieSession), and waits there while another writer holds either. A tie
+// another process announces meanwhile makes this process forget that session, or every one. The
+// waiting proof read what this process remembered before that, and its tie may stand behind the one
+// the other process wrote, so this process does not remember it and the session's next proof ties it
+// again. A proof that no forget of its session crossed is remembered.
+func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		group string
+		kept  bool
+	}{
+		"of every session":    {group: ""},
+		"of its session":      {group: events.SessionGroup(apitest.BrokerTestSession)},
+		"of another's change": {group: events.SessionGroup("another session"), kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newSessionPersonRig(t)
+			records := &p.rig.Served.SessionRecords
+			remembered := func() bool {
+				core.SessionRecordsMuForTest(records).Lock()
+				defer core.SessionRecordsMuForTest(records).Unlock()
+				_, held := core.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
+				return held
+			}
+			proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+			presented := p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", p.token, nil)
+			records.Forget()
+			holder, err := p.rig.Database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the lock holder's transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), holder); err != nil {
+				t.Fatalf("hold alice's lock: %v", err)
+			}
+			tied := make(chan error, 1)
+			go func() {
+				tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented.WithContext(context.WithoutCancel(t.Context())), proof)
+			}()
+			testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
+				select {
+				case err := <-tied:
+					t.Fatalf("the proof answered %v before it queued behind alice's lock", err)
+				default:
+				}
+				waiting, err := storetest.LockWaiters(t.Context(), holder)
+				if err != nil {
+					t.Fatalf("read whether the proof waits: %v", err)
+				}
+				return waiting > 0
+			})
+			records.ForgetGroup(row.group)
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("release alice's lock: %v", err)
+			}
+			if err := testwait.Receive(t, "the waiting proof's tie", tied); err != nil {
+				t.Fatalf("the waiting proof ties the session: %v", err)
+			}
+			if remembered() != row.kept {
+				t.Fatalf("this process remembers the tie that a proof wrote across a forget %s: %t, want %t", name, !row.kept, row.kept)
+			}
+			if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented, proof); err != nil {
+				t.Fatalf("the next proof ties the session: %v", err)
+			}
+			if !remembered() {
+				t.Fatal("this process does not remember the tie of a proof no forget crossed")
+			}
+		})
 	}
 }
 

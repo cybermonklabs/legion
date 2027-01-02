@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A Dispatch server keeps what it knows of a session when another session is new or changes. Before, each new session made every server forget all of them, so under many new sessions most requests took a database connection to record their session again. A server now remembers the last 32,768 sessions instead of 4,096.'
+time: 2027-01-02T09:15:00.000000000Z
+custom:
+    Issue: INFRA-7287

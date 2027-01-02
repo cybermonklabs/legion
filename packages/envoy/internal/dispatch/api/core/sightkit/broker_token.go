@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"reflect"
+	"slices"
 
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -244,7 +246,7 @@ func NotedSession(session string, credential *model.Credential) string {
 	return session
 }
 
-const sessionRecordsLimit = 4096
+const sessionRecordsLimit = 32768
 
 type SessionRecord struct {
 	session string
@@ -252,12 +254,44 @@ type SessionRecord struct {
 	Use     store.SessionUse `json:"-" dispatch:"private"`
 }
 
+// SessionRecords is what a process remembers of the sessions it has recorded, so that a later request
+// of one writes nothing.
 type SessionRecords struct {
-	Mu        sync.Mutex               `json:"-" dispatch:"private"`
-	Order     list.List                `json:"-" dispatch:"private"`
-	Items     map[string]*list.Element `json:"-" dispatch:"private"`
-	Forgotten uint64                   `json:"-" dispatch:"private"`
-	missed    map[missedRecord]int
+	Mu     sync.Mutex               `json:"-" dispatch:"private"`
+	Order  list.List                `json:"-" dispatch:"private"`
+	Items  map[string]*list.Element `json:"-" dispatch:"private"`
+	groups map[string][]*list.Element
+	ties   map[*SessionTie]struct{}
+	missed map[missedRecord]int
+}
+
+// SessionTie is a tie that a request is writing (SessionRecords.BeginTie).
+type SessionTie struct {
+	group   string
+	crossed bool
+}
+
+// BeginTie notes that a tie of session is being written. EndTie ends it.
+func (records *SessionRecords) BeginTie(session string) *SessionTie {
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	if records.ties == nil {
+		records.ties = make(map[*SessionTie]struct{})
+	}
+	tie := &SessionTie{group: events.SessionGroup(session)}
+	records.ties[tie] = struct{}{}
+	return tie
+}
+
+// EndTie ends tie and, where it stands as session's newest, remembers person for session. A tie that
+// Forget or ForgetGroup crossed is not remembered, since another may stand behind it.
+func (records *SessionRecords) EndTie(tie *SessionTie, session, person string, newest bool) {
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	delete(records.ties, tie)
+	if newest && !tie.crossed {
+		records.Remember(session).Person = person
+	}
 }
 
 func (records *SessionRecords) Remember(session string) *SessionRecord {
@@ -268,22 +302,58 @@ func (records *SessionRecords) Remember(session string) *SessionRecord {
 	if records.Items == nil {
 		records.Items = make(map[string]*list.Element)
 	}
+	if records.groups == nil {
+		records.groups = make(map[string][]*list.Element)
+	}
 	record := &SessionRecord{session: session}
-	records.Items[session] = records.Order.PushFront(record)
+	held, group := records.Order.PushFront(record), events.SessionGroup(session)
+	records.Items[session] = held
+	records.groups[group] = append(records.groups[group], held)
 	if records.Order.Len() > sessionRecordsLimit {
 		oldest := records.Order.Back()
-		records.Order.Remove(oldest)
-		delete(records.Items, oldest.Value.(*SessionRecord).session)
+		group := events.SessionGroup(oldest.Value.(*SessionRecord).session)
+		records.drop(oldest)
+		records.groups[group] = slices.DeleteFunc(records.groups[group], func(held *list.Element) bool { return held == oldest })
+		if len(records.groups[group]) == 0 {
+			delete(records.groups, group)
+		}
 	}
 	return record
 }
 
+func (records *SessionRecords) drop(held *list.Element) {
+	records.Order.Remove(held)
+	delete(records.Items, held.Value.(*SessionRecord).session)
+}
+
+// Forget forgets every session.
 func (records *SessionRecords) Forget() {
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
 	records.Order.Init()
 	clear(records.Items)
-	records.Forgotten++
+	clear(records.groups)
+	for tie := range records.ties {
+		tie.crossed = true
+	}
+}
+
+// ForgetGroup forgets the sessions of group (events.SessionGroup), or every session where group is
+// empty, as a server of an earlier release announces a change.
+func (records *SessionRecords) ForgetGroup(group string) {
+	if group == "" {
+		records.Forget()
+		return
+	}
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	for _, held := range records.groups[group] {
+		records.drop(held)
+	}
+	delete(records.groups, group)
+	for tie := range records.ties {
+		tie.crossed = tie.crossed || tie.group == group
+	}
 }
 
 func ProofStoreFault(ctx context.Context, err error) string {

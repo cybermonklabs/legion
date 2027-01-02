@@ -404,8 +404,9 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := next(); got != "" {
-		t.Fatalf("committed session change announced %q, want empty payload", got)
+	const group = "3cf4"
+	if got := next(); got != group {
+		t.Fatalf("committed session change announced %q, want the session's group %q", got, group)
 	}
 	if _, err := RecordSessionUse(ctx, database.Pool, use); err != nil {
 		t.Fatal(err)
@@ -417,8 +418,8 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = 'announced'`); err != nil {
 		t.Fatal(err)
 	}
-	if got := next(); got != "" {
-		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
+	if got := next(); got != group {
+		t.Fatalf("old writer metadata change announced %q, want the session's group %q", got, group)
 	}
 }
 
