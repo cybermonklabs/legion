@@ -115,8 +115,6 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-			r.log.Info("wait: ended", "issue", row.Issue, "task", task, "attempt", attempt, "claim", token,
-				"wait", held.ID, "cause", source, "ended_by", by)
 		})
 		return nil
 	})
