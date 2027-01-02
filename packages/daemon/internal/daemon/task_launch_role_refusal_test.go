@@ -534,10 +534,11 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 		corrected dispatch.WorkflowTask
 		acp       bool
 		retained  supervise.ClaimState
-		legacy    bool
+		wantRole  claim.Role
+		wantType  string
 		transient bool
 	}{
-		{name: "a repository role whose model the deployment lists", roleModel: listed,
+		{name: "a repository role whose model the deployment lists", roleModel: listed, wantRole: "checker", wantType: "testing",
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
 		{name: "a repository role whose model the deployment does not list", roleModel: unlisted,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "checker"},
@@ -565,9 +566,9 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			reason: `task role "prober" is undefined for ` + custodyTestIssue},
 		{name: "a role read failure is not a launch refusal", roleModel: listed, retained: supervise.StateIdle, transient: true,
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
-		{name: "an authored joiner serves its plan role", roleModel: listed,
+		{name: "an authored joiner serves its plan role", roleModel: listed, wantRole: "joiner",
 			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed, RolePrompt: &probe}},
-		{name: "a legacy joiner still serves as implementer", roleModel: listed, legacy: true,
+		{name: "a legacy joiner still serves as implementer", roleModel: listed, wantRole: claim.RoleImplementer,
 			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "joining", Model: listed}},
 		{name: "an authored joiner without its prompt is undefined", roleModel: listed,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed},
@@ -664,17 +665,13 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				return
 			}
 			if tc.reason == "" {
-				role, typ := claim.Role(tc.task.Role), "testing"
-				if tc.legacy {
-					role, typ = claim.RoleImplementer, "implementation"
+				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != tc.wantRole ||
+					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != tc.wantType {
+					t.Fatalf("the worker started %d processes (%+v), error %v; want one %s on %s with role type %q",
+						len(spawned), spawned, launchErr, tc.wantRole, listed, tc.wantType)
 				}
-				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != role ||
-					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != typ {
-					t.Fatalf("the worker started %d processes (%+v), error %v; want one %s on %s with role type %s",
-						len(spawned), spawned, launchErr, role, listed, typ)
-				}
-				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != typ {
-					t.Fatalf("the launch confirmations sent role types %q, want the last to be %s", sent, typ)
+				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != tc.wantType {
+					t.Fatalf("the launch confirmations sent role types %q, want the last to be %q", sent, tc.wantType)
 				}
 				return
 			}
