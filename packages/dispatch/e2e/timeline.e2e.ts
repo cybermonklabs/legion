@@ -35,8 +35,7 @@ import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
-import { composerField } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
+import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
@@ -953,12 +952,15 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
     await page.goto(`${presetPath(key, "plan")}#b-t3`);
     await lands("t3", "#b-t3");
     await page.keyboard.press("Shift+M");
-    await expect(
-      phone ? phoneDetails(page) : marginShell(page),
-      "Shift+M does not open Details"
-    ).toBeVisible();
-    await historyPanel(page).locator(`[data-history-reply="${comment.id}"]`).click();
-    await composerField(page).fill(draft);
+    const details = phone ? phoneDetails(page) : marginShell(page);
+    await expect(details, "Shift+M does not open Details").toBeVisible();
+    await details.locator(`[data-history-reply="${comment.id}"]`).click();
+    const field = details
+      .locator(`[data-history-reply-box="${comment.id}"]`)
+      .getByRole("textbox")
+      .first();
+    await expect(field, "Reply opens no box with the caret under the comment").toBeFocused();
+    await field.fill(draft);
     const inboxLoaded = page.waitForResponse((response) =>
       /\/assets\/inbox-surface-[^/]*\.js$/.test(new URL(response.url()).pathname)
     );
@@ -978,14 +980,11 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
       .toBeGreaterThan(0);
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t3$`));
-    await expect(composerField(page), "the first Back drops the draft's lines").toHaveValue(draft);
-    await expect(composerField(page), "the first Back takes the focus off the draft").toBeFocused();
+    await expect(field, "the first Back drops the draft's lines").toHaveValue(draft);
+    await expect(field, "the first Back takes the focus off the draft").toBeFocused();
     inboxCode.resolve();
     await inboxLoaded;
-    await expect(
-      composerField(page),
-      "the Inbox's code takes the focus off the draft"
-    ).toBeFocused();
+    await expect(field, "the Inbox's code takes the focus off the draft").toBeFocused();
     await page.goBack();
     await lands("t1", "the second Back");
   } finally {
