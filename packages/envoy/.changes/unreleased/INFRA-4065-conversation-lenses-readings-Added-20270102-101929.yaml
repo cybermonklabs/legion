@@ -2,15 +2,21 @@ kind: Added
 body: |-
   GET /api/v2/issues/{key}/tree?view=conversation lists the lenses on each node in a new `lenses`
   member of the node, each as GET /api/v2/lenses lists it. The same list holds the lenses on those
-  lenses and on their findings and risks, to eight lenses deep, in the order they were invoked. The
-  first page lists the lenses on the issue itself in a `lenses` member of the read. An answered ask
-  lists the readings of its answer in a new `readings` member. A reading's `text`, and its
-  `text_tree` under Dispatch-Trees, hold its own words: the lines inside its fence, without the
-  `:::reading` lines. The read leaves out a gone lens or reading and one the caller may not see. A
-  node with none, and a read with none, has no such
-  member. GET /api/v2/issues/{key}/tree without a view lists `lenses` the same way on each node
-  but a child issue, on every page and branch, with the node's address as each own lens's `on`,
-  and on its first page with no branch, cursor or comments_before the lenses on the issue. GET
+  lenses and on their findings and risks, however deep, in the order they were invoked. The first
+  page lists the lenses on the issue itself in a `lenses` member of the read, up to a quarter of the
+  page's bytes; where more remain, the read's `cursor` leads to pages whose `lenses` member holds
+  the rest, in order. An answered ask lists the readings of its answer in a new `readings` member. A
+  reading's `text`, and its `text_tree` under Dispatch-Trees, hold its own words: the lines inside
+  its fence, without the `:::reading` lines. The read leaves out a gone lens or reading, one the
+  caller may not see, and a lens that stands on a node the caller may not see, and it leaves such a
+  lens out of each `triggered_by` and `triggered`, as GET /api/v2/lenses now does too. A node with
+  none, and a read with none, has no such member. GET /api/v2/issues/{key}/tree without a view lists
+  `lenses` the same way on each node, a document, a lens, a risk and a child issue (`kind=issue`)
+  included, and `readings` on each ask and decision that holds one, on every page and branch, with
+  the node's address as each own lens's `on`, and the lenses on the issue on its first page with no
+  branch, cursor or comments_before, and on the pages its cursor leads to, as the conversation view
+  does. A page reads the lenses of all its nodes with one statement, and a page whose nodes hold no
+  lens and no reading reads none. GET
   /api/v2/lenses also takes dispatch://requirement/<id> and dispatch://check/<id>, the address of a
   requirement or a check of the issue's conversation tree. POST /api/v2/issues/{key}/lenses answers
   such an `on` with 404 NOT_FOUND, as before: a lens on a requirement or a check opens in the next

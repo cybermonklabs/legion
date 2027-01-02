@@ -104,7 +104,8 @@ func LensesOnNodes(ctx context.Context, q store.Queryer, who model.Actor, on map
 			roots, kinds, ids = append(roots, int32(index)), append(kinds, endKinds[at]), append(ids, endIDs[at])
 		}
 	}
-	placed, err := scanLensRowsOf(q.Query(ctx, lensesUnderNodesQuery, roots, kinds, ids, graphstore.StateGone, viewer, reader), true)
+	rows, err := q.Query(ctx, lensesUnderNodesQuery, roots, kinds, ids, graphstore.StateGone, viewer, reader)
+	placed, err := scanLensRowsOf(rows, err, true)
 	if err != nil || len(placed) == 0 {
 		return nil, err
 	}
