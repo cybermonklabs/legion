@@ -17,7 +17,6 @@ import {
   hostRecord,
   type LegacyEvidence,
   type LegacySourcePosition,
-  type ProjectedCompletion,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -95,25 +94,12 @@ export function personIdentity(
   }
 }
 
-function endsOf(view: RecordView, identity: HandledIdentity): readonly ProjectedCompletion[] {
-  return namesOf(identity).flatMap(({ rule, text }) =>
-    rule === "event" ? (view.completionsByName.get(text) ?? []) : [],
-  )
-}
-
 function hasStopEnd(view: RecordView, identity: HandledIdentity): boolean {
-  return endsOf(view, identity).some(
-    ({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known",
-  )
-}
-
-function isPostUnnamed(view: RecordView, identity: HandledIdentity): boolean {
-  const ends = endsOf(view, identity)
-  return (
-    identity.postId !== undefined &&
-    ends.length > 0 &&
-    ends.every(({ identity: { person, postId } }) => person === undefined && postId === undefined)
-  )
+  return namesOf(identity).some(({ rule, text }) => {
+    if (rule !== "event") return false
+    const ends = view.completionsByName.get(text) ?? []
+    return ends.some(({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known")
+  })
 }
 
 interface EarlierRow {
@@ -234,8 +220,7 @@ export async function takeOverClaudeRecords(options: {
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
         ({ identity }) =>
-          (decideDelivery(view, identity, undefined, now).kind !== "handled" ||
-            isPostUnnamed(view, identity)) &&
+          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
           !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }

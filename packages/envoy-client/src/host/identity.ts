@@ -48,7 +48,6 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       wordsDigest: z.string().min(1).optional(),
       silent: z.literal(true).optional(),
       person: PersonIdentitySchema.optional(),
-      postId: z.string().min(1).optional(),
     })
     .passthrough()
 );

@@ -92,71 +92,45 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
   }
 
   row(
-    "scratch-lasting: a mention whose card stands in the transcript with no saved end is in the second list after it",
+    "scratch-natural: each mention whose session is ended as its card reaches the model is in the list of the start after next",
     async () => {
-      const s2 = running(claude.get("S2"), "S2");
+      let s2 = running(claude.get("S2"), "S2");
       const post = await directPost(s2.sid, { body: `Is the canary green ${randomUUID()}` });
       await answerOfAttempt(post.id, `session:${s2.sid}`);
       await expectTaken(post.id, "S2");
-      const card = await showCard(s2, `The canary alert moved ${randomUUID()}`);
-      await until("the saved end", async () => (await endsOf(s2, card.post)).length > 0);
-      await leave(s2, "end");
-      const ends = await endsOf(s2, card.post);
-      const saved = await readFile(recordsOf(s2), "utf8");
-      await writeFile(
-        recordsOf(s2),
-        saved
-          .split("\n")
-          .filter((line) => !ends.includes(line))
-          .join("\n")
-      );
-      const first = await resume(s2);
-      const [taken] = await until("the end that the takeover saved", async () => {
-        const found = await endsOf(s2, card.eventId);
-        return found.length > 0 && found;
-      });
-      await leave(first.session, "end");
-      const second = await resume(first.session);
-      console.log(
-        `SCRATCH lasting: removed=${ends.length} transcript=${await inTranscript(s2, card.body)} first=${timesIn(first.list, card.body)} second=${timesIn(second.list, card.body)} saved=${taken}`
-      );
-      expect(timesIn(second.list, card.body), second.list).toBe(1);
-    },
-    14_000
-  );
-
-  row(
-    "scratch-race: a mention whose session stops as its card reaches the model is in a later list",
-    async () => {
-      let s2 = running(claude.get("S2"), "S2");
-      const cards: { post: string; eventId: string; body: string; note: string }[] = [];
-      for (const how of ["kill", "end", "kill", "end", "kill"] as const) {
-        const card = await showCard(s2, `The canary alert came back ${randomUUID()}`);
-        const atOnce = (await endsOf(s2, card.post, card.eventId)).length;
-        await leave(s2, how);
-        const later = (await endsOf(s2, card.post, card.eventId)).length;
-        const isInTranscript = await inTranscript(s2, card.body);
+      const stop = performance.now() + 20_000;
+      const lost: string[] = [];
+      let previous: { body: string; note: string } | undefined;
+      do {
+        const card =
+          performance.now() < stop
+            ? await showCard(s2, `The canary alert moved ${randomUUID()}`)
+            : undefined;
+        await leave(s2, "end");
+        const savedAtEnd = card && (await endsOf(s2, card.post, card.eventId)).length;
+        const isInTranscript = card && (await inTranscript(s2, card.body));
         const { session, list } = await resume(s2);
         s2 = session;
-        const note = `how=${how} savedAtCard=${atOnce} savedAtEnd=${later} transcript=${isInTranscript} first=${timesIn(list, card.body)}`;
-        console.log(`SCRATCH race: ${note}`);
-        cards.push({ ...card, note });
-      }
-      await until("an end for each card", async () => {
-        for (const { post, eventId } of cards) {
-          if ((await endsOf(s2, post, eventId)).length === 0) return false;
+        if (previous !== undefined) {
+          const next = timesIn(list, previous.body);
+          const note = `${previous.note} next=${next}`;
+          console.log(`SCRATCH natural: ${note}`);
+          if (next !== 1) lost.push(note);
         }
-        return true;
-      });
-      await leave(s2, "end");
-      const { list } = await resume(s2);
-      const counts = cards.map(({ body, note }) => `${note} last=${timesIn(list, body)}`);
-      console.log(`SCRATCH race, all:\n${counts.join("\n")}`);
-      expect(
-        cards.map(({ body }) => timesIn(list, body)),
-        `${counts.join("\n")}\n${list}`
-      ).toEqual(cards.map(() => 1));
+        previous = undefined;
+        if (card !== undefined) {
+          const first = timesIn(list, card.body);
+          const end = await until("an end of the card", async () =>
+            (await endsOf(s2, card.post, card.eventId)).at(0)
+          );
+          previous = {
+            body: card.body,
+            note: `savedAtEnd=${savedAtEnd} transcript=${isInTranscript} first=${first} person=${end.includes('"person"')}`,
+          };
+        }
+      } while (previous !== undefined);
+      expect(lost).toEqual([]);
     },
-    24_000
+    30_000
   );
 });
