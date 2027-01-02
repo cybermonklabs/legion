@@ -441,11 +441,7 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -5939,9 +5935,11 @@ function installDelivery(
     return true;
   };
   const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
-    followOnly(subject, saved?.position?.follows[subject] ?? 0);
+    const since = saved?.position?.follows[subject] ?? 0;
+    followOnly(subject, since);
     const askedAt = saved?.lastAskAt.get(subject);
-    if (askedAt !== undefined) topicTurns.follow([subject], askedAt);
+    if (askedAt !== undefined)
+      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));

@@ -4420,9 +4420,11 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], since)
       const lastAskAt = replay.lastAskAt?.get(topic)
-      if (lastAskAt !== undefined) topicTurns.follow([topic], lastAskAt)
+      if (lastAskAt !== undefined)
+        topicTurns.follow([topic], Math.max(since, Math.min(lastAskAt, Date.now())))
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -4460,7 +4462,8 @@ function installDeliveryOpening(
     const wishes = unlistedWishes(view)
     const { asked, lastAskAt } = savedFollows(view)
     for (const topic of wishes.follow) {
-      if (!userTopics.has(topic)) topicTurns.follow([topic], lastAskAt.get(topic) ?? 0)
+      if (!userTopics.has(topic))
+        topicTurns.follow([topic], Math.min(lastAskAt.get(topic) ?? 0, Date.now()))
       userTopics.add(topic)
       followedTopics.follow(topic)
     }

@@ -6,7 +6,6 @@ import {
   explore,
   type HostView,
   judge,
-  type Kept,
   type MailView,
   playSteps,
   recordStep,

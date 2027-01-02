@@ -802,6 +802,28 @@ test(
 );
 
 test(
+  "a person's unsubscribe from before the follow leaves the topic after a restart on the relay with a clock that is behind",
+  inRow(async () => {
+    const { dispatch } = requestingDispatch();
+    const host = await bootRecordedHost("clock-behind", new ConfirmedJournal(), { dispatch });
+    const followedAt = Date.now();
+    await host.follow(TOPIC);
+    await settle();
+    const options = { dispatch, followedAtListener: [RECORDED_AGENT, ...FORMS] };
+    const kept = await killed(host);
+    setSystemTime(new Date(followedAt - 30 * MINUTE));
+    try {
+      const back = await bootRecordedHost("clock-behind-back", kept, options);
+      await settlement(back, back.relay(1, removalNotice(followedAt - 10 * MINUTE)));
+      await settle();
+      expect(followsIn(back.journal().rows)?.topics).toEqual([RECORDED_AGENT, ...FORMS]);
+    } finally {
+      setSystemTime();
+    }
+  })
+);
+
+test(
   "a follow whose save waits for an earlier one is saved with the time of its ask",
   inRow(async () => {
     const { dispatch } = requestingDispatch();
@@ -1099,6 +1121,28 @@ describe("a person's unsubscribe on the native path", () => {
         await settlement(back, back.relay(1, removalNotice(askedAt)));
         await settle();
         expect(keptIn(back)).toEqual(FORMS);
+      })
+    );
+
+    test(
+      "ends what the agent followed while the clock ran ahead, where the person asks after the start",
+      inRow(async () => {
+        const now = Date.now();
+        setSystemTime(new Date(now + 60 * MINUTE));
+        const { host } = await followingOnNative("clock-ahead", {});
+        setSystemTime(new Date(now));
+        const { dispatch } = requestingDispatch();
+        const back = await start(
+          "clock-ahead-restarted",
+          new StandInEnvoy(),
+          { dispatch },
+          await killed(host)
+        );
+        expect(keptIn(back.host)).toEqual(FORMS);
+        setSystemTime(new Date(now + 5 * MINUTE));
+        expect(await back.envoy.library.give("m-1", removalNotice(Date.now()))).toBe("handled");
+        await settle();
+        expect(keptIn(back.host)).toEqual([]);
       })
     );
 

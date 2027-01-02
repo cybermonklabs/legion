@@ -501,7 +501,10 @@ export function claudeRecordStateWriter(
     inOrder: write,
     saved: async (known) => known ?? restored.state,
     current: async () => savedFollows(await runtime.read()),
-    append: (change, askedAt) => runtime.append([runtime.record("follow-change", change, askedAt)]),
+    append: (lines) =>
+      runtime.append(
+        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
+      ),
     appendIf: runtime.appendIf,
   })
   const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>

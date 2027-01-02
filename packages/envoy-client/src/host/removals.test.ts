@@ -77,8 +77,10 @@ const followRecords = (
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
-  append: async (change, askedAt = T0) =>
-    add([hostRecord(BINDING, "follow-change", change, askedAt)]),
+  append: async (lines) =>
+    add(
+      lines.map(({ change, askedAt = T0 }) => hostRecord(BINDING, "follow-change", change, askedAt))
+    ),
   async appendIf(batch, may) {
     const isAllowed = may(viewOf(records));
     if (isAllowed) add(batch);
@@ -1357,7 +1359,7 @@ describe("the save of a list beside another process of the session", () => {
         await turn.promise;
         return await write();
       },
-      append: async (_change, askedAt) => times.push(askedAt),
+      append: async (lines) => times.push(...lines.map(({ askedAt }) => askedAt)),
     });
     const saved = writer.save({ topics: [] });
     now += 5_000;
