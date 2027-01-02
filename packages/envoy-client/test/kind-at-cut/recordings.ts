@@ -209,7 +209,13 @@ function issueReadV2(issue: RecordedIssue, query: URLSearchParams) {
   );
 }
 
-const OWNER_LIST = /^\/api\/v2(\/(?:issues|projects)\/[^/]+\/artifacts)$/;
+function ownerList({ pathname, searchParams }: URL): string | undefined {
+  if (pathname !== "/api/v2/artifacts") return undefined;
+  const project = searchParams.get("project");
+  return project === null
+    ? `/issues/${searchParams.get("issue")}/artifacts`
+    : `/projects/${project}/artifacts`;
+}
 
 function asArtifactList(exchange: Exchange, url: URL): Exchange {
   const read = jsonBody<HeldArtifact | HeldArtifact[]>(exchange);
@@ -226,9 +232,9 @@ function asArtifactList(exchange: Exchange, url: URL): Exchange {
     ...exchange,
     headers,
     route: `${url.pathname}${url.search}`,
-    body_base64: Buffer.from(
-      JSON.stringify({ items, total: items.length, limit: 200, offset: 0 })
-    ).toString("base64"),
+    body_base64: Buffer.from(JSON.stringify({ items, total: items.length, next: null })).toString(
+      "base64"
+    ),
   };
 }
 
@@ -331,7 +337,7 @@ export function replay(
       query.delete("exclude");
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
     }
-    const list = OWNER_LIST.exec(url.pathname)?.[1];
+    const list = ownerList(url);
     if (list !== undefined && !recorded.has(routeKey(method, route))) {
       const slug = url.searchParams.get("slug");
       const query = new URLSearchParams(slug === null ? { unlinked: "true" } : {});

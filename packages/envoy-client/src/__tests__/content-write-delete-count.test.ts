@@ -132,8 +132,7 @@ function dispatch(
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
         return json([]);
-      case "GET /api/v2/issues/DSP-42/artifacts":
-      case "GET /api/v2/projects/CORE/artifacts":
+      case "GET /api/v2/artifacts":
         return artifactListAnswer(target, [
           listed("doc-spec", "spec", "spec.md", "doc"),
           listed("doc-plan", "plan-md", "plan.md", "doc"),
@@ -237,7 +236,7 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over an issue's document",
     tool: "dispatch_artifact",
     args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/issues/DSP-42/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/artifacts"],
     read: "GET /api/v2/artifacts/doc-plan",
     write: "POST /api/v2/issues/DSP-42/artifacts",
   },
@@ -245,7 +244,7 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over a project's document",
     tool: "dispatch_artifact",
     args: { project: "CORE", name: "guide.md", content: "# Guide\n", force: true },
-    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/projects/CORE/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/artifacts"],
     read: "GET /api/v2/artifacts/doc-guide",
     write: "POST /api/v2/projects/CORE/artifacts",
   },
@@ -293,7 +292,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/doc-plan",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
@@ -315,7 +314,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
@@ -332,7 +331,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
@@ -422,7 +421,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
