@@ -1,5 +1,5 @@
 Fault: a review pass that names a commit other than the one its launch is bound to is accepted
-Expect: status=200 body=.*"verdict":"pass","commit":"abcdef0123456789abcdef0123456789abcdef01"
+Expect: (?:status=200 body=.*"verdict":"pass","commit":"abcdef0123456789abcdef0123456789abcdef01")|(?:a pass at the earlier commit \S+ was kept for the new review launch \S+ at \S+: HTTP 200)
 diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
 index 2b7737d24730..70c28719a6f2 100644
 --- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go

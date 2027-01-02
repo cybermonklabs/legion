@@ -1,5 +1,5 @@
 Fault: a differing verdict the daemon forwards for a launch that already holds a verdict is stored as a second verdict in place of the first
-Expect: status=200 body=.*"status":"accepted","summary":"Reviewed the assigned commit","verdict":"fail"
+Expect: (?:status=200 body=.*"status":"accepted","summary":"Reviewed the assigned commit","verdict":"fail")|(?:the daemon's differing verdict for the new review launch \S+ was kept beside its pass \S+: HTTP 200)
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 index 47ebf2ee5b70..3df7061cec98 100644
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

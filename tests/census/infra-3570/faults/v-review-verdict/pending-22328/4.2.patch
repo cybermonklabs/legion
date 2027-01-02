@@ -1,0 +1,16 @@
+Fault: a failing GitHub readiness read (a changes-requested review or an open review request) withdraws the standing of a review pass, so a GitHub action changes the verdict
+Expect: verdict-after-changes-requested: the review launch \S+ holds report .* and pass_stands false, want its one pass
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..23b048d54abd 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -189,2 +189,9 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
++	if launch := a.LatestLaunch(); w.TaskForAttempt(a).ReviewsWork() && launch != nil && launch.Placement != nil {
++		for _, pull := range w.reviewPulls(a, launch.Placement, a.Report.Commit) {
++			if pull.GitHubReadiness != nil && pull.GitHubReadiness.State == report.GitHubReadinessNo {
++				return false
++			}
++		}
++	}
+ 	if _, merge, production := w.ProductionMerge(a); production {

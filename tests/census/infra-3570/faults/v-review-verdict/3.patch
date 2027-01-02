@@ -1,5 +1,5 @@
 Fault: an identical verdict sent again under a new key is stored as a second verdict instead of returning the original receipt
-Expect: review replay = \{ID:\S+ Issue:\S+ Run:\S+ Launch:1 Session:session-first-reviewer
+Expect: (?:review replay = \{ID:\S+ Issue:\S+ Run:\S+ Launch:1 Session:session-first-reviewer)|(?:Dispatch must keep only original receipt \S+ with its exact body for \S+: 2 rows)
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 index 47ebf2ee5b70..5c013e1a1378 100644
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

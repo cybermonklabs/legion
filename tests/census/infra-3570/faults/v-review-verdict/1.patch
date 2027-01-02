@@ -1,5 +1,5 @@
 Fault: a report that carries the earlier launch's binding is taken for the replacement review launch, so the old launch decides the new review
-Expect: status=200 body=.*"summary":"Reviewed the assigned commit","verdict":"pass","commit":"0123456789abcdef0123456789abcdef01234567"
+Expect: (?:status=200 body=.*"summary":"Reviewed the assigned commit","verdict":"pass","commit":"0123456789abcdef0123456789abcdef01234567")|(?:the earlier launch's pass under a new key was taken for the new review launch \S+: HTTP 200)
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 index 47ebf2ee5b70..bde37b1d0acb 100644
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

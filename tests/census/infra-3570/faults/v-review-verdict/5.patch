@@ -1,5 +1,5 @@
 Fault: a report from a session other than the launch's worker is accepted, so the reviewer writes the architect's acceptance
-Expect: status=200 body=.*"session":"session-architect","status":"accepted","summary":"Accept the reviewed change"
+Expect: (?:status=200 body=.*"session":"session-architect","status":"accepted","summary":"Accept the reviewed change")|(?:the reviewer session \S+ reported the architect's acceptance \S+: HTTP 200)
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 index 47ebf2ee5b70..4d070c8c07b6 100644
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
