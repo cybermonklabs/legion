@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	model    = "tests/models/lock-order/lock_order.qnt"
-	registry = "internal/platform/pg/locks.go"
+	model                = "tests/models/lock-order/lock_order.qnt"
+	registry             = "internal/platform/pg/locks.go"
+	sessionLogMigrations = "internal/agentsession/sessionlog/migrations/*.up.sql"
 )
 
 // inSQL names the class of each advisory lock that SQL outside the registry takes, by the first
@@ -40,7 +41,7 @@ const globalLock = "apply_fact"
 var notInRegistry = []string{"admission", "outbox row"}
 
 var (
-	advisoryLock = regexp.MustCompile(`pg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\(\s*(?:hashtext(?:extended)?\()?\s*'?([^',)]*)`)
+	advisoryLock = regexp.MustCompile(`(?i)pg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\s*\(\s*(?:hashtext(?:extended)?\s*\()?\s*'?([^',)]*)`)
 	waitedFor    = regexp.MustCompile(`(?s)pure val LOCK_ORDER: List\[str\] = List\((.*?)\)`)
 	neverWaited  = regexp.MustCompile(`(?s)pure val NEVER_WAITED_FOR: Set\[str\] = Set\((.*?)\)`)
 	quoted       = regexp.MustCompile(`"([^"]+)"`)
@@ -117,6 +118,17 @@ func locksInSQL(t *testing.T, root string) map[string][]string {
 	}
 	for _, migration := range all {
 		add("migration "+migration.Name, migration.SQL)
+	}
+	logged, err := filepath.Glob(filepath.Join(root, sessionLogMigrations))
+	if err != nil || len(logged) == 0 {
+		t.Fatalf("find the migrations %s: %d, %v", sessionLogMigrations, len(logged), err)
+	}
+	for _, name := range logged {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add("migration "+filepath.Base(name), string(text))
 	}
 	if err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {

@@ -10,7 +10,7 @@
      "admission",
      "pull_request",
      "pause.issue",
-@@ -175,7 +175,7 @@
+@@ -186,7 +186,7 @@
    pure def canRead(t: Txn): bool = and {
      not(t.read),
      t.scope != NO_BARRIER,

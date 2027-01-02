@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -62,7 +62,7 @@
+@@ -64,7 +64,7 @@
  
    pure def comesBefore(a: Lock, b: Lock): bool = or {
      RANK.get(a.class) < RANK.get(b.class),

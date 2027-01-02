@@ -610,7 +610,7 @@ def related_targets(changed, definitions, script_tests, census):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & LOCK_ORDER_CODE:
         targets[MODELS] = RELATED_TESTS[MODELS]
-    if any(within(name, 'packages/daemon') for name in changed):
+    if MODELS in changed or any(within(name, 'packages/daemon') for name in changed):
         targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']

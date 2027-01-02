@@ -8,7 +8,7 @@
      "tree",
      "admission",
      "pull_request",
-@@ -170,6 +171,7 @@
+@@ -181,6 +182,7 @@
    pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
  
    pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)

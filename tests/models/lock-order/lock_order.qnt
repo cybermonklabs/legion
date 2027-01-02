@@ -22,6 +22,7 @@ module lock_order {
     "outbox.catch-up",
     "hook-prompts-message",
     "intake_give_up_notice",
+    "agentsession.descendants",
     "agentsession.workspace",
     "session_evidence_table",
     "outbox row",
@@ -40,7 +41,8 @@ module lock_order {
   /// The classes that guard one short check of their own rows, whatever the tree or the project.
   pure val LEAVES: Set[str] = Set(
     "pull_request", "pause.issue", "outbox.lifecycle", "outbox.catch-up", "hook-prompts-message",
-    "intake_give_up_notice", "agentsession.workspace", "session_evidence_table", "selected_claims.owner",
+    "intake_give_up_notice", "agentsession.descendants", "agentsession.workspace", "session_evidence_table",
+    "selected_claims.owner",
   )
 
   /// Two projects on one database, their trees, and an issue that begins in each tree.
@@ -85,6 +87,8 @@ module lock_order {
     moves: str -> str,
   }
 
+  pure def entered(w: Work): Set[str] = w.moves.keys().map(issue => w.moves.get(issue))
+
   /// A transaction that writes holds its project's leader gate in shared mode.
   pure def gate(project: str): Lock = { class: "leader", key: project, shared: true }
 
@@ -100,6 +104,10 @@ module lock_order {
     write("P", TREES, Set(issue), LEAVES.map(c => exclusive(c, "all"))
       .union(Set(exclusive("engine", issue), exclusive("outbox row", issue))))
 
+  /// A sweep of the messages that a consumer moved past: it tells the architects of i1 and i2 in one transaction.
+  pure val SWEEP: Work = write("P", NO_BARRIER, Set(),
+    tuples(Set("intake_give_up_notice", "outbox row"), Set("i1", "i2")).map(((class, issue)) => exclusive(class, issue)))
+
   /// The transactions, by what they stand for.
   pure val WORKS: str -> Work = Map(
     "fact of i1" -> write("P", TREES, Set("i1"), Set()),
@@ -114,7 +122,9 @@ module lock_order {
     "fact of i1 that drops catch-ups" -> write("P", TREES, Set("i1"),
       Set(exclusive("outbox.catch-up", "i1"), exclusive("outbox row", "i1"))),
     "lease of a catch-up of i1" -> write("P", NO_BARRIER, Set(),
-      Set(exclusive("outbox.lifecycle", "i1"), exclusive("outbox.catch-up", "i1"), exclusive("outbox row", "i1"))),
+      Set(exclusive("outbox.catch-up", "i1"), exclusive("outbox row", "i1"))),
+    "sweep of i1 and i2" -> SWEEP,
+    "second sweep of i1 and i2" -> SWEEP,
     "fact of i1 that takes a slot" -> write("P", EXCLUSIVE, Set("i1"), Set(exclusive("admission", "all"))),
     "pass of P" -> write("P", EXCLUSIVE, Set("i1", "i2"), Set(exclusive("admission", "all"))),
     "pass of Q" -> write("Q", EXCLUSIVE, Set("j1"), Set(exclusive("admission", "all"))),
@@ -138,7 +148,8 @@ module lock_order {
     scope: str,
     // The projects whose barriers the run takes.
     projects: Set[str],
-    // The trees that its issues were in when it read them, which it does once it holds its barriers.
+    // The trees that its issues were in when it read them, which it does once it holds its barriers, and
+    // the trees that it moves them to.
     read: bool,
     trees: Set[str],
     held: Set[Lock],
@@ -244,7 +255,7 @@ module lock_order {
     val t = txns.get(i)
     all {
       canRead(t),
-      txns' = txns.set(i, { ...t, read: true, trees: t.work.issues.map(issue => treeOf.get(issue)) }),
+      txns' = txns.set(i, { ...t, read: true, trees: t.work.issues.map(issue => treeOf.get(issue)).union(entered(t.work)) }),
       treeOf' = treeOf,
     }
   }
@@ -314,6 +325,14 @@ module lock_order {
   val rowsWrittenUnderTheirTree = txns.keys().forall(i => {
     val t = txns.get(i)
     t.held.filter(l => l.class == ISSUE_ROW).forall(l => covers(t, treeOf.get(l.key)))
+  })
+
+  /// A transaction that is about to commit a move holds the locks of the tree that the issue leaves and of
+  /// the tree that it enters.
+  val movesHoldBothTrees = txns.keys().forall(i => {
+    val t = txns.get(i)
+    complete(t) implies t.work.moves.keys().forall(issue =>
+      Set(treeOf.get(issue), t.work.moves.get(issue)).forall(tree => covers(t, tree)))
   })
 
   /// Each pair of a waiting transaction and one that it waits behind, with the lock between them.

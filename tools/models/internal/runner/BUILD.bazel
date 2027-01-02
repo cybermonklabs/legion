@@ -175,6 +175,7 @@ filegroup(
         "//packages/daemon/internal/platform/pg:keys.go",
         "//packages/daemon/internal/platform/pg:locks.go",
         "//packages/daemon/internal/platform/pg:opening.go",
+        "//packages/daemon/internal/record:intake_failures.go",
         "//packages/daemon/internal/record:selected_claims.go",
         "//packages/daemon/internal/record:store_outbox_catchups.go",
         "//packages/daemon/internal/record:store_outbox_leases.go",

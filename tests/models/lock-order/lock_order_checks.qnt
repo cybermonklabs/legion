@@ -6,6 +6,7 @@ module lock_order_ci {
   action step = M::step
   val noWaitCycle = M::noWaitCycle
   val rowsWrittenUnderTheirTree = M::rowsWrittenUnderTheirTree
+  val movesHoldBothTrees = M::movesHoldBothTrees
   val treesShareNoRow = M::treesShareNoRow
   val projectsShareOnlyAdmission = M::projectsShareOnlyAdmission
   val twoTreesAtOnce = M::twoTreesAtOnce
@@ -18,6 +19,7 @@ module lock_order_deep {
   action step = M::step
   val noWaitCycle = M::noWaitCycle
   val rowsWrittenUnderTheirTree = M::rowsWrittenUnderTheirTree
+  val movesHoldBothTrees = M::movesHoldBothTrees
   val treesShareNoRow = M::treesShareNoRow
   val projectsShareOnlyAdmission = M::projectsShareOnlyAdmission
   val twoTreesAtOnce = M::twoTreesAtOnce

@@ -2,7 +2,7 @@
 
 The transactions of the Legion daemon take many kinds of Postgres lock: on a project, on a tree of issues, on admission, on single checks and on rows.
 This model states one order in which they take them, for the trees and the projects of one database.
-It checks that transactions in this order never wait for each other in a circle, that no row of an issue is written outside the locks of its tree, and that transactions of different trees and projects stay apart.
+It checks that transactions in this order never wait for each other in a circle, that no row of an issue is written outside the locks of its tree, that a move holds the locks of both of its trees, and that transactions of different trees and projects stay apart.
 
 The order is the one that the daemon is moving to.
 [What main does today](#what-main-does-today) lists where the code differs from it.
@@ -13,7 +13,7 @@ The order is the one that the daemon is moving to.
 | --- | --- |
 | `lock_order.qnt` | The model. `LOCK_ORDER` is the order, and `WORKS` holds the transactions. |
 | `lock_order_checks.qnt` | The instances that the checks run. |
-| `faults/` | The planted faults, each a patch of `lock_order.qnt` that breaks the one property the manifest names. |
+| `faults/` | The planted faults, each a patch of `lock_order.qnt` that breaks the property that the manifest names. |
 
 ## The order
 
@@ -57,11 +57,11 @@ The issues i1, i2 and j1 begin in these trees.
 | Model action | What it states |
 | --- | --- |
 | `asks` | A transaction asks for its next lock. It gets the lock, or it waits behind each transaction that holds it in a conflicting mode or asked for it earlier in such a mode. |
-| `reads` | Once it holds its barriers, it reads the trees of its issues (`legion_tree_scope`). |
+| `reads` | Once it holds its barriers, it reads the trees of its issues (`legion_tree_scope`). To them it adds each tree that it moves an issue to. |
 | `runsAgain` | It finds that it needs more than it holds: every row of the project, or a tree of another project. It writes nothing, lets every lock go and runs again with the wider scope (`treelock.Take`, `treelock.Next`, `store.TransactScoped`). |
 | `commits` | It lets every lock go. A move gives its issue another tree. |
 
-`WORKS` has 18 transactions:
+`WORKS` has 20 transactions:
 
 | Transactions | Scope |
 | --- | --- |
@@ -71,7 +71,8 @@ The issues i1, i2 and j1 begin in these trees.
 | Facts that take every class from `pull_request` to the end | Tree keys |
 | A fact that takes a slot, and an admission pass of each project | The exclusive barrier, then `admission` |
 | Moves of an issue to another tree, in one project and between two | The exclusive barrier of each project |
-| The lease of an outbox row | No barrier |
+| The lease of an outbox row that holds a catch-up | No barrier |
+| Two sweeps, each of which tells the architects of two issues about messages that a consumer moved past | No barrier |
 | A boot that takes the leader epoch | No barrier |
 
 ## Properties
@@ -80,6 +81,7 @@ The issues i1, i2 and j1 begin in these trees.
 | --- | --- | --- |
 | `noWaitCycle` | hold | No transaction waits for itself through others. |
 | `rowsWrittenUnderTheirTree` | hold | A transaction that holds a row of an issue also holds the barrier of that issue's project: exclusive, or shared with the key of the tree that the issue is in now. |
+| `movesHoldBothTrees` | hold | A transaction that is about to commit a move holds the locks of the tree that the issue leaves and of the tree that it enters. |
 | `treesShareNoRow` | hold | Two transactions under the keys of different trees never wait for each other at a row. |
 | `projectsShareOnlyAdmission` | hold | Two transactions of different projects wait for each other only at the lock of admission or at the lock of one check. |
 | `twoTreesAtOnce` | witness | Two facts of different trees hold all that they need at the same time. |
@@ -87,8 +89,9 @@ The issues i1, i2 and j1 begin in these trees.
 
 ## Planted faults
 
-Each fault breaks the one property that its row names.
-The steps are those of its shortest counterexample.
+Each fault breaks the property that its row names.
+The steps are those of the shortest counterexample to that property.
+`pass-takes-no-barrier` also breaks `rowsWrittenUnderTheirTree`, in 3 steps.
 
 | Fault | What is wrong | Breaks | Steps |
 | --- | --- | --- | --- |
@@ -100,12 +103,14 @@ The steps are those of its shortest counterexample.
 | `tree-keys-before-the-barrier` | A fact reads its tree and takes the key before its barrier. A move gives the issue another tree in between. | `rowsWrittenUnderTheirTree` | 11 |
 | `barrier-raised-in-place` | A fact that needs the whole project asks for the exclusive barrier and keeps its shared one. | `noWaitCycle` | 8 |
 | `second-barrier-in-place` | A transaction that finds a tree of another project asks for that barrier and keeps its first one. | `noWaitCycle` | 10 |
-| `row-dropped-before-its-lock` | A fact deletes a queued catch-up before it takes the lock of the catch-ups. The lease of that row takes the two in the other order. | `noWaitCycle` | 10 |
+| `row-dropped-before-its-lock` | A fact deletes a queued catch-up before it takes the lock of the catch-ups. The lease of that row takes the two in the other order. | `noWaitCycle` | 9 |
+| `move-forgets-its-destination` | A move reads the trees that its issues are in, and not the tree that it moves one to. So it can commit without the barrier of that tree's project. | `movesHoldBothTrees` | 16 |
+| `sweep-tells-one-issue-at-a-time` | A sweep takes the lock of the notice and then the outbox row of one issue, and only then those of the next issue. Two sweeps take the issues in different orders. | `noWaitCycle` | 8 |
 | `second-run-stays-narrow` | A fact that found its keys too narrow runs again with the same keys. | `everyTransactionEnds` | 5, which repeat for ever |
 
 ## What main does today
 
-Four faults state what main does today.
+Five faults state what main does today.
 Each goes when the daemon takes its locks in the order above.
 
 | Fault | Today |
@@ -114,16 +119,20 @@ Each goes when the daemon takes its locks in the order above.
 | `exclusive-takes-a-global-lock` | `legion_take_exclusive` takes `legion.apply_fact` after the barrier. |
 | `facts-write-the-stream-position` | A fact from a stream writes the position of its consumer (`RecordStreamPosition`, `record/intake_sql.go`). |
 | `facts-run-exclusive` | `applyFact` in `intake/facts.go` runs each fact under the exclusive barrier. |
+| `sweep-tells-one-issue-at-a-time` | One transaction gives up all the messages that a consumer moved past (`giveUpPassed` in `intake/giveup.go`, `SweepPassedFailures` in `record/intake_failures.go`). For each message of an issue, `tellGiveUp` takes `intake_give_up_notice` and then writes an outbox row. So from the second issue on, it takes an advisory lock after a row. It goes in the order of the stream, not of the keys. Two such sweeps at once could wait for each other. A daemon sweeps the consumers of its issue events one after another (`failureSweep.pass`), so this does not happen today. |
 
 Main also has no transaction that takes the barriers of two projects.
 
 ## Bounds
 
-At `ci`, any two of the 18 transactions run beside each other, each once.
+At `ci`, any two of the 20 transactions run beside each other, each once.
 At `deep`, any three do.
 
 A wait that needs more transactions than that is not checked.
 Such a circle would still need a transaction that asks for a lock out of order.
+
+Only transactions of P take the classes from `pull_request` to the end.
+So no run has two projects that wait for each other at the lock of one check.
 
 ## Assumptions
 
@@ -134,7 +143,9 @@ Such a circle would still need a transaction that asks for a lock out of order.
 
 - **A transaction asks once for each lock.**
   Postgres puts a holder that asks for a stronger mode at the front of the line.
-  Only the fault `barrier-raised-in-place` has such a holder, and its two transactions wait for each other under either rule.
+  Only the fault `barrier-raised-in-place` has such a holder.
+  Its shortest counterexample pairs that holder with an admission pass that only waits, and Postgres would let the holder go first.
+  With a fact of the same issue, it waits in a circle under either rule, in 10 steps: each holds a lock that the other waits for.
 
 - **Keys have one order.**
   The SQL sorts keys by hash, so two keys with the same hash are one lock.
@@ -149,7 +160,8 @@ Such a circle would still need a transaction that asks for a lock out of order.
 - The lease of an outbox row as a write of its tree.
   The lease takes no barrier and no tree key, and only the classes `outbox.lifecycle` and `outbox.catch-up` guard it.
 
-- Other writers on main that take no barrier, such as `FinishPodReplacement` in `store/pod_replacement.go`.
+- Other writers on main that take no barrier.
+  `store.Transact` takes none, and many writes run through it, such as `FinishPodReplacement` in `store/pod_replacement.go`.
 
 - The locks inside one daemon process: the engine's queues and the fact gate.
 
@@ -169,6 +181,6 @@ bazel test //packages/daemon/internal/platform/pg/lockorder:lockorder_test
 ```
 
 The first target runs the `ci` depth.
-TLC goes through every state of the pairs: 16,970 states.
+TLC goes through every state of the pairs: 20,305 states.
 The simulation draws seeded behaviours and looks for the planted faults of the properties that are not witnesses.
 `models run lock-order --depth deep` also checks `everyTransactionEnds`, with the tools that [Tools](../README.md#tools) names.

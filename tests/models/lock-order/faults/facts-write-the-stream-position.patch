@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -25,13 +25,14 @@
+@@ -26,13 +26,14 @@
      "agentsession.workspace",
      "session_evidence_table",
      "outbox row",
@@ -16,7 +16,7 @@
  
    /// The classes that no serving transaction waits for: three are asked for with a try, and the migrate
    /// lock is taken before the daemon serves.
-@@ -170,6 +171,7 @@
+@@ -181,6 +182,7 @@
    pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
  
    pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)

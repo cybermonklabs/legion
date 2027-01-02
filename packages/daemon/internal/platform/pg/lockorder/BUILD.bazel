@@ -6,6 +6,7 @@ go_test(
     srcs = ["lockorder_test.go"],
     data = [
         "//packages/daemon:go_files_tree",
+        "//packages/daemon/internal/agentsession/sessionlog:migrations",
         "//tests/models:lock-order/lock_order.qnt",
     ],
     deps = [

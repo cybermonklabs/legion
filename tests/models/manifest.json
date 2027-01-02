@@ -901,6 +901,7 @@
         "packages/daemon/internal/platform/pg/keys.go",
         "packages/daemon/internal/platform/pg/locks.go",
         "packages/daemon/internal/platform/pg/opening.go",
+        "packages/daemon/internal/record/intake_failures.go",
         "packages/daemon/internal/record/selected_claims.go",
         "packages/daemon/internal/record/store_outbox_catchups.go",
         "packages/daemon/internal/record/store_outbox_leases.go",
@@ -916,6 +917,7 @@
       "properties": [
         { "name": "noWaitCycle", "kind": "hold" },
         { "name": "rowsWrittenUnderTheirTree", "kind": "hold" },
+        { "name": "movesHoldBothTrees", "kind": "hold" },
         { "name": "treesShareNoRow", "kind": "hold" },
         { "name": "projectsShareOnlyAdmission", "kind": "hold" },
         { "name": "twoTreesAtOnce", "kind": "witness" },
@@ -981,6 +983,18 @@
           "patch": "tests/models/lock-order/faults/second-run-stays-narrow.patch",
           "violates": "everyTransactionEnds",
           "stage": "exhaustive"
+        },
+        {
+          "name": "move-forgets-its-destination",
+          "patch": "tests/models/lock-order/faults/move-forgets-its-destination.patch",
+          "violates": "movesHoldBothTrees",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "sweep-tells-one-issue-at-a-time",
+          "patch": "tests/models/lock-order/faults/sweep-tells-one-issue-at-a-time.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
         }
       ],
       "depths": {
@@ -991,7 +1005,7 @@
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 60, "module": "lock_order_deep" },
-          "exhaustive": { "workers": 4, "heap": "4G", "module": "lock_order_deep", "timeout": "30m", "timeouts": { "transpile": "2m" } }
+          "exhaustive": { "workers": 4, "heap": "4G", "module": "lock_order_deep", "timeout": "25m", "timeouts": { "transpile": "2m" } }
         }
       },
       "inputs": []

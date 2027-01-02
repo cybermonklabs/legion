@@ -500,7 +500,7 @@ class RequiredTest(RequiredFixture):
             (internal + 'daemon', both), (internal + 'platform/pg', both), (internal + 'record', both),
             (internal + 'store', both), (internal + 'store/migrations', both), (internal + 'treelock', both),
             (internal + 'admit', classes), ('packages/daemon/cmd/legiond', classes),
-            ('packages/envoy/internal/store', set()), ('tests/models', set()),
+            ('packages/envoy/internal/store', set()), ('tests/models', classes),
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
