@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/live-rig.sh"
 
 usage() {
-  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [--case messages|pause-resume | --control pause|resume]' >&2
+  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [--case messages|pause-resume | --control pause|resume [--fixture]]' >&2
   exit 2
 }
 
@@ -31,60 +31,37 @@ run_case() (
       "$evidence_dir" pass standin
 )
 
-run_control() (
-  local control=$1 evidence_dir=$2 kit status=0 line kind="project-${1}d"
-  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    say 'A control must build its test driver from the mutated sources. Unset LIVE_RIG_PREBUILT.' >&2
-    exit 2
-  fi
-  evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-$control-evidence.XXXXXXXX")}
-  mkdir -p "$evidence_dir"
-  evidence_dir=$(realpath "$evidence_dir")
-  if [ -e "$evidence_dir/proof.log" ] || [ -e "$evidence_dir/mutation.diff" ]; then
-    say 'Use a new evidence directory for each control.' >&2
-    exit 2
-  fi
-  kit=$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-control.XXXXXXXX")
-  trap 'rm -rf -- "$kit"' EXIT
-  say "scratch sources: $kit/source"
-  controller_rig_scratch_copy "$kit/source"
-  local control_dir="$root/scripts/e2e/controls/controller-inbound-s7"
-  cp "$control_dir/$control.patch" "$evidence_dir/mutation.diff"
-  local refused
-  if ! refused=$(GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply --check "$evidence_dir/mutation.diff" 2>&1); then
-    printf '%s\n' "$refused" >&2
-    say "control could not be applied: $control.patch does not apply to this checkout, so the control ran nothing (evidence: $evidence_dir)" >&2
-    exit 2
-  fi
-  GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply "$evidence_dir/mutation.diff"
-  (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
+# control_patch SOURCE DIFF CONTROL lays the control's patch over SOURCE, a copy in DIFF, and fails, changing
+# nothing, where it does not apply.
+control_patch() {
+  cp "$root/scripts/e2e/controls/controller-inbound-s7/$3.patch" "$2"
+  git -C "$1" apply --check "$2" && git -C "$1" apply "$2"
+}
 
-  env -u GOWORK -u LEGION_E2E_LEGION_BINARY -u LEGION_E2E_PREBUILT_ENVOY \
-    LIVE_RIG_CHECKOUT_GIT="$root" LIVE_RIG_SOURCE_REVISION="$(git -C "$root" rev-parse --verify HEAD)" \
-    CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence_dir" \
-    bash "$kit/source/scripts/e2e/controller-inbound-rig.sh" --case pause-resume 2>&1 |
-    tee "$evidence_dir/control.log" || status=${PIPESTATUS[0]}
+run_control() (
+  local control=$1 line kind="project-${1}d" proof
+  controller_rig_control ${fixture:+--fixture} controller-inbound "$control" "$2" CONTROLLER_INBOUND_EVIDENCE_DIR \
+    control_patch "$pause_test" scripts/e2e/controller-inbound-rig.sh --case pause-resume
+  proof=$controller_rig_evidence/proof.log
   line='^[[:space:]]+[^:]+:[0-9]+: controller'
-  if [ "$status" -ne 1 ] ||
-    ! grep -Eq "^--- FAIL: $pause_test \(" "$evidence_dir/proof.log" ||
-    [ "$(grep -cE "$line received $kind: session=[^ ]+ event=[^ ]+ seq=[0-9]+\$" "$evidence_dir/proof.log")" != 1 ] ||
-    [ "$(grep -cE "$line transcript holds 1 $kind cards: session=[^ ]+\$" "$evidence_dir/proof.log")" != 1 ] ||
-    [ "$(grep -cE "$line (received|transcript holds) " "$evidence_dir/proof.log")" != 2 ] ||
-    ! grep -q 'completed both audience checks for controller session ' "$evidence_dir/proof.log" ||
-    ! grep -Eq '^ok teardown \(' "$evidence_dir/control.log" ||
-    grep -q "the run's sweep of its own processes failed" "$evidence_dir/control.log"; then
-    say "FAIL control $control: expected one $kind receipt, one $kind transcript card, nothing else and a clean teardown (evidence: $evidence_dir)" >&2
+  if [ "$(grep -cE "$line received $kind: session=[^ ]+ event=[^ ]+ seq=[0-9]+\$" "$proof")" != 1 ] ||
+    [ "$(grep -cE "$line transcript holds 1 $kind cards: session=[^ ]+\$" "$proof")" != 1 ] ||
+    [ "$(grep -cE "$line (received|transcript holds) " "$proof")" != 2 ] ||
+    ! grep -q 'completed both audience checks for controller session ' "$proof"; then
+    say "FAIL control $control: expected one $kind receipt, one $kind transcript card and nothing else (evidence: $controller_rig_evidence)" >&2
     exit 1
   fi
-  say "controller inbound control $control: observed the expected $kind receipt and card (evidence: $evidence_dir)"
+  say "controller inbound control $control: observed the expected $kind receipt and card (evidence: $controller_rig_evidence)"
 )
 
+fixture=''
 case $# in
   0) selection=both ;;
-  2)
-    case "$1:$2" in
-      --case:messages | --case:pause-resume) selection=$2 ;;
-      --control:pause | --control:resume) selection=control ;;
+  2 | 3)
+    case "$1:$2:${3:-}" in
+      --case:messages: | --case:pause-resume:) selection=$2 ;;
+      --control:pause: | --control:resume:) selection=control ;;
+      --control:pause:--fixture | --control:resume:--fixture) selection=control fixture=1 ;;
       *) usage ;;
     esac
     ;;

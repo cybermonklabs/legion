@@ -1,7 +1,8 @@
 # lib/controller-rig.sh
 
 What the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
-[`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) for a control's scratch copy.
+[`controller-inbound-rig.sh`](../controller-inbound-rig.md#controller-inbound-rigsh) and [`controller-feeds.sh`](../controller-feeds.md#controller-feedssh) for their whole rig and controls,
+and [`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) for a control's scratch copy.
 Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
 
 ```sh
@@ -9,6 +10,7 @@ Each sources it once `root` names the checkout, and defines `say` before it call
 controller_rig_omp_binary          # before the rig's run
 ( controller_rig_unset_session; controller_rig_prebuilt "$prebuilt" "$checkout"; …; live_rig_proof … )
 controller_rig_scratch_copy DIR [PATH…]     # a control's scratch copy
+controller_rig_control SLUG CONTROL EVIDENCE EVIDENCE_VAR MUTATE TEST SCRIPT [ARG…]     # one whole control
 ```
 
 `controller_rig_omp_binary`: an issue pod's `/opt/omp/bin/omp` is the agent-session wrapper script, with Oh My Pi's binary beside it as `omp.real`.
@@ -23,3 +25,12 @@ an empty `PREBUILT` changes nothing.
 
 `controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, omitting Git and Jujutsu metadata, installed dependencies and the local CodeGraph index;
 the caller installs the copy's packages where it needs them and lays its mutation over the copy.
+
+`controller_rig_control SLUG CONTROL EVIDENCE EVIDENCE_VAR MUTATE TEST SCRIPT [ARG…]` runs one negative control, in the caller's subshell or as the script's last step, so that the two controller drivers cannot drift apart:
+
+1. It refuses with exit 2 a set `LIVE_RIG_PREBUILT`, since a control builds its driver from the changed sources, and an evidence directory that already holds `proof.log` or `mutation.diff`. `EVIDENCE` empty takes a fresh `SLUG-CONTROL-evidence.*` directory under `TMPDIR`.
+2. It copies the checkout into a `SLUG-control.*` directory under `TMPDIR` (`controller_rig_scratch_copy`), which an EXIT trap removes, and runs `MUTATE SOURCE DIFF CONTROL`, a function of the caller's that changes the copy and writes its diff to `DIFF`, `mutation.diff` in the evidence directory. Where `MUTATE` fails, it changes nothing: the run prints its reason, then `control could not be applied`, and exits 2, not 1, since a control that ran nothing says nothing of the proof.
+3. It installs the copy's packages (`install.log`) and runs `bash SOURCE/SCRIPT ARG…` with `GOWORK`, `LEGION_E2E_LEGION_BINARY` and `LEGION_E2E_PREBUILT_ENVOY` unset, `GIT_CEILING_DIRECTORIES` at the copy, `LIVE_RIG_CHECKOUT_GIT` at the checkout, `LIVE_RIG_SOURCE_REVISION` at the checkout's `HEAD` where it has `.git`, and `EVIDENCE_VAR` at the evidence directory; its output goes to `control.log` too.
+4. It exits 1, naming what it missed, unless that run exited 1, failed at its `proof` check with the driver's exit 1, printed `TEST`'s own `--- FAIL` line in `proof.log`, and tore down cleanly (`ok teardown`, and no failed sweep).
+
+It leaves the evidence directory in `controller_rig_evidence`, for the caller's own checks of `proof.log`.

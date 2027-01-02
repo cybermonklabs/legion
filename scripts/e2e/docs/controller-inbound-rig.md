@@ -40,12 +40,16 @@ Neither audience contains a pause or resume notice.
 ```sh
 bash scripts/e2e/controller-inbound-rig.sh --control pause
 bash scripts/e2e/controller-inbound-rig.sh --control resume
+bash scripts/e2e/controller-inbound-rig.sh --control pause --fixture
 ```
 
-Each control restores one old automatic notice in a separate source copy.
-It succeeds only if the proof sees one copy in the listener and one transcript card for that notice, both audience assertions complete, and teardown succeeds.
-A patch that does not apply to the checkout runs nothing: the control prints `control could not be applied` and exits 2, not 1, so a stale patch never reads as a blind proof.
+Each control restores one old automatic notice, the patch `controls/controller-inbound-s7/<control>.patch`, in a separate source copy.
+With `--fixture`, the checkout itself must be a clean commit whose change over its parent is exactly that patch, and the proof runs on it as it is.
+It succeeds only if the proof fails, with its own `--- FAIL` line, after it sees one copy in the listener and one transcript card for that notice and both audience assertions complete, and teardown succeeds.
+A patch that does not apply, or a fixture commit that is not exactly the patch, runs nothing: the control prints `control could not be applied` and exits 2, not 1, so a stale patch never reads as a blind proof.
+A run that refuses (exit 2) leaves the control at exit 2 too.
 Give each control a fresh evidence directory and leave `LIVE_RIG_PREBUILT` unset, so it builds the mutated sources.
-Its directory includes `mutation.diff`, `install.log`, `control.log` and `proof.log`.
+Its directory includes `mutation.diff`, `install.log` (not with `--fixture`), `fixture.txt` (with it), `control.log` and `proof.log`.
+[`lib/controller-rig.sh`](./lib/controller-rig.md#libcontroller-rigsh)'s `controller_rig_control` runs each control, as it runs the feed proof's.
 
 Run [the two-project feed proof](./controller-feeds.md) separately to exercise the three routine feeds and controller-role recovery.
