@@ -3,12 +3,12 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/topology
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -873,7 +873,7 @@
+@@ -890,7 +890,7 @@
  	if layout.Step == natslayout.StepNative {
  		grant = natslayout.AtNative(string(entry.Kind), grant)
  	}
--	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
-+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: true, Account: account}, placed
+-	return Decision{Name: entry.Name(), Grant: grant, Owner: owner, Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
++	return Decision{Name: entry.Name(), Grant: grant, Owner: owner, Families: familiesOf(entry.Kind), Drawn: true, Account: account}, placed
  }
  
- func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+ func operatesStreams(kind config.NATSServiceKind) bool {
