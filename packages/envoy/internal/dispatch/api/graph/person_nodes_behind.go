@@ -32,9 +32,7 @@ type listedPersonNode struct {
 }
 
 func (node listedPersonNode) place() keyset.Place {
-	return keyset.Place{
-		keyset.IntegerValue(node.createdAt.UnixMicro()), keyset.TextValue(node.kind), keyset.TextValue(node.id), keyset.IntegerValue(0),
-	}
+	return ops.PlaceOf(&node.createdAt, node.kind, node.id, 0)
 }
 
 func (node listedPersonNode) target() refs.Target {

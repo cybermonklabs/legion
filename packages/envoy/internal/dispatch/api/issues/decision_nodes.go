@@ -7,16 +7,20 @@ import (
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// IssueDecisions are the decisions of one issue, open questions among them, before any of their trees is
-// built.
+// IssueDecisions is one page of the decisions of one issue, open questions among them, before any of their
+// trees is built.
 type IssueDecisions struct {
 	// Nodes is the node of each decision, and the document that holds it.
 	Nodes []DecisionNode
+	// Total counts the whole list, with a decision whose stored words do not parse, which no page holds.
+	Total int
+	Next  *string
 
 	key      string
 	byTarget map[refs.Target]decisionEntry
@@ -30,9 +34,9 @@ type DecisionNode struct {
 	Document *ops.Document
 }
 
-// ReadIssueDecisions reads every decision of the issue key, or with specMarks those that shaped a block of
-// its spec.
-func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key string, specMarks bool) (IssueDecisions, error) {
+// ReadIssueDecisions reads page of the decisions of the issue key, or with specMarks of those that shaped a
+// block of its spec.
+func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key string, specMarks bool, page keyset.Page) (IssueDecisions, error) {
 	var spec string
 	var err error
 	if specMarks {
@@ -40,19 +44,33 @@ func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key st
 			return IssueDecisions{}, err
 		}
 	}
-	entries, _, err := s.readDecisionEntries(ctx, who, key, spec, true)
+	decisions := IssueDecisions{key: key, byTarget: map[refs.Target]decisionEntry{}}
+	cut := func(entries []decisionEntry) []decisionEntry {
+		decisions.Total = len(entries)
+		entries, decisions.Next = keyset.Sort(page, entries, decisionEntry.place)
+		return entries
+	}
+	chosen := cut
+	if specMarks {
+		chosen = func(entries []decisionEntry) []decisionEntry { return entries }
+	}
+	entries, _, err := s.readDecisionEntries(ctx, who, key, spec, chosen)
 	if err != nil {
 		return IssueDecisions{}, err
 	}
-	decisions := IssueDecisions{
-		Nodes: make([]DecisionNode, len(entries)), key: key, byTarget: make(map[refs.Target]decisionEntry, len(entries)),
+	if specMarks {
+		entries = cut(entries)
 	}
 	project, _, _ := strings.Cut(key, "-")
-	for index, entry := range entries {
+	for _, entry := range entries {
 		decisions.byTarget[entry.target()] = entry
-		decisions.Nodes[index] = entry.graphNode(key, project)
+		decisions.Nodes = append(decisions.Nodes, entry.graphNode(key, project))
 	}
 	return decisions, nil
+}
+
+func (entry decisionEntry) place() keyset.Place {
+	return ops.PlaceOf(entry.made.at, entry.Node.Kind, entry.Node.ID, 0)
 }
 
 func (entry decisionEntry) graphNode(issue, project string) DecisionNode {

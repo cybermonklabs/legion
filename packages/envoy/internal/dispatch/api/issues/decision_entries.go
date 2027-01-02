@@ -246,7 +246,7 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	entries, byNode, err := s.readDecisionEntries(ctx, who, key, specRefKey, false)
+	entries, byNode, err := s.readDecisionEntries(ctx, who, key, specRefKey, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,13 +273,15 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, specRefKey string, made bool) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
+// readDecisionEntries reads the decisions of key. With chosen, which also asks who made each, it reads the
+// words of those alone that chosen keeps.
+func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, specRefKey string, chosen func([]decisionEntry) []decisionEntry) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
-	scoped := ""
+	scoped, made := "", chosen != nil
 	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
 	if specRefKey != "" {
 		scoped, args = decisionEntriesOnSpec, append(args, specRefKey)
@@ -375,6 +377,9 @@ func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, 
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
+	}
+	if made {
+		entries = chosen(entries)
 	}
 	nodes := make([]decisionread.Node, len(entries))
 	for index, entry := range entries {
