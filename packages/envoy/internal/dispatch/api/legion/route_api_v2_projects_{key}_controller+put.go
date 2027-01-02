@@ -38,7 +38,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
 		RefusalForm: routing.RefusalProblem,
-		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil},
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil}, Row: "Clear the Legion controller of",
+			Example: "clear the Legion controller of this project",
 			Since:   goingapi.Since{Read: "GET /projects/{key}/controller", Members: []string{"session", "status_session"}},
 			Heading: "Clear the Legion controller of {key}: its writes stop for the whole project until its daemon publishes again",
 			Unfilled: map[string]string{
