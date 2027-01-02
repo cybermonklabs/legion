@@ -199,7 +199,6 @@ var sideBySideHeaders = map[string]map[string][]string{
 	"GET /api/v1/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
 	"GET /api/v2/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
 	"POST /api/v1/agents/{session_id}/messages":      sendHeaders,
-	"POST /api/v2/agents/{session_id}/messages":      sendHeaders,
 	"POST /api/v1/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"PUT /api/v2/asks/{id}/rewrite":                  {graphkit.TestModelHeader: {"tour"}},

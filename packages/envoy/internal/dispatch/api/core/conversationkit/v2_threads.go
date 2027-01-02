@@ -73,10 +73,6 @@ func MissingMessageV2(id string) error {
 	return core.Errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
-func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "message", core.CommentHeldSQL, MissingMessageV2(id))
-}
-
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner core.Owner, artifactFilter string, query core.PageQuery) (core.Page[model.Comment], error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {

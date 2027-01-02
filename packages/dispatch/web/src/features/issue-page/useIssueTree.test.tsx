@@ -1518,8 +1518,6 @@ test("an edit on an issue refreshes the names reads whose key names the issue an
   const editsWords = [
     feedEvent("comment.edited", { anchor: null, ask_id: null, id: "comment-1" }),
     feedEvent("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
-    feedEvent("message.edited", { id: "message-1", in_reply_to: null }),
-    feedEvent("message.deleted", { id: "message-1", in_reply_to: null }),
     feedEvent("ask.edited", { anchor: null, id: "ask-1" }),
     feedEvent("artifact.version", { artifact_id: plan.id, name: "Plan" }),
     feedEvent("artifact.renamed", { artifact: plan }),

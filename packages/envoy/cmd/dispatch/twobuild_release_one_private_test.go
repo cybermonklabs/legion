@@ -56,16 +56,15 @@ func TestADirectConversationOfAPrivateProjectReadsAsMissingByIDOnBothBuilds(t *t
 			t.Errorf("%s holds the conversation's words: %s", what, got)
 		}
 	}
-	messages, comments := []string{"/api/v1/messages/", "/api/v2/messages/"}, []string{"/api/v1/comments/", "/api/v2/comments/"}
 	for _, read := range []struct {
 		build string
 		p     *dispatchProcess
 		paths []string
 		ids   []string
 	}{
-		{"the base", base, messages, []string{message, answer}},
-		{"release 1", head, messages, []string{message, answer}},
-		{"release 1", head, comments, []string{message, answer, post}},
+		{"the base", base, []string{"/api/v1/messages/", "/api/v2/messages/"}, []string{message, answer}},
+		{"release 1", head, []string{"/api/v1/messages/"}, []string{message, answer}},
+		{"release 1", head, []string{"/api/v1/comments/", "/api/v2/comments/"}, []string{message, answer, post}},
 	} {
 		for _, path := range read.paths {
 			unknown := releaseOneCall(t, read.p, http.MethodGet, path+uuid.NewString(), nil, asUser(outsider))
@@ -81,7 +80,7 @@ func TestADirectConversationOfAPrivateProjectReadsAsMissingByIDOnBothBuilds(t *t
 			}
 		}
 	}
-	for _, path := range []string{"/api/v2/agents/%s/comments", "/api/v1/agents/%s/messages", "/api/v2/agents/%s/messages"} {
+	for _, path := range []string{"/api/v2/agents/%s/comments", "/api/v1/agents/%s/messages"} {
 		listed := releaseOneCall(t, head, http.MethodGet, fmt.Sprintf(path, s), nil, asUser(outsider))
 		requireAlike("release 1: GET "+path, listed, releaseOneCall(t, head, http.MethodGet, fmt.Sprintf(path, uuid.NewString()), nil, asUser(outsider)))
 		if path != "/api/v1/agents/%s/messages" && !strings.Contains(string(listed.body), `"total":0`) {

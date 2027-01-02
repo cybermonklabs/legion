@@ -414,8 +414,8 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			return asking(http.MethodPost, "/api/v1/agents/"+of.session+"/messages", of.key, map[string]any{"body": "Which port is it?", "delivery": "btw"})
 		},
 	}
-	for name, path := range map[string]string{"v1": "/api/v1/messages/", "v2": "/api/v2/messages/"} {
-		reads["the read by "+name] = func(of sent) *httptest.ResponseRecorder { return asking(http.MethodGet, path+of.id, "", nil) }
+	reads["the read by v1"] = func(of sent) *httptest.ResponseRecorder {
+		return asking(http.MethodGet, "/api/v1/messages/"+of.id, "", nil)
 	}
 	for name, after := range map[string]string{"thread": "", "thread with its blocks": "?include=blocks", "followers": "/followers"} {
 		reads["the read of its "+name] = func(of sent) *httptest.ResponseRecorder {
@@ -520,7 +520,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			return asking(http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself})
 		},
 		"the state of": func(attempt int) *httptest.ResponseRecorder {
-			return asking(http.MethodPut, fmt.Sprintf("/api/v2/messages/%s/deliveries/%d/state", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself, "state": "accepted"})
+			return asking(http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself, "state": "accepted"})
 		},
 		"the answer to": func(attempt int) *httptest.ResponseRecorder {
 			return asking(http.MethodPost, "/api/v1/messages/"+toHidden.id+"/reply", uuid.NewString(), map[string]any{"actor": itself, "attempt": attempt, "body": "Mine."})
@@ -585,8 +585,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	}
 
 	keys := map[string]string{
-		"/api/v1/messages/": uuid.NewString(), "/api/v2/messages/": uuid.NewString(),
-		"/api/v1/comments/": uuid.NewString(), "/api/v2/comments/": uuid.NewString(),
+		"/api/v1/messages/": uuid.NewString(), "/api/v1/comments/": uuid.NewString(), "/api/v2/comments/": uuid.NewString(),
 	}
 	type retried struct {
 		model.CommentDelivery

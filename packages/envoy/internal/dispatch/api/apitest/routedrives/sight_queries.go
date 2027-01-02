@@ -77,7 +77,11 @@ func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.Proje
 		}
 	}
 	for _, kind := range []string{"issue", "ask", "comment", "message", "artifact"} {
-		for _, id := range f.PlantedIDs[kind] {
+		ids := f.PlantedIDs[kind]
+		if kind == "comment" && route.Version == core.ApiV2ForTest {
+			ids = append(slices.Clone(ids), of.Message)
+		}
+		for _, id := range ids {
 			other := of
 			switch kind {
 			case "issue":

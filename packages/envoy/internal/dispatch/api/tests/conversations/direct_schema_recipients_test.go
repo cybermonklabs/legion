@@ -33,7 +33,7 @@ func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T)
 	}
 	beforeSchema := pmdoc.ServedSchema()
 	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
-	route := tour.RequireMounted(t, http.MethodPost, "/issues/{key}/messages")
+	route := tour.RequireMounted(t, http.MethodPost, "/issues/{key}/comments")
 	key := uuid.NewString()
 	request := testserver.TourRequest{
 		Path:   map[string]string{"key": issue.Key},

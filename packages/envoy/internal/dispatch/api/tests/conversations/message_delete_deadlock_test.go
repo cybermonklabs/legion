@@ -128,7 +128,7 @@ func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store
 // block-row gate lets the delivery wait first, so the delete closes and detects the cycle after the gate opens.
 func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
+	for version, posts := range map[string]string{"v1": "/api/v1/messages/", "v2": "/api/v2/comments/"} {
 		for _, keyed := range []bool{false, true} {
 			name := version + map[bool]string{false: "/unkeyed", true: "/keyed"}[keyed]
 			if version == "v1" && keyed {
@@ -170,7 +170,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 					key = "delete-during-fill"
 				}
 				send := func() *httptest.ResponseRecorder {
-					request := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/"+version+"/messages/"+messageID, nil, "alice").WithContext(ctx)
+					request := apitest.NewDispatchRequest(t, http.MethodDelete, posts+messageID, nil, "alice").WithContext(ctx)
 					if key != "" {
 						request.Header.Set(contracts.IdempotencyKeyHeader, key)
 					}
@@ -285,7 +285,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 
 func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
+	for version, posts := range map[string]string{"v1": "/api/v1/messages/", "v2": "/api/v2/comments/"} {
 		for _, state := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure} {
 			t.Run(version+"/"+state, func(t *testing.T) {
 				t.Parallel()
@@ -304,7 +304,7 @@ func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 				apitest.SeedExec(t, database, "the message update fault trigger", `
 					create trigger message_delete_fault before update of body on messages
 					for each row execute function message_delete_fault()`)
-				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/messages/"+message, nil, "alice")
+				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, posts+message, nil, "alice")
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "WRITE_CONFLICT" {
 					t.Fatalf("delete refused with %s: %d %s, want 503 WRITE_CONFLICT", state, answer.Code, answer.Body.String())
 				}

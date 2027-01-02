@@ -1,0 +1,23 @@
+kind: Removed
+body: |-
+  The twelve message routes of `/api/v2` are gone. Each answers `410 API_ROUTE_ENDED`, which names the route to call in its place. An issue message and a message to an agent are comments with the same ids, and `/api/v1` still serves its message routes.
+
+  | Gone | Call in its place |
+  | --- | --- |
+  | `GET /api/v2/agents/{session_id}/messages` | `GET /api/v2/agents/{session_id}/comments` |
+  | `POST /api/v2/agents/{session_id}/messages` | `POST /api/v2/agents/{session_id}/comments`, with `reply_to` for `in_reply_to` and `reply_to_block` for `in_reply_to_block` |
+  | `GET /api/v2/issues/{key}/messages` | `GET /api/v2/issues/{key}/comments`, which lists every comment of the issue |
+  | `POST /api/v2/issues/{key}/messages` | `POST /api/v2/issues/{key}/comments`, with the recipient in `mentions`, `reply_to` for `in_reply_to` and `reply_to_block` for `in_reply_to_block` |
+  | `GET /api/v2/issues/{key}/message-threads` | `GET /api/v2/issues/{key}/comment-threads` |
+  | `GET /api/v2/messages/{id}` | `GET /api/v2/comments/{id}`, which gives a reply with the replies below it, not its whole thread |
+  | `PATCH /api/v2/messages/{id}` | `PATCH /api/v2/comments/{id}` |
+  | `DELETE /api/v2/messages/{id}` | `DELETE /api/v2/comments/{id}` |
+  | `GET /api/v2/messages/{id}/corrections` | `GET /api/v2/comments/{id}/corrections` |
+  | `POST /api/v2/messages/{id}/deliveries` | `POST /api/v2/comments/{id}/deliveries`, with `target` |
+  | `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` | `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` |
+  | `POST /api/v2/messages/{id}/replies` | `POST /api/v2/comments/{id}/replies`, with `target` |
+
+  A comment route ignores a field that it does not know, so a request that still sends `in_reply_to` there stores a post that answers nothing. On an issue, a post with one mention of a session that Dispatch does not know waits for that session where a person wrote it, and fails where an agent did; the message route kept both.
+time: 2027-01-01T11:00:00Z
+custom:
+  Issue: INFRA-10495

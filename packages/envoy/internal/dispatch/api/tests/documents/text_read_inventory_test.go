@@ -144,7 +144,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
 		"issues/{key}/events", "artifacts/{id}/events", "artifacts/{id}", "artifacts/{id}/versions":
@@ -212,11 +212,6 @@ var (
 		{path: "threads[].message.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageThread = []scopedTextAt{{path: "message", kind: "message"}, {path: "replies[]", kind: "message"},
 		{path: "message.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
-	scopedMessageThreadV2 = []scopedTextAt{{path: "", kind: "message"}, {path: "replies[]", kind: "message"},
-		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder},
-		{path: "blocks.item"}, {path: "blocks.item.parent"}}
-	scopedMessageItems = []scopedTextAt{{path: "items[]", kind: "message"}, {path: "items[].replies[]", kind: "message"},
-		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"},
 		{path: "recipients[].message.reply_block", id: scopedReadHolder}, {path: "recipients[].replies[].reply_block", id: scopedReadHolder}}
 	scopedReplyBlocks        = []scopedTextAt{{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}

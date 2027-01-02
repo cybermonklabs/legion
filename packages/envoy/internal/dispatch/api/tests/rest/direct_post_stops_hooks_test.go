@@ -64,12 +64,12 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 }
 
 // TestATakeOfAWithdrawnAttemptIsRefused: once a Stop of S records the withdrawal of a direct
-// post's attempt, S's take of that attempt at each take route (the comment take, the message accept
-// of /api/v1 and the message state of /api/v2) is answered 409 ACCEPT_WITHDRAWN, and the attempt
-// keeps its withdrawn_at and no accepted_at, with no comment.accepted.
-// Every earlier refusal keeps its code: S's repeat of a take the Stop followed is
-// answered as a repeat is (409 ACCEPT_ALREADY_ACCEPTED, but 200 with nothing written at the message
-// state of /api/v2), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
+// post's attempt, S's take of that attempt at each take route (the comment take and the message
+// accept of /api/v1) is answered 409 ACCEPT_WITHDRAWN, and the attempt keeps its withdrawn_at and no
+// accepted_at, with no comment.accepted.
+// Every earlier refusal keeps its code: S's repeat of a take the Stop followed is answered as a
+// repeat is (409 ACCEPT_ALREADY_ACCEPTED), and a withdrawn attempt a Retry superseded is
+// 409 ACCEPT_SUPERSEDED. A take
 // that does not read withdrawn_at fails the first row of each route; one that reads it before the
 // other checks fails the other two.
 func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
@@ -99,14 +99,11 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 	for _, route := range []struct {
 		name, method, path string
 		body               map[string]any
-		repeat             apitest.DirectAnswer
 	}{
 		{"the comment take", http.MethodPut, "/api/v2/comments/%s/deliveries/%d/state",
-			map[string]any{"state": "accepted", "actor": actor}, apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}},
+			map[string]any{"state": "accepted", "actor": actor}},
 		{"the message accept of /api/v1", http.MethodPost, "/api/v1/messages/%s/deliveries/%d/accept",
-			map[string]any{"actor": actor}, apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}},
-		{"the message state of /api/v2", http.MethodPut, "/api/v2/messages/%s/deliveries/%d/state",
-			map[string]any{"state": "accepted", "actor": actor}, apitest.DirectAnswer{Status: http.StatusOK, Code: ""}},
+			map[string]any{"actor": actor}},
 	} {
 		take := func(t *testing.T, post string, attempt int) *httptest.ResponseRecorder {
 			t.Helper()
@@ -139,8 +136,8 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 				t.Fatalf("S's take: status=%d body=%s, want 200", took.Code, took.Body.String())
 			}
 			stop(t, taken)
-			if again := take(t, taken, 1); !route.repeat.Holds(again) {
-				t.Errorf("S's repeat after its Stop: status=%d body=%s, want %d %s", again.Code, again.Body.String(), route.repeat.Status, route.repeat.Code)
+			if again := take(t, taken, 1); !(apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}).Holds(again) {
+				t.Errorf("S's repeat after its Stop: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
 			}
 			if state, want := written(t, taken, 1), "withdrawn true, accepted true, 1 comment.accepted"; state != want {
 				t.Errorf("the repeat left %s, want %s", state, want)

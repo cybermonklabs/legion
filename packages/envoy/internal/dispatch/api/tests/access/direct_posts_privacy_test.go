@@ -101,7 +101,7 @@ func (f *directPostSight) plant(t *testing.T) {
 	}
 	f.posts = []directPostOfHidden{
 		f.answered(t, "a post of the comments route", "/api/v2/agents/"+directHiddenAgent+"/comments", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
-		f.answered(t, "a post of the messages route", "/api/v2/agents/"+directHiddenAgent+"/messages", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
+		f.answered(t, "a post of the messages route", "/api/v1/agents/"+directHiddenAgent+"/messages", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
 		f.copied(t),
 		f.ofAgent(t, "a post of another agent", directHiddenPeer, directHiddenAgent),
 	}
@@ -310,7 +310,6 @@ func directListRoutes() []directListRoute {
 	return []directListRoute{
 		{path: "/api/v2/agents/%s/comments", counted: true},
 		{path: "/api/v1/agents/%s/messages"},
-		{path: "/api/v2/agents/%s/messages", counted: true},
 	}
 }
 
@@ -332,10 +331,8 @@ func (f *directPostSight) itemRoutes() []directItemRoute {
 		{path: "/api/v2/comments/{id}/corrections"},
 		{path: "/api/v2/comments/{id}/followers"},
 		{path: "/api/v1/messages/{id}", words: true},
-		{path: "/api/v2/messages/{id}", words: true},
 		{path: "/api/v1/messages/{id}/blocks", words: true, blocks: true},
 		{path: "/api/v1/messages/{id}/history"},
-		{path: "/api/v2/messages/{id}/corrections"},
 		{path: "/api/v1/issues/" + f.Seen.Issue + "/messages/{id}"},
 		{path: "/api/v1/references?to=" + to + "{id}"},
 		{path: "/api/v2/references?to=" + to + "{id}"},
@@ -379,7 +376,7 @@ func (f *directPostSight) requireHidden(t *testing.T, callers []directCaller, po
 // copy of a stored message, a post of another agent of the project, and a post of the outsider's
 // own), read as an id no post has to a full member outside the project, by their browser, their
 // agent's token and their personal token, and to a member of the project by a token that names the
-// public project alone. The three lists of the agent's conversations answer them as for an agent
+// public project alone. The two lists of the agent's conversations answer them as for an agent
 // nobody knows, with a count of 0; each read by id, the reference reads among them, answers for the
 // post and for its answer as for a random id; search and a comment of a public project that names
 // the posts show none of their words. The person who wrote the posts, a member of the project and
@@ -582,7 +579,7 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 		t.Run(step, func(t *testing.T) {
 			f.requireHidden(t, callers, every)
 			for _, post := range every {
-				for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/"} {
+				for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/"} {
 					answer, want := f.get(t, path+post.id, apitest.BrokerTestPerson), http.StatusNotFound
 					if slices.Contains(there, post) {
 						want = http.StatusOK
@@ -610,7 +607,7 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 // attempt, pending, and no recipient. The repeat under the same key gives one answer for both too,
 // once the attempt was sent, once the agent took it, where a person's browser wrote it (a take of a
 // post that a token wrote is refused), once the agent answered it, and where the attempt failed with
-// an error that holds the agent's title. After it the caller's three lists, and each read by id of the
+// an error that holds the agent's title. After it the caller's two lists, and each read by id of the
 // post, answer alike for both agents, a search of the posts' word finds neither post, and a reply to
 // the post, or to another post of the agent's conversation, is refused as one that names no post. The
 // callers are a person outside the project, that person's agent, that person's token, and a member's
@@ -635,13 +632,6 @@ func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *test
 func TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV1(t *testing.T) {
 	t.Parallel()
 	requirePostsAnsweredAsToNobody(t, "/api/v1/agents/%s/messages", "in_reply_to")
-}
-
-// TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV2: the same on the message
-// route of /api/v2.
-func TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV2(t *testing.T) {
-	t.Parallel()
-	requirePostsAnsweredAsToNobody(t, "/api/v2/agents/%s/messages", "in_reply_to")
 }
 
 func requirePostsAnsweredAsToNobody(t *testing.T, route, parentKey string) {

@@ -102,7 +102,7 @@ func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 	if _, err := api.ServerDepsForTest(s).Envoy.Role(context.Background(), "planner"); err == nil || !strings.Contains(err.Error(), canary) {
 		t.Fatalf("the listener's failure reads %v, want it to carry the canary", err)
 	}
-	for _, pattern := range []string{"/api/v1/messages/{id}", "/api/v2/messages/{id}"} {
+	for _, pattern := range []string{"/api/v1/messages/{id}", "/api/v2/comments/{id}"} {
 		route := testserver.TableRoute(t, http.MethodGet+" "+pattern)
 		for _, lookup := range lookups {
 			t.Run(lookup.name+" on "+pattern, func(t *testing.T) {

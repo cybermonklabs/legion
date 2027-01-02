@@ -224,7 +224,7 @@ func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
 	recipient := testserver.PeopleSession(t, tour, issue, apitest.TourRecipient)
 	other := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
 	reply := func(message, session string, caller testserver.TourCaller) *httptest.ResponseRecorder {
-		return testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/messages/"+message+"/replies", caller, map[string]any{
+		return testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/comments/"+message+"/replies", caller, map[string]any{
 			"attempt": 1, "body": "Got it.", "actor": map[string]string{"kind": "session", "id": session},
 		})
 	}
@@ -247,13 +247,13 @@ func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
 	personIssue := tour.Issue(t)
 	const replySession = "session-people-inbox"
 	replier := testserver.PeopleSession(t, tour, personIssue, replySession)
-	messagePath := "/api/v2/issues/" + personIssue.Key + "/messages"
-	root := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "post a person's issue message", testserver.PeopleRequest(t, tour,
-		http.MethodPost, messagePath, person, map[string]string{"body": "What did the canary show?"}), http.StatusCreated))
-	postReply := func(text string) model.Message {
+	commentPath := "/api/v2/issues/" + personIssue.Key + "/comments"
+	root := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "post a person's issue comment", testserver.PeopleRequest(t, tour,
+		http.MethodPost, commentPath, person, map[string]string{"body": "What did the canary show?"}), http.StatusCreated))
+	postReply := func(text string) model.Comment {
 		t.Helper()
-		return apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "post an agent reply for the person", testserver.PeopleRequest(t, tour,
-			http.MethodPost, messagePath, replier, map[string]any{"body": text, "in_reply_to": root.ID,
+		return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "post an agent reply for the person", testserver.PeopleRequest(t, tour,
+			http.MethodPost, commentPath, replier, map[string]any{"body": text, "reply_to": root.ID,
 				"actor": map[string]string{"kind": "session", "id": replySession}}), http.StatusCreated))
 	}
 	before := postReply("The canary passed.")
@@ -711,7 +711,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 			}
 			reply := func(who string) *httptest.ResponseRecorder {
 				t.Helper()
-				return request(who, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+				return request(who, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 					"actor": map[string]string{"kind": "session", "id": who}, "attempt": 1, "body": "The version is 4.",
 				})
 			}

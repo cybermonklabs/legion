@@ -20,7 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		return (&Server{Server: s}).admitsStoredTake(arg0, arg1, arg2)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
+	Successor:   core.SuccessorIs(http.MethodPut, "/comments/{id}/deliveries/{attempt}/state"),
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{

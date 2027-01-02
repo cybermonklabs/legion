@@ -68,13 +68,13 @@ func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, ses
 	}
 }
 
-// INFRA-258. A single-session send without an Idempotency-Key is sent, as any write without one
+// A single-session send without an Idempotency-Key is sent, as any write without one
 // is: it is only not replayed.
 func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
+	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
 		"body": "Status?", "delivery": "btw",
 	}, "alice")
 	if keyless.Code != http.StatusCreated || apitest.Replayed(keyless) {
@@ -105,7 +105,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	listener, _, sending, releaseSend := holdFirstAgentDelivery(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	const v1Path = "/api/v1/agents/s1/messages"
-	const v2Path = "/api/v2/agents/s1/messages"
+	const v2Path = "/api/v2/agents/s1/comments"
 	input := map[string]any{"body": "Same words", "delivery": "aside"}
 	posted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { posted <- apitest.PostAgentMessageKeyed(t, handler, "s1", input, "ALiCe", "press-1") }()
@@ -138,12 +138,12 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
 		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
 	}
-	aliceV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
+	aliceV2 := readAgentComments(t, read(v2Path, "alice"))
 	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
 		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
 		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
 	}
-	bobV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
+	bobV2 := readAgentComments(t, read(v2Path, "bob"))
 	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
 		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
@@ -421,7 +421,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/agents/s1/messages", bytes.NewReader(data))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/agents/s1/comments", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "abort-1")
@@ -444,11 +444,11 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 		t.Fatalf("the cut-off send's attempts = %#v, want one attempt settled sent", attempts)
 	}
 
-	retry := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", input, "alice", "abort-1")
+	retry := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", input, "alice", "abort-1")
 	if retry.Code != http.StatusCreated || !apitest.Replayed(retry) {
 		t.Fatalf("the page's retry: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}
-	if got := apitest.DecodeBody[model.Message](t, retry); got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].State != "sent" {
+	if got := apitest.DecodeBody[model.Comment](t, retry); got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].State != "sent" {
 		t.Fatalf("the retry answered %#v, want message %s with its one sent attempt", got, id)
 	}
 	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {

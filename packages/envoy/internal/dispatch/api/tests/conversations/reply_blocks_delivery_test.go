@@ -100,18 +100,18 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	}, "alice")
 	oweCommentIndex(t, database, targeted.ID)
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+targeted.ID+"/replies", map[string]any{
-		"actor":             map[string]any{"kind": "session", "id": "s1"},
-		"attempt":           1,
-		"body":              "Tomorrow.",
-		"in_reply_to_block": "b2",
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+targeted.ID+"/replies", map[string]any{
+		"actor":          map[string]any{"kind": "session", "id": "s1"},
+		"attempt":        1,
+		"body":           "Tomorrow.",
+		"reply_to_block": "b2",
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("the session's reply to an owed message: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	reply := apitest.DecodeBody[model.Message](t, answered)
-	if reply.InReplyTo == nil || *reply.InReplyTo != targeted.ID {
-		t.Fatalf("the session reply's in_reply_to = %v, want %s", reply.InReplyTo, targeted.ID)
+	reply := apitest.DecodeBody[model.Comment](t, answered)
+	if reply.ReplyTo == nil || *reply.ReplyTo != targeted.ID {
+		t.Fatalf("the session reply's reply_to = %v, want %s", reply.ReplyTo, targeted.ID)
 	}
 	ref := "dispatch://" + issue.Key + "/comment/" + targeted.ID
 	tomorrow := &model.ReplyBlock{Node: "comment/" + targeted.ID + "#b2", Ref: ref + "#b-b2", BlockID: "b2", Text: "Or tomorrow?"}

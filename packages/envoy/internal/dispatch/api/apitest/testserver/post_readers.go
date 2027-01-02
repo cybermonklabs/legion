@@ -107,7 +107,6 @@ var (
 
 var PostReaders = []postReader{
 	{http.MethodGet, "/api/v1/agents/{session_id}/messages", directPosts, readPath("/api/v1/agents/s-alpha/messages")},
-	{http.MethodGet, "/api/v2/agents/{session_id}/messages", directPosts, readPath("/api/v2/agents/s-alpha/messages")},
 	{http.MethodGet, "/api/v2/agents/{session_id}/comments", directPosts, readPath("/api/v2/agents/s-alpha/comments")},
 	{http.MethodGet, "/api/v1/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v1/artifacts/%s/comments")},
 	{http.MethodGet, "/api/v2/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v2/artifacts/%s/comments")},
@@ -124,7 +123,6 @@ var PostReaders = []postReader{
 	{http.MethodGet, "/api/v1/issues/{key}/comments", issuePosts, readIssue("/api/v1/issues/%s/comments")},
 	{http.MethodGet, "/api/v2/issues/{key}/comments", issuePosts, readIssue("/api/v2/issues/%s/comments")},
 	{http.MethodGet, "/api/v1/issues/{key}/messages", messagePosts, readIssue("/api/v1/issues/%s/messages")},
-	{http.MethodGet, "/api/v2/issues/{key}/messages", messagePosts, readIssue("/api/v2/issues/%s/messages")},
 	{http.MethodGet, "/api/v1/issues/{key}/messages/{id}", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		return rig.Read(t, "/api/v1/issues/"+rig.Issue+"/messages/"+id)
 	}},
@@ -132,8 +130,6 @@ var PostReaders = []postReader{
 	{http.MethodGet, "/api/v1/messages/{id}", issuePosts, readByID("/api/v1/messages/%s", "")},
 	{http.MethodGet, "/api/v1/messages/{id}/blocks", issuePosts, readByID("/api/v1/messages/%s/blocks", "")},
 	{http.MethodGet, "/api/v1/messages/{id}/history", editedPosts, readByID("/api/v1/messages/%s/history", "")},
-	{http.MethodGet, "/api/v2/messages/{id}", issuePosts, readByID("/api/v2/messages/%s", "")},
-	{http.MethodGet, "/api/v2/messages/{id}/corrections", editedPosts, readByID("/api/v2/messages/%s/corrections", "")},
 	{"", "sessionanswers", directPosts, readPath("/api/v1/agents/s-alpha/answers")},
 	{"", "agents_known", directPosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		known := apitest.DecodeAs[access.KnownSessionsForTest](t, rig.Read(t, "/api/v1/agents/known?id=s-alpha"))

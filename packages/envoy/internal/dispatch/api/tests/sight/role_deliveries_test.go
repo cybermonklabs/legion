@@ -200,7 +200,7 @@ func TestAPostToARoleOfAHiddenProjectReadsAlikeWhoeverHoldsTheRole(t *testing.T)
 		post("the comment again", onIssue+"/comments", ofMention, mention)
 		post("the message again", onIssue+"/messages", ofNote, note)
 		post("a second try of the mention", "/api/v2/comments/"+comment+"/deliveries", uuid.NewString(), map[string]any{"delivery": "btw"})
-		post("a second try of the message", "/api/v2/messages/"+message+"/deliveries", uuid.NewString(), map[string]any{"delivery": "btw"})
+		post("a second try of the message", "/api/v1/messages/"+message+"/deliveries", uuid.NewString(), map[string]any{"delivery": "btw"})
 		relay()
 		for what, statement := range map[string]string{
 			"the mention's session has answered": `update comment_deliveries set reply_id = comment_id where comment_id = $1::uuid and session_id is not null`,
@@ -216,10 +216,14 @@ func TestAPostToARoleOfAHiddenProjectReadsAlikeWhoeverHoldsTheRole(t *testing.T)
 		testserver.SettleServed(t, w.Rig.Served)
 		reader := personReader(t, login)
 		for _, base := range []string{"/api/v1", "/api/v2"} {
-			for _, path := range []string{"/comments/" + comment, "/messages/" + message, "/issues/" + key + "/comments", "/issues/" + key + "/messages"} {
+			paths := []string{"/comments/" + comment, "/comments/" + message, "/issues/" + key + "/comments"}
+			if base == "/api/v1" {
+				paths = append(paths, "/messages/"+message, "/issues/"+key+"/messages")
+			}
+			for _, path := range paths {
 				response := readEventList(t, w.SightFixture, base+path, reader)
 				apitest.RequireTaken(t, "GET "+base+path+" as "+login, response, http.StatusOK)
-				told["GET "+alike(base+path)] = alike(response.Body.String())
+				told["GET "+alike(base+path)] += alike(response.Body.String())
 			}
 			path := base + "/issues/" + key + "/events"
 			ids, rows := eventRows(t, w.SightFixture, path, reader)

@@ -176,7 +176,7 @@ picked alone in its field, it leaves the list empty.
 Type offers five choices: Question, Decision, Approval, Threads and Check-ins.
 An ask's thread keeps its ask type after the answer.
 **Check-ins** holds the comment threads that carry a check-in.
-**Threads** holds the other comment threads, an issue message's thread among them, and direct conversations with agents.
+**Threads** holds the other comment threads and direct conversations with agents.
 An address saved with the old types `comment`, `message`, `agent` or `reply` opens **Threads**.
 
 **Labels** lists the labels of the issues in the list, and keeps the rows whose issue carries
@@ -299,9 +299,9 @@ choices, in the head band of its card:
 A snoozed ask moves into the folded **Snoozed** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
-count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread, a message
-thread and an agent message cannot be snoozed: each is read or it is not. The thread of an ask
-you replied to offers **Snooze** while the ask is open and listed: it waits on you, or the
+count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread
+and a direct conversation with an agent cannot be snoozed: each is read or it is not.
+The thread of an ask you replied to offers **Snooze** while the ask is open and listed: it waits on you, or the
 **Assignee** filter shows it. It snoozes the ask, and the thread's own row stays where it is
 until you dismiss it. The thread of an ask that waits on somebody else or on nobody, and that the
 filter does not show, offers no **Snooze**.
@@ -331,8 +331,8 @@ shift-click selects no text on the page.
 
 Some rows in the Inbox are threads rather than open questions:
 
-- A thread you wrote in — an ask or a comment thread, an issue message's thread among them — that
-  somebody else has written in too, whether you have read it or not.
+- A thread you wrote in, of an ask or of comments, that somebody else has written in too,
+  whether you have read it or not.
   An ask's thread keeps its type: **Question**, **Decision** or **Approval**.
   A comment thread is under **Threads**.
 

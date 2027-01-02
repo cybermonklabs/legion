@@ -1931,7 +1931,7 @@ describe("a card that delivers a Dispatch message", () => {
         { text: "Envoy message from Architect · CORE-1:", type: "text" },
         { text: "Ship the", type: "text" },
         {
-          text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+          text: `body_note: the body is its first part only; read it whole with GET /api/v1/comments/${DELIVERED_ID}`,
           type: "text",
         },
       ],
@@ -2145,7 +2145,7 @@ describe("the projection of an Envoy card", () => {
     expect(cut?.message).toEqual({
       body: "Line",
       notes: [
-        `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+        `body_note: the body is its first part only; read it whole with GET /api/v1/comments/${DELIVERED_ID}`,
       ],
       sender: "bob · CORE-1",
     });

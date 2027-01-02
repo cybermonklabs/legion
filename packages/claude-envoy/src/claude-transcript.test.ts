@@ -23,7 +23,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { storedRow } from "../tests/claude-stored-rows"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personPostFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
   CLAUDE_THINKING_HIDDEN,
@@ -2042,7 +2042,7 @@ const TAKEN_IN_TURN = {
 
 function sendCard(send: typeof TAKEN): string {
   return renderInbound(
-    personSendFrame({ ...send, session: SESSION }),
+    personPostFrame({ ...send, postId: send.messageId, session: SESSION }),
     SESSION,
     legacyAgentSubject(SESSION),
   ).content

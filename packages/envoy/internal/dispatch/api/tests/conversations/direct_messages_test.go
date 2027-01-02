@@ -70,14 +70,14 @@ func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) 
 	}
 
 	conversation := testserver.AgentConversations(t, handler, "s1", "alice")
-	if len(conversation) != 1 || conversation[0].Message.ID != root.ID {
+	if len(conversation) != 1 || conversation[0].Comment.ID != root.ID {
 		t.Fatalf("conversation = %#v, want the one direct message", conversation)
 	}
 	replies := conversation[0].Replies
 	if len(replies) != 2 || replies[0].ID != first.ID || replies[1].ID != second.ID {
 		t.Fatalf("replies = %#v, want [%s %s]", replies, first.ID, second.ID)
 	}
-	if attempt := conversation[0].Message.Deliveries[0]; attempt.ReplyID == nil || *attempt.ReplyID != first.ID {
+	if attempt := conversation[0].Comment.Deliveries[0]; attempt.ReplyID == nil || *attempt.ReplyID != first.ID {
 		t.Fatalf("answered attempt = %#v, want it to keep naming the first reply", attempt)
 	}
 }
@@ -95,7 +95,7 @@ func TestAnsweredDeliveryPostsAFollowUpOnlyWhenAskedAndSaysWhenItPostedNothing(t
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
 	unflagged := func(body string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
 		})
 	}
@@ -138,7 +138,7 @@ func TestReplyFollowUpIsTrueFalseOrAbsent(t *testing.T) {
 	handler, root, reply, _ := directConversation(t)
 	first := apitest.DecodeBody[replyResponse](t, reply("On it."))
 	answer := func(query string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies"+query, map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies"+query, map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "More to say.",
 		})
 	}
@@ -153,9 +153,9 @@ func TestReplyFollowUpIsTrueFalseOrAbsent(t *testing.T) {
 	}
 }
 
-// The session that sent a reply to a human's direct message can read that conversation back by
-// any message id in it, the same way a human reads it on the Agents page: the root and every
-// reply, oldest first.
+// The session that sent a reply to a human's direct message can read that conversation back, the
+// same way a human reads it on the Agents page: the root and every reply, oldest first. The read
+// of a reply names the root in reply_to.
 func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -168,28 +168,35 @@ func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 	}
 	human := apitest.DecodeBody[model.Message](t, followUp)
 
-	for _, id := range []string{root.ID, first.ID, human.ID} {
-		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+id+"?session=s1", nil)
+	readAsSession := func(id string) apitest.CommentThreadRead {
+		t.Helper()
+		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id+"?session=s1", nil)
 		if read.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/messages/%s: status=%d body=%s", id, read.Code, read.Body.String())
+			t.Fatalf("GET /api/v2/comments/%s: status=%d body=%s", id, read.Code, read.Body.String())
 		}
-		thread := testserver.DecodeMessageThread(t, read.Body.Bytes())
-		if thread.Message.ID != root.ID || thread.Message.IssueKey != nil || len(thread.Message.Deliveries) != 1 {
-			t.Fatalf("thread of %s starts at %#v, want the direct message %s with its delivery", id, thread.Message, root.ID)
-		}
-		if len(thread.Replies) != 2 || thread.Replies[0].ID != first.ID || thread.Replies[1].ID != human.ID ||
-			len(thread.Replies[1].Deliveries) != 1 {
-			t.Fatalf("thread of %s replies = %#v, want [%s %s] with the follow-up's delivery", id, thread.Replies, first.ID, human.ID)
+		return apitest.DecodeCommentThread(t, read.Body.Bytes())
+	}
+	thread := readAsSession(root.ID)
+	if thread.Comment.ID != root.ID || thread.Comment.IssueKey != nil || len(thread.Comment.Deliveries) != 1 {
+		t.Fatalf("thread of %s starts at %#v, want the direct message with its delivery", root.ID, thread.Comment)
+	}
+	if len(thread.Replies) != 2 || thread.Replies[0].ID != first.ID || thread.Replies[1].ID != human.ID ||
+		len(thread.Replies[1].Deliveries) != 1 {
+		t.Fatalf("thread of %s replies = %#v, want [%s %s] with the follow-up's delivery", root.ID, thread.Replies, first.ID, human.ID)
+	}
+	for _, id := range []string{first.ID, human.ID} {
+		if read := readAsSession(id).Comment; read.ID != id || read.ReplyTo == nil || *read.ReplyTo != root.ID {
+			t.Fatalf("the read of the reply %s = %#v, want that reply under the root %s", id, read, root.ID)
 		}
 	}
 
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue thread", "before")
 	onIssue := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "On the issue"}, "alice")
-	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+onIssue.ID, nil, "alice"); read.Code != http.StatusOK ||
-		testserver.DecodeMessageThread(t, read.Body.Bytes()).Message.ID != onIssue.ID {
+	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+onIssue.ID, nil, "alice"); read.Code != http.StatusOK ||
+		apitest.DecodeCommentThread(t, read.Body.Bytes()).Comment.ID != onIssue.ID {
 		t.Fatalf("issue message by id: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if missing := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7?session=s1", nil); missing.Code != http.StatusNotFound {
+	if missing := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7?session=s1", nil); missing.Code != http.StatusNotFound {
 		t.Fatalf("missing message: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	if malformed := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/7430fab?session=s1", nil); malformed.Code != http.StatusBadRequest ||
@@ -209,25 +216,25 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 	first := apitest.DecodeBody[model.Message](t, reply("On it."))
 
 	for _, id := range []string{root.ID, first.ID} {
-		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+id+"?session=s2", nil)
+		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id+"?session=s2", nil)
 		if read.Code != http.StatusForbidden || !strings.Contains(read.Body.String(), `"code":"THREAD_FORBIDDEN"`) ||
 			strings.Contains(read.Body.String(), "Where is the dashboard?") || strings.Contains(read.Body.String(), "On it.") {
 			t.Fatalf("s2 reading s1's direct conversation by %s: status=%d body=%s, want 403 THREAD_FORBIDDEN with no text", id, read.Code, read.Body.String())
 		}
 	}
-	if unnamed := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+root.ID, nil); unnamed.Code != http.StatusBadRequest ||
+	if unnamed := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+root.ID, nil); unnamed.Code != http.StatusBadRequest ||
 		!strings.Contains(unnamed.Body.String(), `"code":"SESSION_REQUIRED"`) {
 		t.Fatalf("bearer read naming no session: status=%d body=%s, want 400 SESSION_REQUIRED", unnamed.Code, unnamed.Body.String())
 	}
-	if human := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+first.ID, nil, "bob"); human.Code != http.StatusOK ||
-		testserver.DecodeMessageThread(t, human.Body.Bytes()).Message.ID != root.ID {
+	if human := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+first.ID, nil, "bob"); human.Code != http.StatusOK ||
+		apitest.DecodeCommentThread(t, human.Body.Bytes()).Comment.ID != first.ID {
 		t.Fatalf("a human reading the conversation: status=%d body=%s, want 200", human.Code, human.Body.String())
 	}
 
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue thread", "before")
 	onIssue := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Who owns this?"}, "alice")
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "I do.", "in_reply_to": onIssue.ID, "actor": map[string]any{"kind": "session", "id": "s2"},
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "I do.", "reply_to": onIssue.ID, "actor": map[string]any{"kind": "session", "id": "s2"},
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("s2 replying on the issue: status=%d body=%s", answered.Code, answered.Body.String())
@@ -236,14 +243,14 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 	if viaIssue.Code != http.StatusOK {
 		t.Fatalf("bearer reading the issue thread through the issue: status=%d body=%s", viaIssue.Code, viaIssue.Body.String())
 	}
-	reply2 := apitest.DecodeBody[model.Message](t, answered)
+	reply2 := apitest.DecodeBody[model.Comment](t, answered)
 	for _, query := range []string{"?session=s1", "?session=s2", ""} {
-		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+reply2.ID+query, nil)
+		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+reply2.ID+query, nil)
 		if read.Code != http.StatusOK {
 			t.Fatalf("bearer reading the issue thread by id with %q: status=%d body=%s, want 200 as the issue route answers", query, read.Code, read.Body.String())
 		}
-		if thread := testserver.DecodeMessageThread(t, read.Body.Bytes()); thread.Message.ID != onIssue.ID || len(thread.Replies) != 1 {
-			t.Fatalf("bearer reading the issue thread by id with %q = %#v, want the issue thread with s2's reply", query, thread)
+		if comment := apitest.DecodeCommentThread(t, read.Body.Bytes()).Comment; comment.ID != reply2.ID || comment.ReplyTo == nil || *comment.ReplyTo != onIssue.ID {
+			t.Fatalf("bearer reading the issue thread by id with %q = %#v, want s2's reply under %s", query, comment, onIssue.ID)
 		}
 	}
 }
@@ -628,7 +635,7 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 		t.Fatalf("%#v, want the reply read, so only the activity order can keep its conversation in the window", got)
 	}
 
-	window := apitest.DecodeBody[core.Page[model.Message]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/messages", nil, "alice")).Items
+	window := apitest.DecodeBody[core.Page[model.Comment]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/comments", nil, "alice")).Items
 	if len(window) != 50 {
 		t.Fatalf("window = %d conversations, want the 50 that moved last", len(window))
 	}
@@ -669,10 +676,10 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 		t.Fatalf("%#v, want everything read, so only the activity order can rank these", got)
 	}
 	window := testserver.AgentConversations(t, handler, "s1", "alice")
-	if len(window) != 2 || window[0].Message.ID != root.ID || window[1].Message.ID != newer.ID {
+	if len(window) != 2 || window[0].Comment.ID != root.ID || window[1].Comment.ID != newer.ID {
 		ids := []string{}
 		for _, read := range window {
-			ids = append(ids, read.Message.ID)
+			ids = append(ids, read.Comment.ID)
 		}
 		t.Fatalf("window = %v, want [%s (answered deep in its chain) %s]", ids, root.ID, newer.ID)
 	}
@@ -711,7 +718,7 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	window := testserver.AgentConversations(t, handler, "s1", "ALICE")
 	listed := false
 	for _, read := range window {
-		if read.Message.ID == rootID {
+		if read.Comment.ID == rootID {
 			listed = true
 			if read.Unread {
 				t.Fatalf("the delivered-only conversation %s is marked unread", rootID)
@@ -751,19 +758,19 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	followed := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "A question its session answered twice.", "delivery": "aside",
 	}, "alice"))
-	answer := func(body string, followUp bool) model.Message {
+	answer := func(body string, followUp bool) model.Comment {
 		t.Helper()
 		query := ""
 		if followUp {
 			query = "?follow_up=true"
 		}
-		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+followed.ID+"/replies"+query, map[string]any{
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+followed.ID+"/replies"+query, map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
 		})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("answer %q: status=%d body=%s", body, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[model.Message](t, response)
+		return apitest.DecodeBody[model.Comment](t, response)
 	}
 	firstAnswer := answer("The first answer, which they read.", false)
 
@@ -797,7 +804,7 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	window := testserver.AgentConversations(t, handler, "s1", "alice")
 	flags := map[string]bool{}
 	for _, read := range window {
-		flags[read.Message.ID] = read.Unread
+		flags[read.Comment.ID] = read.Unread
 	}
 	if flags[readRoot.ID] {
 		t.Fatalf("the read conversation %s is flagged unread: the flag is the presence of a reply, not a verdict against the mark", readRoot.ID)
@@ -1135,7 +1142,7 @@ func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	window := testserver.AgentConversations(t, handler, "s1", "alice")
 	seen := 0
 	for _, read := range window {
-		if read.Message.ID == root.ID {
+		if read.Comment.ID == root.ID {
 			seen++
 		}
 	}

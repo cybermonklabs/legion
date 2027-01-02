@@ -169,14 +169,14 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 			plannerMessage = recipient.Message.ID
 		}
 	}
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/replies", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+plannerMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Green.",
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	again := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+apitest.DecodeBody[model.Message](t, reply).ID+"/deliveries",
+	again := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+apitest.DecodeBody[model.Comment](t, reply).ID+"/deliveries",
 		map[string]any{"delivery": "aside"}, "alice")
 	if again.Code != http.StatusCreated {
 		t.Fatalf("send the planner's answer again: status=%d body=%s", again.Code, again.Body.String())
@@ -199,13 +199,13 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("the tester has not answered: %#v", answers)
 	}
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+plannerMessage+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the planner's delivery: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/replies", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+plannerMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 2, "body": "Still green.",
 	})
 	if second.Code != http.StatusCreated {
@@ -247,7 +247,7 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 		t.Fatalf("direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	directMessage := apitest.DecodeBody[model.Message](t, direct).ID
-	if reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+broadcastMessage+"/replies", map[string]any{
+	if reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+broadcastMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Green.",
 	}); reply.Code != http.StatusCreated {
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
@@ -264,9 +264,9 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	broadcastID := `"` + created.ID + `"`
 	threadRead := func(id string) rawRead {
 		t.Helper()
-		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+id+"?session=planner", nil)
+		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id+"?session=planner", nil)
 		if read.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/messages/%s: status=%d body=%s", id, read.Code, read.Body.String())
+			t.Fatalf("GET /api/v2/comments/%s: status=%d body=%s", id, read.Code, read.Body.String())
 		}
 		return decodeRead(read.Body.Bytes())
 	}
@@ -282,7 +282,7 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	}
 
 	byID := map[string]string{}
-	for _, row := range apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/planner/messages", "alice") {
+	for _, row := range apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/planner/comments", "alice") {
 		read := decodeRead(row)
 		var id string
 		if err := json.Unmarshal(read.Message["id"], &id); err != nil {
@@ -813,7 +813,7 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 	listenerState.holding = false
 	listenerState.Unlock()
 
-	change := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message+"/deliveries", map[string]any{
+	change := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if change.Code != http.StatusCreated {

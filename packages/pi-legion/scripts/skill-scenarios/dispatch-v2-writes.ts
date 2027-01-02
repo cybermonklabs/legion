@@ -22,7 +22,6 @@ const V1_METHODS: Readonly<Partial<Record<string, string>>> = {
   "POST /api/v2/issues": "POST",
   "POST /api/v2/issues/{key}/artifacts": "POST",
   "POST /api/v2/issues/{key}/comments": "POST",
-  "POST /api/v2/issues/{key}/messages": "POST",
   "PUT /api/v2/issues/{key}/claim": "POST",
 };
 

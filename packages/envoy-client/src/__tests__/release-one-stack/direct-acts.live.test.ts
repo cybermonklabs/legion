@@ -133,7 +133,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         [`/api/v1/comments/${post.id}/reply`, { attempt: 1, body: "Mine." }],
         [`/api/v2/comments/${post.id}/replies`, { attempt: 1, body: "Mine." }],
         [`/api/v1/messages/${post.id}/reply`, { attempt: 1, body: "Mine." }],
-        [`/api/v2/messages/${post.id}/replies`, { attempt: 1, body: "Mine." }],
       ] as const) {
         const refused = await fetch(`${dispatch.url}${route}`, {
           method: "POST",

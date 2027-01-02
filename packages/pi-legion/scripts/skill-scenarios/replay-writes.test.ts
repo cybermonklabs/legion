@@ -802,7 +802,6 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
     const issueRoute = "/issues/DEMO-21";
     try {
       await ask("POST", `${issueRoute}/comments`, { body: "Noted." });
-      await ask("POST", `${issueRoute}/messages`, { body: "Sent." });
       await ask("POST", `${issueRoute}/artifacts`, { name: "plan.md", content: "# Plan\n" });
       await ask("POST", "/artifacts/art-21/edits", { ops: [reword], summary: "Reword." });
       await ask("PATCH", issueRoute, { title: "Renamed" });
@@ -865,30 +864,30 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
   });
   expect(v2.writes).toEqual(v1.writes);
   expect(v2.reads).toEqual(v1.reads);
-  expect(v2.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
-  expect(v2.answers.slice(11, 13)).toEqual(v1.answers.slice(11, 13));
-  expect(v2.answers[13]).toEqual({ ...v1.answers[13], created_at: expect.any(String) });
-  expect(v2.answers[13]).toMatchObject({ number: 2, summary: "Reword." });
+  expect(v2.answers[9]).toMatchObject({ latest_version: 2, version_count: 2 });
+  expect(v2.answers.slice(10, 12)).toEqual(v1.answers.slice(10, 12));
+  expect(v2.answers[12]).toEqual({ ...v1.answers[12], created_at: expect.any(String) });
+  expect(v2.answers[12]).toMatchObject({ number: 2, summary: "Reword." });
   expect(v2.reads[0]).toMatchObject({ from: "writes", approvalPaths: ["option-ids"] });
-  expect(v1.answers[2]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
-  expect(v2.answers[2]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
-  expect(v2.answers[2]?.artifact).not.toHaveProperty("versions");
+  expect(v1.answers[1]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
+  expect(v2.answers[1]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
+  expect(v2.answers[1]?.artifact).not.toHaveProperty("versions");
   const ofRun = {
     issue: { key: "DEMO-21", title: "Renamed" },
     last_reply: null,
     opened_event_id: 0,
   };
-  expect(v2.answers[8]?.ask).toMatchObject(ofRun);
-  expect(v2.answers[9]).toMatchObject({ comment_count: 1, open_asks: [ofRun] });
+  expect(v2.answers[7]?.ask).toMatchObject(ofRun);
+  expect(v2.answers[8]).toMatchObject({ comment_count: 1, open_asks: [ofRun] });
   for (const { answers } of [v1, v2]) {
-    expect(answers[9]).toMatchObject({
+    expect(answers[8]).toMatchObject({
       title: "Renamed",
       claim: null,
       children: [{ key: "DEMO-30" }],
       open_asks: [{ kind: "approval" }],
     });
   }
-  expect(v1.answers[10]).toMatchObject({ versions: [{ number: 1 }, { number: 2 }] });
+  expect(v1.answers[9]).toMatchObject({ versions: [{ number: 1 }, { number: 2 }] });
 });
 
 test("the followers, deploys and limits that a capture holds are answered at the addresses the command sends, with and without answered writes", async () => {

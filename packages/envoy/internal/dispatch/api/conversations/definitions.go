@@ -51,10 +51,7 @@ func (s *Server) requireAskedSession(w http.ResponseWriter, r *http.Request, rou
 	}
 	var refused *apicode.Refused
 	if core.RequestAPIVersion(r) == core.ApiV2 && errors.As(err, &refused) {
-		id := r.PathValue("id")
-		if err = missingCommentV2(id); route.ProjectOf == core.ProjectPathMessageForAPI {
-			err = conversationkit.MissingMessageV2(id)
-		}
+		err = missingCommentV2(r.PathValue("id"))
 	}
 	s.WriteHandlerError(w, r, err)
 	return false

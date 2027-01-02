@@ -2,11 +2,7 @@
 
 package conversations
 
-import (
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
+import "time"
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -20,8 +16,6 @@ type AgentConversationReadForTest = agentConversationRead
 type AgentInterruptInputForTest = agentInterruptInput
 
 type AgentInterruptResponseForTest = agentInterruptResponse
-
-type AgentMessageV2ForTest = agentMessageV2
 
 var AnswersDeliveryForTest = AnswersDelivery
 
@@ -76,10 +70,6 @@ const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 var MentionSupersededTextForTest = mentionSupersededText
 
 type MessageReadForTest = messageRead
-
-type MessageReadV2ForTest = messageReadV2
-
-func MessageReadV2ShapedMessageForTest(v *messageReadV2) core.ShapedMessage { return v.ShapedMessage }
 
 func NewAttemptClaimForTest(f AttemptClaimFieldsForTest) *AttemptClaim {
 	return &AttemptClaim{attempt: f.Attempt, claimedAt: f.ClaimedAt}

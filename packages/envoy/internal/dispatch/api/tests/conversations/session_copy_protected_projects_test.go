@@ -63,7 +63,7 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 			asking := apitest.PersonScopedTokenAnswer(caller.Jkt)
 			asking.Session, asking.Person = "asker", "alice"
 			rig.Broker.Says("the-asking-agents-token", asking)
-			asked := requireCreatedMessage(t, rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/agents/s2/messages", "the-asking-agents-token",
+			asked := requireCreatedMessage(t, rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/agents/s2/comments", "the-asking-agents-token",
 				map[string]any{"body": "Where is it?", "delivery": "steer"}))).ID
 			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
 			testserver.AwaitIntentsSettled(t, rig.Database, asked)

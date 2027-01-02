@@ -34,13 +34,13 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		t.Fatalf("the edited comment = %#v, want her new body and edited_at", updated)
 	}
 
-	editedMessage := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID,
+	editedMessage := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+message.ID,
 		map[string]any{"body": "alice's second message body"}, token.Token)
 	if editedMessage.Code != http.StatusOK {
 		t.Fatalf("alice's token edits her own message: status=%d body=%s, want 200",
 			editedMessage.Code, editedMessage.Body.String())
 	}
-	if updated := apitest.DecodeBody[model.Message](t, editedMessage); updated.Body != "alice's second message body" || updated.EditedAt == nil {
+	if updated := apitest.DecodeBody[model.Comment](t, editedMessage); updated.Body != "alice's second message body" || updated.EditedAt == nil {
 		t.Fatalf("the edited message = %#v, want her new body and edited_at", updated)
 	}
 
@@ -52,8 +52,8 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	}{
 		{"edit bob's comment", http.MethodPatch, "/api/v2/comments/" + strangerComment.ID, map[string]any{"body": "her edit of his comment"}},
 		{"delete bob's comment", http.MethodDelete, "/api/v2/comments/" + strangerComment.ID, map[string]any{}},
-		{"edit bob's message", http.MethodPatch, "/api/v2/messages/" + strangerMessage.ID, map[string]any{"body": "her edit of his message"}},
-		{"delete bob's message", http.MethodDelete, "/api/v2/messages/" + strangerMessage.ID, map[string]any{}},
+		{"edit bob's message", http.MethodPatch, "/api/v2/comments/" + strangerMessage.ID, map[string]any{"body": "her edit of his message"}},
+		{"delete bob's message", http.MethodDelete, "/api/v2/comments/" + strangerMessage.ID, map[string]any{}},
 	} {
 		response := apitest.AgentRequest(t, handler, refusal.method, refusal.path, refusal.body, token.Token)
 		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"NOT_AUTHOR"`) {
@@ -81,12 +81,12 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	}
 	requireDeletedByAlicesToken(t, "comment", withdrawnComment.DeletedBy, token)
 
-	deletedMessage := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
+	deletedMessage := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+message.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
 	if deletedMessage.Code != http.StatusOK {
 		t.Fatalf("alice's token deletes her own message: status=%d body=%s, want 200",
 			deletedMessage.Code, deletedMessage.Body.String())
 	}
-	withdrawnMessage := apitest.DecodeBody[model.Message](t, deletedMessage)
+	withdrawnMessage := apitest.DecodeBody[model.Comment](t, deletedMessage)
 	if withdrawnMessage.Body != "" || withdrawnMessage.DeletedAt == nil {
 		t.Fatalf("the deleted message = %#v, want the mark and no body", withdrawnMessage)
 	}

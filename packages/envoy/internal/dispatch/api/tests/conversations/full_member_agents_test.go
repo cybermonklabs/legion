@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -171,7 +172,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"an agent's token at its answers with a wrong size", "/api/v1/agents/" + readAnswers + "/answers?max_chars=0", agentForBoth, http.StatusBadRequest},
 		{"an agent's token at its answers with a wrong cursor", "/api/v1/agents/" + readChanges + "/answers?after=wrong", agentForBoth, http.StatusBadRequest},
 		{"an agent's token at its conversation's history with a wrong time", "/api/v1/messages/" + conversations[readDirect] + "/history?session=" + readDirect + "&before=wrong", agentForBoth, http.StatusBadRequest},
-		{"an agent's token at its conversation's corrections with a wrong position", "/api/v2/messages/" + conversations[readDirect] + "/corrections?session=" + readDirect + "&after=wrong", agentForBoth, http.StatusBadRequest},
+		{"an agent's token at its conversation's corrections with a wrong position", "/api/v2/comments/" + conversations[readDirect] + "/corrections?session=" + readDirect + "&after=wrong", agentForBoth, http.StatusBadRequest},
 		{"the member's browser at an unknown agent's answers", "/api/v1/agents/" + unknown + "/answers", "", http.StatusOK},
 		{"the member's browser at an own agent's conversation", "/api/v1/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, "", http.StatusOK},
 	} {
@@ -194,10 +195,10 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"a read of its answers", readAnswers, "/api/v1/agents/" + readAnswers + "/answers", agentForBoth},
 		{"a read of what changed in its answers", readChanges, "/api/v1/agents/" + readChanges + "/answers?after=" + url.QueryEscape(cursor), agentForBoth},
 		{"a read of its answers in v2", readAnswersV2, "/api/v2/agents/" + readAnswersV2 + "/answers", personForBoth},
-		{"a read of its direct conversation with the person scope", readAsPerson, "/api/v2/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, personForBoth},
+		{"a read of its direct conversation with the person scope", readAsPerson, "/api/v2/comments/" + conversations[readAsPerson] + "?session=" + readAsPerson, personForBoth},
 		{"a read of its message on an issue", readOnIssue, "/api/v1/messages/" + onIssue + "?session=" + readOnIssue, agentForBoth},
 		{"a read of another agent's message on an issue", readOthersOnIssue, "/api/v1/messages/" + onIssue + "?session=" + readOthersOnIssue, agentForBoth},
-		{"a read of another agent's direct conversation with the person scope", readOthersDirect, "/api/v2/messages/" + conversations[publicOnly] + "?session=" + readOthersDirect, personForBoth},
+		{"a read of another agent's direct conversation with the person scope", readOthersDirect, "/api/v2/comments/" + conversations[publicOnly] + "?session=" + readOthersDirect, personForBoth},
 		{"a read of its answers by an agent of no known person", ofNobody, "/api/v1/agents/" + ofNobody + "/answers", agentForBoth},
 	} {
 		apitest.WantStatus(t, read.name, apitest.AgentRequest(t, rig.Handler, http.MethodGet, read.path, nil, read.token), http.StatusOK)
@@ -627,16 +628,18 @@ func TestAnAgentsAnswersWaitForTheRecordOfItsUse(t *testing.T) {
 
 func TestAnAgentRepliesToItsDirectMessageOnceItReadItsAnswers(t *testing.T) {
 	t.Parallel()
-	for version, replies := range map[string]string{"v1": "/reply", "v2": "/replies"} {
+	for version, route := range map[string]struct{ replies, missing string }{
+		"v1": {"/messages/%s/reply", "MESSAGE_NOT_FOUND"}, "v2": {"/comments/%s/replies", "COMMENT_NOT_FOUND"},
+	} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			f, token := newPrivateAnswersFixture(t)
 			message := f.Direct(t, apitest.AnswersSession, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
 			reply := func() *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/messages/"+message+replies,
+				return apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/"+version+fmt.Sprintf(route.replies, message),
 					map[string]any{"actor": apitest.NamedSession(apitest.AnswersSession), "attempt": 1, "body": "The server runs."}, token)
 			}
-			apitest.RequireRefused(t, reply(), http.StatusNotFound, "MESSAGE_NOT_FOUND")
+			apitest.RequireRefused(t, reply(), http.StatusNotFound, route.missing)
 			apitest.WantStatus(t, "the agent's read of its answers",
 				apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.AnswersSession+"/answers", nil, token), http.StatusOK)
 			apitest.WantStatus(t, "the agent's reply after the read", reply(), http.StatusCreated)

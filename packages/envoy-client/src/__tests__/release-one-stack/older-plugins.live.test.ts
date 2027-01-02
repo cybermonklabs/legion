@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { until } from "@legion/test-fixtures/wait";
-import { bringsAsOwnTurn, newInputText } from "../../../test/release-one-stack";
+import { bringsAsOwnTurn, newInputText, shellStep } from "../../../test/release-one-stack";
 import { createStackHarness, type Post, running, stackEnabled } from "./stack-harness";
 
 const OLDER_ROW_BUDGET_MS = 6_000;
@@ -93,6 +94,47 @@ describe.skipIf(!stackEnabled)("release 1 and the older plugins on a local stack
   row(
     "c-one-frame-family: K (Claude Code on the older plugin) shows a steer and an aside of a direct post as cards, refuses none, and its answer to a side question is stored on the post",
     () => takesWhatItCanRead("K", running(claude.get("K"), "Claude Code session K").sid),
+    OLDER_ROW_BUDGET_MS
+  );
+
+  row(
+    "an edit-message that O runs from a plugin of the message commands is refused, and O reads the route that took its place",
+    async () => {
+      const mark = recordedSince(0).length;
+      const post = randomUUID();
+      const manifest = path.join(
+        running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
+        running(
+          process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST"],
+          "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST"
+        )
+      );
+      const command = path.join(path.dirname(manifest), "bin", "dispatch");
+      const asked = `Correct the note ${randomUUID()}.`;
+      stand().answer((turn) =>
+        turn.label === "O" && !turn.afterTool && newInputText(turn).includes(asked)
+          ? [shellStep("omp", `'${command}' edit-message --message ${post} --body 'Corrected.'`)]
+          : undefined
+      );
+
+      await session("O").prompt(asked);
+
+      await until("O's turn that reads the refusal", () =>
+        stand().turns.find(
+          (turn) =>
+            turn.label === "O" &&
+            turn.afterTool &&
+            newInputText(turn).includes(
+              `API_ROUTE_ENDED: Dispatch no longer serves PATCH /api/v2/messages/${post}. Use PATCH /api/v2/comments/{id} in its place.`
+            )
+        )
+      );
+      expect(
+        recordedSince(mark)
+          .filter((request) => request.path.includes(post))
+          .map((request) => `${request.status} ${request.method} ${request.path}`)
+      ).toEqual([`410 PATCH /api/v2/messages/${post}`]);
+    },
     OLDER_ROW_BUDGET_MS
   );
 });

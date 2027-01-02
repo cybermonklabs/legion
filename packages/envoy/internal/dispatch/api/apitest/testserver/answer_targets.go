@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -17,13 +16,7 @@ func RequireAnswerTargetInThread(t *testing.T, handler http.Handler, path, id, t
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	var thread conversations.MessageReadForTest
-	if strings.HasPrefix(path, "/api/v2/") {
-		read := apitest.DecodeBody[conversations.MessageReadV2ForTest](t, response)
-		thread = conversations.MessageReadForTest{Message: conversations.MessageReadV2ShapedMessageForTest(&read), Replies: read.Replies}
-	} else {
-		thread = apitest.DecodeBody[conversations.MessageReadForTest](t, response)
-	}
+	thread := apitest.DecodeBody[conversations.MessageReadForTest](t, response)
 	if thread.Message.ID == id {
 		apitest.RequireStoredAnswerTarget(t, path, thread.Message.Message, id, target)
 		return

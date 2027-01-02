@@ -609,8 +609,6 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 	}{
 		{"comment", http.MethodPatch, "/api/v2/comments/{id}", map[string]any{"body": "Edited under the run."},
 			created("the comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark the run edits."})},
-		{"message", http.MethodPatch, "/api/v2/messages/{id}", map[string]any{"body": "Edited under the run."},
-			created("the message", "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note the run edits."})},
 		{"ask", http.MethodPut, "/api/v2/asks/{id}/state", map[string]any{"state": "resolved", "reason": "Settled under the run."},
 			testserver.OpenAskAs(t, handler, issue, "session-asking", "Which way does the run settle?")},
 		{"result", http.MethodPut, "/api/v2/results/{id}/state", map[string]any{"state": "retracted", "reason": "Retracted under the run."},

@@ -159,8 +159,6 @@ func unreadableLiveRoutes() []unreadableLiveRoute {
 		{method: http.MethodPatch, path: "/api/v2/comments/{id}", kind: unreadableLiveComment, body: body, refused: badBody},
 		{method: http.MethodDelete, path: "/api/v2/comments/{id}", kind: unreadableLiveComment, refused: badActor},
 		{method: http.MethodPut, path: "/api/v2/comments/{id}/body", kind: unreadableLiveComment, body: body, refused: badBody, ifMatch: true},
-		{method: http.MethodPatch, path: "/api/v2/messages/{id}", kind: unreadableLiveMessage, body: body, refused: badBody},
-		{method: http.MethodDelete, path: "/api/v2/messages/{id}", kind: unreadableLiveMessage, refused: badActor},
 		{label: "retracted", method: http.MethodPut, path: "/api/v2/results/{id}/state", kind: unreadableLiveResult,
 			body: `{"state":"retracted",` + reason + "}", refused: badState, acting: true},
 	}

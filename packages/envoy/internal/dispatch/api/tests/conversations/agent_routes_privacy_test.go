@@ -195,6 +195,13 @@ func (f *agentRoutesFixture) post(t *testing.T, path, login, key string, body ma
 	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, body, login, key)
 }
 
+func agentPosts(version string) (collection, parentField string) {
+	if version == "/api/v1" {
+		return "messages", "in_reply_to"
+	}
+	return "comments", "reply_to"
+}
+
 func keyFor(parts ...string) string {
 	return strings.NewReplacer("/", ".", "@", ".").Replace(strings.Join(parts, "-"))
 }
@@ -245,9 +252,9 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		outsiderHolds     string
 	}{
 		{"/api/v1/agents/%s/messages", privateAgent, unknownAgent, privateMessages, nil, ""},
-		{"/api/v2/agents/%s/messages", privateAgent, unknownAgent, append(slices.Clone(privateMessages), `"total":4`), nil, `"total":0`},
+		{"/api/v2/agents/%s/comments", privateAgent, unknownAgent, append(slices.Clone(privateMessages), `"total":4`), nil, `"total":0`},
 		{"/api/v1/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply"}, messages(openWord), ""},
-		{"/api/v2/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply", `"total":3`}, messages(openWord), `"total":2`},
+		{"/api/v2/agents/%s/comments", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply", `"total":3`}, messages(openWord), `"total":2`},
 		{"/api/v1/agents/%s/answers", privateAgent, unknownAgent, privateAnswers, nil, `"total":0`},
 		{"/api/v2/agents/%s/answers", privateAgent, unknownAgent, privateAnswers, nil, `"total":0`},
 		{"/api/v1/agents/%s/answers?after=" + f.cursor, privateAgent, unknownAgent, append(slices.Clone(private), plantedWord+" message", plantedWord+" own message"), nil, `"removed":[]`},
@@ -432,7 +439,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		}
 	})
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		messages := version + "/agents/%s/messages"
+		posts, parentField := agentPosts(version)
+		messages := version + "/agents/%s/" + posts
 		t.Run("POST "+messages, func(t *testing.T) {
 			send := func(agent, login string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -462,9 +470,9 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 			requireAnswersAsUnknown(t, "the repeated send", private, unknown)
 			requireAnswersAsUnknown(t, "the sent message",
-				f.get(t, version+"/messages/"+toPrivate.ID, apitest.SightOutsider), f.get(t, version+"/messages/"+toUnknown.ID, apitest.SightOutsider))
+				f.get(t, version+"/"+posts+"/"+toPrivate.ID, apitest.SightOutsider), f.get(t, version+"/"+posts+"/"+toUnknown.ID, apitest.SightOutsider))
 			testserver.SafeHorizon(t, f.Rig.Served)
-			for _, list := range []string{"/messages", "/artifacts", "/answers", "/answers?after=" + f.cursor} {
+			for _, list := range []string{"/" + posts, "/artifacts", "/answers", "/answers?after=" + f.cursor} {
 				if version == "/api/v2" && strings.Contains(list, "after=") {
 					continue
 				}
@@ -476,7 +484,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 
 			reply := func(agent, login, parent string) *httptest.ResponseRecorder {
-				return f.post(t, fmt.Sprintf(messages, agent), login, uuid.NewString(), map[string]any{"body": "A reply", "delivery": "btw", "in_reply_to": parent})
+				return f.post(t, fmt.Sprintf(messages, agent), login, uuid.NewString(), map[string]any{"body": "A reply", "delivery": "btw", parentField: parent})
 			}
 			apitest.WantStatus(t, "a member's reply in the private agent's conversation", reply(privateAgent, apitest.SightControl, f.message), http.StatusCreated)
 			refused := reply(privateAgent, apitest.SightOutsider, f.message)
@@ -519,7 +527,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		}
 		send := func(version string) *httptest.ResponseRecorder {
 			t.Helper()
-			return apitest.WantStatus(t, "send the public agent a message on "+version, f.post(t, version+"/agents/"+publicAgent+"/messages", apitest.SightOutsider,
+			posts, _ := agentPosts(version)
+			return apitest.WantStatus(t, "send the public agent a message on "+version, f.post(t, version+"/agents/"+publicAgent+"/"+posts, apitest.SightOutsider,
 				keyFor(version, "before-and-after"), map[string]any{"body": "Sent while the agent was public", "delivery": "btw"}), http.StatusCreated)
 		}
 		f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+openWord+` reason"}`))
@@ -603,7 +612,7 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 			}
 			for _, path := range []string{
 				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,
-				"/api/v1" + on + "/messages", "/api/v2" + on + "/message-threads", "/api/v1/messages/" + message, "/api/v2/messages/" + message,
+				"/api/v1" + on + "/messages", "/api/v2" + on + "/comment-threads", "/api/v1/messages/" + message, "/api/v2/comments/" + message,
 			} {
 				for login, shown := range map[string]string{apitest.SightOutsider: contracts.HiddenDeliveryCause, apitest.SightControl: reason.shown} {
 					answer := apitest.WantStatus(t, login+"'s read of "+path, f.get(t, path, login), http.StatusOK).Body.String()

@@ -70,7 +70,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
   "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
-  "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
   "/reference-targets": { under: "targets" },
@@ -139,7 +138,6 @@ const V1_PAGE: Readonly<Partial<Record<string, number>>> = {
   "/comments/{id}/history": 200,
   "/events/log": 1000,
   "/issues/{key}/events": 200,
-  "/messages/{id}/history": 200,
 };
 const RENDERING_INCLUDES = ["text", "blocks", "body", "steps", "thread"];
 const RENDERED_PAGE = 20;
@@ -586,15 +584,15 @@ function sessionAnswers(read: Read, template: string): Json {
   return read.page(listed, { session_id: extra.session_id, from: extra.since, to: null, total });
 }
 
-function threadV2(item: unknown, member: "comment" | "message"): Json {
-  const post = isJson(item) ? item[member] : undefined;
+function commentThread(item: unknown): Json {
+  const post = isJson(item) ? item.comment : undefined;
   if (!isJson(item) || !isJson(post)) throw new Ended(undefined);
   const thread = { ...without(post, ["write_recipients"]), replies: item.replies };
-  return member === "comment" ? commentV2(repliesV2(thread)) : thread;
+  return commentV2(repliesV2(thread));
 }
 
-function postRead(read: Read, member: "comment" | "message"): Json {
-  const own = read.at(`/${member}s/{id}`);
+function commentRead(read: Read): Json {
+  const own = read.at("/comments/{id}");
   const ofIssue = read.v1.routes.find(
     (route) =>
       route.startsWith("/api/v1/issues/") &&
@@ -602,7 +600,7 @@ function postRead(read: Read, member: "comment" | "message"): Json {
       route.endsWith(own.slice("/api/v1".length))
   );
   const item = read.answer(own) ?? (ofIssue === undefined ? undefined : read.answer(ofIssue));
-  const post = threadV2(item, member);
+  const post = commentThread(item);
   const decided = isJson(post.suggestion) && typeof post.suggestion.accepted === "boolean";
   if (decided && post.deleted_at === null) throw new Ended(undefined);
   return {
@@ -810,18 +808,6 @@ function eventLog(read: Read, template: string): Json {
   return { ...movedRead(read, template), total: null };
 }
 
-function threads(read: Read, template: string): Json {
-  const { listed, total } = read.list(template, read.query);
-  return read.page(
-    listed.map((item) =>
-      item === undefined
-        ? item
-        : { ...threadV2(item, "message"), unread: isJson(item) && item.unread === true }
-    ),
-    { total }
-  );
-}
-
 function decisionList(read: Read, template: string): Json {
   const { open_questions: questions, entries, ...page } = movedRead(read, template);
   return {
@@ -922,7 +908,6 @@ function movedRead(read: Read, template: string): Json {
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {
   "/agents/{session_id}/answers": sessionAnswers,
   "/agents/{session_id}/artifacts": artifactList,
-  "/agents/{session_id}/messages": threads,
   "/artifacts/{id}": artifactRead,
   "/artifacts/{id}/asks": askList,
   "/artifacts/{id}/comments": commentList,
@@ -934,7 +919,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/asks/{id}": askRead,
   "/block-schema": (read, template) =>
     without(movedRead(read, template), ["lens_kinds", "store_types"]),
-  "/comments/{id}": (read) => postRead(read, "comment"),
+  "/comments/{id}": commentRead,
   "/events": eventLog,
   "/issues": issueList,
   "/issues/{key}": issueRead,
@@ -945,12 +930,10 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/decisions": decisionList,
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
-  "/issues/{key}/messages": threads,
   "/limit-set": limitSet,
   "/me": me,
   "/me/answers": personHistory,
   "/me/reviews": personHistory,
-  "/messages/{id}": (read) => postRead(read, "message"),
   "/priorities": priorityList,
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,

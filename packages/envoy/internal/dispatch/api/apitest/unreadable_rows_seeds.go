@@ -40,7 +40,7 @@ var (
 		"PUT /api/v2/asks/{id}/state answered", "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted",
 		"PUT /api/v2/asks/{id}/state declined",
 	}
-	UnreadableRowMessageRoutes = []string{"PATCH /api/v1/messages/{id}", "DELETE /api/v1/messages/{id}", "PATCH /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}"}
+	UnreadableRowMessageRoutes = []string{"PATCH /api/v1/messages/{id}", "DELETE /api/v1/messages/{id}", "PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}"}
 )
 
 const (

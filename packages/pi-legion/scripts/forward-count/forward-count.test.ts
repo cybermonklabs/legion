@@ -251,7 +251,6 @@ describe("collect and resolve with local readers", () => {
       case `/api/v2/issues/${ISSUE}/step-tasks`:
         return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/events`:
-      case `/api/v1/issues/${ISSUE}/messages`:
         return Response.json([]);
       case `/api/v1/issues/${ISSUE}/comments`:
         return Response.json(

@@ -2,9 +2,9 @@
 agent	DELETE /api/v1/messages/{id}	target
 agent	DELETE /api/v1/messages/{id}	write_recipients.items[].attempts[].target
 agent	DELETE /api/v1/messages/{id}	write_recipients.items[].id
-agent	DELETE /api/v2/messages/{id}	target
-agent	DELETE /api/v2/messages/{id}	write_recipients.items[].attempts[].target
-agent	DELETE /api/v2/messages/{id}	write_recipients.items[].id
+agent	DELETE /api/v2/comments/{id}	target
+agent	DELETE /api/v2/comments/{id}	write_recipients.items[].attempts[].target
+agent	DELETE /api/v2/comments/{id}	write_recipients.items[].id
 agent	GET /api/v1/artifacts/{id}	versions[].authors[].id
 agent	GET /api/v1/asks/open	asks[].last_reply.author.id
 agent	GET /api/v1/asks/{id}	answers[].act.session
@@ -170,6 +170,10 @@ agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
 agent	GET /api/v2/block-links	to.changed_by[].id
+agent	GET /api/v2/comments/{id}	(after the writes) deliveries[].target
+agent	GET /api/v2/comments/{id}	(after the writes) direct_session_id
+agent	GET /api/v2/comments/{id}	(after the writes) mentions[].session_id
+agent	GET /api/v2/comments/{id}	(after the writes) mentions[].target
 agent	GET /api/v2/comments/{id}	addressed_to
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
@@ -177,6 +181,7 @@ agent	GET /api/v2/comments/{id}	blocks.item.deleted_by.id
 agent	GET /api/v2/comments/{id}	blocks.item.made_by[].id
 agent	GET /api/v2/comments/{id}	deleted_by.id
 agent	GET /api/v2/comments/{id}	deliveries[].target
+agent	GET /api/v2/comments/{id}	direct_session_id
 agent	GET /api/v2/comments/{id}	mentions[].session_id
 agent	GET /api/v2/comments/{id}	mentions[].target
 agent	GET /api/v2/comments/{id}	replies[].author.id
@@ -262,20 +267,6 @@ agent	GET /api/v2/issues/{key}/events	items[].payload.session_id
 agent	GET /api/v2/issues/{key}/events	items[].payload.target
 agent	GET /api/v2/issues/{key}/events	items[].payload.version.authors[].id
 agent	GET /api/v2/issues/{key}/handoffs	items[].author.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].author.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].deliveries[].requested_by.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].deliveries[].session_id
-agent	GET /api/v2/issues/{key}/message-threads	items[].replies[].author.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].replies[].target
-agent	GET /api/v2/issues/{key}/message-threads	items[].target
-agent	GET /api/v2/issues/{key}/messages	items[].author.id
-agent	GET /api/v2/issues/{key}/messages	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/messages	items[].deliveries[].requested_by.id
-agent	GET /api/v2/issues/{key}/messages	items[].deliveries[].session_id
-agent	GET /api/v2/issues/{key}/messages	items[].replies[].author.id
-agent	GET /api/v2/issues/{key}/messages	items[].replies[].target
-agent	GET /api/v2/issues/{key}/messages	items[].target
 agent	GET /api/v2/issues/{key}/tree	nodes[].author[].act.session
 agent	GET /api/v2/issues/{key}/tree	nodes[].author[].id
 agent	GET /api/v2/issues/{key}/workflow	asks[].answer.act.session
@@ -295,17 +286,6 @@ agent	GET /api/v2/me/inbox	items[].thread.reply.author.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.id
 agent	GET /api/v2/me/threads	items[].reply.author.act.session
 agent	GET /api/v2/me/threads	items[].reply.author.id
-agent	GET /api/v2/messages/{id}	(after the writes) target
-agent	GET /api/v2/messages/{id}	author.id
-agent	GET /api/v2/messages/{id}	blocks.item.changed_by[].id
-agent	GET /api/v2/messages/{id}	blocks.item.deleted_by.id
-agent	GET /api/v2/messages/{id}	blocks.item.made_by[].id
-agent	GET /api/v2/messages/{id}	deleted_by.id
-agent	GET /api/v2/messages/{id}	deliveries[].requested_by.id
-agent	GET /api/v2/messages/{id}	replies[].author.id
-agent	GET /api/v2/messages/{id}	target
-agent	GET /api/v2/messages/{id}/corrections	deleted_by.id
-agent	GET /api/v2/messages/{id}/corrections	items[].edited_by.id
 agent	GET /api/v2/priorities	work_under_no_priority.issues[].claim.actor.id
 agent	GET /api/v2/projects/{key}/issues	items[].claim.actor.id
 agent	GET /api/v2/reference-reads	items[].body.answer.act.session
@@ -336,7 +316,7 @@ agent	GET /api/v2/reference-targets	items[].deleted_by.id
 agent	GET /api/v2/references	items[].node.changed_by[].id
 agent	GET /api/v2/references	node.changed_by[].id
 agent	PATCH /api/v1/messages/{id}	target
-agent	PATCH /api/v2/messages/{id}	target
+agent	PATCH /api/v2/comments/{id}	target
 agent	POST /api/v1/asks/{id}/decline	author.id
 agent	POST /api/v1/asks/{id}/resolve	author.id
 agent	POST /api/v1/comments/{id}/accept	author.id

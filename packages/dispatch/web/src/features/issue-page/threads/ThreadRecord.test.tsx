@@ -1,18 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Comment,
-  CommentThreadPage,
-  CommentWithTrees,
-  Message,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { Comment, CommentThreadPage, CommentWithTrees } from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedMessage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
@@ -66,15 +59,15 @@ import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
 import { issueCommentsQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentMovedCreatedBody from "./fixtures/comment-moved-created.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
 import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const MOVED = (commentsMovedInBody as unknown as CommentThreadPage).threads ?? [];
 
 function commentThread(words: string) {
   const found = COMMENTS.find((row) => row.comment.body.startsWith(words));
@@ -88,9 +81,9 @@ const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Do
 const OPEN_ASK = asksThreadBody.threads.find((row) =>
   row.question.startsWith("Should Waiting on me")
 );
-const FIRST_MESSAGE = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
+const FIRST_MESSAGE = MOVED.find((row) => row.comment.body.startsWith("Can the list show"));
 
-const CREATED_REPLY: CommentWithTrees = movedMessage(messageCreatedBody as unknown as Message);
+const CREATED_REPLY = commentMovedCreatedBody as unknown as CommentWithTrees;
 
 function newestOf(thread: (typeof COMMENTS)[number]): string {
   return [thread.comment, ...(thread.replies ?? [])]
@@ -395,7 +388,7 @@ describe("the boxes and the send (R9, R11)", () => {
 
   test("a reply to a non-root post of a message thread names that post in reply_to", async () => {
     const parent = FIRST_MESSAGE?.replies?.find(
-      (reply) => reply.in_reply_to !== FIRST_MESSAGE.message.id
+      (reply) => reply.answers !== FIRST_MESSAGE.comment.id
     );
     if (FIRST_MESSAGE === undefined || parent === undefined) {
       throw new Error("The captured message holds no reply below its first.");
@@ -404,12 +397,12 @@ describe("the boxes and the send (R9, R11)", () => {
     answerThreads();
     const user = userEvent.setup();
     const create = spyOn(api, "createComment").mockResolvedValue({
-      ...movedMessage(parent, FIRST_MESSAGE.message),
+      ...parent,
       answers: parent.id,
       body: BODY,
       id: "nested-message-reply",
     });
-    const drawn = drawThreads(threadsAt(FIRST_MESSAGE.message.id));
+    const drawn = drawThreads(threadsAt(FIRST_MESSAGE.comment.id));
     try {
       await waitFor(() => expect(entry(parent.id)).toBeDefined());
       await user.click(
@@ -610,7 +603,7 @@ describe("the boxes and the send (R9, R11)", () => {
       const window = stubWindow(1440);
       answerThreads();
       const user = userEvent.setup();
-      const root = FIRST_MESSAGE?.message.id ?? "";
+      const root = FIRST_MESSAGE?.comment.id ?? "";
       const drawn = drawThreads(threadsAt(root));
       try {
         await waitFor(() => expect(entry(root)).toBeDefined());
@@ -641,7 +634,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const user = userEvent.setup();
     const answered = Promise.withResolvers<CommentWithTrees>();
     const create = spyOn(api, "createComment").mockReturnValue(answered.promise as never);
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE?.comment;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(entry(root?.id ?? "")).toBeDefined());
@@ -665,7 +658,7 @@ describe("the boxes and the send (R9, R11)", () => {
           {
             body: "Under the root.",
             delivery: root?.deliveries?.[0]?.delivery,
-            mentions: [{ target: root?.target }],
+            mentions: [{ target: root?.addressed_to }],
             reply_to: root?.id,
           },
         ],
@@ -690,7 +683,7 @@ describe("the boxes and the send (R9, R11)", () => {
     answerThreads();
     const user = userEvent.setup();
     const create = spyOn(api, "createComment").mockResolvedValue(CREATED_REPLY as never);
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE?.comment;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -702,7 +695,7 @@ describe("the boxes and the send (R9, R11)", () => {
       expect(create.mock.calls[0]?.[1]).toEqual({
         body: "At the foot.",
         delivery: "btw",
-        mentions: [{ target: root?.target ?? "" }],
+        mentions: [{ target: root?.addressed_to ?? "" }],
         reply_to: root?.id,
       });
     } finally {
@@ -717,7 +710,7 @@ describe("the boxes and the send (R9, R11)", () => {
     answerThreads();
     const user = userEvent.setup();
     const create = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE?.comment;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -748,7 +741,7 @@ describe("the boxes and the send (R9, R11)", () => {
       issueCollaborators({ issue_key: KEY })
     );
     const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
-    const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.message.id));
+    const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.comment.id));
     const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -774,7 +767,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE?.comment;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -1160,7 +1153,7 @@ describe("the renderer of an entry (R9)", () => {
   test("each reply stands under the entry it answers, at one depth more and to its right", async () => {
     const window = stubWindow(1440);
     answerThreads();
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE?.comment;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(entry(root?.id ?? "")).toBeDefined());
@@ -1173,7 +1166,7 @@ describe("the renderer of an entry (R9)", () => {
       );
       expect(drawnEntries[0]?.getAttribute("data-thread-entry")).toBe(root?.id ?? "");
       for (const reply of FIRST_MESSAGE?.replies ?? []) {
-        const parent = reply.in_reply_to ?? "";
+        const parent = reply.answers ?? "";
         expect(depthOf.get(reply.id), `${reply.id} stands at another depth`).toBe(
           (depthOf.get(parent) ?? -2) + 1
         );
@@ -1431,8 +1424,8 @@ describe("the new page's palette (R9, root R42)", () => {
 const POST = ((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []).find((row) =>
   row.comment.body.startsWith("The list reads three routes")
 );
-const QUOTED_MESSAGE = MESSAGES.find((row) =>
-  row.message.body.startsWith("The row draws its first line")
+const QUOTED_MESSAGE = MOVED.find((row) =>
+  row.comment.body.startsWith("The row draws its first line")
 );
 
 const nodeLinkOf = () =>
@@ -1482,7 +1475,7 @@ describe("the link of a record on text to its node (R8)", () => {
       const link = await drawnNodeLink(quoting.id);
       expect(link.textContent).toBe(THREADS_WORDS.open_in_conversation);
       expect(link.getAttribute("href")).toBe(
-        `/issues/${KEY}/comments/${QUOTED_MESSAGE.message.id}`
+        `/issues/${KEY}/comments/${QUOTED_MESSAGE.comment.id}`
       );
     } finally {
       drawn.done();

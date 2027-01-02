@@ -87,7 +87,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 		{
 			name: "an attempt the session reported failed",
 			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
-				failed := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+				failed := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": "the host refused the message",
 				})
 				if failed.Code != http.StatusOK || apitest.DecodeBody[apitest.AcceptedAttempt](t, failed).State != "failed" {
@@ -268,7 +268,7 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			body := map[string]any{"actor": map[string]string{"kind": "session", "id": "s1"}, "first_handling": token}
 			method, path := http.MethodPost, "/api/v1/messages/"+root.ID+"/deliveries/1/accept"
 			if row.v2 {
-				method, path = http.MethodPut, "/api/v2/messages/"+root.ID+"/deliveries/1/state"
+				method, path = http.MethodPut, "/api/v2/comments/"+root.ID+"/deliveries/1/state"
 				body["state"] = "accepted"
 			}
 			raw, err := json.Marshal(body)
@@ -356,7 +356,7 @@ func TestAnOlderAcceptWaitsForItsRecordUntilASecondBeforeItsSessionGivesUp(t *te
 			}
 			method, path, state := http.MethodPost, "/api/v1/messages/"+root.ID+"/deliveries/1/accept", ""
 			if row.v2 {
-				method, path, state = http.MethodPut, "/api/v2/messages/"+root.ID+"/deliveries/1/state", `"state":"accepted",`
+				method, path, state = http.MethodPut, "/api/v2/comments/"+root.ID+"/deliveries/1/state", `"state":"accepted",`
 			}
 			request := httptest.NewRequest(method, path, &slowBody{
 				Reader: strings.NewReader(`{` + state + `"actor":{"kind":"session","id":"s1"},"first_handling":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`),

@@ -11,7 +11,6 @@ import (
 
 var _ = apitest.AppendRows(&deliveryRetryRoutes, "deliveryRetryRoutes", apitest.Itself, []string{
 	"POST /api/v2/comments/{id}/deliveries",
-	"POST /api/v2/messages/{id}/deliveries",
 })
 
 var _ = apitest.AddRows(deliveryExemptions, "deliveryExemptions", map[string]string{

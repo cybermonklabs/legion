@@ -263,7 +263,7 @@ test("a link to an ask, a comment or a message whose read failed is fetched agai
   }
 });
 
-test("an event that names an ask, a comment or a message fetches the link to it again", async () => {
+test("an event that names an ask or a comment fetches the link to it again, also one under a message's address", async () => {
   const reads = spyReads();
   answerPosts(reads, ["Should this ship?", "why?", "Ship on Friday."]);
   const client = appClient();
@@ -289,7 +289,7 @@ test("an event that names an ask, a comment or a message fetches the link to it 
       for (const event of [
         askEdited,
         correction("comment", "comment-1", true),
-        correction("message", "m-1", true),
+        correction("comment", "m-1", true),
       ]) {
         refreshQueries(client, eventRefreshTargets(event, "alice"));
       }
@@ -936,7 +936,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     failing = true;
 
     await feed.deliver(correction("comment", CITED_COMMENT, true), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, true), messageReads);
+    await feed.deliver(correction("comment", CITED_MESSAGE, true), messageReads);
     expect(hook.result.current).toEqual({
       block: edited("Beta as written.", "CORE-1 · block of a comment"),
       comment: edited("Hold the deploy.", "CORE-1 · comment by alice"),
@@ -944,7 +944,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     });
 
     await feed.deliver(correction("comment", CITED_COMMENT, false), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, false), messageReads);
+    await feed.deliver(correction("comment", CITED_MESSAGE, false), messageReads);
     await waitFor(() =>
       expect(hook.result.current).toEqual({
         block: deleted(undefined),

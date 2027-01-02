@@ -51,7 +51,7 @@ func namedPersonRoutes(version string, targets apitest.NamedPersonTargets) []api
 		}
 		return input
 	}
-	return []apitest.NamedPersonRoute{
+	routes := []apitest.NamedPersonRoute{
 		handoff,
 		{Name: "assign issue", Method: http.MethodPatch, Path: "/issues/{id}", Id: targets.Issue, Input: assignee,
 			Ok: http.StatusOK, Refused: []apitest.NamedPersonRefusedTarget{closedIssue}},
@@ -72,9 +72,12 @@ func namedPersonRoutes(version string, targets apitest.NamedPersonTargets) []api
 			Ok: http.StatusCreated, Refused: []apitest.NamedPersonRefusedTarget{linked}, MentionEvent: "comment.created"},
 		{Name: "explicit mention in document comment", Method: http.MethodPost, Path: "/artifacts/{id}/comments", Id: targets.Document, Input: mentionExplicit,
 			Ok: http.StatusCreated, Refused: []apitest.NamedPersonRefusedTarget{linked}, MentionEvent: "comment.created", ExplicitMention: true},
-		{Name: "mention in issue message", Method: http.MethodPost, Path: "/issues/{id}/messages", Id: targets.Issue, Input: mentionBody,
-			Ok: http.StatusCreated, MentionEvent: "comment.created"},
 	}
+	if version == "/api/v1" {
+		routes = append(routes, apitest.NamedPersonRoute{Name: "mention in issue message", Method: http.MethodPost, Path: "/issues/{id}/messages", Id: targets.Issue, Input: mentionBody,
+			Ok: http.StatusCreated, MentionEvent: "comment.created"})
+	}
+	return routes
 }
 
 func TestARestrictedMemberNamesOnlyPeopleItSeesOnV1(t *testing.T) {

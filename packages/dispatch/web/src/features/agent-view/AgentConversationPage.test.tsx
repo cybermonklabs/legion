@@ -954,7 +954,7 @@ describe("Stop", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
-  test("13: message.withdrawn from this session refreshes an open viewer's marks", async () => {
+  test("13: comment.withdrawn from this session refreshes an open viewer's marks", async () => {
     openStopView({
       events: true,
       messages: [{ message: message("m1", "Queued for the session"), replies: [] }],
@@ -981,13 +981,14 @@ describe("Stop", () => {
             notify: false,
             payload: {
               attempt: 1,
-              message_id: "m1",
+              comment_id: "m1",
+              direct_session_id: SESSION,
               session_id: SESSION,
               target: `session:${SESSION}`,
               turn_id: "turn-1",
             },
             seq: 1,
-            type: "message.withdrawn",
+            type: "comment.withdrawn",
           },
         });
       });

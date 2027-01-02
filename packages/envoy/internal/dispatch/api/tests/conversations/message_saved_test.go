@@ -13,14 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func reportSaved(t *testing.T, handler http.Handler, messageID string, attempt int, session string) *httptest.ResponseRecorder {
+func reportSaved(t *testing.T, handler http.Handler, postID string, attempt int, session string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.BearerRequest(t, handler, http.MethodPut, fmt.Sprintf("/api/v2/messages/%s/deliveries/%d/state", messageID, attempt), map[string]any{
+	return apitest.BearerRequest(t, handler, http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", postID, attempt), map[string]any{
 		"state": "saved", "actor": map[string]any{"kind": "session", "id": session},
 	})
 }
 
-func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
+func TestADirectPostThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 	t.Parallel()
 	for name, connectedOnly := range map[string]bool{"sent to any session": false, "sent to a connected session only": true} {
 		t.Run(name, func(t *testing.T) {
@@ -40,9 +40,8 @@ func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 			if first.Code != http.StatusOK || saved.AcceptedAt == nil || saved.AcceptedAs == nil || *saved.AcceptedAs != "user_turn" || saved.State != "sent" {
 				t.Fatalf("saved: status=%d body=%s, want the sent attempt taken as the session's turn", first.Code, first.Body.String())
 			}
-			again := reportSaved(t, handler, root.ID, 1, "s1")
-			if repeated := apitest.DecodeBody[apitest.AcceptedAttempt](t, again); again.Code != http.StatusOK || repeated.AcceptedAt == nil || !repeated.AcceptedAt.Equal(*saved.AcceptedAt) {
-				t.Errorf("saved again: status=%d body=%s, want 200 with the first answer", again.Code, again.Body.String())
+			if again := reportSaved(t, handler, root.ID, 1, "s1"); again.Code != http.StatusConflict || apitest.ResponseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
+				t.Errorf("saved again: status=%d body=%s, want ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
 			}
 			if events := apitest.AcceptedEvents(t, database, root.ID); len(events) != 1 {
 				t.Errorf("comment.accepted events = %v, want one", events)
@@ -60,36 +59,7 @@ func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 	}
 }
 
-func TestASessionReportsADirectPostSavedAtTheCommentsRoute(t *testing.T) {
-	t.Parallel()
-	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
-	if _, err := database.Pool.Exec(t.Context(), `
-		update comment_deliveries set created_at = now() - interval '10 minutes' where comment_id = $1 and attempt = 1
-	`, root.ID); err != nil {
-		t.Fatalf("age the attempt: %v", err)
-	}
-	report := func(state string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+root.ID+"/deliveries/1/state", map[string]any{
-			"state": state, "actor": map[string]any{"kind": "session", "id": "s1"},
-		})
-	}
-	if late := report("accepted"); late.Code != http.StatusConflict || apitest.ResponseCode(t, late) != "ACCEPT_STALE" {
-		t.Fatalf("accepted after ten minutes: status=%d body=%s, want ACCEPT_STALE", late.Code, late.Body.String())
-	}
-	first := report("saved")
-	saved := apitest.DecodeBody[apitest.AcceptedAttempt](t, first)
-	if first.Code != http.StatusOK || saved.AcceptedAt == nil || saved.AcceptedAs == nil || *saved.AcceptedAs != "user_turn" || saved.State != "sent" {
-		t.Fatalf("saved: status=%d body=%s, want the sent attempt taken as the session's turn", first.Code, first.Body.String())
-	}
-	if again := report("saved"); again.Code != http.StatusConflict || apitest.ResponseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
-		t.Errorf("saved again: status=%d body=%s, want ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
-	}
-	if events := apitest.AcceptedEvents(t, database, root.ID); len(events) != 1 {
-		t.Errorf("comment.accepted events = %v, want one", events)
-	}
-}
-
-func TestASessionReportsTheRetryOfAMessageSaved(t *testing.T) {
+func TestASessionReportsTheRetryOfADirectPostSaved(t *testing.T) {
 	t.Parallel()
 	handler, _, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 	if retry := apitest.RetryDelivery(t, handler, root.ID, "steer", "alice"); retry.Code != http.StatusCreated {

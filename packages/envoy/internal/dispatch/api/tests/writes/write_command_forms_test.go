@@ -183,26 +183,6 @@ func TestEachRequestTheCommandSends(t *testing.T) {
 	})
 }
 
-func TestEachRequestTheCommandSendsOfAMessage(t *testing.T) {
-	fixture := fillWriteMatrixAlone(t, "messages")
-	t.Parallel()
-	rig, person := newHiddenPairRig(t, fixture, "person-broker")
-	posted, message := matrixMessagedKey(matrixMessagedIssue), matrixMessageID(matrixRootMessage)
-	requireCommandCalls(t, rig, []commandCase{
-		{name: "a message in reply to a message", class: person, want: apitest.CallTaken(),
-			sent: commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{posted},
-				body: map[string]any{"body": "On that message.", "in_reply_to": message}}},
-		{name: "a message in reply to a passage whose id a full stop ends", class: person, want: apitest.CallRefused("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{posted},
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b1."}}},
-		{name: "a message of a picture alone", class: person, want: apitest.CallAnswers(http.StatusCreated, ""),
-			sent: commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{posted}, body: map[string]any{"body": pictureOf(posted)}}},
-		{name: "a message in reply to a passage the message lacks", class: person, want: apitest.CallRefused("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{posted},
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b9"}}},
-	})
-}
-
 func TestEachRequestTheCommandSendsOfAnUpload(t *testing.T) {
 	fixture := fillWriteMatrixAlone(t, "uploads")
 	t.Parallel()

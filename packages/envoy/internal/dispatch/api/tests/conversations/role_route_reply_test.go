@@ -236,14 +236,14 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 		}
 		root := apitest.DecodeBody[model.Message](t, rootResponse)
 		listener.Replace(original, successor)
-		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 			"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": successor},
 		})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("successor reply: %d %s", response.Code, response.Body.String())
 		}
 		var written struct {
-			model.Message
+			model.Comment
 			Recipients model.WriteRecipients `json:"write_recipients"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil {
@@ -385,7 +385,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Hold()
 
 		read := func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/comments/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
@@ -394,7 +394,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			"the successor's reply to the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Done."}),
 			"the successor's read of the direct thread":             read(),
 			"the successor's read of the direct thread on api/v2": apitest.BearerRequest(t, rig.Handler, http.MethodGet,
-				"/api/v2/messages/"+message.ID+"?session="+successor, nil),
+				"/api/v2/comments/"+message.ID+"?session="+successor, nil),
 		} {
 			unreadSuccessorsNamingNoRecipient(t, what+" with the successor read pending", response, replaced)
 		}
@@ -512,7 +512,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			message := rig.Direct(t, replaced, "Which release carries the fix?")
 			listener.ReplaceAs(replaced, successor, row.named)
 			body := map[string]any{"actor": map[string]any{"kind": "session", "id": successor}, "attempt": 1, "body": "Release 4 carries it."}
-			path := "/api/v2/messages/" + message.ID + "/replies"
+			path := "/api/v2/comments/" + message.ID + "/replies"
 			var reply *httptest.ResponseRecorder
 			if row.shared {
 				reply = apitest.BearerRequest(t, rig.Handler, http.MethodPost, path, body)

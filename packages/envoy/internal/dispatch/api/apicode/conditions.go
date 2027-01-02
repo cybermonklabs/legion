@@ -172,11 +172,11 @@ var (
 // The conditions of who wrote what a request's path names.
 var (
 	// NotTheAuthor is a write only the author of the post or the ask the path names may make,
-	// from a caller that is not that author: the edit and the delete of a comment and of an issue
-	// message (PATCH and DELETE /api/v2/comments/{id} and /api/v2/messages/{id}), another
-	// session's reword of an ask (PATCH /api/v2/asks/{id}), and another session's resolve or
-	// retraction of an approval request, from a credential without the person scope (POST
-	// /api/v1/asks/{id}/resolve, and PUT /api/v2/asks/{id}/state with resolved or retracted).
+	// from a caller that is not that author: the edit and the delete of a comment (PATCH and
+	// DELETE /api/v2/comments/{id}), another session's reword of an ask (PATCH
+	// /api/v2/asks/{id}), and another session's resolve or retraction of an approval request,
+	// from a credential without the person scope (POST /api/v1/asks/{id}/resolve, and PUT
+	// /api/v2/asks/{id}/state with resolved or retracted).
 	// Whether the caller wrote the post or the ask is read from its row, so the handler decides
 	// it, after the row is found.
 	NotTheAuthor = Condition{"caller not the author"}

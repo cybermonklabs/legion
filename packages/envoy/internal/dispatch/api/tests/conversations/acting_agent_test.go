@@ -385,13 +385,13 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
-	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages?session="+apitest.ActingSession, map[string]any{
+	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments?session="+apitest.ActingSession, map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, token.Token)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send a direct message with a personal token: status=%d body=%s", created.Code, created.Body.String())
 	}
-	message := apitest.DecodeBody[model.Message](t, created)
+	message := apitest.DecodeBody[model.Comment](t, created)
 	apitest.RequirePersonActor(t, "the message's author", message.Author, "alice")
 	apitest.RequireActingToken(t, "the message's author", message.Author.Act, apitest.ActingSession, token, model.ScopePerson, model.ScopeApprove)
 

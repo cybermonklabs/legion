@@ -16,7 +16,7 @@ var RoutePostV1AgentsSessionIdMessages = core.DeclareRoute(core.RouteDecl{
 	Recovery: func(s *core.Server) core.RecoveryRoute {
 		return core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createAgentMessage, Replay: (&Server{Server: s}).replayAgentMessage}.On(s)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/messages"),
+	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/comments"),
 	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ShapedMessage{}, Request: CreateAgentMessageInput{},

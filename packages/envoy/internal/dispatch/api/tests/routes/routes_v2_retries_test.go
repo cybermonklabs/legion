@@ -15,11 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// TestV2Retries is c-retry of dispatch://INFRA-4071: every /api/v2 write the rules of /api/v2 bind
-// is keyed (R8, keyedMethod), the PUT and DELETE of the INFRA-979 rows staying unkeyed, a repeat
+// TestV2Retries: every /api/v2 write the rules of /api/v2 bind is keyed (keyedMethod), a repeat
 // under one key answers the first answer marked a replay and writes nothing, and an equal PUT by
-// the caller who set what it sets is answered 200 and writes nothing (decision 8,
-// putChangesNothing), while a PUT that changes a field is a change. A case whose route /api/v2
+// the caller who set what it sets is answered 200 and writes nothing (putChangesNothing), while a PUT that changes a field is a change. A case whose route /api/v2
 // does not serve fails (requireMounted).
 // If this test fails because it is brittle, delete it.
 func TestV2Retries(t *testing.T) {
@@ -207,14 +205,6 @@ func TestV2Retries(t *testing.T) {
 			return testserver.TourRequest{
 				Path: map[string]string{"id": tour.Suggestion(t, tour.Issue(t), true)}, Body: map[string]any{"state": "accepted"}, As: alice,
 			}, alice
-		}},
-		{"a delivery's accept by the session that accepted it", "/messages/{id}/deliveries/{attempt}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
-			recipient := testserver.TourBearer("agent-token")
-			return testserver.TourRequest{
-				Path: map[string]string{"id": tour.DirectMessage(t), "attempt": "1"},
-				Body: map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}},
-				As:   recipient,
-			}, recipient
 		}},
 		{"a decision's keep by the person who kept it", "/issues/{key}/decisions/{block_id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			issue := tour.Issue(t)

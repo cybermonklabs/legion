@@ -143,20 +143,8 @@ var PostWriters = []postWriter{
 			"body": apitest.InventoryBody("An issue message of the capture"), "target": "role:" + apitest.ReleaseOneRole, "delivery": "steer",
 		}))
 	}},
-	{http.MethodPost, "/api/v2/issues/{key}/messages", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.Answered(t, "a reply to the moved issue message", rig.Alice(t, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/messages", map[string]any{
-			"body": apitest.InventoryBody("A reply in a moved thread"), "in_reply_to": rig.MovedPost(t, storetest.ShapeIssueMessage),
-		}))
-	}},
 	{http.MethodPost, "/api/v1/agents/{session_id}/messages", func(t *testing.T, rig *ReleaseOneRig) {
 		rig.Sent(t, rig.Direct(t, "s-alpha", "steer"))
-	}},
-	{http.MethodPost, "/api/v2/agents/{session_id}/messages", func(t *testing.T, rig *ReleaseOneRig) {
-		root := rig.Direct(t, "s-alpha", "steer")
-		reply := rig.AnsweredID(t, "a reply in the direct conversation", rig.Alice(t, http.MethodPost, "/api/v2/agents/s-alpha/messages", map[string]any{
-			"body": apitest.InventoryBody("A reply in a direct conversation"), "delivery": "steer", "in_reply_to": root,
-		}))
-		rig.Sent(t, reply)
 	}},
 	{http.MethodPost, "/api/v2/agents/{session_id}/comments", func(t *testing.T, rig *ReleaseOneRig) {
 		root := rig.DirectPost(t, "s-alpha", nil)
@@ -181,39 +169,20 @@ var PostWriters = []postWriter{
 		rig.Answered(t, "the moved issue message's edit", rig.Alice(t, http.MethodPatch, "/api/v1/messages/"+rig.MovedPost(t, storetest.ShapeIssueMessage),
 			map[string]any{"body": apitest.InventoryBody("A moved issue message, edited")}))
 	}},
-	{http.MethodPatch, "/api/v2/messages/{id}", func(t *testing.T, rig *ReleaseOneRig) {
-		message := rig.untargetedMessage(t)
-		rig.Answered(t, "the message's edit", rig.Alice(t, http.MethodPatch, "/api/v2/messages/"+message, map[string]any{"body": apitest.InventoryBody("An edited message")}))
-	}},
 	{http.MethodDelete, "/api/v1/messages/{id}", func(t *testing.T, rig *ReleaseOneRig) {
 		message := rig.untargetedMessage(t)
 		rig.Answered(t, "the message's delete", rig.Alice(t, http.MethodDelete, "/api/v1/messages/"+message, nil))
-	}},
-	{http.MethodDelete, "/api/v2/messages/{id}", func(t *testing.T, rig *ReleaseOneRig) {
-		message := rig.untargetedMessage(t)
-		rig.Answered(t, "the message's delete", rig.Alice(t, http.MethodDelete, "/api/v2/messages/"+message, nil))
 	}},
 	{http.MethodPost, "/api/v1/messages/{id}/deliveries", func(t *testing.T, rig *ReleaseOneRig) {
 		message := rig.Direct(t, "s-alpha", "steer")
 		rig.Sent(t, message)
 		rig.Answered(t, "the message's Retry", rig.Alice(t, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{"delivery": "steer"}))
 	}},
-	{http.MethodPost, "/api/v2/messages/{id}/deliveries", func(t *testing.T, rig *ReleaseOneRig) {
-		message := rig.Direct(t, "s-alpha", "steer")
-		rig.Sent(t, message)
-		rig.Answered(t, "the message's Retry", rig.Alice(t, http.MethodPost, "/api/v2/messages/"+message+"/deliveries", map[string]any{"delivery": "steer"}))
-	}},
 	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", func(t *testing.T, rig *ReleaseOneRig) {
 		message := rig.Direct(t, "s-alpha", "steer")
 		rig.Sent(t, message)
 		rig.Answered(t, "s-alpha's take", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries/1/accept",
 			map[string]any{"actor": apitest.SessionActorOf("s-alpha")}))
-	}},
-	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *ReleaseOneRig) {
-		message := rig.Direct(t, "s-alpha", "steer")
-		rig.Sent(t, message)
-		rig.Answered(t, "s-alpha's take", apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v2/messages/"+message+"/deliveries/1/state",
-			map[string]any{"state": "accepted", "actor": apitest.SessionActorOf("s-alpha")}))
 	}},
 	{http.MethodPut, "/api/v2/comments/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *ReleaseOneRig) {
 		post := rig.DirectPost(t, "s-alpha", nil)
@@ -226,11 +195,6 @@ var PostWriters = []postWriter{
 		rig.Sent(t, message)
 		rig.Answered(t, "s-alpha's error report", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+message+"/reply",
 			map[string]any{"actor": apitest.SessionActorOf("s-alpha"), "attempt": 1, "error": "the session could not take it"}))
-	}},
-	{http.MethodPost, "/api/v2/messages/{id}/replies", func(t *testing.T, rig *ReleaseOneRig) {
-		message := rig.Direct(t, "s-alpha", "steer")
-		rig.Sent(t, message)
-		rig.Answered(t, "s-alpha's reply", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/messages/"+message+"/replies", apitest.SessionAnswer("s-alpha", "The message, answered")))
 	}},
 	{http.MethodPost, "/api/v2/broadcasts", func(t *testing.T, rig *ReleaseOneRig) {
 		copies := rig.BroadcastTo(t)

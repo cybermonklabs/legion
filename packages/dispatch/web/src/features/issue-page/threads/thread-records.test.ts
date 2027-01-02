@@ -6,17 +6,15 @@ import type {
   CommentRead,
   CommentThreadPage,
   CommentThreadRow,
-  MessageThreadPage,
 } from "@legion/contracts";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import askBody from "./fixtures/ask.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
+import commentsMovedNoneBody from "./fixtures/comments-moved-none.json";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 const COMMENT_ROWS = [
@@ -24,8 +22,8 @@ const COMMENT_ROWS = [
   ...((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []),
 ];
 const MOVED_ROWS = [
-  ...(movedThreadPage(messagesInBody as unknown as MessageThreadPage).threads ?? []),
-  ...(movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
+  ...((commentsMovedInBody as unknown as CommentThreadPage).threads ?? []),
+  ...((commentsMovedNoneBody as unknown as CommentThreadPage).threads ?? []),
 ];
 const ASK_ROWS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
 
@@ -37,7 +35,7 @@ function commentRow(prefix: string): CommentThreadRow {
 
 function movedRow(prefix: string): CommentThreadRow {
   const row = MOVED_ROWS.find((one) => one.comment.id.startsWith(prefix));
-  if (row === undefined) throw new Error(`No message page of the fixtures holds ${prefix}.`);
+  if (row === undefined) throw new Error(`No moved page of the fixtures holds ${prefix}.`);
   return row;
 }
 

@@ -3,13 +3,13 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
@@ -28,8 +28,8 @@ func TestV2Refusals(t *testing.T) {
 	t.Run("a session's route and the app-installation read answer as /api/v1 does", func(t *testing.T) {
 		const session = "session-nobody-ever-ran"
 		v1 := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/agents/"+session+"/messages", nil, "alice")
-		v2 := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/agents/"+session+"/messages", nil, "alice")
-		if listed := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, v2); v1.Code != http.StatusOK || v1.Body.String() != "[]\n" ||
+		v2 := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/agents/"+session+"/comments", nil, "alice")
+		if listed := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, v2); v1.Code != http.StatusOK || v1.Body.String() != "[]\n" ||
 			v2.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
 			t.Fatalf("a session Dispatch has no row of: /api/v1 %d %s, /api/v2 %d %s, want both 200 and empty",
 				v1.Code, v1.Body.String(), v2.Code, v2.Body.String())

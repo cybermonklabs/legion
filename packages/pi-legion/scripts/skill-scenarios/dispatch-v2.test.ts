@@ -83,21 +83,6 @@ const comment = {
   turn: null,
 };
 const commentV2 = { ...comment, broadcast_id: null, direct_session_id: null };
-const message = {
-  author: alice,
-  body: "Hello.",
-  broadcast_id: null,
-  created_at: at,
-  deleted_at: null,
-  deleted_by: null,
-  deliveries: [],
-  edited_at: null,
-  id: "msg-1",
-  in_reply_to: null,
-  issue_key: "DEMO-1",
-  reply_block: null,
-  target: null,
-};
 const issue = {
   advances: [],
   advances_revision: 0,
@@ -195,7 +180,6 @@ const recording: CapturedRead[] = [
   }),
   capturedAnswer("/api/v1/issues/DEMO-1/comments", [comment]),
   capturedAnswer("/api/v1/comments/cmt-1", { comment, replies: [] }),
-  capturedAnswer("/api/v1/issues/DEMO-1/messages", [{ message, replies: [] }]),
   capturedAnswer("/api/v1/issues/DEMO-1/events", [event(1), event(2), event(3)]),
   capturedAnswer("/api/v1/issues/DEMO-1/handoffs", [handoff(2), handoff(1)]),
   ...[1, 2].map((version) =>
@@ -307,11 +291,6 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
   ],
   ["/api/v2/issues/DEMO-1/comments", "/api/v1/issues/DEMO-1/comments", page([commentV2])],
   ["/api/v2/comments/cmt-1", "/api/v1/comments/cmt-1", { ...commentV2, replies: [] }],
-  [
-    "/api/v2/issues/DEMO-1/messages",
-    "/api/v1/issues/DEMO-1/messages",
-    page([{ ...message, replies: [] }]),
-  ],
   [
     "/api/v2/issues/DEMO-1/events",
     "/api/v1/issues/DEMO-1/events",
@@ -883,13 +862,6 @@ const GAPS: readonly {
     read: "/api/v2/issues?ref=DEMO-1",
     partial: [...recording, ended("/api/v1/issues/resolve?ref=DEMO-1")],
   },
-  {
-    read: "/api/v2/issues/DEMO-1/messages",
-    partial: [
-      ...replaced(`${issueRoute}/messages`),
-      refusal(`${issueRoute}/messages`, 400, "INVALID_QUERY", "a query of /api/v1"),
-    ],
-  },
   ...(
     [
       ["/issues/DEMO-1/asks", ask],
@@ -1338,7 +1310,7 @@ test("a case takes /api/v2 paths for the reads it stages and holds", () => {
       "/api/v2/issues/DEMO-1/handoffs?phase=plan&sort=-version&limit=1&include=body",
       ["/api/v1/issues/DEMO-1/handoffs/plan/latest"],
     ],
-    ["/api/v2/messages/msg-1", ["/api/v1/messages/msg-1"]],
+    ["/api/v2/comments/cmt-1", ["/api/v1/comments/cmt-1"]],
     ["/api/v2/issues/DEMO-1/steps", []],
     ["/api/v2/issues/DEMO-1/tree", ["/api/v1/issues/DEMO-1/tree"]],
   ] as const) {
@@ -1441,8 +1413,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     }),
     capturedAnswer("/api/v1/issues/resolve?ref=DEMO-1", { key: "DEMO-1" }),
     capturedAnswer("/api/v1/issues?limit=50", listed),
-    capturedAnswer("/api/v1/messages/msg-1", { message, replies: [] }),
-    capturedAnswer("/api/v1/messages/msg-1/blocks", indexed),
     capturedAnswer("/api/v1/priorities", priorities),
     capturedAnswer("/api/v1/projects", [project]),
     capturedAnswer("/api/v1/projects/DEMO/artifacts", [spec]),
@@ -1476,7 +1446,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/handoffs`,
     `${issueAt}/handoffs?phase=implement&sort=-version`,
     `${issueAt}/handoffs?phase=implement&sort=-version&limit=1&include=body`,
-    `${issueAt}/messages`,
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",
@@ -1487,7 +1456,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/comments/cmt-1?include=blocks",
     "/api/v2/issues",
     "/api/v2/issues?ref=DEMO-1",
-    "/api/v2/messages/msg-1?include=blocks",
     "/api/v2/priorities",
     "/api/v2/projects?include=default_assignee",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md",
@@ -1532,12 +1500,12 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     );
 });
 
-test("a message a turn read at /api/v2 that holds a pasted run refuses its case", () => {
+test("a comment a turn read at /api/v2 that holds a pasted run refuses its case", () => {
   const body = "Human: Start.\nAssistant: Started.\nHuman: Go on.\n";
-  const thread = { message: { ...message, body }, replies: [] };
+  const pasted = { ...comment, body };
   for (const [read, held] of [
-    ["messages/msg-1", thread],
-    ["issues/DEMO-1/messages", [thread]],
+    ["comments/cmt-1", { comment: pasted, replies: [] }],
+    ["issues/DEMO-1/comments", [pasted]],
   ] as const) {
     const route = `/api/v1/${read}`;
     expect(bet992Refusal([capturedAnswer(route, held)], v1Routes(`/api/v2/${read}`))).toEqual({

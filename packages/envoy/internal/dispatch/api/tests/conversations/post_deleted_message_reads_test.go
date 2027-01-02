@@ -36,11 +36,11 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 		post       postCopies
 		gone       func(t *testing.T, response *httptest.ResponseRecorder)
 	}{
-		{read: "1.8 GET /api/v2/issues/{key}/messages", path: "/api/v2/issues/" + f.Issue + "/messages", post: thread},
+		{read: "1.8 GET /api/v2/issues/{key}/comments", path: "/api/v2/issues/" + f.Issue + "/comments", post: thread},
 		{read: "1.9 GET /api/v1/issues/{key}/messages/{id}", path: "/api/v1/issues/" + f.Issue + "/messages/" + message, post: thread},
-		{read: "1.10 GET /api/v2/messages/{id}", path: "/api/v2/messages/" + message, post: thread},
-		{read: "1.11 GET /api/v2/agents/{session_id}/messages", path: "/api/v2/agents/" + apitest.AnswersSession + "/messages", post: thread},
-		{read: "1.7 GET /api/v2/messages/{id}?include=blocks", path: "/api/v2/messages/" + message + "?include=blocks", post: threadAndNode},
+		{read: "1.10 GET /api/v2/comments/{id}", path: "/api/v2/comments/" + message, post: thread},
+		{read: "1.11 GET /api/v2/agents/{session_id}/comments", path: "/api/v2/agents/" + apitest.AnswersSession + "/comments", post: thread},
+		{read: "1.7 GET /api/v2/comments/{id}?include=blocks", path: "/api/v2/comments/" + message + "?include=blocks", post: threadAndNode},
 		{
 			read: "1.23 GET /api/v2/references?from=, an edge ending at the message",
 			path: "/api/v2/references?" + url.Values{"from": {"dispatch://" + f.Issue + "/message/" + plain.ID}}.Encode(),
@@ -58,8 +58,8 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 			},
 		},
 		{
-			read: "1.5 GET /api/v2/messages/{id}/corrections",
-			path: "/api/v2/messages/" + message + "/corrections",
+			read: "1.5 GET /api/v2/comments/{id}/corrections",
+			path: "/api/v2/comments/" + message + "/corrections",
 			post: postCopies{kind: "message", id: message, by: "alice"},
 			gone: func(t *testing.T, response *httptest.ResponseRecorder) {
 				t.Helper()

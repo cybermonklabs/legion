@@ -43,7 +43,9 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			answerMethod, answerPath := http.MethodPost, prefix+"/asks/"+own.Ask+"/answer"
 			answerBody := map[string]any{"text": "Not an ask answer.", "expected_edited_at": nil}
+			sendPath := prefix + "/agents/" + rig.Subject + "/messages"
 			if prefix == "/api/v2" {
+				sendPath = prefix + "/agents/" + rig.Subject + "/comments"
 				answerMethod, answerPath = http.MethodPut, prefix+"/asks/"+own.Ask+"/state"
 				answerBody["state"] = "answered"
 			}
@@ -55,7 +57,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				{"issue edit", http.MethodPatch, prefix + "/issues/" + own.Issue, map[string]any{"title": "Forbidden edit"}},
 				{"issue document upload", http.MethodPost, prefix + "/issues/" + own.Issue + "/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"project document upload", http.MethodPost, prefix + "/projects/ACME/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
-				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.Subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
+				{"send to agent", http.MethodPost, sendPath, map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.Document + "/reviews", map[string]any{"state": "approved"}},
 				{"credential mint", http.MethodPost, prefix + "/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
@@ -326,12 +328,12 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != holder.Subject || message.Deliveries[0].State != "sent" {
 					t.Fatalf("role message deliveries = %+v; want one sent to %q", message.Deliveries, holder.Subject)
 				}
-				suffix := "/reply"
+				replyPath := prefix + "/messages/" + message.ID + "/reply"
 				if prefix == "/api/v2" {
-					suffix = "/replies"
+					replyPath = prefix + "/comments/" + message.ID + "/replies"
 				}
 				operation := apitest.DelegationOperation{Name: "authorized role holder reply", Method: http.MethodPost,
-					Path: prefix + "/messages/" + message.ID + suffix, Kind: "comment", Event: "comment.answered",
+					Path: replyPath, Kind: "comment", Event: "comment.answered",
 					Body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
 				before := delegationEffectSnapshot(t, rig)
 				apitest.ReplyRefused(t, "another subject's role delivery", rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
@@ -367,7 +369,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 							before := delegationEffectSnapshot(t, rig)
 							refused := rig.Send(t, operation.Method, operation.Path, operation.Body, "foreign-project-key")
-							if foreign.Key == private.Key && operation.Name == "message delivery reply" {
+							if prefix == "/api/v1" && foreign.Key == private.Key && operation.Name == "message delivery reply" {
 								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
 								missing := rig.Send(t, operation.Method, strings.Replace(operation.Path, foreignScene.Delivered, nobodysMessage, 1),
 									operation.Body, "foreign-project-key")
@@ -385,17 +387,21 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							rig.RequireRecordedOperation(t, control, rig.Send(t, control.Method, control.Path, control.Body, ""))
 						})
 					}
-					for _, reference := range []struct {
+					type secondaryReference struct {
 						name, path string
 						body       map[string]any
-					}{
+					}
+					references := []secondaryReference{
 						{"comment parent", prefix + "/issues/" + own.Issue + "/comments", map[string]any{"body": "Cross-owner reply.", "reply_to": foreign.Comment}},
 						{"ask thread", prefix + "/issues/" + own.Issue + "/comments", map[string]any{"body": "Cross-owner ask.", "ask_id": foreign.Ask}},
 						{"issue anchor", prefix + "/issues/" + own.Issue + "/comments", map[string]any{"body": "Cross-owner anchor.", "anchor": map[string]any{"artifact": foreign.Document, "quote": "A project document."}}},
 						{"document parent", prefix + "/artifacts/" + own.Document + "/comments", map[string]any{"body": "Cross-owner document reply.", "reply_to": foreignScene.DocumentComment}},
 						{"document anchor", prefix + "/artifacts/" + own.Document + "/comments", map[string]any{"body": "Cross-owner document anchor.", "anchor": map[string]any{"artifact": foreign.Document, "quote": "A project document."}}},
-						{"message parent", prefix + "/issues/" + own.Issue + "/messages", map[string]any{"body": "Cross-owner message.", "in_reply_to": foreign.Message}},
-					} {
+					}
+					if prefix == "/api/v1" {
+						references = append(references, secondaryReference{"message parent", prefix + "/issues/" + own.Issue + "/messages", map[string]any{"body": "Cross-owner message.", "in_reply_to": foreign.Message}})
+					}
+					for _, reference := range references {
 						t.Run("secondary "+reference.name, func(t *testing.T) {
 							testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 							before := delegationEffectSnapshot(t, rig)

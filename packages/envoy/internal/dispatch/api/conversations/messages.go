@@ -367,18 +367,18 @@ func (s *Server) issueMessageRoots(ctx context.Context, key string) ([]model.Com
 
 func (s *Server) ListAgentMessages(w http.ResponseWriter, r *http.Request) {
 	r = conversationkit.AsMessageRoute(r, true)
-	who, caller, args, ok := s.agentMessageRoots(w, r, false)
+	who, caller, args, ok := s.agentMessageRoots(w, r)
 	if !ok {
 		return
 	}
-	reads, _, err := s.agentConversations(r.Context(), who, caller, args[:4], "", agentMessageRootsQuery+`,
+	reads, err := s.agentConversations(r.Context(), who, caller, args, agentMessageRootsQuery+`,
 		ranked as (
 			select id, unread, last_moved, row_number() over (order by last_moved desc, id desc) as rank from message_roots
 		)
 		select `+inboxsql.CommentColumns+`, unread
 		from comments join ranked using (id)
 		where rank <= 50 or unread
-		order by last_moved desc, id desc`, nil, texttrees.Wanted(r))
+		order by last_moved desc, id desc`, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -392,7 +392,7 @@ var agentMessageRootsQuery = agentCommentRoots + `,
 		where (c.issue_key is null and c.artifact_id is null) or ` + core.MessageListedSQL("c") + `
 	)`
 
-func (s *Server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unread bool) (model.Actor, model.Actor, []any, bool) {
+func (s *Server) agentMessageRoots(w http.ResponseWriter, r *http.Request) (model.Actor, model.Actor, []any, bool) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return model.Actor{}, model.Actor{}, nil, false
@@ -406,15 +406,15 @@ func (s *Server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unrea
 		core.WriteError(w, r, apicode.MessageInput, "session id is required")
 		return model.Actor{}, model.Actor{}, nil, false
 	}
-	return who, caller, []any{model.CanonicalLogin(who.ID), who.ID, session, nil, unread}, true
+	return who, caller, []any{model.CanonicalLogin(who.ID), who.ID, session, nil}, true
 }
 
 func (s *Server) agentConversations(
-	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
-) ([]agentConversationRead, int, error) {
-	listed, total, err := s.agentCommentReads(ctx, who, caller, args, count, roots, more, trees)
+	ctx context.Context, who, caller model.Actor, args []any, roots string, trees bool,
+) ([]agentConversationRead, error) {
+	listed, _, err := s.agentCommentReads(ctx, who, caller, args, "", roots, nil, trees)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	reads := make([]agentConversationRead, len(listed))
 	for index, row := range listed {
@@ -425,7 +425,7 @@ func (s *Server) agentConversations(
 			reads[index].Replies[reply] = agentConversationMessageOf(comment)
 		}
 	}
-	return reads, total, nil
+	return reads, nil
 }
 
 func agentConversationMessageOf(post agentComment) agentConversationMessage {

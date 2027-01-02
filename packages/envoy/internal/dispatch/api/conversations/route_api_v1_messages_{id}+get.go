@@ -18,7 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getMessageThread(arg0, arg1)
 	},
-	Successor:    core.SuccessorIs(http.MethodGet, "/messages/{id}"),
+	Successor:    core.SuccessorIs(http.MethodGet, "/comments/{id}"),
 	ID:           &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the conversation as it stood at the cut, each message with the text that it had then. " + asOfDeletedMessageAtACut},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: messageRead{}, Params: core.AsOfQuery{}},

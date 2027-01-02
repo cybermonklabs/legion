@@ -2886,6 +2886,12 @@ filegroup(
 )
 
 filegroup(
+    name = "acceptance_scripts",
+    srcs = glob(["e2e/acceptance/**"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],

@@ -42,8 +42,8 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // row it drives a write to that outcome through a stand-in listener, waits until no attempt is
 // pending (awaitNoPendingAttempt), and holds the row's deliveries as GET
 // /api/v1/issues/{key}/comments and GET /api/v2/issues/{key}/comments read them, or as GET
-// /api/v1/messages/{id} and GET /api/v2/messages/{id} do, and the actor and the payload of every
-// comment.delivery or message.delivery receipt of the post. It holds too the comment create's
+// /api/v1/messages/{id} does, and the actor and the payload of every comment.delivery or
+// message.delivery receipt of the post. It holds too the comment create's
 // 201 answer and the comment.created payload of a role: mention whose lookup the listener did not
 // answer, and of a session: mention whose lookup pinned its session; the second answer is held
 // through requireTheSessionMentionAnswerAsRecorded. The reads' mentions are not held. The file's
@@ -534,7 +534,7 @@ type readAsBeforeRow struct {
 type readAsBeforeDeliveries struct {
 	Row      string            `json:"row"`
 	V1       json.RawMessage   `json:"v1_deliveries"`
-	V2       json.RawMessage   `json:"v2_deliveries"`
+	V2       json.RawMessage   `json:"v2_deliveries,omitempty"`
 	Receipts []json.RawMessage `json:"receipts"`
 }
 
@@ -560,9 +560,6 @@ func (row readAsBeforeRow) Read(t *testing.T, reads apitest.ReadAsBeforeCommentR
 			Deliveries json.RawMessage `json:"deliveries"`
 		} `json:"message"`
 	}](t, row.rig.Handler, "/api/v1/messages/"+row.message).Message.Deliveries
-	entry.V2 = apitest.ReadDecoded[struct {
-		Deliveries json.RawMessage `json:"deliveries"`
-	}](t, row.rig.Handler, "/api/v2/messages/"+row.message).Deliveries
 	entry.Receipts = readAsBeforeMessageReceipts(t, row.rig.Database, row.message)
 	return entry
 }
@@ -592,12 +589,16 @@ func readAsBeforeMessageReceipts(t *testing.T, database *store.Store, id string)
 	return append([]json.RawMessage{}, payloads...)
 }
 
-var readAsBeforeReceiptTitle = regexp.MustCompile(`(?m)^[ \t]*"title": "[^"\n]*",\n`)
+var (
+	readAsBeforeReceiptTitle = regexp.MustCompile(`(?m)^[ \t]*"title": "[^"\n]*",\n`)
+	readAsBeforeV2Deliveries = regexp.MustCompile(`(?ms)^    "v2_deliveries": \[.*?^    \],\n`)
+)
 
 func requireTheMessageRowAsRecorded(t *testing.T, recorded, read []byte) {
 	t.Helper()
-	if want := readAsBeforeReceiptTitle.ReplaceAll(recorded, nil); !bytes.Equal(want, read) {
-		t.Errorf("the message row reads otherwise than %s recorded it at the base (receipts read without their title):\nwant: %s\nread: %s",
+	want := readAsBeforeV2Deliveries.ReplaceAll(readAsBeforeReceiptTitle.ReplaceAll(recorded, nil), nil)
+	if !bytes.Equal(want, read) {
+		t.Errorf("the message row reads otherwise than %s recorded it at the base (receipts read without their title, and v1 alone):\nwant: %s\nread: %s",
 			readAsBeforeGolden, want, read)
 	}
 }

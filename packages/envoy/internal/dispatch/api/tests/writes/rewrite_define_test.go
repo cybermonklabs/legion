@@ -2437,8 +2437,8 @@ func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 		}
 	} else {
 		nobodys := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, nobodysMessage), notMine)
-		if code := apitest.ResponseCode(t, nobodys); code != "MESSAGE_NOT_FOUND" {
-			t.Fatalf("an answer to an id that names nothing: %d %s, want 404 MESSAGE_NOT_FOUND", nobodys.Code, nobodys.Body.String())
+		if code := apitest.ResponseCode(t, nobodys); code != "COMMENT_NOT_FOUND" {
+			t.Fatalf("an answer to an id that names nothing: %d %s, want 404 COMMENT_NOT_FOUND", nobodys.Code, nobodys.Body.String())
 		}
 		apitest.RequireNobodysAnswer(t, "another session's answer", other, nobodys, defined.ID, nobodysMessage)
 	}

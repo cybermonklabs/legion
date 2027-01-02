@@ -8,7 +8,6 @@ export const DIRECT_POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const POST = `/api/v1/comments/${DIRECT_POST}`;
 const REPLIES = `${POST}/direct-replies`;
 const TAKE = `/api/v2/comments/${DIRECT_POST}/deliveries/1/state`;
-const MESSAGE = `/api/v1/messages/${DIRECT_POST}`;
 
 export const ROUTE_TRIES = NO_ROUTE_RETRY_DELAYS_MS.length + 1;
 
@@ -38,7 +37,7 @@ function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
       );
     case "unknown post":
       return Response.json(
-        { code: "MESSAGE_NOT_FOUND", error: `no message ${DIRECT_POST}` },
+        { code: "COMMENT_NOT_FOUND", error: `no comment ${DIRECT_POST}` },
         { status: 404 }
       );
     case "refused":
@@ -85,7 +84,7 @@ export function directReplyStandIn(
     fetchImpl: keyedLayer(
       async (input: string | URL | Request, init?: RequestInit) => {
         const { pathname } = new URL(input instanceof Request ? input.url : input);
-        if (pathname === REPLIES || pathname === `${MESSAGE}/reply`) {
+        if (pathname === REPLIES) {
           const sent = JSON.parse(String(init?.body)) as DirectReplyStandIn["tries"][number];
           tries.push(sent);
           triedAt.push(Date.now());
@@ -121,35 +120,6 @@ export function directReplyStandIn(
     ) as typeof fetch,
   };
   return standIn;
-}
-
-/** `frame`, a direct post's `comment.created` frame, as the `message.created` frame of that post. */
-export function asMessageFrame(frame: string): string {
-  const envelope = JSON.parse(frame);
-  const { delivery, event } = JSON.parse(envelope.payload);
-  const { author, body, broadcast_id, created_at, id } = event.payload;
-  return JSON.stringify({
-    ...envelope,
-    payload: JSON.stringify({
-      delivery: { attempt: delivery.attempt, mode: delivery.mode },
-      event: {
-        type: "message.created",
-        issue_key: null,
-        actor: event.actor,
-        payload: {
-          id,
-          issue_key: null,
-          author,
-          body,
-          target: delivery.target,
-          in_reply_to: null,
-          broadcast_id,
-          created_at,
-          deliveries: [],
-        },
-      },
-    }),
-  });
 }
 
 export function longestWait({ triedAt }: DirectReplyStandIn): number {

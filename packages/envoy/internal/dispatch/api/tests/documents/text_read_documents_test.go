@@ -758,7 +758,6 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	}
 	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
 		"GET /api/v1/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
-		"GET /api/v2/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
 	})
 }
 
@@ -827,7 +826,6 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		{"GET /api/v1/messages/{id} [a thread on the spec]", "/api/v1/messages/" + f.id("mSb")},
 		{"GET /api/v1/references [a comment]", "/api/v1/references?to=" + f.ref("cD2r")},
 		{"GET /api/v2/comments/{id} [a thread on the spec]", "/api/v2/comments/" + f.id("cBr")},
-		{"GET /api/v2/messages/{id} [a thread on the spec]", "/api/v2/messages/" + f.id("mSb")},
 		{"GET /api/v2/references [a comment]", "/api/v2/references?to=" + f.ref("cD2r")},
 	} {
 		name, target := read[0], read[1]

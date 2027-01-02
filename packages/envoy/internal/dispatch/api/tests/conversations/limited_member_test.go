@@ -183,30 +183,29 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 		name    string
 		write   write
 		copied  func(t *testing.T, database *store.Store) string
-		kind    string
 		to      string
 		failure string
 	}{
-		{"a direct message", direct, nil, "messages", "s2", forTheWriter},
-		{"a direct post", directPost, nil, "comments", "s2", forTheWriter},
-		{"a message on an issue", onIssue, nil, "messages", "s2", forTheWriter},
-		{"a mention in a comment", mention, nil, "comments", "s2", forTheWriter},
-		{"a mention by a limited member's agent", agentsMention, nil, "comments", "s2", forTheWriter},
-		{"a mention in an edit", edit, nil, "comments", "s2", forTheWriter},
-		{"a comment that was made from a limited member's message", nil, copied(byBob, [2]string{"message.created", byBob}), "messages", "s2", forTheWriter},
-		{"a comment that got its writer from a limited member's message later", nil, brought, "messages", "s2", forTheWriter},
+		{"a direct message", direct, nil, "s2", forTheWriter},
+		{"a direct post", directPost, nil, "s2", forTheWriter},
+		{"a message on an issue", onIssue, nil, "s2", forTheWriter},
+		{"a mention in a comment", mention, nil, "s2", forTheWriter},
+		{"a mention by a limited member's agent", agentsMention, nil, "s2", forTheWriter},
+		{"a mention in an edit", edit, nil, "s2", forTheWriter},
+		{"a comment that was made from a limited member's message", nil, copied(byBob, [2]string{"message.created", byBob}), "s2", forTheWriter},
+		{"a comment that got its writer from a limited member's message later", nil, brought, "s2", forTheWriter},
 		{"a comment that was made from an agent's message, which a limited member's token changed last", nil,
 			copied(`{"kind":"session","id":"s9","owner":"alice"}`, [2]string{"message.created", `{"kind":"session","id":"s9","owner":"alice"}`},
-				[2]string{"message.edited", `{"kind":"session","id":"s9","owner":"bob@example.com"}`}), "messages", "s2", forTheWriter},
-		{"a full member's mention under the question of a limited member's agent", underQuestionOf("s9"), nil, "comments", "s2", forTheWords},
-		{"a full member's mention of the limited member's agent under its own question", underQuestionOf("s2"), nil, "comments", "s2", unnamed},
-		{"a full member's mention of an agent under a question that a limited member's token asked in its name", underQuestionOf("s2"), nil, "comments", "s2", forTheWords},
-		{"a full member's mention in a reply that quotes a limited member's comment", quotingComment, nil, "comments", "s2", forTheWords},
-		{"a full member's mention in a reply that quotes a comment which a limited member's token changed after it", quotingWordsThatChange, nil, "comments", "s2", forTheWords},
-		{"a mention by a full member's agent in a reply that quotes a limited member's comment", quotingAgent, nil, "comments", "s2", forTheWords},
-		{"a full member's reply that quotes a limited member's message", answeringMessage(map[string]any{"in_reply_to_block": "b1"}), nil, "messages", "s2", forTheWords},
-		{"a full member's reply to a limited member's message that quotes no block", answeringMessage(nil), nil, "messages", "s2", unnamed},
-		{"a full member's reply that quotes the limited member's agent, which the listener does not know", answeringItsMessage, nil, "messages", "ghost", unnamed},
+				[2]string{"message.edited", `{"kind":"session","id":"s9","owner":"bob@example.com"}`}), "s2", forTheWriter},
+		{"a full member's mention under the question of a limited member's agent", underQuestionOf("s9"), nil, "s2", forTheWords},
+		{"a full member's mention of the limited member's agent under its own question", underQuestionOf("s2"), nil, "s2", unnamed},
+		{"a full member's mention of an agent under a question that a limited member's token asked in its name", underQuestionOf("s2"), nil, "s2", forTheWords},
+		{"a full member's mention in a reply that quotes a limited member's comment", quotingComment, nil, "s2", forTheWords},
+		{"a full member's mention in a reply that quotes a comment which a limited member's token changed after it", quotingWordsThatChange, nil, "s2", forTheWords},
+		{"a mention by a full member's agent in a reply that quotes a limited member's comment", quotingAgent, nil, "s2", forTheWords},
+		{"a full member's reply that quotes a limited member's message", answeringMessage(map[string]any{"in_reply_to_block": "b1"}), nil, "s2", forTheWords},
+		{"a full member's reply to a limited member's message that quotes no block", answeringMessage(nil), nil, "s2", unnamed},
+		{"a full member's reply that quotes the limited member's agent, which the listener does not know", answeringItsMessage, nil, "ghost", unnamed},
 	} {
 		for _, session := range []struct {
 			name, named string
@@ -258,7 +257,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 				retried := func() (copies []string, state, failure string) {
 					t.Helper()
 					apitest.WantStatus(t, "another person retries the delivery", apitest.DispatchRequest(t, handler, http.MethodPost,
-						"/api/v2/"+post.kind+"/"+id+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), http.StatusCreated)
+						"/api/v2/comments/"+id+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), http.StatusCreated)
 					return relayed()
 				}
 
@@ -860,8 +859,8 @@ func TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent(t *testing.T) {
 						t.Errorf("%s of %s asked the listener %d times, want none", write.what, session, after-before)
 					}
 				}
-				for _, version := range []string{"v1", "v2"} {
-					for _, list := range []string{"", "/comments", "/messages", "/events"} {
+				for version, lists := range map[string][]string{"v1": {"", "/comments", "/messages", "/events"}, "v2": {"", "/comments", "/events"}} {
+					for _, list := range lists {
 						keep(session, "/api/"+version+"/issues/{key}"+list,
 							apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/issues/"+issue+list, nil, guest), false)
 					}

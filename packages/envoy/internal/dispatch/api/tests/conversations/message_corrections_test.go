@@ -34,14 +34,14 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit a message", "before")
 	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the session's first body")
 
-	person := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID,
+	person := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+message.ID,
 		map[string]any{"body": "a person's edit"}, "alice")
-	requireNotAuthor(t, "a person edits a session's message", person, "message", "edit",
+	requireNotAuthor(t, "a person edits a session's message", person, "comment", "edit",
 		"session session-0123456789abcdef", "person alice")
-	other := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID, map[string]any{
+	other := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+message.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	requireNotAuthor(t, "another session edits it", other, "message", "edit",
+	requireNotAuthor(t, "another session edits it", other, "comment", "edit",
 		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	edited := apitest.EditIssueMessage(t, handler, message.ID, "the session's second body", "")
@@ -88,18 +88,18 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a message", "before")
 	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn claim")
 
-	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID, nil, "alice")
-	requireNotAuthor(t, "a person deletes a session's message", person, "message", "delete",
+	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+message.ID, nil, "alice")
+	requireNotAuthor(t, "a person deletes a session's message", person, "comment", "delete",
 		"session session-0123456789abcdef", "person alice")
-	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID, map[string]any{
+	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+message.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	requireNotAuthor(t, "another session deletes it", other, "message", "delete",
+	requireNotAuthor(t, "another session deletes it", other, "comment", "delete",
 		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	conversation := apitest.SeedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
-	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+conversation, nil, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+conversation, nil, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
 		t.Fatalf("the author deletes a conversation message: status=%d body=%s, want 409 NOT_AN_ISSUE_MESSAGE",
 			refused.Code, refused.Body.String())
@@ -109,7 +109,7 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	if deleted.Body != "" || deleted.DeletedAt == nil || deleted.DeletedBy == nil || deleted.DeletedBy.ID != "session-0123456789abcdef" {
 		t.Fatalf("the delete answered %#v, want an empty body with the mark", deleted)
 	}
-	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID, map[string]any{
+	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+message.ID, map[string]any{
 		"actor": apitest.SessionActor(),
 	})
 	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"code":"POST_DELETED"`) {
@@ -128,15 +128,19 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 
 	edited := apitest.EditIssueMessage(t, handler, message.ID, "the corrected body", "")
 
-	read := testserver.ReadMessageThread(t, handler, message.ID)
-	if read.Message.Body != "the corrected body" {
-		t.Fatalf("the message reads %q, want the corrected body", read.Message.Body)
+	read := apitest.ReadCommentThread(t, handler, message.ID).Comment
+	if read.Body != "the corrected body" {
+		t.Fatalf("the message reads %q, want the corrected body", read.Body)
 	}
-	if read.Message.EditedAt == nil || !read.Message.EditedAt.Equal(*edited.EditedAt) {
-		t.Fatalf("the message reads edited_at %v, want the time the edit answered, %v", read.Message.EditedAt, edited.EditedAt)
+	if read.EditedAt == nil {
+		t.Fatalf("the message reads no edited_at, want the time the edit answered, %v", edited.EditedAt)
 	}
-	if read.Message.EditedAt.Before(read.Message.CreatedAt) {
-		t.Fatalf("edited_at %s is before created_at %s", read.Message.EditedAt, read.Message.CreatedAt)
+	editedAt := apitest.ParseTimestamp(t, *read.EditedAt)
+	if !editedAt.Equal(*edited.EditedAt) {
+		t.Fatalf("the message reads edited_at %v, want the time the edit answered, %v", editedAt, edited.EditedAt)
+	}
+	if editedAt.Before(read.CreatedAt) {
+		t.Fatalf("edited_at %s is before created_at %s", editedAt, read.CreatedAt)
 	}
 
 	events := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.edited")
@@ -154,7 +158,7 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 		t.Fatalf("the comment.edited payload = %#v, want the message with its new body", payload)
 	}
 
-	history := testserver.ReadPostHistory(t, handler, "/api/v2/messages/"+message.ID+"/corrections")
+	history := testserver.ReadPostHistory(t, handler, "/api/v2/comments/"+message.ID+"/corrections")
 	if len(history.Entries) != 1 || history.Entries[0].Body != "the first body" {
 		t.Fatalf("the message's history = %#v, want the one body the edit replaced", history.Entries)
 	}
@@ -236,8 +240,8 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 		t.Fatalf("drop the blocks of the message: %v", err)
 	}
 
-	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"actor": apitest.SessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": fmt.Sprintf("b%d", next),
+	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"actor": apitest.SessionActor(), "body": "answering that block", "reply_to": message.ID, "reply_to_block": fmt.Sprintf("b%d", next),
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("reply naming a block of the message: status=%d body=%s", reply.Code, reply.Body.String())

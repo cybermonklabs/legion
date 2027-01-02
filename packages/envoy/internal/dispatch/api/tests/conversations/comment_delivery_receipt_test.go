@@ -456,7 +456,7 @@ func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *
 			var database *store.Store
 			settled := make(chan struct{}, 2)
 			listener := newAnsweringListener(t, func(postID, target string, attempt int) {
-				if code := replyTo(t, handler, kind, postID, target, attempt); code != http.StatusCreated {
+				if code := replyTo(t, handler, postID, target, attempt); code != http.StatusCreated {
 					t.Errorf("reply from inside the send: status=%d, want 201", code)
 				}
 				writesReceipt, err := settleAsAnEarlierRelease(t.Context(), database, postID)
@@ -496,7 +496,7 @@ func TestAReplyToADeliveredAttemptLeavesItsClaimAndItsReceipt(t *testing.T) {
 			); err != nil {
 				t.Fatalf("put a claim on the delivered attempt: %v", err)
 			}
-			if code := replyTo(t, handler, kind, id, "session:s1", 1); code != http.StatusCreated {
+			if code := replyTo(t, handler, id, "session:s1", 1); code != http.StatusCreated {
 				t.Fatalf("reply to the delivered attempt: status=%d, want 201", code)
 			}
 			var answered, kept bool
@@ -567,15 +567,11 @@ func postTo(t *testing.T, handler http.Handler, kind, title string) string {
 	}, "alice").ID
 }
 
-func replyTo(t *testing.T, handler http.Handler, kind, postID, target string, attempt int) int {
+func replyTo(t *testing.T, handler http.Handler, postID, target string, attempt int) int {
 	t.Helper()
-	input := map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": attempt, "body": "Answered.",
-	}
-	if kind == "comment" {
-		input["target"] = target
-	}
-	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/"+kind+"s/"+postID+"/replies", input).Code
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+postID+"/replies", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": attempt, "body": "Answered.",
+	}).Code
 }
 
 // settleAsAnEarlierRelease ends the pending intent of postID with the statements of a relay that knows no

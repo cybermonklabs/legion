@@ -324,7 +324,6 @@
 ["TestCreateCommentRejectsReplySuggestions"]	300
 ["TestCreateMessageAlwaysReturnsDeliveriesArray"]	300
 ["TestCreateMessageAuthenticatesBeforeReadingTheBody"]	300
-["TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo"]	300
 ["TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain"]	300
 ["TestDeleteCommentClearsEveryCopyOfItsBody"]	300
 ["TestDeleteCommentClearsItsSuggestion"]	300
@@ -470,7 +469,6 @@
 ["TestReplyDeliveryFrameNamesItsThreadTarget"]	300
 ["TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt"]	300
 ["TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt"]	300
-["TestReplyDuringASendStillRecordsTheDeliveryReceipt"]	300
 ["TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent"]	300
 ["TestReplyEventsNameTheThreadsParticipants"]	300
 ["TestReplyEventsNameTheirThreadRootTarget"]	300

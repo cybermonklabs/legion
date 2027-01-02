@@ -674,7 +674,7 @@ function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
 }
 
 function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void {
-  if (POST_CORRECTIONS[event.type] === true) {
+  if (event.type === "comment.edited" || event.type === "comment.deleted") {
     targets.push({ queryKey: ["people"] });
   }
 }
@@ -764,17 +764,9 @@ function movesDocumentInboxRows(event: DispatchEvent): boolean {
   );
 }
 
-function agentConversationKey(target: string | undefined): readonly unknown[] | undefined {
-  if (target?.startsWith("session:") && target.length > "session:".length) {
-    return agentCommentsQuery(target.slice("session:".length)).queryKey;
-  }
-  return undefined;
-}
-
 function appendAgentConversation(targets: RefreshTarget[], target: string | undefined): void {
-  const queryKey = agentConversationKey(target);
-  if (queryKey !== undefined) {
-    targets.push({ queryKey });
+  if (target?.startsWith("session:") && target.length > "session:".length) {
+    targets.push({ queryKey: agentCommentsQuery(target.slice("session:".length)).queryKey });
   }
 }
 
@@ -813,26 +805,12 @@ function isMessageEvent(event: DispatchEvent) {
   );
 }
 
-function appendMovedPostReads(targets: RefreshTarget[], event: DispatchEvent): void {
-  const id = payloadString(event, "id") ?? payloadString(event, "message_id");
-  if (id !== undefined) {
-    targets.push({ queryKey: ["comment", id] });
-    if (event.type === "message.edited" || event.type === "message.deleted") {
-      targets.push(...postBlockReads(id));
-    }
-  }
-  const answered = payloadString(event, "in_reply_to");
-  if (answered !== undefined) {
-    targets.push({ queryKey: ["comment", answered] });
-  }
-}
-
 function directConversationTargets(
   event: DispatchEvent,
   viewer: string | undefined
 ): RefreshTarget[] {
   const targets: RefreshTarget[] = [{ queryKey: ["broadcast"] }];
-  if (event.type === "message.answered" || event.type === "comment.answered") {
+  if (event.type === "comment.answered") {
     targets.push({ queryKey: userAgentStateQuery().queryKey });
   }
   if (movesInboxThreads(event, viewer)) {
@@ -845,10 +823,6 @@ const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
   "comment.answered": true,
   "comment.edited": true,
   "comment.deleted": true,
-  "message.created": true,
-  "message.answered": true,
-  "message.edited": true,
-  "message.deleted": true,
   "ask.opened": true,
   "ask.answered": true,
   "ask.asked_of": true,
@@ -902,10 +876,6 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
     case "comment.edited":
     case "comment.deleted":
     case "issue.created":
-    case "message.answered":
-    case "message.created":
-    case "message.edited":
-    case "message.deleted":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1288,8 +1258,6 @@ function changesCollaborators(event: DispatchEvent): boolean {
     case "comment.created":
     case "issue.claimed":
     case "issue.role_holders_changed":
-    case "message.answered":
-    case "message.created":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1677,19 +1645,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.issue_key === null && isMessageEvent(event)) {
-    const targets: RefreshTarget[] = [];
-    if (event.type === "message.withdrawn") {
-      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
-    } else {
-      const queryKey = agentConversationKey(payloadString(event, "target"));
-      if (queryKey === undefined) {
-        throw new Error("issue-less message event is missing its session target");
-      }
-      targets.push({ queryKey });
-    }
-    appendMovedPostReads(targets, event);
-    targets.push(...directConversationTargets(event, viewer));
-    return targets;
+    return [];
   }
   if (
     event.issue_key === null &&
@@ -1926,20 +1882,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isMessageEvent(event)) {
-    if (event.type === "message.withdrawn") {
-      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
-    } else {
-      const target = payloadString(event, "target");
-      appendAgentConversation(targets, target);
-      const threadTarget = payloadString(event, "thread_target");
-      if (threadTarget !== target) {
-        appendAgentConversation(targets, threadTarget);
-      }
-    }
-    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
-    appendMovedPostReads(targets, event);
-    appendPersonPages(targets, event);
-    appendRepliedBlock(targets, event);
     return targets;
   }
   if (event.type === "handoff.recorded") {
@@ -2229,8 +2171,6 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "ask.edited":
     case "comment.edited":
     case "comment.deleted":
-    case "message.edited":
-    case "message.deleted":
     case "issue.closed":
       return namesReadsNaming(event);
     case "issue.updated": {
@@ -2325,7 +2265,7 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));
   }
-  if (POST_CORRECTIONS[event.type] === true) {
+  if (event.type === "comment.edited" || event.type === "comment.deleted") {
     targets.push(SEARCH_ANSWERS);
   }
   const movesCounts = targets.some(

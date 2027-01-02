@@ -199,7 +199,7 @@ type droppedSchemaRequest struct {
 }
 
 const (
-	droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
+	droppedSchemaDelegatedAnswer = "an answer at the v2 comment reply route"
 	droppedSchemaSearch          = "a search"
 	droppedSchemaSteps           = "the issue's steps"
 	droppedSchemaMovedRetry      = "a Retry of a moved message"
@@ -235,8 +235,8 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"a take at the comment take route", http.MethodPut, "/api/v2/comments/" + take + "/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": map[string]string{"kind": "session", "id": s}}, agentBearer()},
 		{"an answer at direct-replies", http.MethodPost, "/api/v1/comments/" + direct + "/direct-replies", answer, agentBearer()},
-		{droppedSchemaDelegatedAnswer, http.MethodPost, "/api/v2/messages/" + take + "/replies",
-			map[string]any{"attempt": 1, "body": "The session's delegated answer on the dropped schema."}, delegated},
+		{droppedSchemaDelegatedAnswer, http.MethodPost, "/api/v2/comments/" + take + "/replies",
+			map[string]any{"target": "session:" + s, "attempt": 1, "body": "The session's delegated answer on the dropped schema."}, delegated},
 		{"a message delete", http.MethodDelete, "/api/v1/messages/" + side.shapes[storetest.ShapeDeleted][0], nil, asUser(dispatchTestLogin)},
 	}
 }
@@ -532,7 +532,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 				contents[side.name] = append(contents[side.name], droppedSchemaContent(t, side, direct, take, request, answer))
 			}
 		}
-		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/messages/"+take+"/replies")
+		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/comments/"+take+"/replies")
 		ask(droppedSchemaRequests(side, direct, take, delegated))
 		ask(droppedSchemaReads(side, take))
 	}

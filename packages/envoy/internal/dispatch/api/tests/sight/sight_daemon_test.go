@@ -43,7 +43,6 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/artifacts":      "it needs the person scope where the call names no slug, and the walk sends none",
 	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
-	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/comments":       sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/stream/history": sightPersonsScope,

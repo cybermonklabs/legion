@@ -1,10 +1,9 @@
 import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentWithTrees, IssueCollaboratorAgent, MessageWithTrees } from "@legion/contracts";
+import type { CommentWithTrees, IssueCollaboratorAgent } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../../__tests__/held-press";
@@ -18,7 +17,7 @@ import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import messageCreatedBody from "./fixtures/message-created.json";
+import commentMovedCreatedBody from "./fixtures/comment-moved-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const PLANNER_ROLE = "role:planner";
@@ -41,7 +40,7 @@ const REVIEWER: IssueCollaboratorAgent = {
   title: "Reviewer",
 };
 
-const CREATED = movedMessage(messageCreatedBody as unknown as MessageWithTrees);
+const CREATED = commentMovedCreatedBody as unknown as CommentWithTrees;
 
 const WORDS = "A new thread to the planner.";
 

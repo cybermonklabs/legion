@@ -2486,10 +2486,8 @@ function answerThreadsTab() {
   const none = () => Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
   const page = () => Response.json({ before: null, remaining: 0, threads: [] });
   answerRequests(
-    http.get("/api/v1/issues/:key/messages", page),
     http.get("/api/v1/issues/:key/asks", page),
     http.get("/api/v1/asks/:id", none),
-    http.get("/api/v1/issues/:key/messages/:id", none),
     http.get("/api/v1/handoffs/:id", none),
     http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage([])))
   );

@@ -24,6 +24,7 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { personPost } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
@@ -110,10 +111,10 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     }),
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (id: string) => {
+        acceptCommentDelivery: async (id: string) => {
           accepted.push(id)
           const body = await beforeAccept?.(id)
-          return { message_id: id, body: body ?? `Dispatch stored ${id}`, delivery: "steer" }
+          return { comment_id: id, body: body ?? `Dispatch stored ${id}`, delivery: "steer" }
         },
       }) as unknown as DispatchClient,
     reply,
@@ -187,24 +188,17 @@ function send(
       dedupe_key: `delivery-${sequence}${again}`,
       issued_at: 1_760_000_000_000,
       payload_summary: body,
-      payload: JSON.stringify({
-        event: {
-          actor,
-          issue_key: issue,
-          payload: {
-            author: actor,
-            body,
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            id,
-            in_reply_to: null,
-            issue_key: issue,
-            target: `session:${SESSION}`,
-          },
-          type: "message.created",
-        },
-        delivery: { attempt, mode },
-      }),
+      payload: JSON.stringify(
+        personPost({
+          session: SESSION,
+          postId: id,
+          body,
+          mode,
+          attempt,
+          author: actor,
+          issue,
+        }),
+      ),
     }),
   }
 }
@@ -1117,9 +1111,9 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     session,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (id: string) => {
+        acceptCommentDelivery: async (id: string) => {
           accepted.push(id)
-          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+          return { comment_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
         },
       }) as unknown as DispatchClient,
     reply,
@@ -1541,10 +1535,10 @@ function admissionRig(
     session,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (id: string) => {
+        acceptCommentDelivery: async (id: string) => {
           accepted.push(id)
           await beforeAccept?.(accepted.length)
-          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+          return { comment_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
         },
       }) as unknown as DispatchClient,
     reply,

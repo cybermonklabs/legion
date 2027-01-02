@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,24 +58,29 @@ func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) 
 	return apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, response)[sessionID]
 }
 
-func AgentConversations(t *testing.T, handler http.Handler, sessionID, login string) []conversations.AgentConversationReadForTest {
+type AgentConversation struct {
+	apitest.CommentThreadRead
+	Unread bool `json:"unread"`
+}
+
+func AgentConversations(t *testing.T, handler http.Handler, sessionID, login string) []AgentConversation {
 	t.Helper()
-	rows := apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/"+sessionID+"/messages", login)
-	reads := make([]conversations.AgentConversationReadForTest, len(rows))
+	rows := apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/"+sessionID+"/comments", login)
+	reads := make([]AgentConversation, len(rows))
 	for index, row := range rows {
-		reads[index] = apitest.DecodeThread(t, row, func(read *conversations.AgentConversationReadForTest) any { return &read.Message })
+		reads[index] = apitest.DecodeThread(t, row, func(read *AgentConversation) any { return &read.Comment })
 	}
 	return reads
 }
 
-func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) conversations.AgentConversationReadForTest {
+func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) AgentConversation {
 	t.Helper()
 	window := AgentConversations(t, handler, sessionID, login)
 	for _, read := range window {
-		if read.Message.ID == rootID {
+		if read.Comment.ID == rootID {
 			return read
 		}
 	}
 	t.Fatalf("window of %d conversations does not hold %s", len(window), rootID)
-	return conversations.AgentConversationReadForTest{}
+	return AgentConversation{}
 }

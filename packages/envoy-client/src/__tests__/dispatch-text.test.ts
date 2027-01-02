@@ -112,7 +112,7 @@ describe("no text an agent reads names a native Dispatch tool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("every delivery notice and reply hint", () => {
-    const targetedMessage = readFileSync(
+    const targetedPost = readFileSync(
       new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
       "utf8"
     );
@@ -126,7 +126,7 @@ describe("no text an agent reads names a native Dispatch tool", () => {
         issued_at: 1,
         payload_summary: "message",
         trace_id: "trace-1",
-        payload: targetedMessage,
+        payload: targetedPost,
       } satisfies Envelope),
       dispatchFrame(
         "comment.created",

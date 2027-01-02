@@ -324,7 +324,6 @@ func (s *UnreadableRowSeeds) Order(private apitest.UnreadableRowPlace) ([]Unread
 		unreadableRowBlank(s.As("PATCH /api/v1/comments/{id}", "with a blank body", s.Comment("A remark the v1 blank edit names.")), "body"),
 		unreadableRowBlank(s.As("PATCH /api/v2/comments/{id}", "with a blank body", s.Comment("A remark the v2 blank edit names.")), "body"),
 		unreadableRowBlank(s.As("PATCH /api/v1/messages/{id}", "with a blank body", s.Message("A note the v1 blank edit names.")), "body"),
-		unreadableRowBlank(s.As("PATCH /api/v2/messages/{id}", "with a blank body", s.Message("A note the v2 blank edit names.")), "body"),
 		s.As("PUT /api/v2/comments/{id}/state open", "of a thread open already", s.Comment("A remark open already.")),
 		s.As("PUT /api/v2/comments/{id}/state resolved", "of a suggestion accepted already", s.AcceptedSuggestion("charlie")),
 	}
@@ -567,7 +566,7 @@ func (s *UnreadableRowSeeds) Short(public apitest.UnreadableRowPlace, file strin
 	shortAsk := shortRows(s.resolvedAsk("Which way, named by a short id?"), func(t *testing.T, id string) { s.writeFileAsk(t, file, id) })
 	return []unreadableRowShortWrite{
 		{s.As("PATCH /api/v1/messages/{id}", "named by a short id", nil), shortMessage},
-		{s.As("PATCH /api/v2/messages/{id}", "named by a short id", nil), shortMessage},
+		{s.As("PATCH /api/v2/comments/{id}", "of an issue message, named by a short id", nil), shortMessage},
 		{s.As("PATCH /api/v1/comments/{id}", "named by a short id", nil), shortComment},
 		{s.As("PATCH /api/v2/comments/{id}", "named by a short id", nil), shortComment},
 		{s.As("PATCH /api/v1/asks/{id}", "named by a short id", nil), shortAsk},

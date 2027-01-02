@@ -4,7 +4,6 @@ import type {
   CommentThreadPage,
   CommentWithTrees,
   MessageRead,
-  MessageThreadPage,
   MessageWithTrees,
 } from "@legion/contracts";
 
@@ -123,18 +122,6 @@ export function movedMessage(
     moved: true,
     suggestion: null,
     turn: null,
-  };
-}
-
-export function movedThreadPage(page: MessageThreadPage): CommentThreadPage {
-  return {
-    before: page.before,
-    remaining: page.remaining,
-    threads: (page.threads ?? []).map((row) => ({
-      comment: movedMessage(row.message),
-      last_activity_at: row.last_activity_at,
-      replies: (row.replies ?? []).map((reply) => movedMessage(reply, row.message)),
-    })),
   };
 }
 

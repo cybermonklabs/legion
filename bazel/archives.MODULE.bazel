@@ -134,6 +134,22 @@ filegroup(
 )
 
 http_archive(
+    name = "pi_envoy_43_1_0",
+    build_file_content = """
+exports_files(["package.json"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "plugin",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-3dGUYCxLwBDKmxWOsX0gTvZON0iHiffpjsqEsqo1oDl7HqEltvPW/cGjyaBwvscYKa4FNSob/WDw4++sl+tcyA==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-43.1.0.tgz"],
+)
+
+http_archive(
     name = "redpanda_connect_linux_amd64",
     build_file_content = 'exports_files(["redpanda-connect"])',
     sha256 = "0b1e3b37ea6e7e733a75b92d71d4d3ed685ee29b0a83fd6647e511864dbf8869",

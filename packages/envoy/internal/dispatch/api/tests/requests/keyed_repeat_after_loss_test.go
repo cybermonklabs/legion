@@ -84,9 +84,11 @@ func requireARepeatShowsWhoLostTheProject(t *testing.T, version string) {
 		{name: "a question on a document, answered", path: onDocument + "/asks", body: question, later: answered},
 		{name: "a comment on an issue", path: onIssue + "/comments", body: remark, later: edited, keptToo: true},
 		{name: "a comment on a document", path: onDocument + "/comments", body: remark, later: edited, keptToo: true},
-		{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: edited, keptToo: true},
 		{name: "a file on an issue", path: onIssue + "/artifacts", later: renamed},
 		{name: "a file of the project", path: version + "/projects/" + apitest.PrivateTestProject + "/artifacts", later: renamed},
+	}
+	if version == "/api/v1" {
+		writes = append(writes, write{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: edited, keptToo: true})
 	}
 
 	send := func(write write, caller, key string) *httptest.ResponseRecorder {

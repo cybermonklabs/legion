@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getMessageBlocks(arg0, arg1)
 	},
-	Successor: core.DeletedFor(http.MethodGet, "/messages/{id}?include=blocks"),
+	Successor: core.DeletedFor(http.MethodGet, "/comments/{id}?include=blocks"),
 	ID:        &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.ItemBlocks{}},

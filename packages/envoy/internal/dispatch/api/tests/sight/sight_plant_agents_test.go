@@ -132,8 +132,8 @@ func (p sightPlanter) reply(id string) {
 		"GET /api/v1/messages/{id}":             "/api/v1/messages/" + id,
 		"GET /api/v1/messages/{id}/blocks":      "/api/v1/messages/" + id + "/blocks",
 		"GET /api/v1/messages/{id}/history":     "/api/v1/messages/" + id + "/history",
-		"GET /api/v2/messages/{id}":             "/api/v2/messages/" + id + "?include=blocks",
-		"GET /api/v2/messages/{id}/corrections": "/api/v2/messages/" + id + "/corrections",
+		"GET /api/v2/comments/{id}":             "/api/v2/comments/" + id + "?include=blocks",
+		"GET /api/v2/comments/{id}/corrections": "/api/v2/comments/" + id + "/corrections",
 	} {
 		p.f.WalkCalls[route] = append(p.f.WalkCalls[route], apitest.SightCall{Target: target, Sent: []string{id}})
 	}
@@ -186,7 +186,7 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 		"GET /api/v2/me/threads": {"/api/v2/me/threads" + threads, "/api/v2/me/threads" + threads + "&state=inbox", "/api/v2/me/threads" + threads + "&state=unread"},
 		"GET /api/v2/me/inbox":   {"/api/v2/me/inbox"},
 	}
-	for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
+	for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
 		route, path := "GET "+list, strings.Replace(list, "{session_id}", sightAnswersInSeen, 1)
 		p.call(route, path, nil)
 		p.silent.reads[route] = []string{path}
@@ -271,8 +271,8 @@ func (p sightPlanter) plantAskedOfHidden() {
 					'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'failed', 'error', $4::text), false
 				from events where type = 'comment.created' and payload->>'id' = $1`, message.ID, session, title, failure)
 			p.exec("the failure of that attempt", `update comment_deliveries set state = 'failed', error = $2 where comment_id = $1`, message.ID, failure)
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				route, path := "GET "+version+"/messages/{id}", version+"/messages/"+message.ID
+			for _, item := range []string{"/api/v1/messages/", "/api/v2/comments/"} {
+				route, path := "GET "+item+"{id}", item+message.ID
 				p.call(route, path, nil)
 				if side.who == "agent" {
 					p.silent.asked[route] = append(p.silent.asked[route], path)
@@ -281,7 +281,7 @@ func (p sightPlanter) plantAskedOfHidden() {
 		}
 	}
 	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
-		for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
+		for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
 			route, path := "GET "+list, strings.Replace(list, "{session_id}", session, 1)
 			p.call(route, path, nil)
 			p.silent.asked[route] = append(p.silent.asked[route], path)

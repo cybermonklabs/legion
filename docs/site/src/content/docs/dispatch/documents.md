@@ -463,8 +463,9 @@ opens the document.
 ## References
 
 Anything in Dispatch can be linked with a `dispatch://` reference: `dispatch://CORE-12` for an
-issue, `dispatch://CORE-12/spec` for its spec, and similar forms for documents, asks, comments, and
-messages. In a document or a comment, a reference shows as a link titled with what it points to.
+issue, `dispatch://CORE-12/spec` for its spec, and similar forms for documents, asks and comments.
+A reference to an issue message, `dispatch://CORE-12/message/<id>`, opens the comment with that id.
+In a document or a comment, a reference shows as a link titled with what it points to.
 Rest the pointer on a link, or focus it with the keyboard, to see a preview card.
 
 A reference names what it points to only while the id Dispatch records the link under comes to at

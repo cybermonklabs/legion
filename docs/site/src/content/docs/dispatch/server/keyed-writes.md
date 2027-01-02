@@ -61,7 +61,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/issues/{key}/messages`
 
-- `POST /api/v1/issues/{key}/comments`
+- `POST /api/v2/issues/{key}/comments` and `POST /api/v1/issues/{key}/comments`
 
 - `POST /api/v1/artifacts/{id}/comments`
 
@@ -81,7 +81,7 @@ A repeat that takes the key of a call that stopped runs only the steps that the 
 Where a first answer was a comment or an issue message, these routes of `/api/v1` answer its repeat with that post read afresh, under the first answer's status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's reply to a comment or a message.
 `/api/v2` has such routes too.
 
-Any other stored success is not replayed once it holds a deleted comment or issue message (or an object whose own id is that post, such as a related-item hit with its snippet), or a document version that a delete renamed.
+Any other stored success is not replayed once it holds a deleted comment (or an object whose own id is that post, such as a related-item hit with its snippet), or a document version that a delete renamed.
 Such a repeat gets the first answer's status with `ANSWER_NOT_KEPT`, and so does the repeat of an answer over 1 MiB, unless the route has a record to answer from.
 A route that answers from its record after such a delete keeps none of the members that only the stored answer held, such as its `advice`.
 A post named only in a text (a citation) holds no part of it and ends nothing.
@@ -125,7 +125,7 @@ A plain refusal with no private header, as an earlier build stored it, is repeat
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
 A session's comment create keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
-A write through a message route makes a comment, and its recovery point names the post by `comment_id`.
+A write through a message route of `/api/v1` makes a comment, and its recovery point names the post by `comment_id`.
 A point that names the post by `message_id`, which a process of the release before kept, is answered from the comment with that id.
 
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.

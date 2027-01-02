@@ -215,7 +215,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
-- Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored messages on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.
+- Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored direct posts on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.
   In the agent live view, a person's steer or aside Send that no row carries waits below the session's streamed rows in the page that sent it, once a stored read holds it, until Dispatch's accept window has passed since its latest delivery attempt opened, and then stands at its stored place (`features/agent-view/send-window.ts`).
   It can wait there longer: the page's reading of Dispatch's clock is late by the time that read took and by any time the computer slept since, and a Send whose POST has not been answered keeps its place.
   A reload or another page draws it at its stored place at once.

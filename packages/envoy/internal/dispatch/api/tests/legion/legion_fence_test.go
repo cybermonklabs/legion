@@ -1437,8 +1437,8 @@ type fenceRouteWrite struct {
 // The other scenarios retain the per-role publication, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
-// the primary's join that opens one, send an acceptance PATCH at either version, the by-session
-// publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
+// the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
+// publication and a comment POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
 // write_id and the issue's current sequence. The delivery rank's
@@ -1732,9 +1732,9 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: "POST /api/v2/messages/{id}/replies", before: askTheDaemon, request: func(t *testing.T) *http.Request {
-			return rig.daemonWrite(t, http.MethodPost, "/api/v2/messages/"+message+"/replies", 2,
-				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
+		{route: "POST /api/v2/comments/{id}/replies", also: "an answer to an issue message", before: askTheDaemon, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+message+"/replies", 2,
+				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/comments/{id}/reply", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
@@ -1788,8 +1788,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs", map[string]any{
 				"phase": "implement", "body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
 			})},
-		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
-			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
+		{route: "POST /api/v2/issues/{key}/comments", also: "a comment that mentions nobody, under an Idempotency-Key", key: "a-deposed-daemons-keyed-comment",
+			request: write(http.MethodPost, issuePathV2+"/comments", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",
 			request: publishSessionSet},
 		{route: "POST /api/v2/issues/{key}/artifacts", also: "a new text of a document whose approval is asked", before: func(t *testing.T) {
@@ -2342,54 +2342,54 @@ func TestAStaleEpochAtCommitIsAnsweredOnce(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait: a daemon's message
-// (POST /api/v2/issues/{key}/messages, whose handler runs again when a block schema is installed
+// TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait: a daemon's comment
+// (POST /api/v2/issues/{key}/comments, whose handler runs again when a block schema is installed
 // before its write is stored) waits at its commit behind a raise from 2 to 3 that holds the gate, and
 // a schema is installed during that wait. Once the raise commits, the write answers 409 STALE_EPOCH
-// from the one run of its handler: the fence counts one transaction refused, no message is stored and
-// the key keeps no row. A message stored before under another key has recorded the session's use, so
-// the transaction that waits is the message's own.
+// from the one run of its handler: the fence counts one transaction refused, no comment is stored and
+// the key keeps no row. A comment stored before under another key has recorded the session's use, so
+// the transaction that waits is the comment's own.
 //
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait(t *testing.T) {
 	apitest.UseServedBlockSchema(t)
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-	message := func(key string) *http.Request {
-		request := rig.daemonWrite(t, http.MethodPost, "/api/v2/issues/"+rig.issues[fenceTestProject]+"/messages", 2,
+	comment := func(key string) *http.Request {
+		request := rig.daemonWrite(t, http.MethodPost, "/api/v2/issues/"+rig.issues[fenceTestProject]+"/comments", 2,
 			map[string]any{"body": "A notice of the daemon."})
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return request
 	}
-	apitest.WantStatus(t, "the message before the raise", rig.Serve(message("a-message-before-the-raise")), http.StatusCreated)
+	apitest.WantStatus(t, "the comment before the raise", rig.Serve(comment("a-comment-before-the-raise")), http.StatusCreated)
 	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from comments`) }
-	messages, checks := stored(), rig.checkCounts(t)
+	comments, checks := stored(), rig.checkCounts(t)
 	var runs atomic.Int64
 	*api.ServerDecodedWriteSteppedForTest(rig.Served) = func() { runs.Add(1) }
 
-	const key = "a-message-behind-the-raise"
+	const key = "a-comment-behind-the-raise"
 	reached, release := rig.raise.arm(t)
 	raise := rig.sent(rig.raiseBy(t, fenceTestProject, 3))
 	testwait.Receive(t, "the raise to 3 to hold the gate", reached)
-	written := rig.sent(message(key))
-	borrowedWaitForGate(t, rig.Database.Pool, "the message", written, 0)
+	written := rig.sent(comment(key))
+	borrowedWaitForGate(t, rig.Database.Pool, "the comment", written, 0)
 	if err := pmdoc.Install(apitest.SchemaWithAttribute(t, "check", "surface", apitest.HideFromMarkdown)); err != nil {
-		t.Fatalf("install a schema while the message waits at the gate: %v", err)
+		t.Fatalf("install a schema while the comment waits at the gate: %v", err)
 	}
 	release()
 	requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raise), fenceTestProject, 3)
-	requireFenceRefusal(t, "the message behind the raise", testwait.Receive(t, "the message", written),
+	requireFenceRefusal(t, "the comment behind the raise", testwait.Receive(t, "the comment", written),
 		http.StatusConflict, contracts.StaleEpochCode, "")
 	if got := runs.Load(); got != 1 {
-		t.Errorf("the message's handler ran %d times, want once", got)
+		t.Errorf("the comment's handler ran %d times, want once", got)
 	}
-	if got := stored(); got != messages {
-		t.Errorf("the refused message left %d messages, want %d", got, messages)
+	if got := stored(); got != comments {
+		t.Errorf("the refused comment left %d comments, want %d", got, comments)
 	}
 	if rows := rig.keyRows(t, key); rows != 0 {
-		t.Errorf("the refused message left %d rows of its key, want none", rows)
+		t.Errorf("the refused comment left %d rows of its key, want none", rows)
 	}
-	rig.requireChecksCounted(t, "the message behind the raise", checks,
+	rig.requireChecksCounted(t, "the comment behind the raise", checks,
 		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 }
 

@@ -566,6 +566,12 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			message: "reply_to must identify a comment on this owner",
 		},
 		{
+			name:    "reply_to of no comment",
+			input:   map[string]any{"body": "reply", "reply_to": "5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+			code:    "INVALID_COMMENT",
+			message: "reply_to must identify a comment on this owner",
+		},
+		{
 			name:    "short ask_id",
 			input:   map[string]any{"body": "reply", "ask_id": "aabbccdd"},
 			code:    "ASK_ID_INPUT",
@@ -588,6 +594,55 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 	}
 	if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 1 {
 		t.Fatalf("comments after rejected thread ids = %d, want the one posted before them", rows)
+	}
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	if created := strings.Count(events.Body.String(), `"type":"comment.created"`); events.Code != http.StatusOK || created != 1 {
+		t.Fatalf("comment.created events after rejected thread ids = %d (status=%d), want the one posted before them", created, events.Code)
+	}
+}
+
+// TestAnIssueCommentIgnoresTheMembersThatOnlyAMessageHad: POST /api/v2/issues/{key}/comments stores a
+// comment whose body names in_reply_to or urgency as one that names neither: it answers nothing, and
+// neither its attempts nor its event carry an urgency.
+func TestAnIssueCommentIgnoresTheMembersThatOnlyAMessageHad(t *testing.T) {
+	t.Parallel()
+	live, sent := true, []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	defer listener.Close()
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Members of a message", "before")
+	parent := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Which queue?"}, "alice")
+	for _, row := range []struct {
+		member   string
+		attempts int
+		input    map[string]any
+	}{
+		{"in_reply_to", 0, map[string]any{"body": "The second one.", "in_reply_to": parent.ID}},
+		{"urgency", 1, map[string]any{
+			"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw", "urgency": "high",
+		}},
+	} {
+		t.Run(row.member, func(t *testing.T) {
+			id := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", row.input, "alice"))
+			stored := apitest.ReadCommentThread(t, handler, id).Comment
+			if stored.ReplyTo != nil || stored.Answers != nil {
+				t.Errorf("the stored comment answers %q in the thread of %q, want nothing", core.DerefForTest(stored.Answers), core.DerefForTest(stored.ReplyTo))
+			}
+			var urgent int
+			var event string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select (select count(urgency) from comment_deliveries where comment_id::text = $1),
+				       (select payload::text from events where type = 'comment.created' and payload ->> 'id' = $1)
+			`, id).Scan(&urgent, &event); err != nil {
+				t.Fatalf("read the comment's attempts and event: %v", err)
+			}
+			if len(stored.Deliveries) != row.attempts || urgent != 0 {
+				t.Errorf("the stored comment has %d attempts, %d of them urgent, want %d and none", len(stored.Deliveries), urgent, row.attempts)
+			}
+			if strings.Contains(event, `"urgency"`) || strings.Contains(event, parent.ID) {
+				t.Errorf("the comment's event carries an urgency or the comment that in_reply_to names: %s", event)
+			}
+		})
 	}
 }
 

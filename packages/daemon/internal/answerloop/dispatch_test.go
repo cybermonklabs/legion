@@ -69,7 +69,7 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 		read := req.Dispatch.Run(context.Background(), dispatchtool.Call{Seq: 1, N: 1, Args: `["read","LEGION-9"]`})
 		return answered(req, "Plum, from what "+read.Output), nil
 	}
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "What does the new comment say?"))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "What does the new comment say?"))
 	r.drain()
 	q := r.only()
 	posts := r.dispatch.posts()
@@ -90,7 +90,7 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 		}
 		return answered(req, "Plum."), nil
 	}
-	plain.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	plain.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	plain.drain()
 	if q := plain.only(); q.State != store.QuestionPosted {
 		t.Fatalf("question = %s; want posted with gh alone", q.State)
@@ -127,7 +127,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	direct, _ := directPost("ses_tester", "ses_tester", "d-1", 41, 2, "Why plum?", map[string]any{"reply_to": threadRoot, "thread_root_id": threadRoot})
 	unreadDirect, _ := directPost("ses_tester", "ses_tester", "d-2", 42, 1, "Why pear?", map[string]any{"reply_to": unreadDirectRoot, "thread_root_id": unreadDirectRoot})
 	for _, h := range []intake.Handoff{threadReplyHandoff("ses_tester", "c-3", "Why B?"), askReply, askAnswer, mention("c-1", threadRoot, ""),
-		mention("c-6", unreadRoot, ""), mention("c-7", "", askID), mention("c-8", "", ""), direct, unreadDirect, messageHandoff("ses_tester", "m-1", 1, "Why?"),
+		mention("c-6", unreadRoot, ""), mention("c-7", "", askID), mention("c-8", "", ""), direct, unreadDirect,
 		envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-9", "agent.ses_tester.k9", "Which?")} {
 		r.receive(h)
 	}
@@ -142,7 +142,6 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 		"dispatch:c-8":           {Comments: []string{"c-8", threadRoot, "c-own", "c-3"}},
 		"dispatch:d-1/attempt/2": {Comments: []string{"d-1", threadRoot, "c-own", "c-3"}},
 		"dispatch:d-2/attempt/1": {Comments: []string{"d-2", unreadDirectRoot}},
-		"dispatch:m-1":           {Comments: []string{"m-1"}},
 		"agent.ses_tester.k9":    {Session: "ses_asker"},
 	}
 	tools.mu.Lock()
@@ -188,7 +187,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 func TestARestartRecordsAnUnknownDispatchCallAndLooksNothingUp(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Comment on LEGION-12."))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "Comment on LEGION-12."))
 	q := r.only()
 	q.State, q.UpdatedAt = store.QuestionGenerating, testNow
 	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
@@ -249,7 +248,7 @@ func TestAFaultedAnswerNamesItsDispatchWrites(t *testing.T) {
 		}
 		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ModelCalls, CostUSD: 0.25}, nil
 	}
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Merge PR 7 and say so on LEGION-12?"))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "Merge PR 7 and say so on LEGION-12?"))
 	r.drain()
 	const reply = "I could not answer within the bound of 8 model calls. I had already run these gh writes: `gh pr merge` on acme/widgets (exit 0). " +
 		"I had already run these Dispatch writes: `dispatch comment` (exit 0); `dispatch message` (exit 1). I passed your question to the Legion controller."
@@ -273,7 +272,7 @@ func TestAForwardedQuestionNamesEachCallsTool(t *testing.T) {
 		r.gate.set(r.gate.started, "ses_tester", true)
 		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Detail: "the daemon ended the answer (Engine.End)"}, nil
 	}
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Please comment."))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "Please comment."))
 	r.drain()
 	publishes := r.listener.posts()
 	if len(publishes) != 1 {

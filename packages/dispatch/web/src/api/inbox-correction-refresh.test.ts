@@ -28,7 +28,7 @@ function refetchesInbox(type: string): boolean {
   );
 }
 
-for (const type of ["comment.edited", "comment.deleted", "message.edited", "message.deleted"]) {
+for (const type of ["comment.edited", "comment.deleted"]) {
   test(`${type} in a thread of the viewer's refetches the Inbox rows`, () => {
     expect(refetchesInbox(type)).toBe(true);
   });

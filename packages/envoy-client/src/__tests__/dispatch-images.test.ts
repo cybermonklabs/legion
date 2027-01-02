@@ -87,7 +87,7 @@ function dispatch(
     if (method === "POST" && !target.pathname.endsWith("/artifacts")) {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posted.push(body);
-      return answered ?? json({ id: "written-1", issue_key: "DSP-41", in_reply_to: null, ...body });
+      return answered ?? json({ id: "written-1", issue_key: "DSP-41", ...body });
     }
     if (answered !== undefined) return answered;
     if (method === "POST" && target.pathname.endsWith("/artifacts")) {
@@ -143,13 +143,13 @@ async function refusal(promise: Promise<unknown>): Promise<Error> {
 }
 
 describe("sending pictures", () => {
-  test("a message uploads each picture to its issue in order and appends its lines after a blank line", async () => {
+  test("a comment uploads each picture to its issue in order and appends its lines after a blank line", async () => {
     const server = dispatch();
     const shot = file("shot.png", PNG);
     file("photo.png", JPEG);
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Before and after.", images: [shot, "photo.png"] },
       server.fetchImpl
     );
@@ -173,19 +173,19 @@ describe("sending pictures", () => {
         "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)\n" +
         "![photo.png](dispatch://DSP-41/artifact/photo-png@v1)",
     ]);
-    expect(server.requests.at(-1)).toBe("POST /api/v2/issues/DSP-41/messages");
+    expect(server.requests.at(-1)).toBe("POST /api/v2/issues/DSP-41/comments");
   });
 
   test("a picture sent again is the next version of its upload, and its line names that version", async () => {
     const server = dispatch();
     const shot = file("again.png", PNG);
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "One.", images: [shot] },
       server.fetchImpl
     );
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Two.", images: [shot] },
       server.fetchImpl
     );
@@ -198,7 +198,7 @@ describe("sending pictures", () => {
   test("a body the picture lines carry over a block bound is posted whole and refused by Dispatch", async () => {
     const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
+      pathname === "/api/v2/issues/DSP-41/comments" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined
     );
@@ -207,7 +207,7 @@ describe("sending pictures", () => {
     const body = "x".repeat(DISPATCH_BLOCK_UNITS - 2 - line.length + 1);
 
     const failure = await refusal(
-      run("dispatch_message", { issue: "DSP-41", body, images: [shot] }, server.fetchImpl)
+      run("dispatch_comment", { issue: "DSP-41", body, images: [shot] }, server.fetchImpl)
     );
 
     expect(failure.message).toBe(over);
@@ -274,12 +274,12 @@ describe("sending pictures", () => {
     const wave = file("sound.webp", [...RIFF, 0x57, 0x41, 0x56, 0x45]);
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Both.", images: [gif, webp] },
       server.fetchImpl
     );
     const failure = await refusal(
-      run("dispatch_message", { issue: "DSP-41", body: "Hear.", images: [wave] }, server.fetchImpl)
+      run("dispatch_comment", { issue: "DSP-41", body: "Hear.", images: [wave] }, server.fetchImpl)
     );
 
     expect(server.uploads.map((upload) => upload.type)).toEqual(["image/gif", "image/webp"]);
@@ -294,7 +294,7 @@ describe("sending pictures", () => {
     const body = "Here it is.";
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body, images: [file("café.png", PNG)] },
       server.fetchImpl
     );
@@ -307,7 +307,7 @@ describe("sending pictures", () => {
     const largest = file("largest.png", PNG, 25 * MiB);
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Full size.", images: [largest] },
       server.fetchImpl
     );
@@ -323,7 +323,7 @@ describe("sending pictures", () => {
     const names = ["shot [1].png", "half].png", "back\\slash.png"];
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Odd names.", images: names.map((name) => file(name, PNG)) },
       server.fetchImpl
     );
@@ -339,7 +339,7 @@ describe("sending pictures", () => {
     const server = dispatch();
 
     await run(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-41", body: "Two.", images: [file("a`b.png", PNG), file("c`d.png", PNG)] },
       server.fetchImpl
     );
@@ -358,32 +358,6 @@ describe("sending pictures", () => {
       expect.arrayContaining(["dispatch://DSP-41/artifact/a-b-png@v1", "a`b.png"]),
       expect.arrayContaining(["dispatch://DSP-41/artifact/c-d-png@v1", "c`d.png"]),
     ]);
-  });
-
-  test("a reply to a direct message uploads its pictures to this session's own conversation", async () => {
-    const message = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
-    const server = dispatch((pathname, init) => {
-      if (pathname === `/api/v1/messages/${message}`) {
-        return json({ message: { id: message, deliveries: [] }, replies: [] });
-      }
-      if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
-      const body = JSON.parse(String(init.body)) as { body: string };
-      return json({ id: "reply-1", body: body.body, in_reply_to: message });
-    });
-    const shot = file("screen.png", PNG);
-
-    const result = await run(
-      "dispatch_message",
-      { in_reply_to: message, body: "Here it is.", images: [shot] },
-      server.fetchImpl
-    );
-
-    expect(server.uploads.map((upload) => upload.path)).toEqual([
-      `/api/v2/agents/${session}/artifacts`,
-    ]);
-    expect(server.requests.at(-1)).toBe(`POST /api/v1/messages/${message}/reply`);
-    expect(result.details).toMatchObject({ message: "reply-1", posted: true });
-    expect(result.text).toStartWith(`Replied to message ${message} with message reply-1.`);
   });
 
   test("a bare --reply-to to a direct post uploads its pictures to this session's own conversation", async () => {
@@ -476,7 +450,7 @@ describe("sending pictures", () => {
     const shot = file("refused.png", PNG);
 
     const failure = await refusal(
-      run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
+      run("dispatch_comment", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
 
     expect(failure.message).toBe(
@@ -505,7 +479,7 @@ describe("sending pictures", () => {
 
     const failure = await refusal(
       executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args: { issue: "DSP-41", body: "Look.", images: [shot] },
         cwd: directory,
         host: "omp",
@@ -542,7 +516,7 @@ describe("sending pictures", () => {
     const shot = file("gateway.png", PNG);
 
     const failure = await refusal(
-      run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
+      run("dispatch_comment", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
 
     expect(failure.message).toBe(
@@ -579,7 +553,7 @@ describe("sending pictures", () => {
 
       const failure = await refusal(
         run(
-          "dispatch_message",
+          "dispatch_comment",
           { issue: "DSP-41", body: "Look.", images: [shot] },
           server.fetchImpl
         )
@@ -659,7 +633,7 @@ describe("sending pictures", () => {
 
       const failure = await refusal(
         executeDispatchTool({
-          tool: "dispatch_message",
+          tool: "dispatch_comment",
           args: { issue: "DSP-41", body: "Look.", images: [shot] },
           cwd: directory,
           host: "omp",
@@ -693,7 +667,7 @@ describe("sending pictures", () => {
       if (pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST") {
         return json(uploaded(pathname, { slug: "shot-png", name: "shot.png" }, 12));
       }
-      return pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
+      return pathname === "/api/v2/issues/DSP-41/comments" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined;
     });
@@ -702,7 +676,7 @@ describe("sending pictures", () => {
 
     const failure = await refusal(
       run(
-        "dispatch_message",
+        "dispatch_comment",
         { issue: "DSP-41", body, images: [file("shot.png", PNG)] },
         server.fetchImpl
       )
@@ -829,14 +803,15 @@ describe("reading pictures", () => {
   function conversation(pictures: readonly (readonly string[])[]) {
     const at = (minute: number) => `2026-10-04T10:0${minute}:00Z`;
     const entry = (index: number) => ({
-      id: `message-${index + 1}`,
+      id: `comment-${index + 1}`,
       issue_key: null,
+      artifact_id: null,
       author: { kind: "user", id: "sami" },
       body: `Note ${index + 1}.\n\n${(pictures[index] ?? []).map((slug) => `![${slug}](dispatch://agent/${session}/artifact/${slug}@v1)`).join("\n")}`,
       created_at: at(index),
     });
     return {
-      message: entry(0),
+      comment: entry(0),
       replies: pictures.slice(1).map((_, index) => entry(index + 1)),
     };
   }
@@ -850,10 +825,10 @@ describe("reading pictures", () => {
     const bytes = Object.fromEntries(artifacts.map((artifact) => [artifact.id, png(16)]));
     const thread = conversation([["p0-png", "p1-png"], ...slugs.slice(2).map((slug) => [slug])]);
     const server = pictureServer(artifacts, bytes, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v1/comments/${conversationId}` ? json(thread) : undefined
     );
 
-    const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
+    const result = await run("dispatch_read", { comment: conversationId }, server.fetchImpl);
 
     expect(result.images).toHaveLength(8);
     const pictureLines = result.text.split("\n").filter((line) => line.startsWith("- "));
@@ -879,10 +854,10 @@ describe("reading pictures", () => {
     const bytes = { a: png(3_600_000), b: png(3_600_000), c: png(3_600_000) };
     const thread = conversation([["e-svg"], ["d-png"], ["c-png"], ["b-png"], ["a-png"]]);
     const server = pictureServer(artifacts, bytes, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v1/comments/${conversationId}` ? json(thread) : undefined
     );
 
-    const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
+    const result = await run("dispatch_read", { comment: conversationId }, server.fetchImpl);
 
     expect(result.images?.map((shown) => shown.data.length)).toEqual([
       base64(bytes.a).length,
@@ -905,9 +880,9 @@ describe("reading pictures", () => {
   test("dispatch_read with no pictures has no Pictures section and no images", async () => {
     const thread = conversation([[]]);
     const server = pictureServer([], {}, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v1/comments/${conversationId}` ? json(thread) : undefined
     );
-    const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
+    const result = await run("dispatch_read", { comment: conversationId }, server.fetchImpl);
     expect(result.images).toBeUndefined();
     expect(result.text).not.toContain("Pictures:");
   });
@@ -1148,8 +1123,8 @@ describe("reading pictures", () => {
       if (pathname === `/api/v1/comments/${id(3)}`) {
         return json({ comment: { ...deleted(3), anchor: null }, replies: [] });
       }
-      if (pathname === `/api/v1/issues/DSP-41/messages/${id(4)}`) {
-        return json({ message: deleted(4), replies: [] });
+      if (pathname === `/api/v1/comments/${id(4)}`) {
+        return json({ comment: { ...deleted(4), anchor: null }, replies: [] });
       }
       const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/([a-z-]+-png)$/)?.[1];
       if (slug !== undefined) {
@@ -1185,7 +1160,7 @@ describe("reading pictures", () => {
     ]);
     expect(result.images).toHaveLength(2);
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
-    expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
+    expect(requests).toContain(`/api/v1/comments/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
       "/api/v1/artifacts/kept-comment-png/versions/1",
       "/api/v1/artifacts/kept-message-png/versions/1",
@@ -1313,7 +1288,7 @@ describe("reading pictures", () => {
       const artifacts = [0, 1, 2].map((n) => image(`pic-${n}`, `p${n}.png`, 16));
       const bytes = Object.fromEntries(artifacts.map((artifact) => [artifact.id, png(16)]));
       const server = pictureServer(artifacts, bytes, (pathname) =>
-        pathname === `/api/v1/messages/${conversationId}`
+        pathname === `/api/v1/comments/${conversationId}`
           ? json(conversation([["p0-png"], ["p1-png"], ["p2-png"]]))
           : undefined
       );
@@ -1322,7 +1297,7 @@ describe("reading pictures", () => {
       const opened = await run("dispatch_doc_read", { ref: address(1) }, server.fetchImpl, reader);
       const result = await run(
         "dispatch_read",
-        { message: conversationId },
+        { comment: conversationId },
         server.fetchImpl,
         reader
       );
@@ -1346,7 +1321,7 @@ describe("reading pictures", () => {
         [image("pic-1", "shot.png", 16)],
         { "pic-1": bytes },
         (pathname) =>
-          pathname === `/api/v1/messages/${conversationId}`
+          pathname === `/api/v1/comments/${conversationId}`
             ? json(conversation([["shot-png"]]))
             : undefined
       );
@@ -1354,13 +1329,13 @@ describe("reading pictures", () => {
 
       const first = await run(
         "dispatch_read",
-        { message: conversationId },
+        { comment: conversationId },
         server.fetchImpl,
         reader
       );
       const again = await run(
         "dispatch_read",
-        { message: conversationId },
+        { comment: conversationId },
         server.fetchImpl,
         reader
       );
@@ -1378,22 +1353,22 @@ describe("reading pictures", () => {
         [image("pic-1", "shot.png", 16)],
         { "pic-1": png(16) },
         (pathname) =>
-          pathname === `/api/v1/messages/${conversationId}`
+          pathname === `/api/v1/comments/${conversationId}`
             ? json(conversation([["shot-png"]]))
             : undefined
       );
       const address = `dispatch://agent/${session}/artifact/shot-png@v1`;
 
-      await run("dispatch_read", { message: conversationId }, server.fetchImpl, reader);
+      await run("dispatch_read", { comment: conversationId }, server.fetchImpl, reader);
       const again = await run(
         "dispatch_read",
-        { message: conversationId },
+        { comment: conversationId },
         server.fetchImpl,
         reader
       );
       const elsewhere = await run(
         "dispatch_read",
-        { message: conversationId },
+        { comment: conversationId },
         server.fetchImpl,
         other
       );

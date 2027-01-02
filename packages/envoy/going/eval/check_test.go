@@ -53,7 +53,7 @@ func TestPersonWritesRequireAnApprovedLanding(t *testing.T) {
 	execute(`
 		insert into going_runs (id, author_login) values ('12c66426-248e-45ac-bcf6-5961714177c8', '` + evalPerson + `');
 		insert into going_landings (run_id, method, path, answer, phase, step, call, request)
-		values ('12c66426-248e-45ac-bcf6-5961714177c8', 'POST', '/api/v2/issues/DEMO-3/messages', '{}', 'do', 1, 2, 1);
+		values ('12c66426-248e-45ac-bcf6-5961714177c8', 'POST', '/api/v2/issues/DEMO-3/comments', '{}', 'do', 1, 2, 1);
 		insert into going_plan_rows (run_id, approval, result)
 		values ('12c66426-248e-45ac-bcf6-5961714177c8', null, '{"step":1,"call":2}');
 		with message as (

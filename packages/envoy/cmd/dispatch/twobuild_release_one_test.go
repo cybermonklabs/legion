@@ -313,7 +313,7 @@ func TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds(t *testing.T) {
 			requireReleaseOneStatus(t, "the edit of "+what, releaseOneCall(t, editor.process, http.MethodPatch, "/api/v1/comments/"+root,
 				map[string]any{"body": "Can this ship? [another](dispatch://agent/" + added + ")"}, asReleaseOnePerson()), http.StatusOK)
 			for _, writer := range builds {
-				read := requireReleaseOneStatus(t, "the read of "+what, releaseOneCall(t, writer.process, http.MethodGet, "/api/v2/messages/"+root, nil, asReleaseOnePerson()), http.StatusOK)
+				read := requireReleaseOneStatus(t, "the read of "+what, releaseOneCall(t, writer.process, http.MethodGet, "/api/v1/messages/"+root, nil, asReleaseOnePerson()), http.StatusOK)
 				if got := releaseOneTarget(t, read); got != target {
 					t.Errorf("%s reads %s with the target %q, want %q", writer.name, what, got, target)
 				}
@@ -334,15 +334,17 @@ func TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds(t *testing.T) {
 func releaseOneTarget(t *testing.T, answer httpAnswer) string {
 	t.Helper()
 	var read struct {
-		Target *string `json:"target"`
+		Message struct {
+			Target *string `json:"target"`
+		} `json:"message"`
 	}
 	if err := json.Unmarshal(answer.body, &read); err != nil {
 		t.Fatalf("decode the message: %v: %s", err, answer)
 	}
-	if read.Target == nil {
+	if read.Message.Target == nil {
 		return ""
 	}
-	return *read.Target
+	return *read.Message.Target
 }
 
 // TestAnIntentPastItsBoundIsFailedAndNeverSent: a base message intent untried past its bound,

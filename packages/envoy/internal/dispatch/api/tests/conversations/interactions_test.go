@@ -459,10 +459,6 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 		"body": overCapBody, "actor": apitest.SessionActor(),
 	})
 	testserver.AssertBlockCapExceeded(t, "comment block", tooLongComment, "body", 1, "paragraph", contracts.DispatchBlockUnits+1)
-	tooLongMessage := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": overCapBody, "actor": apitest.SessionActor(),
-	})
-	testserver.AssertBlockCapExceeded(t, "message block", tooLongMessage, "body", 1, "paragraph", contracts.DispatchBlockUnits+1)
 }
 
 func TestAskAnswerAcceptsFreeTextAloneOrWithSelection(t *testing.T) {
@@ -1616,7 +1612,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifact.Code != http.StatusOK || !strings.Contains(artifact.Body.String(), `"referenced_by"`) || !strings.Contains(artifact.Body.String(), `"kind":"comment"`) || !strings.Contains(artifact.Body.String(), commentValue.ID) {
 		t.Fatalf("artifact references: status=%d body=%s", artifact.Code, artifact.Body.String())
 	}
-	message := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
+	message := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "A session message referencing dispatch://" + issue.Key + "/spec", "actor": apitest.SessionActor(),
 	})
 	if message.Code != http.StatusCreated {
@@ -1633,7 +1629,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifactRefSources != 3 {
 		t.Fatalf("artifact reference sources = %d; want ask, comment, and message", artifactRefSources)
 	}
-	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	messageID := apitest.DecodeBody[model.Comment](t, message).ID
 	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); event.Notify {
 		t.Fatalf("the session message's comment.created = %+v, want notify false", event)
 	}
@@ -1887,11 +1883,6 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	assertClosed("comment resolution", apitest.PutCommentState(t, handler, commentID, "resolved", ""))
 	assertClosed("suggestion acceptance", apitest.PutCommentState(t, handler, suggestionID, "accepted", "alice"))
 	assertClosed("suggestion rejection", apitest.PutCommentState(t, handler, secondSuggestionID, "rejected", "alice"))
-	if later := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Later message", "actor": apitest.SessionActor(),
-	}); later.Code != http.StatusCreated {
-		t.Fatalf("message after done: status=%d body=%s, want 201", later.Code, later.Body.String())
-	}
 	assertClosed("upload", apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "later.md",
 	}, "later.md", "text/markdown", []byte("later"), "alice"))

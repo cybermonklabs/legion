@@ -207,7 +207,7 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/comments" && request.method === "POST") {
       return Response.json({ id: "comment-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
@@ -348,7 +348,7 @@ describe("the priorities an issue advances", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a refused set after the closing reason names the reason's comment too", async () => {
+  test("a refused set beside a close says that the close was not sent", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -367,16 +367,16 @@ describe("the priorities an issue advances", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as comment comment-1 `
+      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; nothing of this call is written: the close was not sent and this call stored no reason`
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
-      "POST /api/v1/issues/DSP-1/comments",
       "PATCH /api/v2/issues/DSP-1",
     ]);
     expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
-    expect(requests[3]?.body).not.toHaveProperty("dry_run");
+    expect(requests[2]?.body).not.toHaveProperty("dry_run");
+    expect(requests[2]?.body).not.toHaveProperty("status");
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {

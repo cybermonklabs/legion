@@ -51,7 +51,6 @@ export const TEXT_ROUTES = [
   ["PATCH", "/api/v1/messages/{id}", "text", BODY],
   ["POST", "/api/v1/messages/{id}/reply", "text", REPLY],
   ["POST", "/api/v2/agents/{session_id}/comments", "none", BODY],
-  ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
@@ -63,9 +62,6 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
   ["POST", "/api/v2/issues/{key}/handoffs", "none", BODY],
-  ["POST", "/api/v2/issues/{key}/messages", "issue", BODY],
-  ["PATCH", "/api/v2/messages/{id}", "text", BODY],
-  ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
 ] as const satisfies readonly TextRoute[];
 
 const ISSUE_PATCH_TEXT = ["title", "components.reason", "labels", "labels_add", "fold_reason"];

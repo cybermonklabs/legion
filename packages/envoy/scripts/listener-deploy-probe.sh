@@ -25,14 +25,14 @@ Options:
   --send-to SESSION          Also POST /v1/messages/send to this session at every target each
                              tick, under one idempotency key per tick.
   --dispatch-url URL         Dispatch's base URL; with --dispatch-token-file, --dispatch-issue and
-                             --dispatch-session, post an issue message targeting the session every
+                             --dispatch-session, post an issue comment that mentions the session every
                              --dispatch-every ticks and record its delivery attempt's state; the
-                             run fails unless every message records state sent.
+                             run fails unless every comment records state sent.
   --dispatch-token-file PATH File holding a Dispatch bearer.
-  --dispatch-issue KEY       The open issue the messages are posted on.
-  --dispatch-session SESSION The live session the messages target.
+  --dispatch-issue KEY       The open issue the comments are posted on.
+  --dispatch-session SESSION The live session the comments mention.
   --dispatch-mode MODE       btw or steer (default btw).
-  --dispatch-every N         Ticks between Dispatch messages (default 10).
+  --dispatch-every N         Ticks between Dispatch comments (default 10).
   --help                     Show this help.
 
 Output: one line per target per tick,
@@ -227,8 +227,12 @@ record() {
   count buckets "${target}|${v1_code}:${v1_error}"
 }
 
+delivery_field() {
+  sed -n "s/\"replies\":.*//; s/.*\"deliveries\":\\[[^]]*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$body_file"
+}
+
 post_dispatch() {
-  local ts="$1" code state attempt_error
+  local ts="$1" code state attempt_error comment reads
   code="$(request "$dispatch_url" "" POST "/api/v1/issues/${dispatch_issue}/comments" "$dispatch_header" \
     "{\"body\":\"listener deploy probe ${ts}\",\"mentions\":[{\"target\":\"session:${dispatch_session}\"}],\"delivery\":\"${dispatch_mode}\",\"actor\":{\"kind\":\"session\",\"id\":\"listener-deploy-probe\"}}")"
   if [[ "$code" != 201 ]]; then
@@ -236,8 +240,15 @@ post_dispatch() {
     printf 'http_%s%s' "$code" "${attempt_error:+:${attempt_error}}"
     return
   fi
-  state="$(sed -n 's/.*"deliveries":\[[^]]*"state":"\([^"]*\)".*/\1/p' "$body_file")"
-  attempt_error="$(sed -n 's/.*"deliveries":\[[^]]*"error":"\([^"]*\)".*/\1/p' "$body_file")"
+  comment="$(sed -n 's/^{"id":"\([^"]*\)".*/\1/p' "$body_file")"
+  state="$(delivery_field state)"
+  for ((reads = 0; reads < 20; reads++)); do
+    [[ "$state" == pending && -n "$comment" ]] || break
+    sleep 0.25
+    code="$(request "$dispatch_url" "" GET "/api/v2/comments/${comment}" "$dispatch_header")"
+    [[ "$code" != 200 ]] || state="$(delivery_field state)"
+  done
+  attempt_error="$(delivery_field error)"
   printf '%s%s' "${state:-unknown}" "${attempt_error:+:${attempt_error}}"
 }
 
@@ -329,7 +340,7 @@ finish() {
     printf '\n'
   fi
   if ((dispatching)); then
-    printf 'dispatch messages to %s:' "$dispatch_session"
+    printf 'dispatch comments to %s:' "$dispatch_session"
     for bucket in "${!dispatch_outcomes[@]}"; do
       printf ' %s=%d' "$bucket" "${dispatch_outcomes[$bucket]}"
       posted=$((posted + ${dispatch_outcomes[$bucket]}))
@@ -348,7 +359,7 @@ finish() {
     exit 1
   fi
   ((failing == 0)) || reasons+=("${failing} target(s) refused /v1 while in service")
-  ((unsent == 0)) || reasons+=("${unsent} of ${posted} Dispatch message(s) did not record state sent: ${unsent_outcomes}")
+  ((unsent == 0)) || reasons+=("${unsent} of ${posted} Dispatch comment(s) did not record state sent: ${unsent_outcomes}")
   if ((${#reasons[@]} > 0)); then
     verdict="${reasons[0]}"
     for why in "${reasons[@]:1}"; do verdict+="; ${why}"; done
@@ -356,7 +367,7 @@ finish() {
     exit 1
   fi
   printf 'verdict: pass - %d target(s) served /v1 at every tick /healthz answered 200' "$reached"
-  ((!dispatching)) || printf '; %d Dispatch message(s) recorded state sent' "$posted"
+  ((!dispatching)) || printf '; %d Dispatch comment(s) recorded state sent' "$posted"
   printf '\n'
   exit 0
 }

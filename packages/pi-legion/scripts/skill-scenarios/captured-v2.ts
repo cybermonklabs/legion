@@ -94,7 +94,6 @@ function v1Form(route: string): V1Form {
     case "/artifacts/{id}/versions/{number}":
       return { routes: [`${own}${include.has("blocks") ? "?blocks=true" : ""}`] };
     case "/comments/{id}":
-    case "/messages/{id}":
       return { routes: [own, ...(include.has("blocks") ? [`${own}/blocks`] : [])] };
     case "/issues/{key}/artifacts":
     case "/agents/{session_id}/artifacts":

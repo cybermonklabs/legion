@@ -48,17 +48,19 @@ import (
 
 func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.DelegationOperation {
 	operations := delegationOperations(prefix, scene)
-	suffix := "/reply"
+	posts, suffix := prefix+"/messages/", "/reply"
 	if prefix == "/api/v2" {
-		suffix = "/replies"
+		posts, suffix = prefix+"/comments/", "/replies"
 	}
 	operations = append(operations,
-		apitest.DelegationOperation{Name: "own conversation reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix,
+		apitest.DelegationOperation{Name: "own conversation reply", Method: http.MethodPost, Path: posts + scene.Conversation + suffix,
 			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
-		apitest.DelegationOperation{Name: "own conversation follow-up", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix + "?follow_up=true",
-			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}},
 		apitest.DelegationOperation{Name: "direct post reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Conversation + "/direct-replies",
 			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers the post under its comment."}})
+	if prefix == "/api/v1" {
+		operations = append(operations, apitest.DelegationOperation{Name: "own conversation follow-up", Method: http.MethodPost, Path: posts + scene.Conversation + suffix + "?follow_up=true",
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}})
+	}
 	markdown, file, related := "/markdown/round-trip", "/markdown/file-round-trip", "/related"
 	if prefix == "/api/v2" {
 		markdown, file, related = "/markdown-round-trips", "/markdown-file-round-trips", "/related-searches"

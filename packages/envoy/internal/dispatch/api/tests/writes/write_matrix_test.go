@@ -220,7 +220,7 @@ func matrixBodyBeforeTheTarget(code string) *apitest.CallWant {
 
 var matrixRowsHiddenAtTheGate = map[string]bool{
 	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
-	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
+	"dispatch_edit_ask": true, "dispatch_resolve_ask": true,
 }
 
 func matrixTargetHiddenAtTheGate(each writeMatrixCase) bool {

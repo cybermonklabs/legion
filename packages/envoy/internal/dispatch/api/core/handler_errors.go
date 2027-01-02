@@ -118,11 +118,8 @@ func longValueOf(pattern string, path PathValues, body any, human bool) *longVal
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{Name: "actor.id", Code: apicode.ActorKind}
 	}
-	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
-		return &longValue{Name: "the session id", Code: apicode.MessageInput}
-	}
-	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
-		return &longValue{Name: "target", Code: apicode.MessageInput}
+	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/comments" && len(path.PathValue("session_id")) > recipientBytes {
+		return &longValue{Name: "the session id", Code: apicode.MentionInput}
 	}
 	if longInLowerCase(bodyField[string](body, "External")) {
 		return &longValue{Name: "external", Code: apicode.InvalidIssueRef}

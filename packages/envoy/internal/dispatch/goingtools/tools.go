@@ -106,6 +106,7 @@ var directPostMembers = map[string]Member{
 	"under":        {Unsent: "a direct post has no place in an issue's tree"},
 	"after":        {Unsent: "a direct post has no place in an issue's tree"},
 	"responds_to":  {Unsent: "a direct post has no place in an issue's tree"},
+	"note":         {Unsent: "a direct post belongs to no issue"},
 	"images":       noPictures,
 }
 
@@ -243,32 +244,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_delete_comment": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"},
-	}},
-	"dispatch_message": {
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"replies_to", "mentions"},
-			Members:   map[string]Member{"images": noPictures},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/replies",
-			Path:      map[string]string{"id": "in_reply_to"},
-			Relations: []string{"replies_to", "mentions"},
-			Members:   map[string]Member{"images": noPictures},
-		},
-	},
-	"dispatch_edit_message": {{
-		Method: http.MethodPatch, Pattern: "/api/v2/messages/{id}",
-		Path: map[string]string{"id": "message"}, Relations: []string{"mentions"},
-	}},
-	"dispatch_delete_message": {{
-		Method: http.MethodDelete, Pattern: "/api/v2/messages/{id}",
-		Path: map[string]string{"id": "message"},
-	}},
-	"dispatch_send_to_agent": {{
-		Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
-		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
 	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",

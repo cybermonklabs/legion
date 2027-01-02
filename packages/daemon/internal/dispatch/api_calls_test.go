@@ -284,14 +284,6 @@ var documentedCalls = map[string]documentedCall{
 		refusals: eventRefusals,
 		routes:   []string{"GET /api/v2/comments/{id}", "GET /api/v2/issues/{key}/events"},
 	},
-	"NoticeBodiesSince of a message": {
-		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
-		},
-		answer:   map[string]any{"items.type": "message.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
-		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events", "GET /api/v2/messages/{id}"},
-	},
 	"NoticeBodiesSince of a full page": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
@@ -777,13 +769,6 @@ var documentedCalls = map[string]documentedCall{
 		dropsAnswer: true,
 		routes:      []string{"POST /api/v2/comments/{id}/replies"},
 	},
-	"ReplyToMessage": {
-		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
-		},
-		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/messages/{id}/replies"},
-	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -985,8 +970,6 @@ var ownStructs = map[string][]string{
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
-		"unnamed MessageReadV2",
-		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PatchIssueV2Input",
@@ -1434,6 +1417,11 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	}
 	if sent := slices.Sorted(maps.Keys(server.sent)); !slices.Equal(sent, slices.Sorted(slices.Values(call.routes))) {
 		t.Errorf("the call sends its requests to %q, and its routes are %q", sent, call.routes)
+	}
+	for _, route := range slices.Sorted(maps.Keys(server.sent)) {
+		if strings.Contains(route, "/message") {
+			t.Errorf("the call sends to %s, a message route: every post is a comment", route)
+		}
 	}
 	if call.dropsAnswer && !server.dropped {
 		t.Error("the call reads each answer: delete its dropsAnswer")

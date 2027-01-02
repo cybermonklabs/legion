@@ -3,13 +3,10 @@ import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import {
-  type DispatchClient,
-  DispatchServiceError,
-  refusedForGood,
-} from "@legion/envoy-client/dispatch-http";
+import { DispatchServiceError, refusedForGood } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
+import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
 import {
   type HandledIdentity,
   type PersonIdentity,
@@ -94,12 +91,17 @@ export function returnsLog(log: (line: string) => void): (sessionId: string, err
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
-type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+type PostAttempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+type Attempt = PostAttempt & { readonly target: string };
 
-const READ_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message;
+export const sentAttempt = (sessionId: string, delivery: DispatchDelivery): Attempt => ({
+  ...delivery,
+  target: deliveryTarget(sessionId, delivery),
+});
 
 const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema", () =>
   z.object({
+    target: z.string().optional(),
     state: z.string(),
     error: z.string().nullish(),
     reply_id: z.string().nullish(),
@@ -110,18 +112,10 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 
 export interface ShownAttempt {
   readonly body: string;
+  readonly issueKey: string | null;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
   readonly isRetried: boolean;
   readonly accepted: readonly number[];
-}
-
-async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
-  if (resource === "message") {
-    const { message, replies } = await client.getMessageThread(id, sessionId);
-    return [message, ...(replies ?? [])];
-  }
-  const { comment, replies } = await client.getComment(id, {}, undefined, sessionId);
-  return [comment, ...(replies ?? [])];
 }
 
 export async function readAttempt(
@@ -130,20 +124,28 @@ export async function readAttempt(
   post: Attempt
 ): Promise<ShownAttempt | undefined> {
   try {
-    const client = await dispatch(READ_TIMEOUT_MS);
+    const client = await dispatch(USER_TURN_ACCEPT_TIMEOUT_MS);
     if (client === undefined) return undefined;
-    const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
-    const sent = stored?.deliveries ?? [];
-    const own = sent.filter(({ session_id }) => session_id === sessionId);
-    const delivery = own.find(({ attempt }) => attempt === post.attempt);
+    const { comment, replies } = await client.getComment(post.id, {}, undefined, sessionId);
+    const stored = [comment, ...(replies ?? [])].find(({ id }) => id === post.id);
+    const numbered = (stored?.deliveries ?? []).filter(
+      ({ session_id, attempt }) => session_id === sessionId && attempt === post.attempt
+    );
+    const delivery =
+      numbered.find(({ target }) => target === post.target) ??
+      (numbered.length === 1 ? numbered[0] : undefined);
     if (stored === undefined || delivery === undefined) return undefined;
+    const sent = (stored.deliveries ?? []).filter(({ target }) => target === delivery.target);
     return {
       body: stored.body,
+      issueKey: stored.issue_key,
       delivery: ShownDeliverySchema.parse(delivery),
       isRetried: sent.some(({ attempt }) => attempt > post.attempt),
-      accepted: own.flatMap((each) =>
-        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
-      ),
+      accepted: sent
+        .filter(({ session_id }) => session_id === sessionId)
+        .flatMap((each) =>
+          ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+        ),
     };
   } catch (error) {
     throw new StopUnreadError(error);
@@ -170,7 +172,10 @@ export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
   knownToDispatch: true,
 };
 
-const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): StopOutcome => ({
+const notKnown = (
+  sessionId: string,
+  { resource, id, attempt, mode }: PostAttempt
+): StopOutcome => ({
   kind: "stop-not-known",
   shown: false,
   answer: {
@@ -187,7 +192,7 @@ const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): 
 export function stopOutcome(
   { delivery }: ShownAttempt,
   sessionId: string,
-  attempt: Attempt
+  attempt: PostAttempt
 ): StopOutcome | undefined {
   if (delivery.withdrawn_at != null || delivery.error === STOP_WITHDREW) {
     return WITHDRAWN_AT_DISPATCH;
@@ -213,9 +218,10 @@ export async function findAnswer(
   delivery: DispatchDelivery,
   answered: () => DispatchAnswer
 ): Promise<ConfirmedOutcome | undefined> {
-  const shown = await attemptShown(dispatch, sessionId, delivery);
+  const attempt = sentAttempt(sessionId, delivery);
+  const shown = await attemptShown(dispatch, sessionId, attempt);
   if (shown === undefined) return undefined;
-  const stopped = stopOutcome(shown, sessionId, delivery);
+  const stopped = stopOutcome(shown, sessionId, attempt);
   if (stopped !== undefined) return stopped;
   if (shown.delivery.reply_id == null) return undefined;
   return { kind: "answered-command", shown: false, answer: answered() };
@@ -272,8 +278,9 @@ export async function acceptUnlessStopped(
     return client;
   };
   const { delivery } = refused;
-  const shown = await readAttempt(dispatch, options.actorId, delivery);
-  const stopped = shown && stopOutcome(shown, options.actorId, delivery);
+  const attempt = sentAttempt(options.actorId, delivery);
+  const shown = await readAttempt(dispatch, options.actorId, attempt);
+  const stopped = shown && stopOutcome(shown, options.actorId, attempt);
   if (stopped !== undefined) return { stopped };
   if (shown?.delivery.accepted_at != null && (await options.resumesTake?.()) === true) {
     const mode = delivery.mode === "aside" ? "aside" : "steer";
@@ -371,13 +378,12 @@ async function tellStop(
   const { sessionId } = host;
   const shown = await readAttempt(host.dispatch, sessionId, person);
   if (shown === undefined) return;
-  const { body, delivery, isRetried } = shown;
+  const { body, delivery, isRetried, issueKey } = shown;
   const told = stopOutcome(shown, sessionId, person);
   if (told?.kind === "withdrawn") return;
   if (told === undefined) {
     if (delivery.state === "failed" || delivery.reply_id != null) return;
     const { resource, id, attempt, mode, target } = person;
-    const direct = resource === "comment";
     await host.tell(
       {
         resource,
@@ -385,8 +391,9 @@ async function tellStop(
         attempt,
         mode,
         body,
-        issueKey: null,
-        ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
+        issueKey,
+        ...(issueKey === null ? { direct: true as const } : {}),
+        replyFields: { target: delivery.target ?? target },
       },
       noticeOf(body, isRetried)
     );

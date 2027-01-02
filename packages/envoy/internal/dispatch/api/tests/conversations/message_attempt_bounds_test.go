@@ -28,7 +28,7 @@ func TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFaultUnderV2(t *testin
 	handler, _, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 
 	for _, attempt := range []int{2147483648, 3000000000, 2147483647} {
-		path := fmt.Sprintf("/api/v2/messages/%s/deliveries/%d/state", root.ID, attempt)
+		path := fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", root.ID, attempt)
 		response := apitest.BearerRequest(t, handler, http.MethodPut, path, map[string]any{
 			"state": "accepted", "actor": map[string]any{"kind": "session", "id": "s1"},
 		})

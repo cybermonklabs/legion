@@ -20,8 +20,6 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// The project's daemon sees the item only after the item's session has proven the project with its
 	// own token.
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
-	"POST /api/v2/messages/{id}/replies",
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/comments/{id}/direct-replies",
 })
@@ -36,11 +34,8 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/comments":        {postCall: v1PostCall("POST /api/v1/issues/{key}/comments")},
 	"POST /api/v2/artifacts/{id}/comments":      {postCall: v1PostCall("POST /api/v1/artifacts/{id}/comments")},
-	"POST /api/v2/issues/{key}/messages":        {postCall: v1PostCall("POST /api/v1/issues/{key}/messages")},
-	"POST /api/v2/agents/{session_id}/messages": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/messages")},
 	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
-	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
 	"POST /api/v2/agents/{session_id}/comments": {postCall: postCall{succeeds: true, body: map[string]any{"body": "A direct post.", "delivery": "btw"}}},
 	"POST /api/v2/comments/{id}/direct-replies": {
 		postCall: postCall{succeeds: true, session: true, body: map[string]any{
@@ -59,7 +54,6 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
 	"POST /api/v2/comments/{id}/deliveries": {postCall: noObject},
-	"POST /api/v2/messages/{id}/deliveries": {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -88,16 +82,11 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
-	"GET /api/v2/messages/{id}": {
+	"GET /api/v2/comments/{id}": {
 		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
 	},
-	"GET /api/v2/messages/{id}/corrections": {
+	"GET /api/v2/comments/{id}/corrections": {
 		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
-	},
-	"GET /api/v2/issues/{key}/message-threads": {
-		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
-		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
-		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
 	"PUT /api/v2/comments/{id}/state": {
 		{Name: "an accept of a suggestion on a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanSuggestionAccept), Code: apicode.RunReportForbidden},

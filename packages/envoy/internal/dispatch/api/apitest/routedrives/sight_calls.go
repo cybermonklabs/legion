@@ -128,7 +128,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 			{"/api/v2/asks?source=ask:", of.Ask},
 			{"/api/v2/comments/", of.Comment},
 			{"/api/v2/issues/", of.Issue},
-			{"/api/v2/messages/", of.Message},
+			{"/api/v2/comments/", of.Message},
 			{"/api/v2/projects/" + of.Key + "/architecture", ""},
 			{"/api/v2/projects/" + of.Key + "/artifacts?issue=none&slug=", f.Lookup(`select slug from artifacts where id = $1::uuid`, of.Document)},
 			{"/api/v2/reference-targets?ref=dispatch://", of.Issue},

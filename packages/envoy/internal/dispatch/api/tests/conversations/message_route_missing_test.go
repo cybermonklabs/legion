@@ -20,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each message route answers a message its caller may not see, and an id no message has, with the
-// code it gave before a message was a comment, which a client of the release before reads: NOT_FOUND
-// on the /api/v1 routes that read, edit and delete a message, and MESSAGE_NOT_FOUND on every other.
+// Each message route of /api/v1 answers a message its caller may not see, and an id no message has,
+// with the code it gave before a message was a comment, which a client of the release before reads:
+// NOT_FOUND where it reads, edits or deletes a message, and MESSAGE_NOT_FOUND on every other. The
+// comment route of /api/v2 that does the same act answers both COMMENT_NOT_FOUND.
 // A missing id is asked for twice, since another layer answers it once a project is private. There
 // each route that a session answers a delivery on names a message it hides in as many statements as
 // an id no message has, so the cost of an answer does not tell the two apart. No pointer among a
@@ -57,13 +58,13 @@ func TestEachMessageRouteNamesAMessageItDoesNotShowAsItAlwaysHas(t *testing.T) {
 		{http.MethodPost, "/api/v1/messages/{id}/deliveries", retry, false, apicode.MessageNotFound},
 		{http.MethodPost, "/api/v1/messages/{id}/deliveries/1/accept", take, true, apicode.MessageNotFound},
 		{http.MethodPost, "/api/v1/messages/{id}/reply", reply, true, apicode.MessageNotFound},
-		{http.MethodGet, "/api/v2/messages/{id}", nil, false, apicode.MessageNotFound},
-		{http.MethodPatch, "/api/v2/messages/{id}", edit, false, apicode.MessageNotFound},
-		{http.MethodDelete, "/api/v2/messages/{id}", nil, false, apicode.MessageNotFound},
-		{http.MethodGet, "/api/v2/messages/{id}/corrections", nil, false, apicode.MessageNotFound},
-		{http.MethodPost, "/api/v2/messages/{id}/deliveries", retry, false, apicode.MessageNotFound},
-		{http.MethodPut, "/api/v2/messages/{id}/deliveries/1/state", takeState, true, apicode.MessageNotFound},
-		{http.MethodPost, "/api/v2/messages/{id}/replies", reply, true, apicode.MessageNotFound},
+		{http.MethodGet, "/api/v2/comments/{id}", nil, false, apicode.CommentNotFound},
+		{http.MethodPatch, "/api/v2/comments/{id}", edit, false, apicode.CommentNotFound},
+		{http.MethodDelete, "/api/v2/comments/{id}", nil, false, apicode.CommentNotFound},
+		{http.MethodGet, "/api/v2/comments/{id}/corrections", nil, false, apicode.CommentNotFound},
+		{http.MethodPost, "/api/v2/comments/{id}/deliveries", retry, false, apicode.CommentNotFound},
+		{http.MethodPut, "/api/v2/comments/{id}/deliveries/1/state", takeState, true, apicode.CommentNotFound},
+		{http.MethodPost, "/api/v2/comments/{id}/replies", reply, true, apicode.CommentNotFound},
 	}
 	naming := func(id string) int {
 		count := 0

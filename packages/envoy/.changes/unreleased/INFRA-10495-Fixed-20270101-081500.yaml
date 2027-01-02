@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch comment --session <id>`, and each other post to `POST /api/v2/agents/{session_id}/comments`,
+  answers `400 MENTION_INPUT` with "the session id is too long to store" when the session id is too long
+  for Dispatch to store. Before, it answered `500 INTERNAL`. Nothing was or is stored.
+time: 2027-01-01T08:15:00Z
+custom:
+  Issue: INFRA-10495

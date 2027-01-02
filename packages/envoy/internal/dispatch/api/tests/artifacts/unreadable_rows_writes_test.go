@@ -470,7 +470,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	rig, seeds := newUnreadableRowSeeds(t, issuer)
 	private := seeds.Place(apitest.PrivateTestProject)
 	writes := seeds.RouteWrites()
-	blankEdit := seeds.As("PATCH /api/v2/messages/{id}", "with a blank body", seeds.Message("A note the blank edit names."))
+	blankEdit := seeds.As("PATCH /api/v2/comments/{id}", "with a blank body", seeds.Comment("A remark the blank edit names."))
 	blankEdit.Body = map[string]any{"body": " "}
 	writes = append(writes, blankEdit,
 		seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark that is open already.")),
@@ -654,7 +654,6 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	place := seeds.Place(apitest.BrokerTestProject)
 	comment, etag := seeds.CommentBody("A comment whose UUID spelling is checked.")(t, place)
-	message, _ := seeds.Message("A message whose UUID spelling is checked.")(t, place)
 	ask, _ := seeds.Question("Which UUID spelling names this ask?")(t, place)
 	result, _ := seeds.Result(false)(t, place)
 	reader := apitest.UnreadableRowCaller{Name: "the author at a browser", Request: func(t *testing.T, method, path string, body any) *http.Request {
@@ -678,10 +677,6 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 		{method: http.MethodDelete, path: "/api/v2/comments/{id}", id: comment, missing: "COMMENT_NOT_FOUND"},
 		{method: http.MethodPut, path: "/api/v2/comments/{id}/state", id: comment,
 			body: map[string]any{"state": "resolved"}, missing: "COMMENT_NOT_FOUND"},
-		{method: http.MethodPatch, path: "/api/v2/messages/{id}", id: message,
-			body: map[string]any{"body": "A replacement message."}, invalid: map[string]any{"body": " "},
-			missing: "MESSAGE_NOT_FOUND", invalidCode: "INVALID_MESSAGE"},
-		{method: http.MethodDelete, path: "/api/v2/messages/{id}", id: message, missing: "MESSAGE_NOT_FOUND"},
 		{method: http.MethodPatch, path: "/api/v2/asks/{id}", id: ask,
 			body:    map[string]any{"question": "Which spelling now?"},
 			invalid: map[string]any{"question": "Which spelling now?", "asked_of": apitest.BrokerTestPerson},

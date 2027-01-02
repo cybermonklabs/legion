@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -28,16 +27,6 @@ type commentThreadsV2Query struct {
 
 type commentThreadLogItemV2 struct {
 	commentThreadV2
-	LastActivityAt string `json:"last_activity_at"`
-}
-
-type messageThreadsV2Query struct {
-	threadpage.LogQuery
-	Person string `query:"person" enum:"in,none"`
-}
-
-type messageThreadLogItemV2 struct {
-	messageThreadV2
 	LastActivityAt string `json:"last_activity_at"`
 }
 
@@ -109,46 +98,4 @@ func commentThreadsPageText(page threadpage.Page) string {
 	}
 	return fmt.Sprintf("limit=%d\noffset=%d\nafter=%s\nbefore=%s\nauthor=%q\nperson=%s",
 		page.Limit, page.Offset, position(page.After), position(page.Before), page.Author, page.Person)
-}
-
-func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Request) {
-	r = conversationkit.AsMessageRoute(r, true)
-	key := r.PathValue("key")
-	query := core.V2Query[messageThreadsV2Query](r)
-	page, err := query.Page()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	page.Person = query.Person
-	var selected threadpage.Selected
-	var rows messageThreadRows
-	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, err := access.SeenIssueV2(r.Context(), tx, r)
-		if err != nil {
-			return err
-		}
-		selected, err = s.selectMessageThreads(ctx, tx, key, page)
-		if err != nil {
-			return err
-		}
-		err = page.RequireReached(selected, func(first threadpage.Page) (threadpage.Selected, error) {
-			return s.selectMessageThreads(ctx, tx, key, first)
-		})
-		if err != nil {
-			return err
-		}
-		rows, err = s.readSelectedMessageThreads(ctx, tx, s.RequestReader(r), selected)
-		return err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reads := s.shapeMessageThreads(r.Context(), rows, texttrees.Wanted(r))
-	items := make([]messageThreadLogItemV2, len(reads))
-	for index, read := range reads {
-		items[index] = messageThreadLogItemV2{messageThreadV2: messageThreadOf(read), LastActivityAt: selected.Positions[index].Activity()}
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, selected.Total, query.PageQuery))
 }

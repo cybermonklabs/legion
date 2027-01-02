@@ -839,7 +839,7 @@
     "status": 413,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/issues/NOPE-1/messages\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/issues/NOPE-1/comments\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
   },
@@ -1010,7 +1010,7 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/comments/{id}/replies\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
     "message_change": {
@@ -1022,7 +1022,7 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/comments/{id}/replies\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it\"}\n",
     "message_change": {

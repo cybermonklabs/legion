@@ -369,10 +369,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		}
 	}
 	daemonOpen, closeOpen, otherOpen := served.issueStatus(t, daemonIssue), served.issueStatus(t, closeIssue), served.issueStatus(t, otherIssue)
-	const keyedMessage = "a-deposed-daemons-keyed-message"
+	const keyedComment = "a-deposed-daemons-keyed-comment"
 	keyRows := func(t *testing.T) int {
 		t.Helper()
-		return served.count(t, `select count(*) from request_keys where idempotency_key = $1`, keyedMessage)
+		return served.count(t, `select count(*) from request_keys where idempotency_key = $1`, keyedComment)
 	}
 	specVersion, _, _ := latestVersion(t, served.database, closeSpec)
 	control, refused := []byte("the control upload of a daemon that is not deposed\n"), []byte("the bytes a deposed daemon uploads\n")
@@ -439,19 +439,19 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 			},
 		},
 		{
-			name: "a keyed message POST at /api/v2",
-			send: write(http.MethodPost, "/api/v2/issues/"+daemonIssue+"/messages", http.Header{contracts.IdempotencyKeyHeader: {keyedMessage}},
+			name: "a keyed comment POST at /api/v2",
+			send: write(http.MethodPost, "/api/v2/issues/"+daemonIssue+"/comments", http.Header{contracts.IdempotencyKeyHeader: {keyedComment}},
 				map[string]any{"body": "A keyed notice of a deposed daemon."}),
 			status:       http.StatusCreated,
 			transactions: 1,
 			unstored: func(t *testing.T, what string) {
 				if rows := keyRows(t); rows != 0 {
-					t.Errorf("%s: request_keys holds %d rows of the key %s, want none: the refusal claimed it", what, rows, keyedMessage)
+					t.Errorf("%s: request_keys holds %d rows of the key %s, want none: the refusal claimed it", what, rows, keyedComment)
 				}
 			},
 			stored: func(t *testing.T, answer httpAnswer) {
-				if answer.header.Get(contracts.IdempotencyKeyHeader) != keyedMessage || keyRows(t) != 1 {
-					t.Errorf("the keyed message at FENCEA/2 echoed the key %q and request_keys holds %d rows of it, want the key echoed and one row: the refusals before it, under the same key, left it unclaimed",
+				if answer.header.Get(contracts.IdempotencyKeyHeader) != keyedComment || keyRows(t) != 1 {
+					t.Errorf("the keyed comment at FENCEA/2 echoed the key %q and request_keys holds %d rows of it, want the key echoed and one row: the refusals before it, under the same key, left it unclaimed",
 						answer.header.Get(contracts.IdempotencyKeyHeader), keyRows(t))
 				}
 			},

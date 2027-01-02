@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { HandledIdentity, LiveDelivery } from "./identity";
-import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
+import { decideDelivery, HandledIdentitySchema, joins, postOf } from "./identity";
 import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
@@ -656,7 +656,7 @@ export function createDeliveryCoordinator(
                 completion.resolve(
                   await persist({ kind: "answered-command", shown: false, answer: command.answer })
                 );
-              } else if (identity.person === undefined) {
+              } else if (postOf(identity) === undefined) {
                 admit();
                 completion.resolve(
                   await persist({

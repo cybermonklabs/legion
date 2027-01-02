@@ -22,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listIssueMessages(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/messages").ThreadsAt("/issues/{key}/message-threads"),
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/comments").ThreadsAt("/issues/{key}/comment-threads"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. " + asOfDeletedMessageAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []messageRead{}, Params: issueMessagesQuery{},

@@ -28,19 +28,19 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 			BlockID: "b2",
 			Text:    "Two.",
 		}
-		input := map[string]any{"body": "On two.", "in_reply_to": root.ID, "in_reply_to_block": "b2"}
-		path := "/api/v2/issues/" + issue + "/messages"
+		input := map[string]any{"body": "On two.", "reply_to": root.ID, "reply_to_block": "b2"}
+		path := "/api/v2/issues/" + issue + "/comments"
 		first := apitest.KeyedRequest(t, handler, http.MethodPost, path, input, "bob", "issue-reply-1")
 		if first.Code != http.StatusCreated || apitest.Replayed(first) {
 			t.Fatalf("the first press: status=%d replayed=%v body=%s", first.Code, apitest.Replayed(first), first.Body.String())
 		}
-		apitest.RequireReplyBlock(t, "the first press", apitest.DecodeBody[model.Message](t, first).ReplyBlock, two)
+		apitest.RequireReplyBlock(t, "the first press", apitest.DecodeBody[model.Comment](t, first).ReplyBlock, two)
 
 		again := apitest.KeyedRequest(t, handler, http.MethodPost, path, input, "bob", "issue-reply-1")
 		if again.Code != http.StatusCreated || !apitest.Replayed(again) {
 			t.Fatalf("the repeat: status=%d replayed=%v body=%s", again.Code, apitest.Replayed(again), again.Body.String())
 		}
-		apitest.RequireReplyBlock(t, "the repeat", apitest.DecodeBody[model.Message](t, again).ReplyBlock, two)
+		apitest.RequireReplyBlock(t, "the repeat", apitest.DecodeBody[model.Comment](t, again).ReplyBlock, two)
 	})
 
 	t.Run("a single-session send", func(t *testing.T) {

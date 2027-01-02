@@ -34,7 +34,7 @@ var callerKindMounts = map[string]string{
 	"callerAdmin":                   "GET /api/v2/members",
 	"callerAdminApprove":            "PUT /api/v2/members/{email}",
 	"callerAuthor":                  "POST /api/v2/going-requests",
-	"callerBearer":                  "PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"callerBearer":                  "PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"callerBoxSession":              "POST /api/v2/session-moves",
 	"callerBrowser":                 "DELETE /api/v2/me/github-account",
 	"callerBrowserSignIn":           "POST /api/v2/me/push-subscriptions",

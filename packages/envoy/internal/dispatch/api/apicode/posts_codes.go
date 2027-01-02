@@ -99,7 +99,7 @@ var (
 	// no node right under that under. A malformed address, a missing node, a deleted post, a node
 	// of another issue and a node the writer cannot read get the same words, so the refusal cannot
 	// show which.
-	UnderInput = both("UNDER_INPUT", http.StatusBadRequest, "An under, after or responds_to names no place in the issue's conversation tree that the caller can read: under no node of the issue, after no node right under under, responds_to no ask or comment right under the same node, and a comment no message; the error says which addresses the member takes, so send one of those.")
+	UnderInput = both("UNDER_INPUT", http.StatusBadRequest, "An under, after or responds_to names no place in the issue's conversation tree that the caller can read: under no node of the issue, after no node right under under, responds_to no ask or comment right under the same node; the error says which addresses the member takes, so send one of those.")
 )
 
 var (

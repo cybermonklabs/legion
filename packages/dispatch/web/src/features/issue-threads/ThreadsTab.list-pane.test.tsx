@@ -1,18 +1,10 @@
 import { afterEach, expect, spyOn } from "bun:test";
-import type {
-  Ask,
-  AskRead,
-  CommentRead,
-  CommentThreadPage,
-  IssueDetails,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { Ask, AskRead, CommentRead, CommentThreadPage, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { movedThreadPage } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers } from "../../__tests__/send-answers";
@@ -37,7 +29,7 @@ import { outsideAskCard } from "../inbox/ask-card";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
-import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
+import commentsMovedNoneBody from "../issue-page/threads/fixtures/comments-moved-none.json";
 import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import ThreadsTab from "./ThreadsTab";
@@ -56,8 +48,7 @@ const WIDE = 1_440;
 
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 
-const AGENT_THREADS =
-  movedThreadPage(agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
+const AGENT_THREADS = (commentsMovedNoneBody as unknown as CommentThreadPage).threads ?? [];
 
 const WITHDRAWN = "You can no longer see this item.";
 

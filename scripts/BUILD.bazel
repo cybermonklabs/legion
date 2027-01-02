@@ -951,7 +951,10 @@ bun_test(
         "--timeout=60000",
         "scripts/posts-are-comments.test.ts",
     ],
-    data = [":tree"],
+    data = [
+        ":tree",
+        "//packages/dispatch:acceptance_scripts",
+    ],
     directory = "",
     script = None,
 )

@@ -16,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).ListAgentMessages(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/messages"),
+	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/comments"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: []agentConversationRead{}},
 })

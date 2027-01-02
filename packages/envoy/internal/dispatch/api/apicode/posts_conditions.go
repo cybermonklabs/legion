@@ -90,7 +90,7 @@ var (
 )
 
 // The conditions of the delivery attempt an accept names (PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state).
+// /api/v2/comments/{id}/deliveries/{attempt}/state).
 var (
 	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}

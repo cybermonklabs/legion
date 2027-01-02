@@ -6,7 +6,6 @@ import {
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
-  messageFields,
   versionFields,
 } from "@legion/contracts";
 import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
@@ -122,6 +121,10 @@ const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
 }));
 
 const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
+
+const arrival = /* @__PURE__ */ lazySchema("arrival", () =>
+  z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+);
 
 const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
   writeObject({
@@ -248,6 +251,21 @@ const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
   })
 );
 
+const changedIssue = /* @__PURE__ */ lazySchema("changedIssue", () =>
+  z.looseObject({
+    key: issueFields.key,
+    status: issueFields.status,
+    parent: z.string().nullable(),
+  })
+);
+
+const statusChangedIssue = /* @__PURE__ */ lazySchema("statusChangedIssue", () =>
+  z.looseObject({
+    status: issueFields.status,
+    external_links: z.array(externalLink).nullish(),
+  })
+);
+
 const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
   writeObject({
     id: z.string(),
@@ -342,19 +360,14 @@ export const WRITE_ROWS = {
   removeMilestone: milestone,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
-      changed: z
-        .array(
-          z.looseObject({
-            key: issueFields.key,
-            status: issueFields.status,
-            parent: z.string().nullable(),
-          })
-        )
-        .nullable(),
-      issue: z.looseObject({
-        status: issueFields.status,
-        external_links: z.array(externalLink).nullish(),
-      }),
+      changed: z.array(changedIssue).nullable(),
+      issue: statusChangedIssue,
+    })
+  ),
+  setIssueState: /* @__PURE__ */ lazySchema("WRITE_ROWS.setIssueState", () =>
+    writeObject({
+      changed: z.array(changedIssue.extend({ previous_last_seq: issueFields.last_seq })).nullable(),
+      issue: statusChangedIssue.extend({ last_seq: issueFields.last_seq }),
     })
   ),
   dryRunStatusChange: storesNothing(
@@ -464,6 +477,10 @@ export const WRITE_ROWS = {
     writeObject({ session_id: z.string(), since: z.string() })
   ),
   unfollowAsk: emptied,
+  followCommentThread: /* @__PURE__ */ lazySchema("WRITE_ROWS.followCommentThread", () =>
+    writeObject({ session_id: z.string(), how: z.string() })
+  ),
+  unfollowCommentThread: emptied,
   deleteArtifact: emptied,
   writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
     writeObject({ id: z.string() })
@@ -483,31 +500,13 @@ export const WRITE_ROWS = {
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
-  message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
-    writeObject({ id: messageFields.id, advice })
-  ),
-  editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
-    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
-  ),
-  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
-    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
-  ),
-  agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
-    writeObject({
-      id: messageFields.id,
-      deliveries: z
-        .array(
-          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
-        )
-        .nullish(),
-    })
-  ),
+  deleteComment: commentOwner,
   agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
     writeObject({
       id: commentFields.id,
       deliveries: z
         .array(
-          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+          z.union([arrival, z.looseObject({ target: z.string(), attempts: z.array(arrival) })])
         )
         .nullish(),
     })
@@ -521,22 +520,7 @@ export const WRITE_ROWS = {
       duplicate: z.boolean().optional(),
     })
   ),
-  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
-    writeObject({
-      id: messageFields.id,
-      body: messageFields.body,
-      in_reply_to: messageFields.in_reply_to.optional(),
-      duplicate: z.boolean().optional(),
-    })
-  ),
   deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
-  acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
-    writeObject({
-      message_id: z.string(),
-      body: z.string(),
-      delivery: z.string(),
-    })
-  ),
   acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
     writeObject({
       comment_id: z.string(),

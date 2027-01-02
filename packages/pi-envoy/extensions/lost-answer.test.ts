@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import {
-  asMessageFrame,
   cardCommand,
   commandOf,
   DIRECT_POST,
@@ -177,14 +176,13 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
   );
 
   test(
-    "an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card",
+    "an answer to a post that Dispatch does not know is told after Dispatch refused it, with the command of its card",
     inRow(async () => {
       const standIn = directReplyStandIn(() => "unknown post");
-      const session = await boot("lost-answer-message", standIn);
-      const frame = asMessageFrame(SIDE_QUESTION);
+      const session = await boot("lost-answer-unknown-post", standIn);
 
       await onPassClock(async (clock) => {
-        session.relay(9, frame);
+        session.relay(9, SIDE_QUESTION);
         await clock.wait("the notice", () => notices(session).length > 0);
         await clock.turns(20, "a second notice");
 
@@ -194,7 +192,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         expect(notice?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
         expect(notice?.content).toContain("did not store your answer");
         expect(notice?.content).toContain(ANSWER);
-        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
+        expect(notice?.content).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`);
       });
     })
   );

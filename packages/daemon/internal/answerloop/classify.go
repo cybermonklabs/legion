@@ -20,7 +20,6 @@ import (
 type Kind string
 
 const (
-	KindMessage     Kind = "message"
 	KindMention     Kind = "mention"
 	KindAskReply    Kind = "ask_reply"
 	KindThreadReply Kind = "thread_reply"
@@ -41,7 +40,6 @@ type Origin struct {
 	Where         string
 	Ref           string
 	MayAskNothing bool
-	MessageID     string
 	CommentID     string
 	Target        string
 	Attempt       int
@@ -342,15 +340,13 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	issue := eventIssue(event)
 	o := Origin{Identity: "dispatch:" + p.ID, Text: p.Body, Asker: event.Actor.Kind + ":" + event.Actor.ID, Issue: issue}
 	switch {
-	case event.Type == "message.created" && event.Delivery != nil:
-		o.Kind, o.MessageID, o.Attempt, o.Ref = KindMessage, p.ID, event.Delivery.Attempt, itemRef(issue, "message", p.ID)
-		if p.Target != nil {
-			o.Target = *p.Target
-		}
+	case event.Type == "message.created" && event.Delivery != nil && p.Target != nil:
+		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, *p.Target, event.Delivery.Attempt
+		o.Ref = itemRef(issue, "comment", p.ID)
 		if issue == "" {
-			o.Where = "a message on the agent's Dispatch conversation page"
+			o.Where = "a direct post in the agent's Dispatch conversation"
 		} else {
-			o.Where = "a Dispatch message on " + issue
+			o.Where = "a Dispatch post to the agent on " + issue
 		}
 	case event.Type == "comment.created" && event.Delivery != nil && directReply(p):
 		id := event.Delivery.CommentID

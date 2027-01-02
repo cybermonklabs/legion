@@ -90,7 +90,14 @@ export function personIdentity(
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+    person: {
+      resource: "comment",
+      id,
+      attempt,
+      mode,
+      target: `session:${sessionId}`,
+      direct: true,
+    },
   }
 }
 
@@ -347,7 +354,7 @@ export async function takeOverClaudeRecords(options: {
                   state,
                   answer: {
                     kind: "dispatch-answer",
-                    resource: "message",
+                    resource: "comment",
                     id,
                     attempt,
                     mode,

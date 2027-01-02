@@ -38,6 +38,7 @@ import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
   readAttempt,
+  sentAttempt,
   stopOutcome as stopShownBy,
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
@@ -569,9 +570,10 @@ export function createRecordedUserTurns<Effort>(
             if ((await runtime.find(identity)) !== undefined) return undefined
           }
         }
-        const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
+        const sent = sentAttempt(acceptingSessionId, delivery)
+        const shown = await readAttempt(options.dispatch, acceptingSessionId, sent)
         checked()
-        const told = shown && stopShownBy(shown, acceptingSessionId, delivery)
+        const told = shown && stopShownBy(shown, acceptingSessionId, sent)
         if (told !== undefined) return endStopped(told)
         const isAnswered = shown?.delivery.reply_id != null
         if (turn !== undefined) {

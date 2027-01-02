@@ -47,7 +47,6 @@ import {
 
 const SHARED_TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
-  "AgentConversationMessage.body",
   "ArchitectureComponentRead.prose",
   "ArchitectureTreeNoneRead.reason",
   "ArtifactApprovalWithTrees.reason",
@@ -79,13 +78,11 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
   "GraphNodeWithTrees.text",
-  "IssueMessageResponse.body",
   "ItemBlock.text",
   "LensFinding.text",
   "LensFindingRead.text",
   "LensRead.verdict",
   "LensReadKind.words",
-  "MessageReplyResult.body",
   "MessageWithTrees.body",
   "MyAnswerReply.body",
   "MyAnswerRow.question",
@@ -120,6 +117,7 @@ const SHARED_TREE_PAIRS: readonly string[] = [
 ];
 
 const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentConversationMessage.body",
   "ArtifactText.markdown",
   "AskMentionResponse.question",
   "AskThreadRow.question",
@@ -128,7 +126,9 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "CreatedAsk.question",
   "InboxRow.question",
   "IssueAskRow.question",
+  "IssueMessageResponse.body",
   "IssueOpenAsk.question",
+  "MessageReplyResult.body",
   "OpenAsk.question",
   "PostHistoryEntry.body",
   "PremortemLens.verdict",
@@ -142,7 +142,6 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentComment.body",
   "AgentCommentRow.body",
-  "AgentMessageV2.body",
   "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
@@ -165,7 +164,6 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
-  "IssueMessageResponseWithWriteAdvice.body",
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
@@ -177,9 +175,6 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "LensKindSourceRead.reference",
   "LensKindSourceRead.standard",
   "MeInboxAsk.question",
-  "MessageReadV2.body",
-  "MessageThreadLogItemV2.body",
-  "MessageThreadV2.body",
   "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
@@ -1381,30 +1376,40 @@ describe("every committed recording answers what the generated contract declares
 describe("recorded v2 texts keep the display-tree boundary", () => {
   const directories = temporaryDirectories("v2-tree-recordings");
   const drawing = {
-    content: [{ content: [{ text: "Stored v2 message", type: "text" }], type: "paragraph" }],
+    content: [{ content: [{ text: "Stored v2 comment", type: "text" }], type: "paragraph" }],
     type: "doc",
   };
-  const message = {
+  const comment = {
+    anchor: null,
+    answers: null,
+    artifact_id: null,
+    ask_id: null,
     author: { id: "reader", kind: "person" },
-    body: "Stored v2 message",
+    body: "Stored v2 comment",
     body_tree: drawing,
     broadcast_id: null,
     created_at: "2026-12-24T00:00:00Z",
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
-    id: "message-1",
-    in_reply_to: null,
+    id: "comment-1",
     issue_key: "CORE-1",
+    mentions: [],
     replies: [],
     reply_block: null,
-    target: null,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
   };
   const event = {
-    actor: message.author,
+    actor: comment.author,
     artifact_id: null,
-    created_at: message.created_at,
+    created_at: comment.created_at,
     id: 1,
     issue_key: "CORE-1",
     notify: false,
@@ -1413,11 +1418,11 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
     type: "message.created",
   };
 
-  test("a v2 message read rejects a missing or empty body tree", () => {
-    const path = "/api/v2/messages/message-1";
-    expect(checkTreeAnswer(directories(), path, message)).toBe(0);
+  test("a v2 comment read rejects a missing or empty body tree", () => {
+    const path = "/api/v2/comments/comment-1";
+    expect(checkTreeAnswer(directories(), path, comment)).toBe(0);
     for (const body_tree of [undefined, { content: [], type: "doc" }]) {
-      expect(() => checkTreeAnswer(directories(), path, { ...message, body_tree })).toThrow(
+      expect(() => checkTreeAnswer(directories(), path, { ...comment, body_tree })).toThrow(
         "a stored text is answered without a display tree"
       );
     }
@@ -1479,7 +1484,7 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
     };
     const checks = treeChecksFor([v1, contractOf(v2.id, v2.prefix, document)]);
     const path = "/api/v1/issues/CORE-1/events";
-    const payload = { recording_text: "Stored v2 message", unpaired: "Not declared as text" };
+    const payload = { recording_text: "Stored v2 comment", unpaired: "Not declared as text" };
     expect(
       checkTreeAnswer(
         directories(),

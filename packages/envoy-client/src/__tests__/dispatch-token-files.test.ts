@@ -106,14 +106,14 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   const { pathname } = call.url;
   const read = READS[pathname];
   if (call.method === "GET" && read !== undefined) return Response.json(read);
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
-  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/CORE-1/comments") {
     return Response.json(
-      routeAnswer("POST /api/v2/issues/{key}/messages", {
-        id: "message-1",
-        issue_key: "DSP-1",
+      routeAnswer("POST /api/v2/issues/{key}/comments", {
+        id: "comment-1",
+        issue_key: "CORE-1",
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       }),
       { status: 201 }
@@ -621,7 +621,7 @@ describe("the dispatch command's token files", () => {
     expect(write.code).toBe(1);
     const writes = dispatch.presented.splice(0);
     expect(writes.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "POST /api/v1/issues/DSP-1/comments"
+      "POST /api/v2/issues/DSP-1/comments"
     );
     for (const presented of writes) {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -688,18 +688,18 @@ describe("the dispatch command's token files", () => {
       ENVOY_URL: listener.url,
       ENVOY_TOKEN: listenerToken,
     });
-    const message = ["message", "--issue", "DSP-1", "--body", "hello"];
+    const comment = ["comment", "--issue", "CORE-1", "--body", "hello"];
 
-    const posted = await run(message, env, copy.dir);
+    const posted = await run(comment, env, copy.dir);
     expect(posted.code, posted.stdout).toBe(0);
-    expect(posted.stdout).toContain("not subscribed to DSP-1");
+    expect(posted.stdout).toContain("not subscribed to CORE-1");
     expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/interests/ses-1");
     for (const { authorization, dpop } of listener.presented) {
       expect([authorization, dpop]).toEqual([`Bearer ${listenerToken}`, null]);
     }
 
     listener.presented.length = 0;
-    const filesAlone = await run(message, { ...env, ENVOY_TOKEN: undefined }, copy.dir);
+    const filesAlone = await run(comment, { ...env, ENVOY_TOKEN: undefined }, copy.dir);
     expect(filesAlone.code, filesAlone.stdout).toBe(0);
     expect(filesAlone.stdout).not.toContain("not subscribed");
     expect(listener.presented).toEqual([]);
@@ -737,7 +737,7 @@ describe("the dispatch command's token files", () => {
       ENVOY_TOKEN: fixtureSecret("envoy"),
     });
     expect((await run(["projects"], env, copy.dir)).code).toBe(0);
-    expect((await run(["message", "--issue", "DSP-1", "--body", "hi"], env, copy.dir)).code).toBe(
+    expect((await run(["comment", "--issue", "CORE-1", "--body", "hi"], env, copy.dir)).code).toBe(
       0
     );
     expect((await run(["comment", "--issue", "DSP-1", "--body", "x"], env, copy.dir)).code).toBe(1);
@@ -788,7 +788,7 @@ describe("the dispatch command's token files", () => {
       AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
     });
     const dry = await run(
-      ["message", "--issue", "DSP-1", "--body", "hi", "--dry-run"],
+      ["comment", "--issue", "DSP-1", "--body", "hi", "--dry-run"],
       env,
       copy.dir
     );
@@ -1114,7 +1114,7 @@ describe("the dispatch command's token files", () => {
           fetchImpl
         );
         const writes = asked.splice(0);
-        const comment = `POST ${mount}/api/v1/issues/DSP-1/comments`;
+        const comment = `POST ${mount}/api/v2/issues/DSP-1/comments`;
         seen.push(
           `${row} write exits ${write.code}`,
           ...(writes.some((one) => routeOf(one) === comment)

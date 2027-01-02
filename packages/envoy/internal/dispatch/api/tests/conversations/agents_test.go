@@ -301,7 +301,7 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 		t.Fatalf("rows = %v", rows)
 	}
 
-	response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
+	response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
 		"body": "hi", "delivery": "btw",
 		"actor": map[string]string{"kind": "session", "id": "s2"},
 	})

@@ -16,7 +16,7 @@ import {
   type UserTurnAcceptance,
 } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
+import { readAttempt, sentAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
 import { cameBy } from "../came-by-move"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
@@ -194,7 +194,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           }),
       })
       if (key !== undefined && view.attempts.has(key)) {
-        const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
+        const shown = await readAttempt(
+          options.dispatch,
+          acceptingSessionId,
+          sentAttempt(acceptingSessionId, delivery),
+        )
         checked()
         if (shown?.delivery.withdrawn_at != null) {
           await retained?.forget(delivery)

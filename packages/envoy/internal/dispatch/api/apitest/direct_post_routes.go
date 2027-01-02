@@ -64,20 +64,13 @@ var DirectPostRoutes = map[string]DirectPostRoute{
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state":   {Rule: RuleTake, Body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 	"GET /api/v1/issues/{key}/messages/{id}":                 {Rule: RuleNotOnTheIssue},
 	"GET /api/v1/messages/{id}":                              {Rule: RuleSessionRead, Text: true},
-	"GET /api/v2/messages/{id}":                              {Rule: RuleSessionRead, Text: true},
 	"GET /api/v1/messages/{id}/blocks":                       {Rule: RuleSessionRead},
 	"GET /api/v1/messages/{id}/history":                      {Rule: RuleSessionRead},
-	"GET /api/v2/messages/{id}/corrections":                  {Rule: RuleSessionRead},
 	"PATCH /api/v1/messages/{id}":                            {Rule: RuleRefusedWrite, Body: func(string) map[string]any { return map[string]any{"body": "An edit."} }},
-	"PATCH /api/v2/messages/{id}":                            {Rule: RuleRefusedWrite, Body: func(string) map[string]any { return map[string]any{"body": "An edit."} }},
 	"DELETE /api/v1/messages/{id}":                           {Rule: RuleRefusedWrite},
-	"DELETE /api/v2/messages/{id}":                           {Rule: RuleRefusedWrite},
 	"POST /api/v1/messages/{id}/reply":                       {Rule: RuleReply, Body: answering},
-	"POST /api/v2/messages/{id}/replies":                     {Rule: RuleReply, Body: answering},
 	"POST /api/v1/messages/{id}/deliveries":                  {Rule: RuleRetry, Body: func(string) map[string]any { return map[string]any{"delivery": "aside"} }},
-	"POST /api/v2/messages/{id}/deliveries":                  {Rule: RuleRetry, Body: func(string) map[string]any { return map[string]any{"delivery": "aside"} }},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {Rule: RuleTake, Body: func(string) map[string]any { return map[string]any{} }},
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":   {Rule: RuleTake, Body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 }
 
 type DirectCaller struct {

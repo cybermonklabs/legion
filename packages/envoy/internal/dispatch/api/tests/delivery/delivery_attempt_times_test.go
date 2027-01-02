@@ -677,7 +677,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		{
 			name: "a message", refused: refusedMessage, taken: takenMessage, retry: "/api/v1/messages/" + refusedMessage + "/deliveries",
 			retried: map[string]any{"delivery": "steer"},
-			reads:   []string{"/api/v1/issues/" + rig.Issue + "/messages", "/api/v2/issues/" + rig.Issue + "/messages?limit=200"},
+			reads:   []string{"/api/v1/issues/" + rig.Issue + "/messages", "/api/v2/issues/" + rig.Issue + "/comments?limit=200"},
 		},
 		{
 			name: "a broadcast's copy", refused: refusedCopy, taken: takenCopy, retry: "/api/v1/messages/" + refusedCopy + "/deliveries",
@@ -700,8 +700,8 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 				requireTimes(t, "GET "+read, doc, post.taken, takes, 1, attemptTimesLeftOut)
 			}
 			if post.name != "a mention" {
-				for _, version := range []string{"v1", "v2"} {
-					read := "/api/" + version + "/messages/" + post.refused
+				for _, item := range []string{"/api/v1/messages/", "/api/v2/comments/"} {
+					read := item + post.refused
 					requireTimes(t, "GET "+read, world.ReadNow(t, read), post.refused, refuses, 1, intentTimes(t, rig.Database, post.refused, refuses, 1))
 				}
 			}
@@ -735,7 +735,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 				now() - interval '9 days', now() - interval '8 days', now() - attempt * interval '1 day'
 			from generate_series(1, 2) attempt
 		`, message, model.IntentPostMessage, target)
-		for _, read := range []string{messageAt + message, "/api/v2/messages/" + message, "/api/v1/agents/" + session + "/messages"} {
+		for _, read := range []string{messageAt + message, "/api/v2/comments/" + message, "/api/v1/agents/" + session + "/messages"} {
 			doc := world.ReadNow(t, read)
 			for attempt := 1; attempt <= 2; attempt++ {
 				requireTimes(t, "GET "+read, doc, message, target, attempt, intentTimes(t, rig.Database, message, target, attempt))

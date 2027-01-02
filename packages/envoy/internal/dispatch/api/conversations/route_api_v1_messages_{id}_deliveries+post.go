@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).createDelivery(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPost, "/messages/{id}/deliveries"),
+	Successor:   core.SuccessorIs(http.MethodPost, "/comments/{id}/deliveries"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{

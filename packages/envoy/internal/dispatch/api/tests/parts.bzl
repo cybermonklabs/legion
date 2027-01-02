@@ -456,6 +456,11 @@ _PARTS = {
         ["issue_create_scope"],
         check = _SKIPS_CHECK,
     ),
+    "former_message_routes_test": _part(
+        ["former_message_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
         check = _SKIPS_CHECK,

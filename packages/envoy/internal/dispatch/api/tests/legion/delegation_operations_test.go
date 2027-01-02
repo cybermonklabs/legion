@@ -17,15 +17,15 @@ import (
 )
 
 func delegationOperations(prefix string, scene apitest.DelegationScene) []apitest.DelegationOperation {
-	commentReply, messageReply := "/reply", "/reply"
+	commentReply, messageReply, messageReplyBlock := "/reply", "/messages/"+scene.Delivered+"/reply", "in_reply_to_block"
 	resolveMethod, resolvePath := http.MethodPost, prefix+"/comments/"+scene.Comment+"/resolve"
 	resolveBody := map[string]any{}
 	if prefix == "/api/v2" {
-		commentReply, messageReply = "/replies", "/replies"
+		commentReply, messageReply, messageReplyBlock = "/replies", "/comments/"+scene.Delivered+"/replies", "reply_to_block"
 		resolveMethod, resolvePath = http.MethodPut, prefix+"/comments/"+scene.Comment+"/state"
 		resolveBody["state"] = "resolved"
 	}
-	return []apitest.DelegationOperation{
+	operations := []apitest.DelegationOperation{
 		{Name: "issue comment", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "A text-only answer with **Markdown**."}},
 		{Name: "issue anchored comment", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On that passage.", "anchor": map[string]any{"artifact": "spec", "quote": "A passage."}}},
 		{Name: "comment thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On that remark.", "reply_to": scene.Comment, "reply_to_block": "b1", "quote": "A remark", "occurrence": 0}},
@@ -33,11 +33,15 @@ func delegationOperations(prefix string, scene apitest.DelegationScene) []apites
 		{Name: "document anchored comment", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On the project notes.", "anchor": map[string]any{"artifact": scene.Document, "quote": "A project document."}}},
 		{Name: "document thread reply", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "A document reply.", "reply_to": scene.DocumentComment}},
 		{Name: "mention delivery reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Mentioned + commentReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The mentioned subject answers.", "attempt": 1, "reply_to_block": "b1", "quote": "Can you answer?", "occurrence": 0}},
-		{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message from the subject."}},
-		{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
-		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
+		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + messageReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, messageReplyBlock: "b1", "quote": "An issue delivery.", "occurrence": 0}},
 		{Name: "resolve thread", Method: resolveMethod, Path: resolvePath, Kind: "resolution", Event: "comment.resolved", Body: resolveBody},
 	}
+	if prefix == "/api/v1" {
+		operations = append(operations,
+			apitest.DelegationOperation{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message from the subject."}},
+			apitest.DelegationOperation{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}})
+	}
+	return operations
 }
 
 func TestDelegationAllowedOperations(t *testing.T) {
@@ -54,25 +58,32 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					rig.RequireRecordedOperation(t, operation, response)
 				})
 			}
-			suffix := "/reply"
+			posts, suffix := prefix+"/messages/", "/reply"
 			if prefix == "/api/v2" {
-				suffix = "/replies"
+				posts, suffix = prefix+"/comments/", "/replies"
 			}
 			operation := apitest.DelegationOperation{
 				Name: "own conversation reply", Method: http.MethodPost, Kind: "comment", Event: "comment.answered",
-				Path: prefix + "/messages/" + scene.Conversation + suffix,
+				Path: posts + scene.Conversation + suffix,
 				Body: map[string]any{"attempt": 1, "body": "The stopped subject's conversation answer."},
 			}
 			rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
 			operation.Name, operation.Path = "own conversation follow-up", operation.Path+"?follow_up=true"
 			operation.Body["body"] = "An additional text answer."
-			rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
+			before := delegationEffectSnapshot(t, rig)
+			followed := rig.Send(t, operation.Method, operation.Path, operation.Body, "")
+			if prefix == "/api/v1" {
+				rig.RequireRecordedOperation(t, operation, followed)
+			} else {
+				requireDelegationRefusal(t, operation.Name, followed)
+				delegationUnchanged(t, rig, before, operation.Name)
+			}
 
 			other := rig.DeliveredMessage(t, func() string {
 				return testserver.CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, "another-subject", map[string]any{"body": "Not this subject's question.", "delivery": "btw"}, "alice"))
 			})
-			before := delegationEffectSnapshot(t, rig)
-			refused := rig.Send(t, http.MethodPost, prefix+"/messages/"+other+suffix, map[string]any{"attempt": 1, "body": "Not my delivery."}, "other-conversation-"+strings.TrimPrefix(prefix, "/api/"))
+			before = delegationEffectSnapshot(t, rig)
+			refused := rig.Send(t, http.MethodPost, posts+other+suffix, map[string]any{"attempt": 1, "body": "Not my delivery."}, "other-conversation-"+strings.TrimPrefix(prefix, "/api/"))
 			if refused.Code != http.StatusForbidden {
 				t.Fatalf("another subject's conversation = %d %s; want 403", refused.Code, refused.Body.String())
 			}
