@@ -3,8 +3,10 @@ package beside
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -93,21 +95,51 @@ func (i *inbox) refuse(id, reason string) {
 
 func TestASecondStoredCopyOfANoticeTheAgentHasIsConfirmedUnseen(t *testing.T) {
 	t.Parallel()
+	takenOver := contracts.TakeoverKeyPrefix + "first"
+	for _, row := range []struct{ name, first, later string }{
+		{"the takeover's copy comes first", takenOver, "task-ci:successor"},
+		{"the daemon's copy comes first", "task-ci:successor", takenOver},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			names := filepath.Join(t.TempDir(), "names.jsonl")
+			i := startMailWith(t, names)
+			notice := ciFailure(onceHead, "build")
+			i.Receive(frame(t, 1, notice.envelope("first", row.first)))
+			i.waitPut("first")
+			i.isSaved("first")
+			i.replied("reply-1 done")
+			i.Receive(frame(t, 2, notice.envelope("later", row.later)))
+			i.replied("reply-2 received", "reply-2 done")
+			require.Equal(t, []string{"first"}, i.putIDs())
+
+			restarted := startMailWith(t, names)
+			restarted.Receive(frame(t, 3, notice.envelope("after-restart", "task-ci:after-restart")))
+			require.Empty(t, restarted.putIDs(), "a copy after a restart reached the agent")
+			restarted.replied("reply-3 received", "reply-3 done")
+		})
+	}
+}
+
+func TestAMarkThatDidNotReachTheDiskIsWrittenByTheNextCopy(t *testing.T) {
+	t.Parallel()
 	names := filepath.Join(t.TempDir(), "names.jsonl")
+	require.NoError(t, os.Mkdir(names, 0o700))
 	i := startMailWith(t, names)
 	notice := ciFailure(onceHead, "build")
-	i.Receive(frame(t, 1, notice.envelope("kept", contracts.TakeoverKeyPrefix+"first")))
-	i.waitPut("kept")
-	i.isSaved("kept")
+	i.Receive(frame(t, 1, notice.envelope("first", "task-ci:first")))
+	i.waitPut("first")
+	i.isSaved("first")
 	i.replied("reply-1 done")
-	i.Receive(frame(t, 2, notice.envelope("sent-again", "task-ci:successor")))
+	require.NoError(t, os.Remove(names))
+	i.Receive(frame(t, 2, notice.envelope("second", "task-ci:second")))
 	i.replied("reply-2 received", "reply-2 done")
-	require.Equal(t, []string{"kept"}, i.putIDs())
+	require.Equal(t, []string{"first"}, i.putIDs())
 
 	restarted := startMailWith(t, names)
-	restarted.Receive(frame(t, 3, notice.envelope("after-restart", "task-ci:after-restart")))
-	restarted.replied("reply-3 received", "reply-3 done")
+	restarted.Receive(frame(t, 3, notice.envelope("third", "task-ci:third")))
 	require.Empty(t, restarted.putIDs(), "a copy after a restart reached the agent")
+	restarted.replied("reply-3 received", "reply-3 done")
 }
 
 func TestASecondStoredCopyWaitsForTheFirstCopy(t *testing.T) {
@@ -188,6 +220,20 @@ func TestOtherNoticesAreNotFolded(t *testing.T) {
 		i.waitPut("first")
 		i.isSaved("first")
 		i.Receive(frame(t, 2, plain.envelope("second", "task-ci:second")))
+		i.waitPut("first", "second")
+	})
+	t.Run("a notice whose member is not named once", func(t *testing.T) {
+		t.Parallel()
+		i := startMail(t)
+		named := func(id, key string) listenerwire.Envelope {
+			e := first.envelope(id, key)
+			e.Payload = strings.Replace(e.Payload, `"once":`, `"Once":`, 1)
+			return e
+		}
+		i.Receive(frame(t, 1, named("first", "task-ci:first")))
+		i.waitPut("first")
+		i.isSaved("first")
+		i.Receive(frame(t, 2, named("second", "task-ci:second")))
 		i.waitPut("first", "second")
 	})
 }

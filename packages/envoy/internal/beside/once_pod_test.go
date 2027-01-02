@@ -39,7 +39,7 @@ func (p *pod) copiesOf(c ciCopy) int {
 	defer p.mu.Unlock()
 	copies := 0
 	for _, id := range slices.Concat(p.conversation, p.waiting) {
-		if strings.Contains(p.hub.texts[id], c.once()) {
+		if strings.Contains(p.hub.texts[id], c.text()) {
 			copies++
 		}
 	}

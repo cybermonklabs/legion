@@ -895,6 +895,18 @@ func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
 	}
 }
 
+func TestARefusalThatGivesNoReasonIsNoSave(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	reasons := make(chan string, 1)
+	r.Put(Message{ID: "m1", Writer: "agent:other", Blocks: textBlocks("text of m1")}, func(reason string) { reasons <- reason })
+	h.waitFor("m1")
+	h.refuse("m1", "")
+	require.Equal(t, legionacp.MessageRefused, testwait.Receive(t, "m1 to be settled", reasons))
+}
+
 func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)

@@ -31,10 +31,10 @@ const gapText = "The notification stream no longer holds some messages published
 	"or starts again after a stop. Look in Dispatch, in GitHub or with the sender for what you wait for."
 
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
-// the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
-// message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Names is the file in which the names of the messages stay, and the marks of the
-// messages that the conversation has, or empty.
+// the conversation has it for good, or with the reason why it never goes in, never before Put returns. Refused tells
+// the agent that sent a message why it never goes in, and answers false when the program ends before that. Reply
+// answers a frame with one of the bus.RelayReply words. Names is the file in which the names of the messages stay,
+// and the marks of the messages that the conversation has, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
@@ -239,6 +239,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 	}
 	if d.once = onceOf(e); d.once != "" {
 		if m.names.isGiven(d.once) {
+			m.names.give(d.once, message.ID)
 			m.cfg.Log.Info("the agent has another copy of this message, so this one is confirmed unseen", "message", message.ID, "topic", d.topic)
 			m.close(d)
 			return
@@ -252,23 +253,25 @@ func (m *Mail) take(d *delivery, data []byte) {
 	m.put(d, message)
 }
 
-func (m *Mail) settleOnce(d *delivery, id, refused string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if d.once == "" {
+func (m *Mail) settleOnce(once, id, refused string) {
+	if once == "" {
 		return
 	}
-	later := m.onces[d.once]
-	delete(m.onces, d.once)
 	if refused == "" {
-		m.names.give(d.once, id)
+		m.names.give(once, id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	later := m.onces[once]
+	delete(m.onces, once)
+	if refused == "" {
 		for _, each := range later {
 			m.close(each.d)
 		}
 		return
 	}
 	if len(later) > 0 {
-		m.onces[d.once] = later[1:]
+		m.onces[once] = later[1:]
 		m.put(later[0].d, later[0].message)
 	}
 }
@@ -276,9 +279,10 @@ func (m *Mail) settleOnce(d *delivery, id, refused string) {
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
+	once := d.once
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
-		m.settleOnce(d, message.ID, refused)
+		m.settleOnce(once, message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {

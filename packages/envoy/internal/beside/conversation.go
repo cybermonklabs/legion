@@ -513,8 +513,12 @@ func (h *handler) Update(u acpclient.Update) {
 		return
 	}
 	if u.Kind == updateMessageState && (line.Update.State == messageSaved || line.Update.State == legionacp.MessageRefused) {
+		refused := line.Update.Reason
+		if line.Update.State == legionacp.MessageRefused && refused == "" {
+			refused = legionacp.MessageRefused
+		}
 		h.c.mu.Unlock()
-		h.c.settle(line.Update.Message, line.Update.Reason)
+		h.c.settle(line.Update.Message, refused)
 		return
 	}
 	defer h.c.mu.Unlock()

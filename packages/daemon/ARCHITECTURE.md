@@ -667,11 +667,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It sends the findings together and returns each named unmerged task once.
   An applicable CI failure goes to the implementation fix immediately.
   Later findings go to that active fix.
-  Its notice keeps its words and carries a JSON payload that names the issue, the task and its attempt, the repository, the pull request, the head and the check (`ciFailurePayload` in `internal/daemon/outbox.go`).
-  The payload's `once` names the issue, task, repository, head and check, without the attempt.
+  Its notice keeps its message text and carries a JSON payload that names the issue, the task and the attempt that the notice was first addressed to, the repository, the pull request, the head and the check (`ciFailurePayload` in `internal/daemon/outbox.go`).
+  The payload's `body` holds the message text, and its `once` names the issue, task, repository, head and check, without the attempt.
   Envoy can store two copies of one notice for a successor: the copy that its predecessor did not read, which a freed role keeps for the next holder, and the daemon's own send to the successor under a key of its own.
-  envoy-agent and the Oh My Pi plugin each show the agent one copy for each `once` of a sender, so the worker gets one notice and starts one fix.
-  A later copy waits while the first is in flight, and goes in on its own where the first never does.
+  envoy-agent and the Oh My Pi and Claude Code plugins each show the agent one copy for each `once` of a sender, so the worker gets one notice and starts one fix.
+  A later copy waits while the first is in flight, is confirmed unseen once the conversation has the first, and goes in on its own where the first never does.
+  A notice that a daemon before this payload saved keeps its plain payload when it is sent again, so such a copy does not fold with another.
   An accepted historical report remains readable while the current attempt keeps its own evidence.
 
 - The daemon writes the reviewer's round rules into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.

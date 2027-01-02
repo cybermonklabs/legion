@@ -14,11 +14,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const namesKept = 7 * 24 * time.Hour
+
+const givenKept = bus.KnownSessionBucketMaxAge
 
 type names struct {
 	file string
@@ -53,7 +56,7 @@ func openNames(file string, log *slog.Logger) *names {
 			break
 		}
 		var one named
-		if json.Unmarshal(line, &one) != nil || time.Since(one.At) > namesKept {
+		if json.Unmarshal(line, &one) != nil || time.Since(one.At) > one.kept() {
 			continue
 		}
 		kept.Write(line)
@@ -77,6 +80,13 @@ func openNames(file string, log *slog.Logger) *names {
 	return n
 }
 
+func (one named) kept() time.Duration {
+	if len(one.Given) > 0 {
+		return givenKept
+	}
+	return namesKept
+}
+
 func (n *names) id(e listenerwire.Envelope, own string) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -97,7 +107,7 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 	if n.file == "" {
 		return id
 	}
-	if err := n.write(named{At: time.Now().UTC(), ID: id, Names: mine}); err != nil {
+	if err := n.write(named{At: time.Now().UTC(), ID: id, Names: mine}, false); err != nil {
 		n.log.Error("the names of a message are not on the disk; after a restart a second copy of it can show", "message", id, "error", err)
 	}
 	return id
@@ -106,7 +116,8 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 func (n *names) isGiven(once string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.given[once]
+	_, given := n.given[once]
+	return given
 }
 
 func (n *names) give(once, id string) {
@@ -115,28 +126,29 @@ func (n *names) give(once, id string) {
 	if n.given[once] {
 		return
 	}
-	n.given[once] = true
 	if n.file == "" {
+		n.given[once] = true
 		return
 	}
-	if err := n.write(named{At: time.Now().UTC(), ID: id, Given: []string{once}}); err != nil {
+	err := n.write(named{At: time.Now().UTC(), ID: id, Given: []string{once}}, true)
+	n.given[once] = err == nil
+	if err != nil {
 		n.log.Error("that the agent has a message is not on the disk; after a restart another copy of it can show", "message", id, "error", err)
 	}
 }
 
 func onceOf(e listenerwire.Envelope) string {
-	var payload struct {
-		Once string `json:"once"`
-	}
-	if json.Unmarshal([]byte(e.Payload), &payload) != nil || payload.Once == "" {
+	var payload map[string]json.RawMessage
+	var once string
+	if json.Unmarshal([]byte(e.Payload), &payload) != nil || json.Unmarshal(payload["once"], &once) != nil || once == "" {
 		return ""
 	}
-	text, _ := json.Marshal([]string{"once", e.Source, e.SourceSession, payload.Once})
+	text, _ := json.Marshal([]string{"once", e.Source, e.SourceSession, once})
 	sum := sha256.Sum256(text)
 	return hex.EncodeToString(sum[:16])
 }
 
-func (n *names) write(one named) error {
+func (n *names) write(one named, synced bool) error {
 	line, err := json.Marshal(one)
 	if err != nil {
 		return err
@@ -149,6 +161,9 @@ func (n *names) write(one named) error {
 		return err
 	}
 	_, err = file.Write(append(line, '\n'))
+	if synced {
+		return errors.Join(err, file.Sync(), file.Close())
+	}
 	go func() {
 		if err := errors.Join(file.Sync(), file.Close()); err != nil {
 			n.log.Error("a crash of the machine can lose what is known of a message", "message", one.ID, "error", err)
