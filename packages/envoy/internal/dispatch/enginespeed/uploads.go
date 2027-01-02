@@ -323,6 +323,11 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		r.rules().spell(out.blocks, out.texts, s.within)
 		out.markdown = strings.Join(out.texts, "\n\n") + "\n"
 	})
+	if len(out.blocks) > 0 && beginsWithFEFF(out.blocks[0]) || len(s.tree.Children) > 0 && beginsWithFEFF(s.tree.Children[0]) {
+		whole := s.uploadWhole(r, text, c)
+		whole.whole = "the text begins with U+FEFF"
+		return whole
+	}
 	if _, copied := r.(goReader); copied && !s.within && len(out.blocks) > 0 && out.blocks[0].Type == "hr" && (len(s.tree.Children) == 0 || out.blocks[0] != s.tree.Children[0]) {
 		whole := s.uploadWhole(r, text, c)
 		whole.whole = "the text opens with a rule"

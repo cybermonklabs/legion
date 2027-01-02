@@ -148,6 +148,16 @@ func opensADocument(text string) bool {
 	return strings.HasPrefix(text, "\ufeff") || opensWithDashes(text)
 }
 
+// beginsWithFEFF says whether a block's letters begin with the sign that a reader drops at the start of a
+// document. The engine writes it as a reference there alone, so a block that was written by itself has other
+// letters than the same block has inside another one.
+func beginsWithFEFF(block *pmdoc.Node) bool {
+	for len(block.Children) > 0 {
+		block = block.Children[0]
+	}
+	return strings.HasPrefix(block.Text, "\ufeff")
+}
+
 func kindsOf(blocks []*pmdoc.Node) []string {
 	out := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -172,7 +182,7 @@ func (h *holder) upload(r reader, block *pmdoc.Node, next string, letterFrom int
 		return writtenBlock{}, 0, false
 	}
 	got := h.sub.uploadParts(r, inner, letterFrom, skip, c)
-	if got.err != nil || got.whole != "" || len(got.blocks) == 0 {
+	if got.err != nil || got.whole != "" || len(got.blocks) == 0 || beginsWithFEFF(got.blocks[0]) {
 		return writtenBlock{}, 0, false
 	}
 	if !h.holds(got.blocks) && !slices.Equal(kindsOf(got.blocks), kindsOf(block.Children)) {
@@ -218,7 +228,7 @@ func changeInside(engine *mdengine.Engine, op string, given blockGiven, notes []
 		if first > at && last < at+size {
 			change := given.change.moved(-at)
 			got, err := changeBlock(engine, op, child, h.sub.text(index), change, c)
-			if err != nil || got.text == "" || opensADocument(got.text) && index == 0 {
+			if err != nil || got.text == "" || opensADocument(got.text) && index == 0 || beginsWithFEFF(got.block) {
 				return writtenBlock{}, false
 			}
 			whole := *given.block

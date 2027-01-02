@@ -41,3 +41,16 @@ func TestAParagraphWithABlankBeforeItsFirstLetterHasNoPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestABlockThatBeginsWithFEFFIsFoundInAnyDepth(t *testing.T) {
+	text := func(words string) *pmdoc.Node { return &pmdoc.Node{Type: "text", Text: words} }
+	in := func(kind string, child *pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: kind, Children: []*pmdoc.Node{child}}
+	}
+	if !beginsWithFEFF(in("blockquote", in("paragraph", text("\ufeffrain")))) {
+		t.Error("the sign at the start of a quotation is not found")
+	}
+	if beginsWithFEFF(in("paragraph", text("rain\ufeff"))) || beginsWithFEFF(&pmdoc.Node{Type: "paragraph"}) {
+		t.Error("a block that does not begin with the sign is found")
+	}
+}

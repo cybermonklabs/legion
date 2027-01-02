@@ -141,6 +141,9 @@ func decodeAnswer(text string) (answer, error) {
 }
 
 func blocksOf(content []json.RawMessage) []*pmdoc.Node {
+	if len(content) == 0 {
+		return nil
+	}
 	var doc bytes.Buffer
 	doc.WriteString(`{"type":"doc","content":[`)
 	for index, block := range content {
