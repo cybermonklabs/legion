@@ -15,3 +15,5 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test	TestComposedWorkflowsLive	readers	control_case	7	-
 757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test	TestComposedWorkflowsLive	readers	control_case	8	-
 757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/dispatch:dispatch_test_shard_1	TestPlanDocumentKeepsQualifiedWorkflowBinding	-	control	8	tests/census/infra-3570/faults/v-composed-reader-refusal/8.patch
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//scripts:composed_workflows_test	TestComposedWorkflowsLive	readers	control	8	tests/census/infra-3570/faults/v-composed-reader-refusal/8.2.patch
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//scripts:composed_workflows_test	TestComposedWorkflowsLive	readers	control	8	tests/census/infra-3570/faults/v-composed-reader-refusal/8.3.patch
