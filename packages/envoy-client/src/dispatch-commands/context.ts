@@ -22,6 +22,7 @@ import {
   type IssueWith,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
+import type { UploadedPicture } from "../dispatch-picture-tools";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
@@ -109,8 +110,11 @@ export interface DryRunContext {
   readonly tool: string;
   readonly args: ToolArguments;
   readonly cwd: string;
+  readonly owner: OwnerResolution;
+  readonly pictures: readonly LocalPicture[];
   readonly uploadBytes?: Uint8Array<ArrayBuffer>;
   readonly client: () => DispatchClient;
+  readonly actor: () => Promise<Actor>;
   readonly deadline: AbortSignal;
   readonly deadlineMs: number;
 }
@@ -273,6 +277,7 @@ export interface CommandContext extends SessionContext {
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadV2>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
+  uploadPictures(owner: Owner): Promise<UploadedPicture[]>;
   readonly shown: Set<string> | undefined;
 }
 

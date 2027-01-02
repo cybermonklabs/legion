@@ -12,6 +12,7 @@ import {
   declaredAt,
   isV2,
   parsedAnswer,
+  problem,
   refusedAtV2,
   undeclaredBody,
 } from "./dispatch-v2";
@@ -25,7 +26,7 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import { isJson } from "./replay-values";
+import { goQuote, isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
   jsonRead,
@@ -125,6 +126,21 @@ function callOf(
     return { kind: "round trip", writes, parserRoute: roundTrip.parserRoute };
   const stored = body === undefined ? undefined : roundTrip.stored.safeParse(parsedJson(body));
   return stored?.success ? { kind: "round trip", stored: stored.data } : { kind: "write" };
+}
+
+// The stand-in compares no question with answered ones. It answers the dry run of an ask's create
+// as a Dispatch whose create takes no dry run does: a 400 that names the key, which the CLI reads as
+// that older server and then sends the create.
+function dryRunKeyUnknown(method: string, pathname: string): ApiAnswer {
+  const declared = [...(declaredAt(method, pathname)?.route[2].query.keys() ?? [])].filter(
+    (key) => key !== "dry_run"
+  );
+  return problem(400, {
+    code: "QUERY_KEY_UNKNOWN",
+    error: `this route does not declare the query key ${goQuote("dry_run")}; it declares ${declared.join(", ")}`,
+    key: "dry_run",
+    declared,
+  });
 }
 
 async function bodyOf(
@@ -462,10 +478,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     }
     if (call.kind === "ask comparison") {
       await recordRead(400, true);
-      return Response.json(
-        { code: "QUERY_KEY_UNKNOWN", error: "unknown query key dry_run" },
-        { status: 400 }
-      );
+      return answered(dryRunKeyUnknown(request.method, pathname));
     }
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };

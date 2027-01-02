@@ -169,6 +169,7 @@ test("Composer posts a document ask and comment to the artifact routes", async (
         "document-1",
         {
           anchor: { artifact: "document-1", mark_id: "mark-1" },
+          authored_question: "Why this text?",
           multiple: false,
           options: [],
           question: "Why this text?",
@@ -345,6 +346,7 @@ test("Composer submits the configured ask options, multiple selection, and urgen
         "CORE-1",
         {
           anchor: { artifact: anchor.artifact, mark_id: anchor.mark_id },
+          authored_question: "Which path?",
           multiple: true,
           options: [{ description: "Proceed now", label: "Ship" }, { label: "Hold" }],
           question: "Which path?",
