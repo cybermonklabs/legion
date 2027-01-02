@@ -624,6 +624,18 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 	}
 }
 
+// cacheFacts is what a browser's cache goes by in an answer. Accept is no part of it, since the final address alone has
+// two forms.
+func cacheFacts(response *httptest.ResponseRecorder) string {
+	header, varies := response.Header(), map[string]bool{}
+	for name := range strings.SplitSeq(strings.Join(header.Values("Vary"), ","), ",") {
+		varies[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+	}
+	delete(varies, "Accept")
+	return fmt.Sprintf("Cache-Control %q, Expires %q, a tag %t, Vary %q",
+		header.Values("Cache-Control"), header.Values("Expires"), header.Get("ETag") != "", slices.Sorted(maps.Keys(varies)))
+}
+
 // TestAReadOfTheAssistantKeepsTheRightToItsKind reads a question and a run, both of one personal token, and ids that
 // are neither, as JSON and as a stream, where every project is public and where one is private. Who reads one at its old
 // address reads it at the final one, and everybody else is told one thing of every id.
@@ -720,6 +732,9 @@ func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
 						was := caller.read(old, accept)
 						if (was.Code == http.StatusOK) != of.given {
 							t.Errorf("%s: the old address answers %d %s, want it given: %t", what, was.Code, was.Body, of.given)
+						}
+						if kept, before := cacheFacts(is), cacheFacts(was); of.given && kept != before {
+							t.Errorf("%s: a cache goes by %s, want what it goes by at the old address: %s", what, kept, before)
 						}
 						if of.given && accept == apitest.EventStream && is.Body.String() != was.Body.String() {
 							t.Errorf("%s: the stream is %q, want that of the old address: %q", what, is.Body, was.Body)
