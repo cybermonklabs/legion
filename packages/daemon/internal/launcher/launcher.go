@@ -1211,7 +1211,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return uncertain(err.Error())
 	}
 	if command.Agent != nil {
-		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
+		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv, command.Generation); err != nil {
 			return refuse(err)
 		}
 	}

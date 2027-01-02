@@ -762,12 +762,18 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 	return filepath.Join(dir, rest), nil
 }
 
-func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
+// agentFilesOfTheImage refuses a start whose skill installer, or an absolute word of whose command, is not in the
+// image. A word under a directory that the start itself fills is not the image's and is not read: the generation's
+// private files, which writeFiles writes after this check (the rules of Oh My Pi that the daemon names with
+// `--extension <generation>/omp-rules`), and the plugins that the generation's start script installs
+// (RolePluginGenDir of the role's state home).
+func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string, generation uint64) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
+	written := []string{m.roleGenerationDir(generation), RolePluginGenDir(RoleStateHome(m.role), generation)}
 	for _, each := range argv {
-		if filepath.IsAbs(each) {
+		if filepath.IsAbs(each) && !slices.ContainsFunc(written, func(dir string) bool { return inDir(each, dir) }) {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}
@@ -781,6 +787,12 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 		}
 	}
 	return nil
+}
+
+// inDir says that path is dir or lies under it.
+func inDir(path, dir string) bool {
+	rest, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rest)
 }
 
 func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {
