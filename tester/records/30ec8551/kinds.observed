@@ -1,0 +1,16 @@
+This head, 30ec8551, is 7e1b1453 with main at 48869ea394 merged into it (8777220b), and with the six files of #22486, which gives a migration of main a number of its own. My run is at 8777220b. From there to this head three files differ: a changelog fragment, and the check edited-migrations with its test. No case here reads them.
+
+Run at 8777220b, on the cluster with `bazel test` (run 20270102T052743Z-8777220bd3f7-0f68): as expected in each case.
+- The unchanged tree passes all 14 test targets that the cases use, among them store_table_classes_test, bun_test_dispatch, statements_test, graphstore_kinds_test, graph-kinds_test and toolspec_test.
+- help_cut, which cuts each sentence of the command list, is refused by bun_test_dispatch: "dispatch --help lists every command with its whole statement".
+- table_agreements_none is refused by store_table_classes_test ("agreements has no line in ...").
+- node_own (a new node kind with its own statement) and command_own (a new command with its own) pass.
+
+Carried from my pass at 7e1b1453 (result b544d235-7986-489b-b57d-61d3563b4738): all other cases. That result names the commit at which each of them ran, and none ran at 7e1b1453 itself.
+- The files that decide the rule are the same: statements/ with kindstest, graphstore/, blockwire/, toolspec/, store/type_statements_test.go, store/store_test.go, store/storetest/storetest.go, checks/graph-kinds, dispatch-command.ts with dispatch-command.test.ts, and ci-required.py.
+- The patch of each of the 63 cases still applies. Five touch a file that changed, in other lines: help_cut and table_agreements_none, which ran at 8777220b, and table_copies_none, table_pending_none and table_refusals_none, which are carried.
+- Main adds no node, type, link or `dispatch` command since 7e1b1453. (It adds two other programs, envoy and envoy-follow, which the rule does not read.) In table_statements.txt one line goes with its table (ci_merged_head_runs), and two lines have new words.
+
+An independent reader of the list and the diffs named help_cut and the unchanged tree as what a carry does not cover. Both ran at 8777220b.
+
+Rests on: the same files as that result, and packages/envoy-client/src/dispatch-command-help.ts.

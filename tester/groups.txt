@@ -9,3 +9,4 @@ d8: handoff_migration left_block_step left_handoff_type left_step_plan left_step
 d9: architect_own cli_branch command_none eighth_near_login eighth_own eighth_replaces_ended eighth_replaces_ended_copy near_close 
 d10: left_in_database left_in_database_own node_none node_own store_unplugged table_agreements_none table_pending_none table_refusals_none 
 d11: architect_own cli_branch command_none eighth_near_login eighth_own eighth_replaces_ended eighth_replaces_ended_copy near_close 
+d12: command_own help_cut node_own table_agreements_none 
