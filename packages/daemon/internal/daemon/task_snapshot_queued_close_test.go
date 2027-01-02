@@ -103,16 +103,18 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 	records := record.NewStore()
 
 	for slotIndex, tc := range []struct {
-		name            string
-		queued          bool
-		queuedUnderLock bool
-		olderGeneration bool
-		staleBasis      bool
-		checkPending    bool
+		name                 string
+		queued               bool
+		queuedUnderLock      bool
+		lockHeldThroughClose bool
+		olderGeneration      bool
+		staleBasis           bool
+		checkPending         bool
 	}{
 		{name: "direct_only"},
 		{name: "architect_close_waits", queued: true},
 		{name: "architect_close_queued_while_the_snapshot_waits_on_the_issue_lock", queuedUnderLock: true},
+		{name: "architect_acceptance_waits_for_the_direct_close", lockHeldThroughClose: true},
 		{name: "close_row_of_an_older_generation_holds_nothing", olderGeneration: true},
 		{name: "close_on_a_stale_basis_is_refused", staleBasis: true},
 		{name: "close_with_a_check_pending_is_refused", checkPending: true},
@@ -141,6 +143,10 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 				map[string]string{"state": "approved"}, nil, asPerson)
 
 			var posts []dispatch.CloseRequest
+			posting := make(chan struct{}, 1)
+			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
 			closePath := "/api/v2/issues/" + issue + "/close"
 			wire := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method == http.MethodPost && req.URL.Path == closePath {
@@ -157,6 +163,13 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 						return nil, fmt.Errorf("read Close request body: %w", err)
 					}
 					posts = append(posts, post)
+					if tc.lockHeldThroughClose {
+						select {
+						case posting <- struct{}{}:
+						default:
+						}
+						<-hold
+					}
 				}
 				return http.DefaultTransport.RoundTrip(req)
 			})
@@ -379,6 +392,44 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 					}
 				case <-time.After(time.Minute):
 					t.Fatal("applyTaskSnapshot did not return within a minute of the acceptance's release")
+				}
+			} else if tc.lockHeldThroughClose {
+				applied := make(chan error, 1)
+				go func() { applied <- w.applyTaskSnapshot(ctx, snapshot, client, nil) }()
+				select {
+				case <-posting:
+				case err := <-applied:
+					t.Fatalf("applyTaskSnapshot returned %v before it sent the direct Close", err)
+				case <-time.After(time.Minute):
+					t.Fatal("applyTaskSnapshot sent no direct Close within a minute")
+				}
+				accepted := make(chan func(), 1)
+				go func() { accepted <- locks.Accept(issue) }()
+				select {
+				case unlock := <-accepted:
+					unlock()
+					t.Fatalf("an architect acceptance took the lock of %s while the direct Close was in flight", issue)
+				case waited := <-waits:
+					if waited != issue {
+						t.Fatalf("the issue locks saw a wait on %s, want %s", waited, issue)
+					}
+				case <-time.After(time.Minute):
+					t.Fatal("the architect acceptance neither waited on the issue lock nor took it within a minute")
+				}
+				releaseHold()
+				select {
+				case err := <-applied:
+					if err != nil {
+						t.Fatalf("applyTaskSnapshot: %v", err)
+					}
+				case <-time.After(time.Minute):
+					t.Fatal("applyTaskSnapshot did not return within a minute of the direct Close's answer")
+				}
+				select {
+				case unlock := <-accepted:
+					unlock()
+				case <-time.After(time.Minute):
+					t.Fatal("the architect acceptance did not take the lock within a minute of the direct Close's answer")
 				}
 			} else if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
 				t.Fatalf("applyTaskSnapshot: %v", err)
