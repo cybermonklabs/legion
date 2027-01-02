@@ -904,9 +904,6 @@ func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptP
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
 			}
-			if errors.As(err, new(earlierStoreSettled)) {
-				send.settleForward(msgID)
-			}
 			if _, away := awayOf(err); away {
 				send.refused(err)
 				return
