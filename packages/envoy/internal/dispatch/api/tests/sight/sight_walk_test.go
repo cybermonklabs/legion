@@ -537,6 +537,25 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 		w.walkMilestoneWrites()
 	}
 	w.walkWrites(part, seenHub)
+	const eventDetail = "GET /api/v2/events/{id}"
+	if world == sightWhilePrivate && mine[eventDetail] {
+		if len(f.WalkCalls[eventDetail]) != 1 {
+			t.Fatalf("sight walk has %d planted event requests, want one", len(f.WalkCalls[eventDetail]))
+		}
+		call := f.WalkCalls[eventDetail][0]
+		read := func(call apitest.SightCall) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, call.Target, nil, apitest.SightControl)
+		}
+		apitest.RequireTaken(t, "read the hidden event as its listed assignee", read(call), http.StatusOK)
+		apitest.RequireTaken(t, "remove the assignee's project access", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete,
+			"/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
+		hidden, missing := read(call), read(f.NobodysCall(call))
+		apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.NotFound.Name())
+		if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("the unlisted assignee reads %d %s at the hidden event and %d %s at a missing event",
+				hidden.Code, hidden.Body, missing.Code, missing.Body)
+		}
+	}
 	w.sound("its last requests")
 	w.ended = true
 	w.judge.words(part, mine)

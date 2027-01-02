@@ -15,7 +15,7 @@ import {
   parseCommand,
   retiredCommandRefusal,
 } from "./dispatch-command";
-import { sendApiCall } from "./dispatch-commands/api";
+import { API_RESPONSE_TIME, sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import {
   askOnceWithin,
@@ -391,13 +391,11 @@ export async function runDispatchCli(
     stdout: (text) => raw.stdout(visibleControls(text)),
     stderr: (text) => raw.stderr(visibleControls(text)),
   };
-  const held: string[] = [];
   const print = (text: string, stdout = io.stdout): void => {
-    for (const line of held.splice(0)) io.stdout(`${line}\n`);
     stdout(text.endsWith("\n") ? text : `${text}\n`);
   };
   const writeBody = (bytes: Uint8Array, notes: readonly string[] = []): void => {
-    for (const line of [...held.splice(0), ...notes]) io.stderr(`${line}\n`);
+    for (const line of notes) io.stderr(`${line}\n`);
     if (raw.stdoutBytes === undefined) raw.stdout(new TextDecoder().decode(bytes));
     else raw.stdoutBytes(bytes);
   };
@@ -637,11 +635,11 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, client);
+      const result = await sendApiCall(args, client, env[API_RESPONSE_TIME] === "1");
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
-      return OK;
+      return result.refused === true ? REFUSED : OK;
     } catch (error) {
       // The hostless call returns here, not through the tail below, so the status is stated here
       // too: a reader of this command needs the number from every path it refuses by.

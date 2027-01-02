@@ -398,6 +398,7 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
+	"POST /api/v2/asks/{id}/approval-review-corrections":                                                                "needs a closed approval with its current review receipt; TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt compares hidden and missing approvals, and TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck supplies the admitted write",
 	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

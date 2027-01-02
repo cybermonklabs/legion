@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,6 +107,11 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 func (k *keptServers) Read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
 	response := apitest.DispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
+	return k.readBody(response, target, login)
+}
+
+func (k *keptServers) readBody(response *httptest.ResponseRecorder, target, login string) []byte {
+	k.t.Helper()
 	if response.Code != http.StatusOK {
 		k.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
@@ -153,10 +160,23 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 			live[index] = k.Read(started, target, login)
 		}
 		k.asWorker(`delete from backlink_pending where id = $1`, probe)
-		var differs []string
+		// With the live probe removed, read from the servers independently
+		// before changing the fixture again.
+		responses := make([][]*httptest.ResponseRecorder, len(servers))
+		var reads sync.WaitGroup
 		for server, handler := range servers {
+			responses[server] = make([]*httptest.ResponseRecorder, len(targets))
+			reads.Go(func() {
+				for index, target := range targets {
+					responses[server][index] = apitest.DispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
+				}
+			})
+		}
+		reads.Wait()
+		var differs []string
+		for server, replies := range responses {
 			for index, target := range targets {
-				if kept := k.Read(handler, target, login); !bytes.Equal(kept, live[index]) {
+				if kept := k.readBody(replies[index], target, login); !bytes.Equal(kept, live[index]) {
 					differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, target, kept, live[index]))
 				}
 			}
@@ -321,13 +341,22 @@ func (k *keptServers) restore(path string) time.Time {
 	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	_, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
+	if _, err := k.database.Pool.Exec(k.t.Context(), `
+		drop schema public, by_hand cascade;
+		create schema public authorization pg_database_owner;
+		grant usage on schema public to public
+	`); err != nil {
+		k.t.Fatalf("clear the schemas before restoring the dump: %v", err)
+	}
+	if _, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
 		Program:     "pg_restore",
-		Shown:       "--clean --if-exists",
+		Shown:       "--jobs=2 --exit-on-error",
 		DatabaseURL: k.database.Pool.Config().ConnString(),
-		Args:        []string{"--clean", "--if-exists", path},
-	})
-	k.t.Logf("pg_restore --clean --if-exists: %v", err)
+		Args:        []string{"--jobs=2", "--exit-on-error", path},
+	}); err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Log("pg_restore --jobs=2 --exit-on-error completed")
 	var restored time.Time
 	if err := k.database.Pool.QueryRow(k.t.Context(), `select now()`).Scan(&restored); err != nil {
 		k.t.Fatal(err)

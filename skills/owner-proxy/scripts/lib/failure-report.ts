@@ -8,14 +8,20 @@ import {
   type FailureReceipt,
   sendFailureWithDestination,
 } from "./failure-delivery.ts";
-import { planDelivery } from "./failure-report-plan.ts";
+import { planDelivery, replaceFullListLink } from "./failure-report-plan.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import {
   assertFailureReportDestination,
   REPORT_ISSUE,
   reportFilePath,
 } from "./report-destination.ts";
-import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
+import {
+  deliverReportDocument,
+  type ReportDocument,
+  reconcilePriorReportDocuments,
+} from "./report-document.ts";
+import { relocateReportDocument, reportDocumentURL } from "./report-document-markdown.ts";
+import { reportDocumentByteLimit } from "./report-notice.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { reserveWakeReportSlot } from "./report-wake-queue.ts";
@@ -54,6 +60,7 @@ export interface ReportDelivery {
   body: string;
   notice?: { key: string; at: string };
   replacementIssue?: string;
+  prepareBody?(issue: string): Promise<string>;
 }
 
 export const reportTargets = ["owner", "session", "role"] as const;
@@ -147,21 +154,45 @@ export async function deliverFailure(
   }
   if (!delivery) return attempt;
   const fullList = previous?.fullList;
-  if (fullList && typeof fullList !== "string") {
-    const problem = await deliverReportDocument(
-      config,
-      destination,
-      fullList,
-      delivery.key,
-      failure.at
-    );
-    if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
-  }
+  let documentProblem: Awaited<ReturnType<typeof deliverReportDocument>>;
+  const prepareBody =
+    fullList && typeof fullList !== "string"
+      ? async (issue: string) => {
+          const document =
+            issue === destination
+              ? fullList
+              : relocateReportDocument(fullList, destination, issue, reportDocumentByteLimit());
+          const body =
+            issue === destination
+              ? delivery.body
+              : replaceFullListLink(
+                  config,
+                  delivery,
+                  reportDocumentURL(destination, fullList.slug),
+                  reportDocumentURL(issue, document.slug)
+                );
+          await reconcilePriorReportDocuments(config, issue, fullList.name);
+          documentProblem = await deliverReportDocument(
+            config,
+            issue,
+            document,
+            delivery.key,
+            failure.at
+          );
+          if (documentProblem) throw new Error(documentProblem.errors[0]);
+          return body;
+        }
+      : undefined;
   try {
     const replacementIssue =
       config.report_to && REPORT_ISSUE.test(config.report_to) ? config.report_to : undefined;
-    const receipt = await send({ ...delivery, replacementIssue }, () =>
-      reserveWakeReportSlot(config)
+    const receipt = await send(
+      {
+        ...delivery,
+        replacementIssue,
+        prepareBody,
+      },
+      () => reserveWakeReportSlot(config)
     );
     return {
       ...attempt,
@@ -172,6 +203,7 @@ export async function deliverFailure(
     };
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
+    if (documentProblem) return { ...attempt, ...documentProblem, ownerUnknown: undefined };
     if (error instanceof DispatchCreateRefused) {
       return {
         ...attempt,
@@ -181,7 +213,7 @@ export async function deliverFailure(
       };
     }
     if (error instanceof DispatchCreateUnknown) {
-      const target = [destination, failure.item].filter(Boolean).join(" for ");
+      const target = [error.destination, failure.item].filter(Boolean).join(" for ");
       const errors = [error.message];
       const committed = error instanceof DispatchCreateCommittedUnattributed;
       try {
@@ -192,7 +224,7 @@ export async function deliverFailure(
             state: "committed_unattributed",
             failure_type: "dispatch_committed_unattributed",
             failure_key: delivery.key,
-            failure_item: failure.item ?? destination,
+            failure_item: failure.item ?? error.destination,
             write_operation: "failure_comment",
           });
         }

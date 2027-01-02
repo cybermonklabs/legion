@@ -144,6 +144,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/asks/{id}/approval-review-corrections"]]),
+    fields: exclusions([
+      "documents.[].artifact_id documents.[].expected_review_id",
+      "the document and current review named by the correction's version preconditions",
+    ]),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/issues/{key}/steps/{id}"],
       ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],

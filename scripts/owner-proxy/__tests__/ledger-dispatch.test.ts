@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
+  dispatchApiAnswer,
   dispatchCreateKey,
   dispatchCreateStore,
 } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
@@ -27,6 +28,9 @@ const day = "2026-12-10";
 const next = "2026-12-11";
 const dayName = `owner-proxy-record-${day}.md`;
 const daySlug = `owner-proxy-record-${day}-md`;
+const dayLookup = `/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`;
+const firstDocumentText =
+  "/api/v2/artifacts/0193a000-0000-7000-8000-000000000001?include=text,blocks";
 const graph = `## graph_items\n\n**graph_items** \`notes/é.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind":"graph_items","id":"old-graph","item":"notes/é.md"}\n\`\`\`\n`;
 const found = newEntry({
   type: "found",
@@ -69,11 +73,201 @@ function fixture(mode: "project" | "document") {
       return docs.docEdit({ ...edit, project: edit.key });
     },
   };
-  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, {
-    dispatch: deps,
-  });
-  return { docs, deps, ledger, slug, name };
+  const ref = project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`;
+  const ledger = openLedger(ref, { dispatch: deps });
+  return { docs, deps, ledger, slug, name, ref };
 }
+
+test.each(["project", "document"] as const)(
+  "Dispatch %s ledger reads equal-time appends in write order despite their IDs",
+  async (mode) => {
+    const { ledger, deps, ref } = fixture(mode);
+    const first = newEntry({
+      type: "wake",
+      kind: "proxy",
+      id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+      session: "parent-1",
+      actor: "proxy-writer",
+      at: `${day}T23:59:59.000Z`,
+    });
+    const second = newEntry({ ...first, id: "01ARZ3NDEKTSV4RRFFQ69G5FA0" });
+    expect(second.at).toBe(first.at);
+    expect(second.id.localeCompare(first.id)).toBeLessThan(0);
+    await ledger.append(first);
+    await ledger.append(second);
+    expect(await openLedger(ref, { dispatch: deps }).readDays()).toEqual([first, second]);
+  }
+);
+
+for (const mode of ["project", "document"] as const) {
+  test(`${mode} retries an entire conditional batch after a competing revision and commits one version`, async () => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${day}T23:59:59Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    const tokens: string[] = [];
+    const edits: string[][] = [];
+    let revisionWithoutBatch: string | undefined;
+    deps.insertBatch = async (edit) => {
+      tokens.push(edit.token);
+      edits.push(edit.inserts.map(({ markdown }) => markdown));
+      const before = docs.version("REC", slug);
+      const result = await docs.docEditBatch(
+        { ...edit, project: edit.key },
+        tokens.length === 1
+          ? () => docs.insert("REC", slug, "end", "The competing writer kept this.")
+          : undefined
+      );
+      if (tokens.length === 1) {
+        expect(result.text).toMatch(/^PRECONDITION_FAILED:/);
+        expect(docs.version("REC", slug)).toBe((before ?? 0) + 1);
+        revisionWithoutBatch = docs.markdown("REC", slug);
+      }
+      return result;
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(edits).toHaveLength(2);
+    for (const operations of edits) {
+      expect(operations).toHaveLength(2);
+      expect(operations.some((markdown) => markdown.includes(found.id))).toBe(true);
+      expect(operations.some((markdown) => markdown.includes(observation.id))).toBe(true);
+    }
+    expect(revisionWithoutBatch).toContain("The competing writer kept this.");
+    expect(revisionWithoutBatch).not.toContain(found.id);
+    expect(revisionWithoutBatch).not.toContain(observation.id);
+    expect(docs.version("REC", slug)).toBe(3);
+    expect(await ledger.readDays()).toEqual([observation, found]);
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
+  });
+}
+
+test.each(["project", "document"] as const)(
+  "%s keeps an atomic batch within one physical ledger document",
+  async (mode) => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${next}T00:03:00Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    let edits = 0;
+    deps.insertBatch = (edit) => {
+      edits++;
+      return docs.docEditBatch({ ...edit, project: edit.key });
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    if (mode === "project") {
+      await expect(ledger.appendBatch([found, observation])).rejects.toThrow("one daily document");
+      expect(edits).toBe(0);
+      expect(docs.version("REC", slug)).toBe(1);
+      expect(docs.calls).toEqual([]);
+      expect(await ledger.readDays()).toEqual([]);
+    } else {
+      expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+      expect(edits).toBe(1);
+      expect(docs.version("REC", slug)).toBe(2);
+      expect(await ledger.readDays(day, day)).toEqual([found]);
+      expect(await ledger.readDays(next, next)).toEqual([observation]);
+    }
+  }
+);
+
+test("a known arrival selects the document without listing the ledger's other days", async () => {
+  const { ledger, deps } = fixture("project");
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(found)).toEqual(found);
+  expect(calls).toEqual([dayLookup, firstDocumentText, dayLookup, firstDocumentText]);
+
+  const { arrived, ...unknownArrival } = claim;
+  expect(arrived).toBe(`${day}T23:59:00.000Z`);
+  const before = calls.length;
+  expect(await ledger.append(unknownArrival)).toEqual(unknownArrival);
+  expect(calls[before]).toBe("/api/v2/artifacts?project=REC&issue=none&limit=200");
+  expect(await ledger.readDays(day, day)).toEqual([found, unknownArrival]);
+});
+
+test("serial native appends use the preceding read-back and retry a concurrent edit", async () => {
+  const { ledger, deps, docs, slug } = fixture("document");
+  const observation = newEntry({
+    type: "report",
+    kind: "proxy",
+    state: "observed",
+    failure_type: "missed_event",
+    failure_item: found.item,
+    at: `${day}T23:59:59Z`,
+    actor: "proxy-writer",
+    session: "parent-1",
+  });
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(found)).toEqual(found);
+  const before = calls.length;
+  expect(await ledger.append(observation)).toEqual(observation);
+  expect(calls.slice(before)).toEqual([
+    `/api/v2/artifacts?project=REC&issue=none&slug=${slug}&limit=2`,
+    firstDocumentText,
+  ]);
+
+  docs.insert("REC", slug, "end", "Other writer's note.");
+  const insert = deps.insert;
+  const outcomes: boolean[] = [];
+  deps.insert = async (edit) => {
+    const result = await insert(edit);
+    outcomes.push(result.ok);
+    return result;
+  };
+  const fresh = newEntry({ ...observation, id: undefined, at: `${day}T23:59:59.500Z` });
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.readDays()).toContainEqual(fresh);
+  expect(docs.markdown("REC", slug)).toContain("Other writer's note.");
+});
+
+test("a claim with the original arrival reads only that day", async () => {
+  const { ledger, deps } = fixture("project");
+  await ledger.append(found);
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(claim, { ifLatest: found.id })).toEqual(claim);
+  expect(calls).toEqual([dayLookup, firstDocumentText, dayLookup, firstDocumentText]);
+});
+
+test("a later arrival still checks a claim against its original day", async () => {
+  const { ledger, docs } = fixture("project");
+  await ledger.append(found);
+  const later = { ...claim, arrived: `${next}T00:01:00.000Z` };
+  const laterSlug = `owner-proxy-record-${next}-md`;
+  docs.put("REC", `owner-proxy-record-${next}.md`, `# Owner proxy record ${next}\n`);
+  await expect(ledger.append(later, { ifLatest: null })).rejects.toThrow("Ledger claim conflict");
+  expect(await ledger.append(later, { ifLatest: found.id })).toEqual(later);
+  expect(await ledger.readDays(day, day)).toEqual([found, later]);
+  expect(docs.markdown("REC", laterSlug)).toBe(`# Owner proxy record ${next}\n`);
+});
 
 for (const mode of ["project", "document"] as const) {
   test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
@@ -178,6 +372,49 @@ test("a missing project day is created without overwriting a day opened by the g
   expect(docs.version("REC", tomorrowSlug)).toBe(2);
 });
 
+test.each([
+  {
+    status: 401,
+    stdout: "ARTIFACT_NOT_FOUND: document not found\n",
+    stderr: "dispatch: status: 401\n",
+  },
+  {
+    status: 500,
+    stdout: "",
+    stderr:
+      "ARTIFACT_NOT_FOUND: document not found\ndispatch: status: 404\nwarning: transport stopped before response\n",
+  },
+])(
+  "a project ledger read with status $status cannot create a day",
+  async ({ status, stdout, stderr }) => {
+    const { deps, ledger } = fixture("project");
+    const get = deps.get;
+    const lookup = `/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`;
+    let refusals = 0;
+    deps.get = async (path) => {
+      if (path !== lookup) return get(path);
+      refusals += 1;
+      return dispatchApiAnswer(1, stdout, stderr);
+    };
+    let creates = 0;
+    deps.create = async () => {
+      creates += 1;
+      throw new Error("The fixture did not authorize a create");
+    };
+
+    const wake = newEntry({
+      type: "wake",
+      kind: "proxy",
+      actor: "proxy-writer",
+      session: "parent-1",
+      at: `${day}T00:01:00Z`,
+    });
+    await expect(ledger.append(wake)).rejects.toThrow(`answered ${status}`);
+    expect(refusals).toBe(1);
+    expect(creates).toBe(0);
+  }
+);
+
 test("the ledger follows the final project artifact list through its last page", async () => {
   const { deps } = fixture("project");
   const path = "/api/v2/artifacts?project=REC&issue=none&limit=200";
@@ -231,6 +468,8 @@ const commentTestDir = temporaryDirectory("ledger-comment-history");
 const documentTestDir = temporaryDirectory("ledger-document-history");
 const commentWriteTestDir = temporaryDirectory("ledger-comment-create");
 const reportWriteTestDir = temporaryDirectory("ledger-report-create");
+const foreignReportWriteDir = temporaryDirectory("ledger-report-foreign-history");
+const refusedLegacyReportDir = temporaryDirectory("ledger-report-legacy-refused");
 const dayWriteTestDir = temporaryDirectory("ledger-day-create");
 const conflictingDayDir = temporaryDirectory("ledger-day-conflict");
 const staleDayDir = temporaryDirectory("ledger-day-precondition");
@@ -284,6 +523,8 @@ async function readSavedCreates(
     firstPostAt?: number;
     login?: string;
     keyed?: false;
+    requestKey?: string;
+    refusal?: string;
   }[],
   responses: Record<string, unknown>,
   read: () => Promise<void>,
@@ -310,25 +551,37 @@ async function readSavedCreates(
     "OMP_SESSION_ID",
     "LEDGER_TEST_DISPATCH_CALLS",
   ]);
-  const rows = entries.flatMap(({ path, key, body, firstPostAt, login, keyed }) => [
-    { type: "dispatch_create_attempt", origin, path, key, session: fixtureActor.id, body, keyed },
-    {
-      type: "dispatch_create_started",
-      origin,
-      path,
-      key,
-      at: firstPostAt ?? Date.now(),
-      endpoint: keyed === false ? path : undefined,
-      login,
-      keyed,
-    },
-  ]);
+  const rows = entries.flatMap(
+    ({ path, key, body, firstPostAt, login, keyed, requestKey, refusal }) => {
+      const identity = { origin, path, key };
+      return [
+        {
+          type: "dispatch_create_attempt",
+          ...identity,
+          session: fixtureActor.id,
+          body,
+          keyed,
+          requestKey,
+        },
+        {
+          type: "dispatch_create_started",
+          ...identity,
+          at: firstPostAt ?? Date.now(),
+          endpoint: keyed === false || requestKey ? path : undefined,
+          login,
+          keyed,
+        },
+        ...(refusal ? [{ type: "dispatch_create_refused", ...identity, code: refusal }] : []),
+      ];
+    }
+  );
   mkdirSync(join(dir, "legion", "owner-proxy"), { recursive: true, mode: 0o700 });
   if (rows.length) {
     writeFileSync(journal, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, {
       mode: 0o600,
     });
   }
+  writeFileSync(calls, "", { mode: 0o600 });
   writeFileSync(attestation, origin, { mode: 0o600 });
   const proxyIdentity = JSON.stringify({ kind: "agent", person: null, session, service: null });
   const startModule = new URL(
@@ -443,7 +696,7 @@ esac
     process.env.OMP_SESSION_ID = session;
     process.env.LEDGER_TEST_DISPATCH_CALLS = calls;
     await read();
-    return readFileSync(calls, "utf8").trim().split("\n");
+    return readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
   } finally {
     before();
   }
@@ -958,50 +1211,157 @@ test.each([
   }
 );
 
-test("a final report create refused with 428 keeps its key and posts only once", async () => {
-  const report = {
-    key: "first-report",
-    name: "report.md",
-    slug: "report-md",
-    content: "# A report\n",
-  };
-  const command = "broker post /api/v2/artifacts?issue=REC-1";
-  const calls = await readSavedCreates(
-    reportWriteTestDir,
-    [],
-    {},
-    async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        expect(
-          await deliverReportDocument(
-            {
-              ledger: "dispatch://REC",
-              owner: { email: "owner@example.test", github: "owner" },
-              credentials: { dispatch: { write: "REPORT_WRITER" }, grant_ttl: 60_000 },
-            },
-            "dispatch://REC-1",
-            report,
-            "notice",
-            `${day}T12:00:00Z`
-          )
-        ).toMatchObject({ errors: [expect.stringContaining("PRECONDITION_REQUIRED")] });
-      }
-    },
+const report = {
+  key: "first-report",
+  name: "report.md",
+  slug: "report-md",
+  content: "# A report\n",
+};
+const reportPath = "/api/v2/artifacts?issue=REC-1";
+
+function deliverFullList() {
+  return deliverReportDocument(
     {
-      [command]: {
-        body: {
-          status: 428,
-          code: "PRECONDITION_REQUIRED",
-          body: { code: "PRECONDITION_REQUIRED" },
+      ledger: "dispatch://REC",
+      owner: { email: "owner@example.test", github: "owner" },
+      credentials: { dispatch: { write: "REPORT_WRITER" }, grant_ttl: 60_000 },
+    },
+    "dispatch://REC-1",
+    report,
+    "notice",
+    `${day}T12:00:00Z`
+  );
+}
+
+test.each([
+  {
+    author: fixtureActor.id,
+    dir: reportWriteTestDir,
+    confirmed: true,
+    history: "the writer's version",
+  },
+  {
+    author: "other-session",
+    dir: foreignReportWriteDir,
+    confirmed: false,
+    history: "another session's version",
+  },
+])(
+  "a named report upload returning 428 keeps its key and sends once with $history",
+  async ({ author, dir, confirmed }) => {
+    const command = "artifact --issue REC-1 --name report.md";
+    const lookup = "/api/v2/artifacts?issue=REC-1&slug=report-md&limit=2";
+    const version = "/api/v2/artifacts/report-artifact/versions/1";
+    const document = {
+      id: "report-artifact",
+      name: "report.md",
+      slug: "report-md",
+      kind: "doc",
+      project: "REC",
+      issue_key: "REC-1",
+      session_id: null,
+    };
+    const failure =
+      "Full-list document delivery failed: Error: dispatch://REC-1/artifact/report-md";
+    const calls = await readSavedCreates(
+      dir,
+      [],
+      {
+        [lookup]: { items: [], total: 0, next: null },
+        [version]: {
+          number: 1,
+          markdown: report.content,
+          authors: [{ ...fixtureActor, id: author }],
         },
       },
+      async () => {
+        expect(await deliverFullList()).toEqual(
+          confirmed
+            ? undefined
+            : {
+                errors: [`${failure}: The session artifact command requires history`],
+                pending: ["owner"],
+              }
+        );
+        const saved = await savedDispatchCreateAttempts(reportPath, undefined, dispatchCreateStore);
+        expect(Array.from(saved?.keys() ?? [])).toEqual([report.key]);
+        const attempt = saved?.get(report.key);
+        expect(attempt).toMatchObject({
+          path: reportPath,
+          endpoint: reportPath,
+          firstPostAt: expect.any(Number),
+          login: fixtureLogin,
+          request: {
+            keyed: false,
+            session: fixtureActor.id,
+            body: { name: report.name, content: report.content },
+          },
+        });
+        expect(attempt?.request?.requestKey).toBeUndefined();
+        expect(attempt?.committed).toBeUndefined();
+        expect(attempt?.refusal).toBeUndefined();
+        expect(attempt?.confirmed).toBe(confirmed ? true : undefined);
+        expect(attempt?.unknown).toBe(confirmed ? undefined : true);
+        expect(await deliverFullList()).toEqual(
+          confirmed
+            ? undefined
+            : { errors: [`${failure}: The saved receipt could not be read`], pending: ["owner"] }
+        );
+        expect(
+          await savedDispatchCreateAttempts(reportPath, undefined, dispatchCreateStore)
+        ).toEqual(saved);
+      },
+      { [command]: { body: { code: "PRECONDITION_REQUIRED" }, status: 428 } },
+      { afterUpload: { [lookup]: { items: [document], total: 1, next: null } } }
+    );
+    const readback = [`api --path ${lookup}`, `api --path ${version}`];
+    expect(calls).toEqual([
+      "proxy login",
+      "proxy login",
+      command,
+      ...readback,
+      ...(confirmed ? [] : ["proxy login", ...readback]),
+    ]);
+    expect(readFileSync(join(dir, "calls.bodies"), "utf8")).toBe(report.content);
+  }
+);
+
+test("a saved owner-keyed report refused with 428 retains both keys across read-only retries", async () => {
+  const requestKey = "5a3b68ab-508b-4bab-8f29-80a145729e9a";
+  const refusal = "PRECONDITION_REQUIRED";
+  const calls = await readSavedCreates(
+    refusedLegacyReportDir,
+    [
+      {
+        path: reportPath,
+        key: report.key,
+        body: { name: report.name, content: report.content },
+        login: fixtureBrokerLogin,
+        requestKey,
+        refusal,
+      },
+    ],
+    {},
+    async () => {
+      const before = await savedDispatchCreateAttempts(reportPath, undefined, dispatchCreateStore);
+      expect(Array.from(before?.keys() ?? [])).toEqual([report.key]);
+      expect(before?.get(report.key)).toMatchObject({
+        firstPostAt: expect.any(Number),
+        request: { requestKey },
+        refusal,
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await deliverFullList()).toEqual({
+          errors: [
+            "Full-list document delivery failed: DispatchCreateRefused: Dispatch refused the create (PRECONDITION_REQUIRED)",
+          ],
+          pending: ["owner"],
+        });
+      }
+      expect(await savedDispatchCreateAttempts(reportPath, undefined, dispatchCreateStore)).toEqual(
+        before
+      );
     }
   );
-  expect(calls).toEqual(["broker login", "proxy login", command]);
-  expectWireKey(reportWriteTestDir, report.key);
-  expect(JSON.parse(readFileSync(join(reportWriteTestDir, "calls.bodies"), "utf8"))).toEqual({
-    name: "report.md",
-    content: "# A report\n",
-    actor: { kind: "session", id: fixtureActor.id },
-  });
+  expect(calls).toEqual([]);
 });

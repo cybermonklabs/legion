@@ -336,13 +336,9 @@ func TestTheRecorderSendsAPlansReadsInItsShares(t *testing.T) {
 	t.Parallel()
 	const read, own, ranked, halved, refused = planRead, planOwn, planRanked, planHalved, planRefused
 	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
-	send := func(w *callerfixture.CallerWorld, name string, beside ...string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
-		t.Helper()
-		return sendPlanShares(t, w, name, beside...)
-	}
-	count := countPlanned
-	reads, unmade := send(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), read, own)
-	targets, callers, statuses, planned := count(reads)
+	reads, unmade := sendPlanShares(t, callerfixture.NewCallerReadsForPlanShares(t, service, iap), read, own)
+	requireRecorderShareRows(t, reads)
+	targets, callers, statuses, planned := countPlanned(reads)
 	most := 0
 	for _, times := range targets {
 		most = max(most, times)
@@ -409,9 +405,43 @@ func TestTheRecorderSendsAPlansReadsInItsShares(t *testing.T) {
 func TestTheRecorderSendsAPlansWritesInItsShares(t *testing.T) {
 	t.Parallel()
 	writes, _ := sendPlanShares(t, callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet), planWrite)
+	requireRecorderShareRows(t, writes)
 	targets, _, statuses, planned := countPlanned(writes)
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
+	}
+}
+
+func requireRecorderShareRows(t *testing.T, lines []sidebyside.Request) {
+	t.Helper()
+	for _, line := range lines {
+		if line.Kind != sidebyside.KindMix || !line.Sent() {
+			continue
+		}
+		target, answer := line.Target, line.Answer
+		switch {
+		case line.Mount == planWrite && line.Setup == 0 && answer.Status == http.StatusCreated:
+			var row apitest.WrittenRecord
+			if err := json.Unmarshal(answer.Body, &row); err != nil || row.ID == "" {
+				t.Errorf("%s: the created comment has no id: %s (%v)", target, answer.Body, err)
+			}
+		case line.Mount == planRead && line.Method == http.MethodGet && answer.Status == http.StatusOK && strings.HasSuffix(target, "/comments"):
+			var rows []struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(answer.Body, &rows); err != nil || len(rows) == 0 || rows[0].ID == "" {
+				t.Errorf("%s: want a seeded comment, got %s (%v)", target, answer.Body, err)
+			}
+		case line.Mount == planOwn && line.Method == http.MethodGet && answer.Status == http.StatusOK && strings.HasSuffix(target, "/unsubscribe-requests"):
+			var page struct {
+				Items []struct {
+					EventID string `json:"event_id"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(answer.Body, &page); err != nil || len(page.Items) != 1 || page.Items[0].EventID == "" {
+				t.Errorf("%s: want one seeded unsubscribe request, got %s (%v)", target, answer.Body, err)
+			}
+		}
 	}
 }
 

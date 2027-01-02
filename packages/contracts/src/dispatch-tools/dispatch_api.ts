@@ -1,27 +1,35 @@
 import {
   API_CALL_RULE,
-  apiCallProblem,
   DISPATCH_API_METHODS,
   type DispatchToolSpec,
+  dispatchApiCallProblem,
 } from "./shared";
 
 export function dispatch_api() {
   return {
     name: "dispatch_api",
     order: 5900,
-    example: { path: "/api/v2/issues/DSP-1/events?limit=200" },
+    example: {
+      path: "/api/v2/issues/DSP-1/events?limit=200",
+      expect_owner: "owner@example.org",
+    },
     description:
       "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
       "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
+      "The command also reads /auth/whoami. " +
       "PUT /api/internal/session-moves/<session_id> and POST /api/v2/session-moves each reserve a session move. Use no query for these routes. " +
       "The command sends no other session-move request, and no other request under /api/internal. " +
       "For writes with a named command, use that command. " +
-      "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
-      "This command follows no redirects. " +
-      "It sends a new Idempotency-Key for each PUT or DELETE to /api/v2 whose route reads one, and none for a POST or PATCH. " +
-      "It does not repeat a write after a lost answer. " +
-      "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
-      "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
+      "For an issue comment POST through a local socket, use dispatch proxy with an Idempotency-Key. " +
+      "A POST under /api/v1 can send a caller-supplied Idempotency-Key. " +
+      "POST /api/v2/asks/<uuid>/approval-review-corrections requires an Idempotency-Key and keyed_outcome. It accepts a query after the path. " +
+      "The command sends a new Idempotency-Key for each PUT or DELETE to /api/v2 whose route reads one. " +
+      "The command follows no redirects. It repeats a write after a lost answer only in keyed_outcome mode, using the same key, method, path and body. " +
+      "With keyed_outcome, standard output reports created or replayed with a receipt, committed_no_receipt, in_flight, or refused with a code. " +
+      "A known refusal exits 1. An uncertain response can also exit 1 without a JSON outcome. Use the same key, method, path and body when checking again. " +
+      "\n\nAn ordinary HTTP 2xx response exits 0 once the complete response arrives and passes the credential check. " +
+      "Dispatch JSON prints indented. " +
+      "Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
       "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
@@ -41,11 +49,22 @@ export function dispatch_api() {
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v2 or /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. For /api/internal/session-moves/<session_id>, use PUT and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
+          'Use a route under /api/v2 or /api/v1, or /auth/whoami for a GET. Put the query after ?. For /api/v2/session-moves, use POST and no query. For /api/internal/session-moves/<session_id>, use PUT and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)
         .describe("Omit for GET. Use POST, PUT, PATCH or DELETE for a write.")
+        .optional(),
+      idempotency_key: z
+        .string()
+        .describe(
+          "Send this existing Idempotency-Key on every attempt of a v1 POST or an approval correction."
+        )
+        .optional(),
+      keyed_outcome: z.boolean().describe("Return a JSON outcome for a keyed POST.").optional(),
+      expect_owner: z
+        .string({ min: 1 })
+        .describe("For a GET, first check that /auth/whoami names this person's login.")
         .optional(),
       body: z
         .string()
@@ -55,9 +74,9 @@ export function dispatch_api() {
         .optional(),
     }),
     validation: {
-      check: (value) => apiCallProblem(value) === undefined,
+      check: (value) => dispatchApiCallProblem(value) === undefined,
       message: API_CALL_RULE,
-      refusal: (value) => apiCallProblem(value) ?? API_CALL_RULE,
+      refusal: (value) => dispatchApiCallProblem(value) ?? API_CALL_RULE,
     },
     strict: true,
   } as const satisfies DispatchToolSpec;

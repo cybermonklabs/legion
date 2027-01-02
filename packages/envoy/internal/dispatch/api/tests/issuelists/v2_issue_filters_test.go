@@ -2162,6 +2162,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			everyProject := lists.V2OrderOfColumnsForTest(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, page: page, expected: expected}
+				if row.name == "plain_project_index_keys" && (o.order == lists.V2OrderRankForTest || o.order == lists.V2OrderRankReversedForTest) {
+					allStatuses := ordered
+					allStatuses.name = "plain_project_index_all_statuses_keys" + lists.V2OrderNameForTest(o.order)
+					inventory = append(inventory, allStatuses)
+					status := issues[corpus.HiddenMiddle].Status
+					ordered.target = apitest.WithQuery(target, "status="+url.QueryEscape(status))
+					ordered.expected = func(c accessCred) []apitest.StoredIssueMeta {
+						return slices.DeleteFunc(expected(c), func(m apitest.StoredIssueMeta) bool { return m.Status != status })
+					}
+				}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")

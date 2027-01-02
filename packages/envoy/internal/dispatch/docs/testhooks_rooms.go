@@ -53,6 +53,7 @@ type RoomCounters struct {
 	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
 	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
 	AwarenessClients       int                                `json:"awareness_clients"`
+	AwarenessRelayIdle     bool                               `json:"awareness_relay_idle"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -285,6 +286,7 @@ func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 		return RoomCounters{}, err
 	}
 	counted.AwarenessClients = clients
+	counted.AwarenessRelayIdle = s.roomBus.Connected() && s.awarenessRelay.sends.Running() == 0
 	return counted, nil
 }
 

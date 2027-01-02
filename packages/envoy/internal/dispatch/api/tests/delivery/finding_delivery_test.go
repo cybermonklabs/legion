@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -80,6 +82,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 	for _, row := range []struct {
 		fix              string
 		gone             bool
+		taken            bool
 		sends, published int
 		state, failure   string
 	}{
@@ -89,8 +92,14 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 		{fix: held, gone: true, published: 1, state: model.DeliveryStateQueued},
 		{fix: ended, gone: true, state: model.DeliveryStateFailed, failure: conversations.ErrStaleFixFindingForTest.Error()},
 		{fix: checkedPastTheBound, gone: true, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
+		{fix: held, taken: true, state: model.DeliveryStatePending},
+		{fix: ended, taken: true, state: model.DeliveryStatePending},
 	} {
-		t.Run(fmt.Sprintf("the fix is %s, its session gone %t", row.fix, row.gone), func(t *testing.T) {
+		name := fmt.Sprintf("the fix is %s, its session gone %t", row.fix, row.gone)
+		if row.taken {
+			name += ", the publisher hold changes during the check"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewHeldFinding(t)
 			var mu sync.Mutex
@@ -124,14 +133,16 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				testserver.ExpireFindingTakeover(t, f.TaskSettlementFixture, f.Intent.ID)
 				bound = model.IntentMaxRetryAge
 			}
-			switch row.fix {
-			case ended:
+			if row.fix == ended {
 				f.Finish()
-				fallthrough
-			case held:
-				testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
-			case checkedPastTheBound:
+			}
+			switch {
+			case row.taken:
+				takePublisherHoldDuringFindingCheck(t, f)
+			case row.fix == checkedPastTheBound:
 				f.RelayCheckedPast(t, bound)
+			default:
+				testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
 			}
 
 			mu.Lock()
@@ -146,6 +157,76 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 			if attempt.state != row.state || !strings.HasPrefix(attempt.failure, row.failure) || (row.failure == "") != (attempt.failure == "") {
 				t.Errorf("the finding's attempt reads %s with the reason %q, want %s with %q", attempt.state, attempt.failure, row.state, row.failure)
 			}
+			if row.fix == ended && !row.gone && !row.taken {
+				if intent := testserver.IntentOfPost(t, f.Database, f.Intent.PostID); intent.State != model.IntentRefused || intent.FirstTriedAt != nil {
+					t.Errorf("the ended finding's intent is %+v, want it refused without a first try", intent)
+				}
+			}
 		})
+	}
+}
+
+func takePublisherHoldDuringFindingCheck(t *testing.T, f testserver.HeldFinding) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "take the publisher hold", `
+		insert into duty_holds (name, holder, expires_at) values ('dispatch-outbox', $1, now() + interval '1 hour')`,
+		firstPublisher)
+	hold, err := f.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(t.Context()) }()
+	if _, err := hold.Exec(t.Context(), `lock table workflow_task_attempts in access exclusive mode`); err != nil {
+		t.Fatalf("hold the finding's workflow read: %v", err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		outcome, err := api.ServerBackgroundForTest(f.Served).RelayIntent(t.Context(), f.Intent, nil, publisherFence(firstPublisher))
+		if !errors.Is(err, errPublisherHoldTaken) || outcome != (model.IntentOutcome{}) {
+			result <- fmt.Errorf("relay answered %+v (%v), want nothing settled and the publisher hold error", outcome, err)
+			return
+		}
+		result <- nil
+	}()
+	testwait.UntilBeforeAnswer(t, "the finding to wait for its workflow read", "the old publisher", result, func() (bool, bool) {
+		var waiting bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select exists (select from pg_locks where relation = 'workflow_task_attempts'::regclass and not granted
+			               and database = (select oid from pg_database where datname = current_database()))
+		`).Scan(&waiting); err != nil {
+			t.Fatalf("read who waits for the workflow: %v", err)
+		}
+		return waiting, waiting
+	})
+	apitest.SeedExec(t, f.Database, "give the publisher hold to the next publisher", `
+		update duty_holds set holder = $1 where name = 'dispatch-outbox'`, nextPublisher)
+	apitest.SeedExec(t, f.Database, "renew the finding's claim under the new publisher", `
+		with renewed as (
+			update comment_deliveries set claimed_at = clock_timestamp()
+			where comment_id = $1 and target = $2 and attempt = $3 returning claimed_at
+		)
+		update delivery_intents set claimed_at = (select claimed_at from renewed) where id = $4
+	`, f.Intent.PostID, f.Intent.Target, f.Intent.Attempt, f.Intent.ID)
+	rows := func() string {
+		t.Helper()
+		var snapshot string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select jsonb_build_array(to_jsonb(d), to_jsonb(i))::text
+			from delivery_intents i join comment_deliveries d
+			  on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			where i.id = $1`, f.Intent.ID).Scan(&snapshot); err != nil {
+			t.Fatalf("read the finding's attempt and intent: %v", err)
+		}
+		return snapshot
+	}
+	before := rows()
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatalf("release the finding's workflow read: %v", err)
+	}
+	if err := testwait.Receive(t, "the old publisher to stop relaying the finding", result); err != nil {
+		t.Fatal(err)
+	}
+	if after := rows(); after != before {
+		t.Errorf("the old publisher left the attempt and intent\n%s\nwant the new publisher's snapshot\n%s", after, before)
 	}
 }

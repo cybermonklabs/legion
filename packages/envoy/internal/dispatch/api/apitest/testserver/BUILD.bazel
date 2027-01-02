@@ -19,6 +19,7 @@ go_library(
         "answer_targets.go",
         "answers.go",
         "approval_carry.go",
+        "approval_correction.go",
         "approval_restore.go",
         "approve_only_ask_answer.go",
         "approve_only_token.go",

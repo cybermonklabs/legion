@@ -7,6 +7,7 @@ owner:
   email: <owner-email>
   github: <owner-login>
 ledger: dispatch://<PROJECT>
+report_to: dispatch://<ISSUE>
 model: <model-id>
 kinds:
   approvals: shadow
@@ -34,17 +35,26 @@ kinds:
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |
 | `shadow_minimum_answers` | Minimum answers by the owner for each kind's measurement. Defaults to 20 for `approvals` and `questions`, and 10 for `code_owner_reviews` and `deployments`. |
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
-| `report_to` | Required Dispatch issue reference for reports, or `file:<path>` for a test run. |
-| `report_ceiling` | Maximum notices per wake. Defaults to 3. |
+| `report_to` | Required destination for failure notices. Use `dispatch://<ISSUE>` or `file:<path>`. Relative file paths resolve from the config directory. |
+| `report_ceiling` | Positive integer. Defaults to 3. The last notice covers all remaining new causes from the wake. |
 | `learning` | `off` or `propose`. Defaults to `off`. |
 | `learning_to` | The Dispatch learning issue. Required when `learning` is `propose`. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
+
+Each wake groups failures by type and by the source, item, or grant that failed.
+Further occurrences of an open cause add details to the ledger.
+A source recovery notice lists the items found after the outage.
+A cause can send another notice after a complete wake observes that it has cleared.
+A notice that would exceed 50 items or 32,000 JavaScript string code units gives the counts and the first items.
+The full list is a linked document on the configured issue or stays in the configured report file.
+File destinations receive JSON lines. Dispatch destinations require the bound `http://127.0.0.1:<port>` origin in `DISPATCH_URL` and a matching private `0600` attestation file named by `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION`.
+The proxy keeps its delivery journal in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`.
 
 Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed config keeps the YAML key names and stores durations in milliseconds.
 
 ### Effective mode
 
-A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live `round` with `measurement: shadow` for that kind. Use the project round when it exists and the owner round otherwise. The round must be `met` and meet the `owner_answers` minimum. The `shadow_report` receipt must match its kind, project, `round_id` and report reference. Its `answered_at` must follow or equal the round time and predate the config edit. Omit `project` for owner-wide records. Approvals and questions also need the latest owner-wide `round` with `measurement: historical` for their kind to be `met`. The evaluation writes the rounds and records the owner's acknowledgement of the shadow report.
+A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live `round` with `measurement: shadow` for that kind. Use the project's round when one exists and the owner's round otherwise. The round must be `met` and meet the `owner_answers` minimum. The `shadow_report` receipt must match its kind, project, `round_id` and report reference. Its `answered_at` must follow or equal the round time and predate the config edit. Omit `project` for owner-wide records. Approvals and questions also need the latest owner-wide `round` with `measurement: historical` for their kind to be `met`. The evaluation writes the rounds and records the owner's acknowledgement of the shadow report.
 
 When a prerequisite is missing, the effective mode is `shadow`. An active owner hold reaches every project. An active project hold applies within that project. `off` stays `off`.
 

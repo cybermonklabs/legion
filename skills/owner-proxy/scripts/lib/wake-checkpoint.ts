@@ -1,7 +1,7 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
+import { compareDispatchReplies, compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { scopedRead, scopedSourceItems, sourceTime } from "./wake-source-inputs.ts";
 import {
@@ -35,6 +35,7 @@ export function observationKey(kind: string, item: SourceItem): string {
     stableRevision(item.revision),
     requestMicros(item.revision_arrived)?.toString(),
     item.request_seq,
+    ...(item.last_reply_at == null ? [] : [requestMicros(item.last_reply_at)?.toString()]),
   ]);
 }
 
@@ -84,6 +85,7 @@ export class WakeSourceCheckpoints {
   readonly resumedReads: SourceReadReceipt[] = [];
   private readonly local: SourceReceiptStore | undefined;
   private readonly saved = new Map<string, boolean>();
+  private saving = Promise.resolve();
   private readonly issues: ProxyFailure[] = [];
 
   constructor(private readonly state: WakeState) {
@@ -167,7 +169,22 @@ export class WakeSourceCheckpoints {
     this.ids.push(id);
   }
 
-  async save(
+  save(
+    scope: WakeScope,
+    path: Discovery,
+    at: string,
+    items: readonly SourceItem[],
+    startedAt?: string
+  ) {
+    const saved = this.saving.then(() => this.saveObservations(scope, path, at, items, startedAt));
+    this.saving = saved.then(
+      () => {},
+      () => {}
+    );
+    return saved;
+  }
+
+  private async saveObservations(
     scope: WakeScope,
     path: Discovery,
     at: string,
@@ -176,20 +193,24 @@ export class WakeSourceCheckpoints {
   ) {
     const scoped = scopedSourceItems(scope, items);
     if (scoped.invalid) this.noteIssue(`read:${scope.kind}:${path}:${at}`, scope.kind, at);
+    const committing = new Map<string, boolean>();
     const fresh = scoped.items.filter((item) => {
       const key = observationKey(scope.kind, item);
-      const saved = this.saved.get(key);
+      const saved = committing.get(key) ?? this.saved.get(key);
       if (saved === true || (saved === false && !item.ownerWait)) return false;
-      const recorded = this.state.latest.get(itemKey(scope.kind, item.item));
+      const itemId = itemKey(scope.kind, item.item);
+      const recorded = this.state.latest.get(itemId);
       if (
         recorded?.project === item.project &&
         recorded.revision !== undefined &&
         stableRevision(recorded.revision as JsonValue) === stableRevision(item.revision) &&
         compareDispatchRequests(item, recorded) <= 0 &&
+        compareDispatchReplies(item.last_reply_at, this.state.found.get(itemId)?.last_reply_at) <=
+          0 &&
         (!item.ownerWait || recorded.owner_wait === true)
       )
         return false;
-      this.saved.set(key, item.ownerWait === true);
+      committing.set(key, item.ownerWait === true);
       return true;
     });
     if (fresh.length > 0) {
@@ -199,6 +220,7 @@ export class WakeSourceCheckpoints {
         observations: { path, at, items: fresh, ...(startedAt && { startedAt }) },
       });
       this.ids.push(entry.id);
+      for (const [key, ownerWait] of committing) this.saved.set(key, ownerWait);
     }
     return scoped.items;
   }

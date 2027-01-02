@@ -2,9 +2,13 @@ package inbox
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 
 	"strings"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 
@@ -21,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
-	"net/http"
 )
 
 type InboxAsk struct {
@@ -90,25 +93,73 @@ func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
 	return ask
 }
 
+type inboxFilters struct {
+	apiaccess.AskProjectScope
+	assignee        *string
+	unassigned      bool
+	kind, waitingOn string
+}
+
+func (filters inboxFilters) narrowed() bool {
+	return len(filters.Project) > 1 || len(filters.ExcludeProject) > 0 ||
+		filters.ExcludeQuestionPrefix != "" || filters.kind != "" || filters.waitingOn != ""
+}
+
+func (s *Server) inboxFilters(r *http.Request, query url.Values, caller model.Actor) (inboxFilters, error) {
+	filters := inboxFilters{AskProjectScope: apiaccess.AskProjectScope{
+		Project: apiaccess.AskProjectKeys(query["project"]), ExcludeProject: apiaccess.AskProjectKeys(query["exclude_project"]),
+		ExcludeQuestionPrefix: query.Get("exclude_question_prefix"),
+	}, waitingOn: query.Get("waiting_on")}
+	switch filters.waitingOn {
+	case "", "human", "agent":
+	default:
+		return filters, core.Errorf(apicode.InvalidQuery, "waiting_on must be human or agent")
+	}
+	var err error
+	filters.kind, err = apiaccess.AskFilterKind(query.Get("kind"))
+	if err != nil {
+		return filters, err
+	}
+	filters.assignee, filters.unassigned, err = s.InboxAssigneeFilter(r.Context(), query.Get("assignee"), caller)
+	return filters, err
+}
+
+func (filters inboxFilters) waiting(credential []byte) asks.Case {
+	var project string
+	projects := filters.Project
+	if len(projects) == 1 {
+		project, projects = projects[0], projects[:0]
+	}
+	waiting := asks.Waiting(credential, project, filters.assignee, filters.unassigned)
+	if filters.narrowed() {
+		waiting = waiting.InWaitingScope(asks.WaitingScope{
+			Projects: projects, ExcludeProjects: filters.ExcludeProject, Kind: filters.kind,
+			Turn: filters.waitingOn, ExcludeQuestionPrefix: filters.ExcludeQuestionPrefix,
+		})
+	}
+	return waiting
+}
+
 func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	project := strings.TrimSpace(r.URL.Query().Get("project"))
-	assignee, unassigned, err := Of(s.Server).InboxAssigneeFilter(r.Context(), r.URL.Query().Get("assignee"), caller)
+	filters, err := s.inboxFilters(r, r.URL.Query(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := Of(s.Server).RequestCredentialArgument(r)
+	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, texttrees.Wanted(r), reader)
+	waiting := filters.waiting(credential)
+	trees := texttrees.Wanted(r)
+	reader := s.ReadDisplayTrees(ctx, trees)
+	asks, err := s.readInboxAsks(ctx, caller, waiting, filters.narrowed(), trees, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -131,15 +182,18 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, asks)
 }
 
-func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {
+func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, waiting asks.Case, narrowed, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
-	uses, waiting := conversationkit.Of(s.Server).AskUses(), asks.Waiting(credential, project, assignee, unassigned)
+	uses := conversationkit.Of(s.Server).AskUses()
 	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, withoutRoutes bool) (asking.Shown, error) {
 		gates = nil
 		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
 			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
 			Beside: func(b *pgx.Batch, answer *asks.Answer) {
+				if narrowed {
+					return
+				}
 				var issueKeys []string
 				for _, ask := range answer.Asks {
 					if ask.Issue != nil {

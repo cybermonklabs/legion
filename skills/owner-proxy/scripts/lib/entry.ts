@@ -73,8 +73,16 @@ export function registerEntryType(
 
 registerEntryType("cover_act", () => undefined, { lifecycle: false });
 
-export function isLifecycleEntry({ type }: Pick<ProxyEntry, "type">): boolean {
-  return type !== "sample_draw" && registered.get(type)?.lifecycle !== false;
+export function isLifecycleEntry({
+  type,
+  state,
+  historical_event,
+}: Pick<ProxyEntry, "type" | "state"> & { historical_event?: unknown }): boolean {
+  return (
+    type !== "sample_draw" &&
+    (type !== "handled" || (state === "closed" && historical_event !== true)) &&
+    registered.get(type)?.lifecycle !== false
+  );
 }
 
 function text(value: unknown, field: string): string {

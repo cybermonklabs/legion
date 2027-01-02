@@ -67,6 +67,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
 	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
+	approval := testserver.ClosedApprovalForCorrection(t, handler, false)
 	premortem := apitest.UploadDocument(t, handler, owner, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
 	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
@@ -323,6 +324,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v1/comments/{id}/direct-replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+directPost(t)+"/direct-replies", reply)
 		}},
+		{"POST /api/v2/asks/{id}/approval-review-corrections", approval.Ask.Approval.ArtifactID, http.StatusCreated,
+			request(http.MethodPost, approval.Path, approval.Body)},
 	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
 	routes := map[string]core.ApiRouteForTest{}

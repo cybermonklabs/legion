@@ -30,6 +30,7 @@ go_library(
         "deps_projects.go",
         "document_socket_caller.go",
         "envoy_resolve.go",
+        "event_id_projection.go",
         "events.go",
         "events_as_of.go",
         "going_catalogue.go",

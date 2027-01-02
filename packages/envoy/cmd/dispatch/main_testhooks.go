@@ -72,6 +72,28 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.RoomFaults = boot.RoomFaults
+	if path := os.Getenv(testDocumentClockOffsetFile); path != "" {
+		built.Clock = testDocumentClock{Clock: clock.Real(), path: path}
+	}
+}
+
+const testDocumentClockOffsetFile = "ENVOY_TEST_DOCUMENT_CLOCK_OFFSET_FILE"
+
+type testDocumentClock struct {
+	clock.Clock
+	path string
+}
+
+func (c testDocumentClock) Now() time.Time {
+	raw, err := os.ReadFile(c.path)
+	if err != nil {
+		panic(fmt.Errorf("read the test document clock offset: %w", err))
+	}
+	offset, err := time.ParseDuration(string(raw))
+	if err != nil {
+		panic(fmt.Errorf("parse the test document clock offset: %w", err))
+	}
+	return c.Clock.Now().Add(offset)
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {

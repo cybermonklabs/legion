@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
 import { type CommandResult, collectProcess, type ProcessOptions } from "./command-process.ts";
-import type { DispatchCreateStore } from "./dispatch-create-attempt.ts";
 import { createDispatchKeyedRuntime } from "./dispatch-keyed-command.ts";
 import {
   checkProcessCommand,
@@ -10,7 +8,6 @@ import {
 } from "./dispatch-visible-write.ts";
 import { admitEnvoyCommand } from "./envoy-command.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
-import { readReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
 import { checkWakeDeadline, remainingWakeMs, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export {
@@ -26,10 +23,8 @@ export {
   Unreadable,
 } from "./command-answers.ts";
 export type { CommandResult } from "./command-process.ts";
-
-interface CaptureOptions extends ProcessOptions {
-  beforeSpawn?(): Promise<void>;
-}
+export { dispatchCreateKey } from "./dispatch-create-journal.ts";
+export { dispatchCreateStore } from "./run-report-file.ts";
 
 export const dispatchKeyedRuntime = createDispatchKeyedRuntime({
   collectProcess,
@@ -38,18 +33,40 @@ export const dispatchKeyedRuntime = createDispatchKeyedRuntime({
   remainingMs: remainingWakeMs,
 });
 
-export const dispatchCreateStore: DispatchCreateStore = {
-  reportPath: runReportPath,
-  withFile: withRunReport,
-  readRows: readReportRows,
-};
+interface CaptureOptions extends ProcessOptions {
+  beforeSpawn?(): Promise<void>;
+}
 
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   return captureProcess(cmd, options);
 }
 
-export function dispatchCreateKey(...identity: string[]): string {
-  return `owner-proxy:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
+function keyedCreateCommand(path: string, key: string, keyedOutcome?: boolean): string[] {
+  return [
+    "dispatch",
+    "api",
+    "--path",
+    path,
+    "--method",
+    "POST",
+    "--idempotency-key",
+    key,
+    ...(keyedOutcome === true ? ["--keyed-outcome"] : []),
+    "--body-file",
+    "-",
+  ];
+}
+
+export function captureKeyedDispatchCreate(
+  path: string,
+  key: string,
+  body: Record<string, unknown>,
+  { keyedOutcome, ...options }: Omit<CaptureOptions, "stdin"> & { keyedOutcome?: boolean }
+): Promise<CommandResult> {
+  return captureCommand(keyedCreateCommand(path, key, keyedOutcome), {
+    ...options,
+    stdin: JSON.stringify(body),
+  });
 }
 
 async function captureProcess(
@@ -100,6 +117,24 @@ export function captureDispatchLedgerCommand(
   if (cmd[0] !== "dispatch" || cmd[1] !== "doc-edit")
     throw new Error("Unknown Dispatch ledger operation");
   return captureProcess(cmd, options, true);
+}
+
+export function captureDispatchLedgerCreate(
+  project: string,
+  name: string,
+  content: string,
+  key: string,
+  actor: { kind: "session"; id: string },
+  options: Omit<CaptureOptions, "stdin">
+): Promise<CommandResult> {
+  const day = /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(name)?.[1];
+  if (!/^[A-Z][A-Z0-9]*$/.test(project) || !day || content !== `# Owner proxy record ${day}\n`)
+    throw new Error("Unknown Dispatch ledger document create");
+  return captureProcess(
+    keyedCreateCommand(`/api/v1/projects/${project}/artifacts`, key, true),
+    { ...options, stdin: JSON.stringify({ name, content, actor }) },
+    true
+  );
 }
 
 export async function captureText(

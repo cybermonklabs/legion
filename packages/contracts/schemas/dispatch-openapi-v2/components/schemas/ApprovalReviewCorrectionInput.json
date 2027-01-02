@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalCorrectionDocument"
+      },
+      "type": "array"
+    },
+    "expected_answer_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "expected_edited_at": {
+      "anyOf": [
+        {
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "approved",
+        "changes_requested"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "expected_answer_at",
+    "expected_edited_at",
+    "documents",
+    "state"
+  ],
+  "type": "object"
+}

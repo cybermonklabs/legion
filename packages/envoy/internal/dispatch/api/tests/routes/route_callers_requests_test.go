@@ -5,8 +5,13 @@ package routes_test
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	"GET /api/v2/events/{id}",
+})
 
 func callerReleaseProof(t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send callerfixture.CallerSend) callerfixture.CallerSend {
 	t.Helper()

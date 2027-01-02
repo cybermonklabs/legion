@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
@@ -17,14 +19,23 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// The approve-only gate reads the kind of an ask that its token sees.
 	"PUT /api/v2/asks/{id}/state",
+	"POST /api/v2/asks/{id}/approval-review-corrections",
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/asks":                {postCall: v1PostCall("POST /api/v1/issues/{key}/asks")},
 	"POST /api/v2/artifacts/{id}/asks":              {postCall: v1PostCall("POST /api/v1/artifacts/{id}/asks")},
 	"POST /api/v2/artifacts/{id}/approval-requests": {postCall: v1PostCall("POST /api/v1/artifacts/{id}/approval-requests")},
-	"POST /api/v2/asks/{id}/instructed-rewrites":    {postCall: noObject},
-	"POST /api/v2/asks/{id}/rewrites":               {postCall: noObject},
+	"POST /api/v2/asks/{id}/approval-review-corrections": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, _ everyKindFixture, method, _ string) *httptest.ResponseRecorder {
+			t.Helper()
+			correction := testserver.ClosedApprovalForCorrection(t, rig.Handler, false)
+			return apitest.DispatchRequest(t, rig.Handler, method, correction.Path, correction.Body, "alice")
+		},
+	},
+	"POST /api/v2/asks/{id}/instructed-rewrites": {postCall: noObject},
+	"POST /api/v2/asks/{id}/rewrites":            {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{

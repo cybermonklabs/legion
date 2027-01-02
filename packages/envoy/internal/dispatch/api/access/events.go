@@ -30,6 +30,11 @@ func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
+// WorkflowRecordVisibilitySQL supplies the caller's current project access in record_visibility.
+func WorkflowRecordVisibilitySQL(parameter string) string {
+	return workflowRecordVisibilitySQL(parameter)
+}
+
 var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
 	`(select ` + access.IssueProjectClause(`recorded_on.issue_key`, liveEventReaderSQL) + `
 		from (select coalesce(e.issue_key, e.payload->>'issue') as issue_key offset 0) recorded_on) and ` + stepWriterVisibleSQL + `)`

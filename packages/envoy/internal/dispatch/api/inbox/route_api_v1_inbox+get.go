@@ -21,9 +21,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"assignee, so unassigned matches no asks. An ask on an issue carries approval_gate: the root's " +
 		"configured steps in order, or one line for the issue's primary document when no steps apply. " +
 		"Each line has step when configured, artifact_id and the document's approval. A missing document " +
-		"has null artifact_id and approval.",
+		"has null artifact_id and approval. kind=approval lists approval requests and kind=ask lists questions. " +
+		"waiting_on=human or agent selects whose turn it is. Repeated project values include those projects, " +
+		"and repeated exclude_project values remove those projects. exclude_question_prefix skips questions beginning with that literal text. " +
+		"Filtering by kind, waiting_on, multiple projects, exclude_project or exclude_question_prefix leaves out approval_gate.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).listInbox(arg0, arg1)
+		Of(s).listInbox(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/asks?state=open"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=."},

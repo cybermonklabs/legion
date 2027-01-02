@@ -6,13 +6,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -170,13 +169,30 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		values ($1, $2, 'alice', $3)
 	`, shape.project, "Cost "+shape.name, base.Add(-2*time.Minute))
 
-	exec("issues and children", `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
-		select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
-		       case when n between 3 and 2 + $3 then $4 end,
-		       $5::jsonb, 'U', $6, $6
-		from generate_series(1, 2 + $3) n
-	`, shape.project, shape.name, shape.children, issueKey, actor, base.Add(-time.Minute))
+	if failed != nil {
+		return seededCostIssue{}, failed
+	}
+	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, nil, func(seed func(string, ...any)) {
+		seed(`
+			insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
+			select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
+			       case when n between 3 and 2 + $3 then $4 end,
+			       $5::jsonb, 'U', $6, $6
+			from generate_series(1, 2 + $3) n
+		`, shape.project, shape.name, shape.children, issueKey, actor, base.Add(-time.Minute))
+		seed(`
+			select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
+			from (select array_agg(key) as keys from issues where project_key = $1) seeded
+		`, shape.project)
+	}, nil); err != nil {
+		return seededCostIssue{}, fmt.Errorf("seed %s (issues and children): %w", shape.name, err)
+	}
+
+	exec("pause fixture scope scans and propagation to unseeded rows", `
+		alter table artifacts disable trigger artifacts_scope_marks;
+		alter table comments disable trigger comments_scope_marks, disable trigger zz_row_security_propagate;
+		alter table asks disable trigger asks_scope_marks, disable trigger zz_row_security_propagate
+	`)
 
 	exec("documents", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
@@ -192,6 +208,12 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		select id::text from artifacts where issue_key = $1 and is_primary
 	`, &deepestID, issueKey)
 
+	exec("batch version-derived fixture rows", `
+		alter table artifact_versions disable trigger artifact_versions_question_revisions_written,
+			disable trigger artifact_versions_document_search,
+			disable trigger search_coverage_artifact_versions_rows,
+			disable trigger zz_row_security_propagate
+	`)
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		select a.id, v,
@@ -205,6 +227,34 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		cross join lateral generate_series(1, case when a.is_primary then $5 else 1 end) v
 		where a.issue_key = $1
 	`, issueKey, specMarkdown, actor, base, shape.deepestVersions)
+
+	exec("write one question revision per new document", `
+		select question_document_bump(a.id) from artifacts a where a.issue_key = $1
+	`, issueKey)
+	exec("write the new version revisions", `
+		insert into question_version_revisions (artifact_id, number, weight)
+		select v.artifact_id, v.number, 1
+		from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.issue_key = $1
+	`, issueKey)
+	exec("write the newest search row for each document", `
+		insert into document_search (artifact_id, number, created_at, search)
+		select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.search
+		from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.issue_key = $1
+		order by v.artifact_id, v.number desc
+	`, issueKey)
+	exec("refresh search coverage once for the new issue versions", `
+		select public.search_coverage_issue_refresh($1) where not public.search_upkeep_has_switched()
+	`, issueKey)
+	exec("restore version projections", `
+		set constraints task_progress_owe_versions immediate;
+		alter table artifact_versions enable trigger artifact_versions_question_revisions_written,
+			enable trigger artifact_versions_document_search,
+			enable trigger search_coverage_artifact_versions_rows,
+			enable trigger zz_row_security_propagate;
+		set constraints task_progress_owe_versions deferred
+	`)
 
 	if shape.raceVersion995BeforeCut {
 		exec("race version 995 timestamp", `
@@ -273,6 +323,17 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		insert into refs (from_kind, from_id, to_kind, to_id)
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
+
+	exec("mark the new specification's issue threads", `
+		select public.comment_list_mark_document($1::uuid, $2)
+	`, deepestID, issueKey)
+
+	exec("restore scope and propagation triggers", `
+		set constraints all immediate;
+		alter table asks enable always trigger asks_scope_marks, enable trigger zz_row_security_propagate;
+		alter table comments enable always trigger comments_scope_marks, enable trigger zz_row_security_propagate;
+		alter table artifacts enable always trigger artifacts_scope_marks
+	`)
 
 	if failed != nil {
 		return seededCostIssue{}, failed
@@ -380,17 +441,13 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	const specMarkdown = "# Spec\n\n:::requirement{#r1}\nThe issue read stays flat.\n:::\n"
 	specUpdate := encodeRequirementDocUpdate(t, specMarkdown)
 
-	seededAll := make([]seededCostIssue, len(shapes))
-	seedErrors := make([]error, len(shapes))
-	var seeding sync.WaitGroup
-	for index, shape := range shapes {
-		seeding.Go(func() {
-			seededAll[index], seedErrors[index] = seedCostShapeAlone(ctx, database.Pool, shape, specMarkdown, specUpdate)
-		})
-	}
-	seeding.Wait()
-	if err := errors.Join(seedErrors...); err != nil {
-		t.Fatal(err)
+	seededAll := make([]seededCostIssue, 0, len(shapes))
+	for _, shape := range shapes {
+		issue, err := seedCostShapeAlone(ctx, database.Pool, shape, specMarkdown, specUpdate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seededAll = append(seededAll, issue)
 	}
 	var seeded []seededCostIssue
 	byName := map[string]seededCostIssue{}

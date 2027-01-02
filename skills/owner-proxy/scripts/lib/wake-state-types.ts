@@ -9,6 +9,7 @@ import type {
   SourceEvent,
   SourceReadObservation,
   SourceResult,
+  SourceScope,
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
@@ -30,6 +31,7 @@ export interface WakeEntry extends WakeFields {
   arrived?: unknown;
   revision_arrived?: unknown;
   request_seq?: unknown;
+  last_reply_at?: unknown;
   source_observed_at?: unknown;
 }
 
@@ -38,7 +40,8 @@ type ObserveRead = (observation: SourceReadObservation) => void;
 type ReadPopulation = (
   continuation?: JsonValue,
   observe?: ObserveRead,
-  namedContinuations?: SourceContinuations
+  namedContinuations?: SourceContinuations,
+  checkpointPage?: SourceScope["checkpointPage"]
 ) => Promise<SourceResult>;
 
 interface BoundNamedRead extends Pick<NamedSourceRead, "item" | "matchesItem" | "projectScope"> {
@@ -71,7 +74,7 @@ export interface WakeRuntime {
     head(): Promise<number>;
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };
-  append(fields: WakeFields): Promise<WakeEntry>;
+  append(fields: WakeFields, ifLatest?: string): Promise<WakeEntry>;
   config?: ProxyConfig;
   githubDelivery?: GitHubReviewDelivery;
   beforeWork?(state: WakeState): Promise<void> | Promise<readonly string[]>;

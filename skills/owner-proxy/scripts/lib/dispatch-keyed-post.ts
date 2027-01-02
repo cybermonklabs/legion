@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { finalDispatchAskPath } from "./dispatch-create-journal.ts";
 import {
   dispatchKeyCredentialFingerprint,
   dispatchKeyCredentialPath,
@@ -12,6 +13,7 @@ import {
   captureCommand,
   DispatchDestinationRefused,
   finalDispatchCommentDestination,
+  finalDispatchJournalDestination,
   type KeyedCaptureOptions,
   legacyDispatchCommentDestination,
   recordVerifiedDispatchStart,
@@ -126,6 +128,7 @@ function validatePost(path: string, key: string, body: string, allowLegacy: bool
     target?.href === `${localOrigin}${path}` &&
     !target.hash &&
     (finalDispatchCommentDestination(path, body) ||
+      finalDispatchJournalDestination(path, body) ||
       (allowLegacy && legacyDispatchCommentDestination(path)))
   )
     return target;
@@ -269,6 +272,10 @@ async function socketPost(
   );
   if ((await socketLogin(socket, signal)) !== login)
     throw new Error("Dispatch proxy credential differs from the saved identity");
+  if (path === finalDispatchAskPath) {
+    const actor = asObject(parseJson(body))?.actor;
+    if (actor !== undefined) requireDispatchKeySession(login, stringField(actor, "id"));
+  }
   await recordVerifiedDispatchStart(signal);
   const response = await fetch(target, {
     unix: socket,

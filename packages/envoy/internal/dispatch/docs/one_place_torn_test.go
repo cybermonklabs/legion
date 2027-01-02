@@ -52,7 +52,7 @@ func byAgent(op model.EditOp) tornWrite {
 func tearWords() tornWrite { return onPage(splitBlock(1, " sky"), writeParagraph(2, "Between.")) }
 
 func deleteBlockAt(at int) tornWrite {
-	return func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, cutBlock(at, new(*pmdoc.Node))) }
+	return onPage(cutOutBlock(at))
 }
 
 func joinHalves(_ *testing.T, tree *pmdoc.Node) {

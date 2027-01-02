@@ -34,6 +34,31 @@ const decisions = [
   { kind: "principle", link: architectureLink, quotes: ["Preserve the oldest queue"] },
 ] as const;
 
+const ownerComment = {
+  id: commentId,
+  issue_key: "BUILD-4",
+  artifact_id: null,
+  ask_id: null,
+  author: { id: owner, kind: "user", proven: true },
+  body: "Keep nightly capacity on the old queue.",
+  anchor: null,
+  reply_to: null,
+  answers: null,
+  turn: null,
+  resolved: false,
+  resolved_by: null,
+  resolved_at: null,
+  edited_at: null,
+  deleted_at: null,
+  deleted_by: null,
+  suggestion: null,
+  created_at: answeredAt,
+  mentions: [],
+  deliveries: [],
+  reply_block: null,
+  replies: [],
+};
+
 function sourceReader(
   overrides: {
     answer?: Record<string, unknown>;
@@ -62,15 +87,7 @@ function sourceReader(
         };
       }
       if (path === `/api/v2/comments/${commentId}`) {
-        return {
-          id: commentId,
-          issue_key: "BUILD-4",
-          artifact_id: null,
-          author: { id: owner, kind: "user", proven: true },
-          body: "Keep nightly capacity on the old queue.",
-          created_at: answeredAt,
-          ...overrides.comment,
-        };
+        return { ...ownerComment, ...overrides.comment };
       }
       throw new Error(`Unexpected source ${path}`);
     },
@@ -230,6 +247,66 @@ test("a delegated comment is not one of the owner's own decisions", async () => 
     comment: { author: { id: owner, kind: "user", proven: true, act: delegatedAct } },
   });
   await expect(rereadInstructionDecisions([commentLink], read)).rejects.toThrow(commentLink);
+});
+
+test.each([
+  ["attests the requested cut", "Left out at 2026-05-15T12:00:00Z: nothing", null],
+  ["omits the cut", "", "no cutoff receipt"],
+  [
+    "attests a different cut",
+    "Left out at 2026-05-15T12:00:00.000001Z: nothing",
+    "reported omissions at a different cut",
+  ],
+  [
+    "attests two cuts",
+    "Left out at 2026-05-15T12:00:00Z: nothing\nLeft out at 2026-05-15T12:00:00.000001Z: nothing",
+    "multiple cutoff receipts",
+  ],
+] as const)("a historical native comment read %s", async (_, warning, failure) => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-comment-v2-"));
+  const path = `/api/v2/comments/${commentId}?as_of=${encodeURIComponent(asOf)}`;
+  try {
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+if [ "$*" != "api --path $EXPECTED_ROUTE" ]; then
+  printf 'Unexpected route: %s\\n' "$*" >&2
+  exit 88
+fi
+printf '%s\\n' "$COMMENT"
+if [ -n "$CUT_WARNING" ]; then printf '%s\\n' "$CUT_WARNING" >&2; fi
+`,
+      { mode: 0o700 }
+    );
+    const citationReader = new URL(
+      "../../../skills/owner-proxy/scripts/lib/judge-citation-reads.ts",
+      import.meta.url
+    ).href;
+    const nativeDecisions = new URL(
+      "../../../skills/owner-proxy/scripts/lib/judge-instruction-decisions.ts",
+      import.meta.url
+    ).href;
+    const result = runInPrivateJudgeWorker(
+      `import { instructionDecisionRead } from ${JSON.stringify(citationReader)};
+import { rereadInstructionDecisions } from ${JSON.stringify(nativeDecisions)};
+const config = { path: ${JSON.stringify(directory)}, owner: { email: ${JSON.stringify(owner)} } };
+const work = { kind: "questions", item: "dispatch://BUILD-5", project: "BUILD" };
+const read = instructionDecisionRead(config, work, ${JSON.stringify(asOf)});
+parentPort.postMessage(await rereadInstructionDecisions([${JSON.stringify(commentLink)}], read));`,
+      privateJudgeEnvironment(directory, {
+        EXPECTED_ROUTE: path,
+        COMMENT: JSON.stringify(ownerComment),
+        CUT_WARNING: warning,
+      })
+    );
+    if (failure === null) {
+      expect(await result).toEqual([{ source: commentLink, revision: expect.any(String) }]);
+    } else {
+      await expect(result).rejects.toThrow(failure);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("an unavailable exact citation propagates its read failure through the shared leaf", async () => {

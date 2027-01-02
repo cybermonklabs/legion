@@ -5,6 +5,7 @@ import {
   RESULT_CARRY_REASON_MAX,
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
+import { IDEMPOTENCY_KEY_MAX, IDEMPOTENCY_KEY_PATTERN } from "../dispatch-api-limits";
 import { underAsk, underMessage } from "../dispatch-api-under";
 import {
   COMMIT_ID_PATTERN,
@@ -1331,6 +1332,9 @@ const DELIVERY_RANK_INPUT_RULE =
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
+const API_V1_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+const API_APPROVAL_CORRECTION_PATH =
+  /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/approval-review-corrections(?=\?|$)/;
 
 const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
@@ -1354,13 +1358,25 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
+export type DispatchKeyedCreateOutcome =
+  | { readonly status: "created"; readonly receipt: unknown }
+  | { readonly status: "replayed"; readonly receipt: unknown }
+  | { readonly status: "committed_no_receipt" }
+  | { readonly status: "in_flight" }
+  | { readonly status: "refused"; readonly code: string };
+
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, is /auth/whoami for a GET, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
+const API_OWNER_RULE = "expect_owner goes only with a GET.";
+const API_KEY_RULE =
+  "idempotency_key goes only with a POST under /api/v1 or an approval correction.";
+const API_KEYED_OUTCOME_RULE = "keyed_outcome requires a POST with an idempotency_key.";
+const API_CORRECTION_RULE = "An approval correction requires keyed_outcome and an idempotency_key.";
 
-const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE}`;
+const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE} ${API_KEYED_OUTCOME_RULE} ${API_CORRECTION_RULE}`;
 
 function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
@@ -1370,13 +1386,20 @@ function apiPathProblem(value: unknown): string | undefined {
   if (reserves !== undefined) {
     return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
-  if (!API_ROUTE_PATTERN.test(path)) {
+  const route = path.split("?", 1)[0] ?? "";
+  if (API_APPROVAL_CORRECTION_PATH.test(path) && method !== "POST")
+    return `path ${named} requires method POST.`;
+  const readOnly =
+    path === "/auth/whoami" ||
+    /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
+    /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
+  if (readOnly && method !== undefined) return `path ${named} requires a GET.`;
+  if (path !== "/auth/whoami" && !API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
-  const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
     return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
@@ -1389,10 +1412,32 @@ function apiPathProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-function apiCallProblem(value: unknown): string | undefined {
+export function dispatchApiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
-  const { method, body } = value as { readonly method?: unknown; readonly body?: unknown };
+  const { path, method, body, expect_owner, idempotency_key, keyed_outcome } = value as {
+    readonly path?: unknown;
+    readonly method?: unknown;
+    readonly body?: unknown;
+    readonly expect_owner?: unknown;
+    readonly idempotency_key?: unknown;
+    readonly keyed_outcome?: unknown;
+  };
+  if (expect_owner !== undefined && method !== undefined) return API_OWNER_RULE;
+  const correction = typeof path === "string" && API_APPROVAL_CORRECTION_PATH.test(path);
+  if (correction && (keyed_outcome !== true || idempotency_key === undefined))
+    return API_CORRECTION_RULE;
+  if (keyed_outcome === true && idempotency_key === undefined) return API_KEYED_OUTCOME_RULE;
+  if (idempotency_key !== undefined) {
+    if (
+      method !== "POST" ||
+      typeof path !== "string" ||
+      !(correction || API_V1_ROUTE_PATTERN.test(path))
+    )
+      return API_KEY_RULE;
+    if (typeof idempotency_key !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))
+      return `idempotency_key needs 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, dots, underscores, colons or hyphens.`;
+  }
   return body !== undefined && method === undefined ? API_BODY_RULE : undefined;
 }
 
@@ -1632,7 +1677,6 @@ export {
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   answerValidation,
-  apiCallProblem,
   artifactProblem,
   askValidation,
   asOfArgument,

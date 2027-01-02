@@ -316,6 +316,16 @@ func NewCallerWorld(t *testing.T, server CallerServer, mount CallerMount, servic
 
 func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
+	return newCallerReads(t, server, service, iap, logs, seedCallerReads)
+}
+
+func NewCallerReadsForPlanShares(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) *CallerWorld {
+	t.Helper()
+	return newCallerReads(t, CallerServer{}, service, iap, CallerQuiet, seedRecorderShareReads)
+}
+
+func newCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger, seed func(*testing.T, *routedrives.DriveWorld)) *CallerWorld {
+	t.Helper()
 	raw := storetest.Open(t)
 	drive := &routedrives.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
@@ -341,6 +351,28 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 	drive.Caller = testserver.NewBrokerCaller(t)
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
+	seed(t, drive)
+	var armed []string
+	if server.Hooks {
+		armed = CallerPauses(drive.Values["spec"])
+		ArmSideBySidePauses(t, drive.Rig.Handler, armed)
+	}
+	world := &CallerWorld{
+		Server: server, Handler: drive.Rig.Handler, Database: raw, Deps: drive.Rig.Deps, Served: drive.Rig.Served,
+		broker: drive.Rig.Broker, Key: drive.Caller, Session: apitest.DriveSession, Drive: drive, Fakes: fakes, AppKey: appKey, Armed: armed,
+		Registry: options.Metrics,
+	}
+	world.PlaceSession(t, callerSentSession, apitest.DriveProject)
+	world.equip(t, service, iap)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the sessions that the reads name to alice, as the last person whose credential proved them",
+		`insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'alice')`, apitest.PlannerSessionID, apitest.DriveSession)
+	return world
+}
+
+func seedCallerReads(t *testing.T, drive *routedrives.DriveWorld) {
+	t.Helper()
+	raw := drive.Raw
 	drive.Seed(t)
 	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
 		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
@@ -364,22 +396,35 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 	drive.Values["definition"] = definition
 	drive.Values["goingRun"] = testserver.StoppedGoingRun(t, drive.Rig.Handler, testserver.PersonalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	SeedGoingPlan(t, raw, drive.Values["goingRun"], drive.Values["issue"])
-	var armed []string
-	if server.Hooks {
-		armed = CallerPauses(drive.Values["spec"])
-		ArmSideBySidePauses(t, drive.Rig.Handler, armed)
+}
+
+func seedRecorderShareReads(t *testing.T, drive *routedrives.DriveWorld) {
+	t.Helper()
+	project, session, person := apitest.DriveProject, apitest.DriveSession, apitest.DrivePerson
+	handler := drive.Rig.Handler
+	apitest.CreateReferenceAPIProject(t, handler, project)
+	issue := apitest.CreateIssue(t, handler, map[string]any{
+		"project": project, "title": "Release discussion", "spec": apitest.DriveSpec,
+	}, "alice")
+	child := apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": "Check the backup", "parent": issue.Key}, "alice")
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": "Plan the upgrade"}, "alice")
+	drive.Values["issue"], drive.Values["session"] = issue.Key, session
+	apitest.SeedSession(t, drive.Raw, session, project)
+	remark := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark on the drive."}, "alice")
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply to the remark.", "in_reply_to": remark.ID}, person)
+	apitest.CreateThreadComment(t, handler, child.Key, map[string]any{"body": "The backup is checked."}, "alice")
+	apitest.CreateThreadComment(t, handler, other.Key, map[string]any{"body": "The upgrade has a plan."}, "alice")
+	apitest.SeedExec(t, drive.Raw, "one comment from each ranked session", `
+		insert into comments (issue_key, author, body)
+		select $1, jsonb_build_object('kind', 'session', 'id', session), 'A session comment.'
+		from unnest($2::text[]) session`, issue.Key, []string{session, callerSentSession})
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	topic := contracts.LegacyDispatchIssueSubject(issue.Key, ">")
+	for _, target := range []string{session, callerSentSession} {
+		testserver.SeedUnsubscribeEvent(t, drive.Raw, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", actor,
+			model.SubscriptionRemovedEventPayload{SessionID: target, By: actor, Topics: []string{topic}, Pending: true}, time.Time{})
 	}
-	world := &CallerWorld{
-		Server: server, Handler: drive.Rig.Handler, Database: raw, Deps: drive.Rig.Deps, Served: drive.Rig.Served,
-		broker: drive.Rig.Broker, Key: drive.Caller, Session: apitest.DriveSession, Drive: drive, Fakes: fakes, AppKey: appKey, Armed: armed,
-		Registry: options.Metrics,
-	}
-	world.PlaceSession(t, callerSentSession, apitest.DriveProject)
-	world.equip(t, service, iap)
-	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
-	apitest.SeedExec(t, raw, "tie the sessions that the reads name to alice, as the last person whose credential proved them",
-		`insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'alice')`, apitest.PlannerSessionID, apitest.DriveSession)
-	return world
+	testserver.AwaitSettledDocuments(t, drive.Raw)
 }
 
 func CallerPauses(spec string) []string {

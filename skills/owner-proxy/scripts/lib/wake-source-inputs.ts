@@ -43,6 +43,7 @@ function sourceItem(
     ownerWait,
     revision_arrived,
     request_seq,
+    last_reply_at,
   } = row;
   if (typeof item !== "string" || !/^(?:dispatch:\/\/|https:\/\/github\.com\/)/i.test(item)) return;
   if (
@@ -73,6 +74,13 @@ function sourceItem(
       request_seq <= 0)
   )
     return;
+  if (
+    last_reply_at !== undefined &&
+    ((kind !== "approvals" && kind !== "questions") ||
+      (last_reply_at !== null &&
+        (typeof last_reply_at !== "string" || requestMicros(last_reply_at) === undefined)))
+  )
+    return;
   const fields = {
     item,
     project,
@@ -81,6 +89,7 @@ function sourceItem(
     ...(ownerWait !== undefined && { ownerWait }),
     ...(revision_arrived !== undefined && { revision_arrived }),
     ...(request_seq !== undefined && { request_seq }),
+    ...(last_reply_at !== undefined && { last_reply_at }),
     ...(typeof source_observed_at === "string" &&
       sourceTime(source_observed_at) && { source_observed_at }),
   };

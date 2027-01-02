@@ -987,6 +987,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				taken := 0
 				h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
 					for {
+						if err := ctx.Err(); err != nil {
+							return fmt.Errorf("build the full-margin fixture before suggestion %d: %w", taken+1, err)
+						}
 						body, err := json.Marshal(map[string]any{
 							"body":       "a suggestion",
 							"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},

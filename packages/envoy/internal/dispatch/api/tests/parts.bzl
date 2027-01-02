@@ -208,6 +208,30 @@ _PARTS = {
         "state_marks",
     ]
 } | {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for group in [
+        "delivery_attempt_times",
+        "delivery_deploy_tokens",
+        "delivery_intent_replies",
+        "delivery_post_comments",
+        "delivery_post_endings",
+        "delivery_pull_request_attestations",
+        "delivery_rank_updates",
+        "delivery_resume",
+    ]
+} | {
     "failed_discovery_%d_test" % part: _part(
         ["failed_discovery_%d" % part],
         check = _SKIPS_CHECK,

@@ -133,11 +133,6 @@ export function isAskLifecycleEvent(type: string): boolean {
   return Object.hasOwn(ASK_EVENTS, type);
 }
 
-export function shadowEventKind(type: string, row: Record<string, unknown> | undefined) {
-  const kind = object(row?.payload)?.kind;
-  if (isAskLifecycleEvent(type) && (kind === "question" || kind === "approval")) return kind;
-}
-
 export function shadowFilters(scope: SourceScope, kind: WireKind): string[] {
   return [
     "owner",

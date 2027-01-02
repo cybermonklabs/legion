@@ -211,7 +211,8 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
     ownerEmail: config.owner.email,
     asOf,
     async readDispatch(path: string, cut?: string) {
-      const explicit = new URL(path, "http://localhost").searchParams.getAll("as_of");
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      const explicit = searchParams.getAll("as_of");
       const expected = cut ?? asOf;
       if (
         (cut !== undefined &&
@@ -236,7 +237,14 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
           const result = await captureCommand(["dispatch", "api", "--path", target], {
             timeoutMs: 30_000,
           });
-          return dispatchReadBody(target, result);
+          const body = dispatchReadBody(target, result);
+          if (
+            pathname.startsWith("/api/v2/comments/") &&
+            (expected !== undefined || explicit.length > 0) &&
+            result.stderr.match(/^Left out at \S+: /gm)?.length !== 1
+          )
+            throw new UnreadableJudgeFact(`Dispatch returned multiple cutoff receipts for ${path}`);
+          return body;
         },
         () => new Date(),
         (error) => !(error instanceof WakeDeadlineExceeded)

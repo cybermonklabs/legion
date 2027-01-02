@@ -1,8 +1,9 @@
-import { dispatchApiHttpFailure } from "../../lib/command-answers.ts";
+import { asOfNotice, dispatchApiHttpFailure } from "../../lib/command-answers.ts";
 import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
-import { requireHistoricalAskFields } from "../../lib/dispatch-ask.ts";
+import { recordDispatchCut, requireHistoricalAskFields } from "../../lib/dispatch-ask.ts";
 import { JudgeReadHttpAnswer, requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
+import { timestampMicros } from "../../lib/timestamp.ts";
 
 export type DispatchRead = (
   config: ProxyConfig,
@@ -16,10 +17,6 @@ export const REQUEST_TIMEOUT_MS = 60_000;
 function submillisecondMicros(value: string): number {
   const digits = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
   return Number(digits.padEnd(6, "0").slice(3, 6));
-}
-
-function cutKey(value: string): string {
-  return `${Date.parse(value)}:${submillisecondMicros(value)}`;
 }
 
 export function precedingDispatchCut(value: string): string {
@@ -95,12 +92,21 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf, onOb
   } catch {
     throw new Error("Dispatch owner read did not return JSON");
   }
-  const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
-  if (asOf && (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf))) {
-    return undefined;
+  const notice = asOfNotice(result.stderr);
+  if (asOf !== undefined) {
+    const expected = timestampMicros(asOf);
+    const receipts = result.stderr.match(/^Left out at /gm);
+    if (
+      !notice ||
+      receipts?.length !== 1 ||
+      expected === undefined ||
+      timestampMicros(notice.at) !== expected
+    )
+      return undefined;
+    recordDispatchCut(body, notice.at, notice.absent);
   }
   requireHistoricalAskFields(path, result.stderr);
-  const receipt = /^Dispatch response time: (\S+)\r?$/m.exec(result.stderr)?.[1] ?? cut;
+  const receipt = /^Dispatch response time: (\S+)\r?$/m.exec(result.stderr)?.[1] ?? notice?.at;
   if (onObservedAt && receipt && Number.isFinite(Date.parse(receipt))) onObservedAt(receipt);
   return body;
 };

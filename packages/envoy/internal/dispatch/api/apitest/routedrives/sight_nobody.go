@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,6 +39,16 @@ func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	other.Sent = make([]string, len(call.Sent))
 	for at, sent := range call.Sent {
 		other.Sent[at] = f.NobodysText(sent)
+	}
+	if id, err := strconv.ParseInt(call.Held, 10, 64); err == nil && id > 0 && strings.HasPrefix(call.Target, "/api/v2/events/"+call.Held+"?") {
+		const missingEvent = "9223372036854775807"
+		other.Target = strings.Replace(other.Target, "/api/v2/events/"+call.Held+"?", "/api/v2/events/"+missingEvent+"?", 1)
+		other.Held = missingEvent
+		for at, sent := range call.Sent {
+			if sent == call.Held {
+				other.Sent[at] = missingEvent
+			}
+		}
 	}
 	return other
 }

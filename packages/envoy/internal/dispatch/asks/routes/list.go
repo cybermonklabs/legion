@@ -52,12 +52,15 @@ func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees boo
 	if err != nil {
 		return AskRead{}, err
 	}
-	ask := found.Asks[0].Wire()
+	shown := found.Asks[0]
+	ask := shown.Wire()
 	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", found.UndatedBlocks[ask.ID]); err != nil {
 		return AskRead{}, err
 	}
 	reader := h.Kit.Trees(ctx, trees)
-	read := AskRead{Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: shapedThreadOf(ctx, found.Threads, ask.ID, reader)}
+	read := AskRead{
+		Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: shapedThreadOf(ctx, found.Threads, ask.ID, reader),
+	}
 	reader.ShapeAsk(&read.Ask)
 	reader.Resolve()
 	return read, nil

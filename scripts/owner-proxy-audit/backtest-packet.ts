@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { graphAskLine } from "../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import {
   asOfNotice,
   type DispatchGet,
@@ -7,7 +8,6 @@ import {
   Unreadable,
 } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { field, listField, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
-import { graphAskLine } from "../owner-proxy/graph/ask-marker.ts";
 import { askRef, type GhGet, readOpenAsks } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "../owner-proxy/graph/ctx.ts";
 import {

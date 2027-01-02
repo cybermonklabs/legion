@@ -887,8 +887,6 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
-	_, currentCommit := twoBuildCurrentSource(t)
-	sameSource := prevBuild.commit == currentCommit
 
 	dispatchSlots.reserve(t, 2)
 	var prev, curr *excerptSide
@@ -903,6 +901,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		together(t, func() { act(prev) }, func() { act(curr) })
 	}
 	startExcerptPair(t, prev, curr)
+	previousCanWake, _ := listsSetting(t, prev.binary.path, blockIndexWakeSetting)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -930,6 +929,15 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			func() { currDoc = uploadExcerptDoc(t, curr.process, holderKey, name, markdown) },
 		)
 		return prevDoc, currDoc
+	}
+	blocksFor := func(prevID, currID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
+		return sync.OnceValues(func() (prevBlocks, currBlocks map[string]orderedBlock) {
+			together(t,
+				func() { prevBlocks, _ = readDocumentBlocks(t, prev.process, prevID) },
+				func() { currBlocks, _ = readDocumentBlocks(t, curr.process, currID) },
+			)
+			return prevBlocks, currBlocks
+		})
 	}
 
 	targetCount := 0
@@ -1014,6 +1022,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		}
 		verifyInsertedArtifactMentionEvent(t, side.side.name, side.side.database, side.doc.ID, tAdded, 4)
 	}
+	readyBlocks := blocksFor(notesPrev.ID, notesCurr.ID)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "new ready citation in independent block (v4)",
 		toRef:           "dispatch://" + tAdded,
@@ -1025,6 +1034,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   4,
 		wantNodeKind:    "block",
 		wantExcerptText: addedText,
+		readBlocks:      readyBlocks,
 	})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "new citation preserves existing cut",
@@ -1037,6 +1047,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: smallText3,
+		readBlocks:      readyBlocks,
 	})
 	releaseReadyPrev()
 	releaseReadyCurr()
@@ -1070,7 +1081,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		t.Helper()
 		together(t,
 			func() {
-				prev.releaseForIndex(t, releasePrev, sameSource)
+				prev.releaseForIndex(t, releasePrev, previousCanWake)
 				waitForExcerptSettlement(t, prev.name, prev.database, prevIDs, prev.process)
 			},
 			func() {
@@ -1149,6 +1160,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID})
+	heavyV1Blocks := blocksFor(heavyPrev.ID, heavyCurr.ID)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1160,6 +1172,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: largeKeepText,
+		readBlocks:      heavyV1Blocks,
 	})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (edit)",
@@ -1172,6 +1185,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: largeEditBefore,
+		readBlocks:      heavyV1Blocks,
 	})
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
@@ -1202,6 +1216,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			t.Fatalf("%s: DriftedExcerptsAt after large document edit = %+v (%v), want none", side.name, drifted, err)
 		}
 	}
+	heavyV2Blocks := blocksFor(heavyPrev.ID, heavyCurr.ID)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (unchanged target)",
 		toRef:           largeKeepRef,
@@ -1213,6 +1228,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: largeKeepText,
+		readBlocks:      heavyV2Blocks,
 	})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (edited target)",
@@ -1225,6 +1241,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		insertVersion:   1,
 		wantNodeKind:    "block",
 		wantExcerptText: largeEditAfter,
+		readBlocks:      heavyV2Blocks,
 	})
 	if row, ok := readStoredExcerptRow(t, curr.name, curr.database, heavyCurr.ID, "issue", tLargeKeep); !ok || row.Version == nil || *row.Version != 1 {
 		t.Fatalf("current build large edit unchanged row = %+v (ok=%t), want stamp 1", row, ok)

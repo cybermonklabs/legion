@@ -1002,15 +1002,47 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	since := cut.Time().Add(-4 * time.Hour)
-	ask := func(project string, count int, at time.Time, agent string, answered bool) {
-		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), askedQuestions, issues[project], count, at, agent, answered); err != nil {
-			t.Fatalf("write %d asks in %s: %v", count, project, err)
+	questionRows := func(project string, count int, at time.Time, agent string, answered bool) apitest.CutBulkStatement {
+		return apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues[project], count, at, agent, answered}}
+	}
+	for _, statement := range []apitest.CutBulkStatement{
+		questionRows("BUSY", 40, since.Add(-time.Hour), "asks-here", false),
+		questionRows("BUSY", 1, since.Add(time.Minute), "asks-here", true),
+		questionRows("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false),
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement.Text, statement.Arguments...); err != nil {
+			t.Fatalf("write the asks the cut reads: %v", err)
 		}
 	}
-	ask("BUSY", 40, since.Add(-time.Hour), "asks-here", false)
-	ask("BUSY", 1, since.Add(time.Minute), "asks-here", true)
-	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
+	growAsks := func(statements ...apitest.CutBulkStatement) {
+		t.Helper()
+		apitest.RunCutBulk(t, database, "seed other scopes' asks without maintaining their read-side projections", slices.Concat(
+			[]apitest.CutBulkStatement{
+				{Text: `alter table asks
+					disable trigger asks_search_items_queue, disable trigger asks_search_term_queue,
+					disable trigger asks_item_blocks_owed, disable trigger asks_refs_grammar_owed_insert,
+					disable trigger asks_refs_forms_owed_insert, disable trigger asks_scope_marks,
+					disable trigger meaning_vectors_ask_insert, disable trigger user_threads_ask,
+					disable trigger zz_row_security_propagate`},
+				{Text: `alter table events
+					disable trigger events_issue_sessions_inserted, disable trigger person_answers_event_written,
+					disable trigger zz_row_security_propagate`},
+			},
+			statements,
+			[]apitest.CutBulkStatement{
+				{Text: `set constraints all immediate`},
+				{Text: `alter table asks
+					enable trigger asks_search_items_queue, enable trigger asks_search_term_queue,
+					enable trigger asks_item_blocks_owed, enable trigger asks_refs_grammar_owed_insert,
+					enable trigger asks_refs_forms_owed_insert, enable always trigger asks_scope_marks,
+					enable trigger meaning_vectors_ask_insert, enable trigger user_threads_ask,
+					enable trigger zz_row_security_propagate`},
+				{Text: `alter table events
+					enable trigger events_issue_sessions_inserted, enable trigger person_answers_event_written,
+					enable trigger zz_row_security_propagate`},
+			},
+		))
+	}
 	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
 	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
 	want := map[string]askroutes.OpenAsksResponse{
@@ -1044,10 +1076,12 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	targets := slices.Sorted(maps.Keys(want))
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
 		t.Helper()
-		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
-		analyze("asks, events, issues, projects, people")
+		growAsks(
+			questionRows("BUSY", group, since.Add(time.Hour), "another-agent", true),
+			questionRows("OTHER", group, since.Add(time.Hour), "another-agent", true),
+			questionRows("OTHER", group, since.Add(time.Hour), "another-agent", false),
+		)
+		analyze("asks, events")
 	})
 	newest := 1
 	owners := func() {
@@ -1056,17 +1090,19 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		newest = last
 		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
 		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
-			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+			[]apitest.CutBulkStatement{{Text: `alter table artifacts
+				disable trigger artifacts_scope_marks, disable trigger artifacts_search_items_queue,
+				disable trigger zz_row_security_propagate`}},
 			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
 			[]apitest.CutBulkStatement{
-				{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `alter table artifacts
+					enable always trigger artifacts_scope_marks, enable trigger artifacts_search_items_queue,
+					enable trigger zz_row_security_propagate`},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
 	}
 	owners()
-	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
-		t.Fatalf("write an ask on each issue of OTHER: %v", err)
-	}
+	growAsks(apitest.CutBulkStatement{Text: askedOnEachIssue, Arguments: []any{"OTHER", since.Add(-time.Hour)}})
 	if err := storetest.RunScript(t.Context(), database.Pool, `do $$ begin execute format('alter database %I set work_mem = %L', current_database(), '1MB'); end $$`); err != nil {
 		t.Fatalf("give each statement a quarter of the default memory: %v", err)
 	}

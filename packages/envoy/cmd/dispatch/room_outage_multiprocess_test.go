@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +61,9 @@ func openOutageBrowser(t *testing.T, process *dispatchProcess, name string, clie
 func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	clockFile := filepath.Join(t.TempDir(), "document-clock-offset")
+	writeOutageClockOffset(t, clockFile, 0)
+	pair := startPair(t, map[string]string{testDocumentClockOffsetFile: clockFile})
 	project := uniqueProjectKey(t, "OUT")
 	pair.a.createProject(t, project, "Bus outage")
 	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
@@ -138,16 +142,20 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 		awaitOnTheRoomBus(t, pair, process, multiprocessSigningKey)
 	}
 	recovered := time.Now()
+	var offset time.Duration
+	advanceRecoveryTo := func(age time.Duration) {
+		t.Helper()
+		offset = max(offset, time.Until(recovered.Add(age)))
+		writeOutageClockOffset(t, clockFile, offset)
+	}
 	requireCursorCrosses(t, alice, bob, outageCursors+3)
 	requireCursorCrosses(t, bob, alice, outageCursors+3)
-	if remaining := time.Until(recovered.Add(15 * time.Second)); remaining > 0 {
-		testwait.Span(t, remaining, "browser pages renew their awareness every 15 seconds")
-	}
+	awaitPostgresAwarenessFence(t, pair, artifactID, alice, bob)
+	advanceRecoveryTo(15 * time.Second)
 	requireCursorCrosses(t, alice, bob, outageCursors+4)
 	requireCursorCrosses(t, bob, alice, outageCursors+4)
-	if remaining := time.Until(recovered.Add(30 * time.Second)); remaining > 0 {
-		testwait.Span(t, remaining, "the recovery contract permits Postgres awareness for 30 seconds after both processes reconnect")
-	}
+	testwait.Span(t, 3*time.Second, "allow awareness already sent before the recovery bound to finish reaching Postgres")
+	advanceRecoveryTo(30 * time.Second)
 	postgresBefore(`{"outage_test_barrier":"recovery-bound"}`)
 	requireCursorCrosses(t, alice, bob, outageCursors+5)
 	requireCursorCrosses(t, bob, alice, outageCursors+5)
@@ -163,6 +171,42 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 		t.Fatalf("Postgres awareness continued after recovery: %q, want no notifications", sent)
 	}
 	t.Logf("Postgres awareness stopped within 30 seconds of NATS recovery while cursors and presence still crossed both processes")
+}
+
+func awaitPostgresAwarenessFence(t *testing.T, pair *dispatchPair, artifactID string, alice, bob *outageBrowser) {
+	t.Helper()
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		testwait.Eventually(t, "process "+pair.name(process)+" to finish the awareness sends it started before reconnecting", func() bool {
+			return process.roomCounters(t, artifactID).AwarenessRelayIdle
+		})
+	}
+	for i, side := range []struct {
+		sender   *dispatchProcess
+		receiver *outageBrowser
+	}{{pair.a, bob}, {pair.b, alice}} {
+		client := uint64(9001 + i)
+		state := cursorState("Postgres awareness fence", i+1)
+		message := map[string]any{"s": roleProcessID(t, side.sender), "r": artifactID, "n": 1}
+		payload := sealPostgresAwareness(t, message, roomProofAwarenessUpdate(t, client, 1, state))
+		if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, $2)`, postgresAwarenessChannel, payload); err != nil {
+			t.Fatalf("send the Postgres awareness fence for %s: %v", side.receiver.name, err)
+		}
+		if err := side.receiver.reader.WaitForAwareness(outageWithin, holdsState(client, state)); err != nil {
+			t.Fatalf("%s did not see the Postgres awareness fence: %v", side.receiver.name, err)
+		}
+	}
+	t.Log("both processes passed the Postgres awareness fence before the first clock advance")
+}
+
+func writeOutageClockOffset(t *testing.T, path string, offset time.Duration) {
+	t.Helper()
+	next := path + ".next"
+	if err := os.WriteFile(next, []byte(offset.String()), 0600); err != nil {
+		t.Fatalf("write the document clock offset: %v", err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		t.Fatalf("publish the document clock offset: %v", err)
+	}
 }
 
 func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {

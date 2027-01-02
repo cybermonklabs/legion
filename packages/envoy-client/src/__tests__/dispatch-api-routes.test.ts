@@ -106,10 +106,12 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
       expect({ name, writes: writes.length > 0 }).toEqual({ name, writes: true });
       continue;
     }
+    // The raw keyed call sends the route it was given, even if a typed method has moved to v2.
+    if (name === "sendKeyedCreate") expect(writes).toHaveLength(1);
     for (const write of writes) {
       const row = writeRoute(write.method, write.path);
       if (row === undefined) rowless.push(`${name}: ${write.method} ${write.path}`);
-      else reached.add(`${row.method} ${row.pattern}`);
+      else if (name !== "sendKeyedCreate") reached.add(`${row.method} ${row.pattern}`);
     }
   }
   expect(rowless).toEqual([]);

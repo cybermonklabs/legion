@@ -236,6 +236,7 @@ type v2IssueListTextKey struct {
 	examined     bool
 	count        bool
 	index        bool
+	allStatuses  bool
 	board        bool
 	stored       bool
 	drops        bool
@@ -473,6 +474,11 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				case key.board && order.ofColumns():
 				case order.ofColumns() && !key.pinned && !key.count && !key.routes:
 					add(key)
+					if plain.ProjectScan && key.index && (order == v2OrderRank || order == v2OrderRankReversed) {
+						withoutStatus := key
+						withoutStatus.allStatuses = true
+						add(withoutStatus)
+					}
 					if !plain.ProjectScan {
 						key.everyProject = true
 						add(key)

@@ -2,7 +2,6 @@ import {
   captureCommand,
   dispatchApiAnswer,
   dispatchCreateKey,
-  dispatchCreateStore,
   dispatchKeyedRuntime,
   Unreadable,
 } from "./commands.ts";
@@ -29,10 +28,18 @@ import type { ReportDelivery } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
 import { artifactCreatePath, readCompleteDispatchList } from "./record-doc.ts";
 import { assertReportDestination, REPORT_ISSUE } from "./report-destination.ts";
+import { dispatchCreateStore } from "./run-report-file.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export class DispatchCreateUnknown extends Error {
   override name = "DispatchCreateUnknown";
+
+  constructor(
+    message: string,
+    readonly destination: string
+  ) {
+    super(message);
+  }
 }
 
 export class DispatchCreateCommittedUnattributed extends DispatchCreateUnknown {
@@ -92,7 +99,9 @@ export async function failureCreateRoute(
   const expired = isDispatchCreateExpired(firstPostAt);
   const started = firstPostAt !== undefined;
   const loginUnproved = started && active?.login === undefined;
-  const readBackOnly = !!(active?.committed || active?.confirmed || active?.refusal);
+  const readBackOnly = Boolean(
+    active?.committed || active?.confirmed || active?.refusal || active?.supersededBy
+  );
   return { path, previousPaths, latest, saved, expired, started, loginUnproved, readBackOnly };
 }
 
@@ -156,13 +165,15 @@ export async function recoverFailureCreate(
 export async function savedFailurePost(
   destination: string | undefined,
   key: string | undefined,
-  resource: "comments" | "artifacts" = "comments"
+  resource: "comments" | "artifacts" = "comments",
+  options: { followSavedDestination?: boolean } = {}
 ): Promise<SavedFailurePost | undefined> {
   const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
   if (!issue || !key) return;
   const { path, previousPaths, latest, saved, readBackOnly, loginUnproved } =
     await failureCreateRoute(issue, key, resource);
   if (
+    !options.followSavedDestination &&
     resource === "comments" &&
     saved?.path === path &&
     saved.request?.body.issue !== issue &&
@@ -220,6 +231,7 @@ export async function sendFailureWithDestination(
     };
   }
   let receiptIssue: string | undefined;
+  let lastReadIssue: string | undefined;
   function matchedReceipt(row: unknown, attempt: DispatchCreateAttempt, issue: string): string {
     const id = stringField(row, "id");
     const author = field(row, "author");
@@ -243,6 +255,7 @@ export async function sendFailureWithDestination(
   async function readReceipt(attempt: DispatchCreateAttempt) {
     const issue = commentAttemptIssue(attempt);
     if (!issue) return null;
+    lastReadIssue = issue;
     let history: Record<string, unknown>[];
     try {
       history = await readCompleteDispatchList(
@@ -291,16 +304,43 @@ export async function sendFailureWithDestination(
     if (receipt) receiptIssue = issue;
     return receipt;
   }
+  const { prepareBody } = delivery;
+  const prepareText =
+    prepareBody &&
+    (async (owner: string) => {
+      const body = await prepareBody(`dispatch://${owner}`);
+      return failureCommentBody({ ...delivery, body });
+    });
   let key = delivery.key;
   let text = failureCommentBody(delivery);
+  let replacementReserved = false;
   const seen = new Set<string>();
   for (;;) {
     checkWakeDeadline();
     if (seen.has(key)) throw new Error("Cyclic Dispatch failure supersession");
     seen.add(key);
-    const route = await failureCreateRoute(issue, key, "comments");
-    if (seen.size > 1 && !route.started && !route.readBackOnly && !reserveReplacement()) {
+    let route = await failureCreateRoute(issue, key, "comments");
+    const savedBody = route.saved?.request?.body;
+    if (route.saved?.path === finalCommentPath && savedBody) {
+      issue = failureIssue(`dispatch://${stringField(savedBody, "issue")}`);
+      text = stringField(savedBody, "body");
+    } else if (!route.saved && replacementIssue && replacementIssue !== issue) {
+      issue = replacementIssue;
+      route = await failureCreateRoute(issue, key, "comments");
+    }
+    if (
+      seen.size > 1 &&
+      !route.started &&
+      !route.readBackOnly &&
+      !replacementReserved &&
+      !reserveReplacement()
+    ) {
       throw new Error("The report resend is queued for a later wake");
+    }
+    replacementReserved = false;
+    if (prepareText && !route.saved?.request && !route.started && !route.readBackOnly) {
+      await getLogin();
+      text = await prepareText(issue);
     }
     const body = { issue, body: text };
     const recovery: DispatchCreateRecovery = {
@@ -327,7 +367,21 @@ export async function sendFailureWithDestination(
     };
     const result =
       replacementIssue && replacementIssue !== issue && route.expired && !route.readBackOnly
-        ? await replaceFailureDestination(route, key, body, replacementIssue, recovery, getLogin)
+        ? await replaceFailureDestination(
+            route,
+            key,
+            body,
+            replacementIssue,
+            recovery,
+            getLogin,
+            prepareText &&
+              (async () => {
+                if (!reserveReplacement())
+                  throw new Error("The report resend is queued for a later wake");
+                replacementReserved = true;
+                return prepareText(replacementIssue);
+              })
+          )
         : await recoverFailureCreate(route, key, body, recovery, prepareComment);
     if (result.status === "superseded") {
       if (result.next.path !== finalCommentPath) {
@@ -356,8 +410,10 @@ export async function sendFailureWithDestination(
     const detail = "detail" in result ? `: ${result.detail}` : "";
     const error = `Dispatch failure report has no confirmed receipt${detail}`;
     if (result.status === "unknown") {
-      if (result.committed) throw new DispatchCreateCommittedUnattributed(error);
-      throw new DispatchCreateUnknown(error);
+      const owner = commentIssuePath.exec(result.endpoint)?.[1] ?? lastReadIssue ?? issue;
+      const destination = `dispatch://${owner}`;
+      if (result.committed) throw new DispatchCreateCommittedUnattributed(error, destination);
+      throw new DispatchCreateUnknown(error, destination);
     }
     throw new Error(error);
   }
@@ -369,7 +425,8 @@ async function replaceFailureDestination(
   body: { issue: string; body: string },
   replacementIssue: string,
   recovery: DispatchCreateRecovery,
-  getLogin: () => Promise<string>
+  getLogin: () => Promise<string>,
+  prepareReplacement?: () => Promise<string>
 ) {
   let savedText: string | undefined;
   const result = await recoverDispatchCreate(
@@ -397,12 +454,13 @@ async function replaceFailureDestination(
   }
   const session = proxySession();
   requireDispatchKeySession(login, session);
+  const replacementText = prepareReplacement ? await prepareReplacement() : savedText;
   const replacement = await supersedeDispatchCreate(
     { path: route.path, logicalKey: key, previousPaths: route.previousPaths },
     {
       path: finalCommentPath,
       logicalKey: dispatchCreateKey("failure-comment-supersession", key, replacementIssue),
-      body: { issue: replacementIssue, body: savedText },
+      body: { issue: replacementIssue, body: replacementText },
       login,
       session,
     },

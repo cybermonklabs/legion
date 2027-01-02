@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -405,7 +406,12 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	notes := apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe second version.\n")
 	w.Values["notes"] = notes.Artifact.ID
 	w.Values["notesSlug"] = notes.Artifact.Slug
-	testserver.OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
+	approval := testserver.OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
+	opened := apitest.KindEventsAfter(t, w.Raw, "ask.opened", approval, 0)
+	if len(opened) != 1 {
+		t.Fatalf("approval ask %s has %d opening events, want one", approval, len(opened))
+	}
+	w.Values["approvalEvent"] = strconv.FormatInt(opened[0].ID, 10)
 	w.As(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 	links := apitest.UploadDocument(t, w.Rig.Handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")

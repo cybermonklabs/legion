@@ -32,6 +32,7 @@ const nonInboxCommands = new Set([
 const directCommands = new Set(["dispatch", "git", "gh", "gh-app-token", "envoy", "omp", "ctx"]);
 const brokerWorkers = [
   "./act-send.ts",
+  "./dispatch-list-transport.ts",
   "./daily-review-repair-transport.ts",
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
@@ -95,6 +96,7 @@ export function dispatchVisibleDestination(
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
+  if (subcommand === "proxy") return "dispatch proxy";
   if (
     subcommand === "api" &&
     args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))

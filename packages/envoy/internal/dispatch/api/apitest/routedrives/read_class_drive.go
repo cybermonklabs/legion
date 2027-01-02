@@ -25,6 +25,10 @@ var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+webs
 	`from\s+\(select\s+` + regexp.QuoteMeta(searchkit.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
 
 var ReadRowDrives = map[string]apitest.RowDrive{
+	"GET /api/v2/events/{id}": {
+		Target:    "/api/v2/events/$approvalEvent?assignee=me&kind=approval&project=$project",
+		Statement: apitest.StatementOf(`\bwhere\s+e\.id\s*=\s*\$1\s+and\s+e\.id\s*<=\s*\$2\s+and\s+e\.type\s+in\b`),
+	},
 	"GET /api/v1":          {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
 	"GET /api/v1/limits":   {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
 	"GET /api/v1/deploys":  {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},

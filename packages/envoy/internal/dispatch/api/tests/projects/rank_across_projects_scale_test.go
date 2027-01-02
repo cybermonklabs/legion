@@ -69,7 +69,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `vacuum (analyze) issues`); err != nil {
 		t.Fatal(err)
 	}
 	everyProject, oneProject := []string{"issues_rank_list_order"}, []string{"issues_project_rank_order"}

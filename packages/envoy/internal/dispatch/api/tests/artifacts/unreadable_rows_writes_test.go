@@ -473,6 +473,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	blankEdit := seeds.As("PATCH /api/v2/messages/{id}", "with a blank body", seeds.Message("A note the blank edit names."))
 	blankEdit.Body = map[string]any{"body": " "}
 	writes = append(writes, blankEdit,
+		seeds.ApprovalCorrection(private),
 		seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark that is open already.")),
 		seeds.As("PUT /api/v2/comments/{id}/state accepted", "of a suggestion accepted already", seeds.AcceptedSuggestion("echo")))
 	rows := seeds.Seed(writes, private)
@@ -530,7 +531,8 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	rig, seeds := newUnreadableRowSeeds(t, apitest.NewServiceTokenIssuer(t))
 	place := seeds.Place(apitest.BrokerTestProject)
 	sent := seeds.RouteWrites()
-	sent = append(sent, seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark opened again under a key.")))
+	sent = append(sent, seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark opened again under a key.")),
+		seeds.ApprovalCorrection(place))
 	writes := map[string][]testserver.UnreadableRowWrite{}
 	for _, write := range sent {
 		name := write.Method + " " + write.Path

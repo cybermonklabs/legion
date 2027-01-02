@@ -87,7 +87,9 @@ export async function retryWakeReports(
       if (!file) await sendWakeReport(state, failure, previous, retryOf);
       continue;
     }
-    const saved = await savedFailurePost(previous.destination, previous.deliveryKey);
+    const saved = await savedFailurePost(previous.destination, previous.deliveryKey, "comments", {
+      followSavedDestination: true,
+    });
     if (!saved) {
       if (previous.pending.includes("owner")) {
         await queueWakeReport(state, { ...failure, recoveredReport: retryOf });

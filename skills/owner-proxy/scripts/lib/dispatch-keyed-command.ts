@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactPostDestination } from "./dispatch-artifact-route.ts";
+import {
+  dispatchDeliveryAttemptId,
+  finalCreateScope,
+  finalDispatchAskPath,
+} from "./dispatch-create-journal.ts";
 import { dispatchOwnSessionEnv } from "./dispatch-key-credential.ts";
 import { asObject } from "./json.ts";
 
@@ -87,6 +92,16 @@ export function finalDispatchCommentDestination(
     return `dispatch://${field === "reply_to" ? "comment" : field}/${value}`;
 }
 
+export function finalDispatchJournalDestination(path: string, body: string): string | undefined {
+  if (path !== finalDispatchAskPath && dispatchDeliveryAttemptId(path) === undefined) return;
+  try {
+    const request = asObject(JSON.parse(body));
+    if (request) return finalCreateScope(path, request);
+  } catch {
+    return;
+  }
+}
+
 export function legacyDispatchCommentDestination(path: string) {
   const match = /^\/api\/v[12]\/(issues|artifacts)\/([^/?]+)\/comments$/.exec(path);
   if (match?.[1] === "issues" && issueKey.test(match[2])) return `dispatch://${match[2]}`;
@@ -129,7 +144,9 @@ function proxyAdmission(cmd: readonly string[], stdin?: string): Admission | und
   if (mode !== "post" || cmd.length !== 13 || !path || !key || !login || stdin === undefined)
     return;
   const destination =
-    finalDispatchCommentDestination(path, stdin) ?? legacyDispatchCommentDestination(path);
+    finalDispatchCommentDestination(path, stdin) ??
+    finalDispatchJournalDestination(path, stdin) ??
+    legacyDispatchCommentDestination(path);
   if (destination) return { destination, requiresVerifiedStart: true };
 }
 
@@ -346,7 +363,7 @@ export async function recordVerifiedDispatchStart(signal?: AbortSignal): Promise
 
 async function withDispatchStartSocket(
   checkDeadline: () => void,
-  recordStart: (() => Promise<void>) | undefined,
+  recordStart: () => Promise<void>,
   launch: (socket: string) => Promise<KeyedCommandResult>
 ): Promise<KeyedCommandResult> {
   const directory = await mkdtemp(join(tmpdir(), "op-start-"));
@@ -357,7 +374,7 @@ async function withDispatchStartSocket(
     const acknowledge = AsyncResource.bind(async () => {
       try {
         checkDeadline();
-        await recordStart?.();
+        await recordStart();
         checkDeadline();
         return new Response(null, { status: 204 });
       } catch {
@@ -413,6 +430,8 @@ export function createDispatchKeyedRuntime({
           throw new Error("Unexpected Dispatch keyed start callback");
         const spawn = async () => {
           checkDeadline();
+          if (admission.requiresVerifiedStart && typeof recordStart !== "function")
+            throw new Error("Dispatch keyed POST requires a durable start callback");
           await beforeSpawn?.();
           const collect = (childEnv: Record<string, string | undefined>) => {
             checkDeadline();
@@ -421,7 +440,7 @@ export function createDispatchKeyedRuntime({
               throw new Error("Invalid Dispatch keyed command timeout");
             return collectProcess(cmd, { ...configured, env: childEnv, timeoutMs });
           };
-          return admission.requiresVerifiedStart
+          return recordStart
             ? withDispatchStartSocket(checkDeadline, recordStart, (socket) =>
                 collect({ ...env, [startSocketEnv]: socket })
               )

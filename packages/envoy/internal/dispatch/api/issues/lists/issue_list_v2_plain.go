@@ -130,7 +130,11 @@ func issuePlainColumnListingV2Query(k v2IssueListTextKey) string {
 	switch {
 	case k.index:
 		last, with = 3, `with `
-		arms = IssueListStatusFilter + `
+		status := IssueListStatusFilter
+		if k.allStatuses {
+			status = `(cardinality($2::text[]) = 0)`
+		}
+		arms = status + `
 		  and ` + access.ProjectClause("i.project_key", "$3")
 	case k.stored:
 		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
@@ -276,6 +280,8 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 	if !count && !routes && read.window.After != nil {
 		key.counted, key.behind = false, true
 	}
+	key.allStatuses = !count && !routes && key.index && key.filters.ProjectScan && len(read.statuses) == 0 &&
+		(key.order == v2OrderRank || key.order == v2OrderRankReversed)
 	return v2IssueListText(key)
 }
 

@@ -1,3 +1,4 @@
+import { shadowAskAct } from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import { answerOf } from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
 import {
   asObject,
@@ -5,7 +6,6 @@ import {
   isStrings,
   stringField,
 } from "../../../skills/owner-proxy/scripts/lib/json.ts";
-import { shadowAskAct } from "./ask-marker.ts";
 import {
   type GraphAct,
   type GraphEntry,

@@ -39,7 +39,8 @@ function documentKeys(row: Record<string, unknown> | undefined): unknown[] {
 
 function approvalRevision(
   approval: Record<string, unknown> | undefined,
-  keys: unknown[]
+  keys: unknown[],
+  versionField: "version" | "requested_version"
 ): JsonValue {
   const documents = approval?.documents ?? [approval];
   if (!Array.isArray(documents) || documents.length === 0) {
@@ -48,7 +49,7 @@ function approvalRevision(
   const revision = documents.map((value) => {
     const document = object(value);
     const artifactId = text(document?.artifact_id);
-    const version = document?.version;
+    const version = document?.[versionField];
     if (
       !artifactId ||
       typeof version !== "number" ||
@@ -63,7 +64,7 @@ function approvalRevision(
   return { documents: revision.sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)) };
 }
 
-export function askItem(value: unknown, kind: WireKind): SourceItem {
+export function askItem(value: unknown, kind: WireKind, waitingList = false): SourceItem {
   const row = object(value);
   const id = text(row?.id);
   if (!row || !id || row.kind !== kind) throw new Error(`Dispatch returned an invalid ${kind} ask`);
@@ -92,12 +93,13 @@ export function askItem(value: unknown, kind: WireKind): SourceItem {
   ];
   const revision =
     kind === "approval"
-      ? approvalRevision(approval, keys)
+      ? approvalRevision(approval, keys, waitingList ? "requested_version" : "version")
       : row.edited_at == null
         ? null
         : timestamp(row.edited_at, "ask edited_at");
   const arrived = timestamp(row.created_at, "ask arrival");
-  const request = kind === "approval" ? projectedApprovalRequest(row, arrived) : undefined;
+  const request =
+    kind === "approval" && !waitingList ? projectedApprovalRequest(row, arrived) : undefined;
   return {
     item,
     project,

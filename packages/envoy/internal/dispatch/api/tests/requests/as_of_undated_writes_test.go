@@ -828,6 +828,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the clear, then a callout under the deleted block's id", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCA", "An orphan's cleared block")
 		comment := world.comment(t, "beta")
 		ask := world.ask(t, "beta")
@@ -849,6 +850,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	})
 
 	t.Run("the clear, then the mark restored", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCB", "A mark restored after the clear")
 		comment := world.comment(t, "beta")
 		held := *comment.Anchor.BlockID
@@ -863,6 +865,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	})
 
 	t.Run("the clear, a body edit, then the mark restored", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCE", "A body edit after the clear")
 		comment := world.comment(t, "beta")
 		held := *comment.Anchor.BlockID
@@ -878,6 +881,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	})
 
 	t.Run("the clear, the mark restored across two paragraphs, then their merge", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCF", "A mark restored across two paragraphs")
 		comment := world.comment(t, "beta")
 		held := *comment.Anchor.BlockID
@@ -899,6 +903,7 @@ func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
 	t.Parallel()
 
 	t.Run("an accept that writes a callout under another id", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCG", "An accept that clears the block")
 		created := apitest.SessionRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.key+"/comments", map[string]any{
 			"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "quote": "Alpha beta."},
@@ -918,6 +923,7 @@ func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
 	})
 
 	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
 		comment := world.comment(t, "beta")
 		world.settleSpec(t)
@@ -937,6 +943,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a backfill's pin, then the clear", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCC", "A pin a backfill wrote, then the clear")
 		comment := world.comment(t, "beta")
 		ask := world.ask(t, "beta")
@@ -956,6 +963,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("a legacy orphan pinned with no event, then the clear", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCD", "A legacy orphan pinned with no event")
 		comment := world.comment(t, "beta")
 		held := *comment.Anchor.BlockID
@@ -972,6 +980,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("a backfill's pin, then the clear of an attached row", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCH", "A clear of an attached row")
 		comment := world.comment(t, "Alpha beta")
 		ask := world.ask(t, "Alpha beta")
@@ -996,6 +1005,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("a legacy orphaning with no event, then a restoration that pins the block", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCJ", "A restoration that pins the block")
 		comment := world.comment(t, "beta")
 		world.settleSpec(t)
@@ -1011,6 +1021,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("an undated orphaning, then the mark restored in another block", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCK", "A mark restored in another block")
 		comment := world.comment(t, "beta")
 		world.settleSpec(t)
@@ -1024,6 +1035,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("an undated orphaning, then the block deleted", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCL", "A clear of an already orphaned row")
 		comment := world.comment(t, "beta")
 		held := *comment.Anchor.BlockID
@@ -1038,6 +1050,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 	})
 
 	t.Run("an attached anchor, then its block deleted", func(t *testing.T) {
+		t.Parallel()
 		world := newClearedAnchorWorld(t, "AOCM", "A first orphaning")
 		comment := world.comment(t, "beta")
 		ask := world.ask(t, "beta")

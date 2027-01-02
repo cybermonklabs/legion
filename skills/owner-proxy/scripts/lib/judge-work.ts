@@ -3,7 +3,7 @@ import type { Mode } from "./config.ts";
 import { isLifecycleEntry, type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
-import { requestMicros } from "./judge-request.ts";
+import { compareDispatchReplies, requestMicros } from "./judge-request.ts";
 import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
@@ -20,6 +20,7 @@ export interface JudgeWork {
   arrived: string | null;
   revision_arrived?: string;
   request_seq?: number;
+  last_reply_at?: string | null;
   observed_at?: string;
   observation_source?: string;
   free_at: string | null;
@@ -54,7 +55,7 @@ export function readWork(value: unknown): JudgeWork {
     throw new Error("The item has no supported judge kind");
   }
   const { kind, item, entry_id, revision, arrived, free_at, project, mode, slot, packetDir } = raw;
-  const { revision_arrived, request_seq } = raw;
+  const { revision_arrived, request_seq, last_reply_at } = raw;
   if (
     (revision_arrived !== undefined &&
       (typeof revision_arrived !== "string" || requestMicros(revision_arrived) === undefined)) ||
@@ -65,6 +66,14 @@ export function readWork(value: unknown): JudgeWork {
         request_seq < 1))
   ) {
     throw new Error("The judge work item has an invalid Dispatch request binding");
+  }
+  if (
+    last_reply_at !== undefined &&
+    ((kind !== "approvals" && kind !== "questions") ||
+      (last_reply_at !== null &&
+        (typeof last_reply_at !== "string" || requestMicros(last_reply_at) === undefined)))
+  ) {
+    throw new Error("The judge work item has an invalid Dispatch reply time");
   }
   if (
     typeof item !== "string" ||
@@ -113,6 +122,7 @@ export function readWork(value: unknown): JudgeWork {
     arrived: arrived === null ? null : utcTime(arrived, "arrived"),
     ...(revision_arrived === undefined ? {} : { revision_arrived }),
     ...(request_seq === undefined ? {} : { request_seq }),
+    ...(last_reply_at !== undefined && { last_reply_at }),
     ...(observed && {
       observed_at: observed.observed_at,
       observation_source: observed.observation_source as string,
@@ -128,7 +138,11 @@ export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
     isLifecycleEntry(entry) &&
     entry.kind === work.kind &&
     entry.item === work.item &&
-    isDeepStrictEqual(entry.revision, work.revision)
+    isDeepStrictEqual(entry.revision, work.revision) &&
+    (compareDispatchReplies(entry.last_reply_at, work.last_reply_at) === 0 ||
+      ((entry.type === "handled" || entry.type === "owner_answer") &&
+        entry.state === "closed" &&
+        entry.historical_event !== true))
   );
 }
 
@@ -142,6 +156,7 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     arrived,
     revision_arrived,
     request_seq,
+    last_reply_at,
     observed_at,
     observation_source,
     free_at,
@@ -156,6 +171,7 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     arrived,
     revision_arrived,
     request_seq,
+    ...(last_reply_at !== undefined && { last_reply_at }),
     observed_at,
     observation_source,
     free_at,

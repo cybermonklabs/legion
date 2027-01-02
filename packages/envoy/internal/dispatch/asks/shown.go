@@ -442,6 +442,49 @@ func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 	}}
 }
 
+// WaitingScope narrows the waiting asks that a request may see.
+type WaitingScope struct {
+	Projects, ExcludeProjects         []string
+	Kind, Turn, ExcludeQuestionPrefix string
+}
+
+// InWaitingScope narrows the Inbox by project, kind, turn and question prefix.
+func (c Case) InWaitingScope(scope WaitingScope) Case {
+	write := c.write
+	c.write = func(s *statement) {
+		write(s)
+		if len(scope.Projects) != 0 || len(scope.ExcludeProjects) != 0 {
+			s.where(ProjectScopePredicate(`a.project_key`, s.arg(scope.Projects), s.arg(scope.ExcludeProjects)))
+		}
+		if scope.Kind != "" {
+			s.where(`a.kind = ` + s.arg(scope.Kind))
+		}
+		if scope.Turn != "" {
+			s.where(`a.turn = ` + s.arg(scope.Turn))
+		}
+		if scope.ExcludeQuestionPrefix != "" {
+			s.where(`(a.kind <> 'question' or not starts_with(a.question, ` + s.arg(scope.ExcludeQuestionPrefix) + `))`)
+		}
+	}
+	return c
+}
+
+// ApprovalDocumentSlugsSQL adds each requested document’s slug within its project.
+func ApprovalDocumentSlugsSQL(approval, project, document string) string {
+	return `(select coalesce(jsonb_agg(` + document + ` || jsonb_strip_nulls(jsonb_build_object('slug', d.slug))
+			order by requested.position), '[]'::jsonb)
+		from jsonb_array_elements(coalesce(` + approval + `->'documents', jsonb_build_array(` + approval + `)))
+			with ordinality as requested(document, position)
+		left join artifacts d on d.id = ` + store.CastableUUID(`requested.document->>'artifact_id'`) + `
+			and d.project_key = ` + project + `)`
+}
+
+// ProjectScopePredicate is the selection shared by Inbox rows and their events.
+func ProjectScopePredicate(project, included, excluded string) string {
+	return `(cardinality(` + included + `::text[]) = 0 or ` + project + ` = any(` + included + `))
+		and not (coalesce(` + project + `, '') = any(` + excluded + `::text[]))`
+}
+
 const (
 	oldestFirst = `a.created_at, a.id`
 	active      = `coalesce(a.last_reply_at, a.created_at)`

@@ -126,6 +126,9 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, write func(context.Co
 	t.Helper()
 	ctx := testwait.Context(t)
 	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("build the memory snapshot fixture: %w", err)
+		}
 		return write(ctx, handler)
 	}); err != nil {
 		t.Fatal(err)

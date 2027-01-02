@@ -10,6 +10,8 @@ export interface DispatchCreateStore {
   readRows(file: FileHandle, journal: string): Promise<Record<string, unknown>[]>;
 }
 
+export const finalDispatchAskPath = "/api/v2/asks";
+
 export type CreateBody =
   | {
       body: string;
@@ -24,7 +26,22 @@ export type CreateBody =
   | { name: string; content: string; summary?: string; precondition?: { document: string } }
   | { ops: readonly unknown[]; precondition: { document: string }; summary?: string }
   | { summary: string }
-  | { kind: "question"; question: string; asked_of: string };
+  | { kind: "question"; question: string; asked_of: string }
+  | { delivery: string; actor?: Record<string, unknown> }
+  | {
+      issue?: string;
+      artifact?: string;
+      question: string;
+      options?: readonly { label: string; id?: string; description?: string }[];
+      multiple?: boolean;
+      urgency?: string;
+      asked_of?: string;
+      anchor?: Record<string, unknown>;
+      under?: string;
+      after?: string;
+      responds_to?: string;
+      actor?: Record<string, unknown>;
+    };
 
 export function createBodyKind(body: Readonly<Record<string, unknown>>) {
   if (typeof body.body === "string") return "comment";
@@ -43,6 +60,15 @@ export function createBodyKind(body: Readonly<Record<string, unknown>>) {
   ) {
     return "ask";
   }
+  if (finalAskDestination(body)) return "final_ask";
+  if (
+    typeof body.delivery === "string" &&
+    body.delivery.trim() &&
+    (body.actor === undefined || asObject(body.actor)) &&
+    Object.keys(body).every((key) => key === "delivery" || key === "actor")
+  ) {
+    return "redelivery";
+  }
 }
 
 export function bindSessionArtifactActor(body: Record<string, unknown>, session: string) {
@@ -58,7 +84,25 @@ interface AttemptIdentity {
 export type CreateObservation =
   | { type: "dispatch_create_refused"; code: string }
   | { type: "dispatch_create_key_held"; status: 422; code: "KEY_REUSED" }
-  | { type: "dispatch_create_committed" | "dispatch_create_confirmed" | "dispatch_create_unknown" };
+  | { type: "dispatch_create_ask_in_flight"; status: 409; code: "KEY_IN_FLIGHT" }
+  | {
+      type:
+        | "dispatch_create_committed"
+        | "dispatch_create_confirmed"
+        | "dispatch_create_unknown"
+        | "dispatch_create_handoff_absent";
+    };
+
+export function canObserveDispatchCreatePredecessor(
+  state: AttemptState | undefined,
+  type: string
+): boolean {
+  if (type === "dispatch_create_handoff_absent") return Boolean(state?.handoffTo);
+  return (
+    Boolean(state?.handoffTo || state?.handoffStarted) &&
+    (type === "dispatch_create_confirmed" || type === "dispatch_create_unknown")
+  );
+}
 
 interface CreateHandoff {
   type: "dispatch_create_handoff";
@@ -119,6 +163,8 @@ const finalArtifactPath =
   /^\/api\/v2\/artifacts\?(?:issue=([A-Z][A-Z0-9]*-\d+)|project=([A-Z][A-Z0-9]*))$/;
 const artifactOperationPath = /^\/api\/v[12]\/artifacts\/([^/]+)\/(edits|approval-requests)$/;
 const documentId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const deliveryAttemptPath =
+  /^\/api\/v2\/deliveries\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?::|%3[aA])(session|role)(?::|%3[aA])([A-Za-z0-9._~!$&'()*+,;=@-]+)\/attempts$/;
 const issueKey = /^[A-Z][A-Z0-9]*-\d+$/;
 const projectKey = /^[A-Z][A-Z0-9]*$/;
 const commentTargets = ["issue", "artifact", "agent", "reply_to", "ask"] as const;
@@ -130,6 +176,16 @@ const pathOrigin = "http://dispatch";
 
 function isExactApiPath(path: string): boolean {
   return !path.includes("#") && URL.parse(path, pathOrigin)?.href === `${pathOrigin}${path}`;
+}
+
+export function dispatchDeliveryAttemptId(path: string): string | undefined {
+  const match = deliveryAttemptPath.exec(path);
+  if (match && isExactApiPath(path)) return `${match[1].toLowerCase()}:${match[2]}:${match[3]}`;
+}
+
+export function canonicalDispatchCreatePath(path: string): string {
+  const delivery = dispatchDeliveryAttemptId(path);
+  return delivery === undefined ? path : `/api/v2/deliveries/${delivery}/attempts`;
 }
 
 function artifactOperation(path: string) {
@@ -212,7 +268,12 @@ export function isFinalArtifactWritePath(path: string): boolean {
 }
 
 export function isFinalCreatePath(path: string): boolean {
-  return path === "/api/v2/comments" || isFinalArtifactWritePath(path);
+  return (
+    path === "/api/v2/comments" ||
+    path === finalDispatchAskPath ||
+    isFinalArtifactWritePath(path) ||
+    dispatchDeliveryAttemptId(path) !== undefined
+  );
 }
 
 export function isPreviousCreatePath(path: string): boolean {
@@ -228,8 +289,61 @@ export function isDispatchCreatePath(path: string): boolean {
   );
 }
 
+const askTextFields = ["urgency", "asked_of", "under", "after", "responds_to"] as const;
+const askFields = new Set([
+  ...askTextFields,
+  "issue",
+  "artifact",
+  "question",
+  "options",
+  "multiple",
+  "anchor",
+  "actor",
+]);
+
+function finalAskDestination(body: Readonly<Record<string, unknown>>): string | undefined {
+  const { issue, artifact, question, options, multiple, anchor, actor } = body;
+  const session = asObject(actor);
+  if (
+    typeof question !== "string" ||
+    !question.trim() ||
+    !Object.keys(body).every((field) => askFields.has(field)) ||
+    askTextFields.some((field) => body[field] !== undefined && typeof body[field] !== "string") ||
+    (multiple !== undefined && typeof multiple !== "boolean") ||
+    (anchor !== undefined && !asObject(anchor)) ||
+    (actor !== undefined &&
+      (session?.kind !== "session" || typeof session.id !== "string" || !session.id.trim())) ||
+    (options !== undefined &&
+      (!Array.isArray(options) ||
+        options.length > 8 ||
+        options.some((option) => {
+          const choice = asObject(option);
+          return (
+            typeof choice?.label !== "string" ||
+            !choice.label.trim() ||
+            (choice.description !== undefined && typeof choice.description !== "string") ||
+            (choice.id !== undefined && typeof choice.id !== "string")
+          );
+        })))
+  ) {
+    return;
+  }
+  if (typeof issue === "string" && artifact === undefined && issueKey.test(issue))
+    return `dispatch://${issue}`;
+  if (typeof artifact === "string" && issue === undefined && documentId.test(artifact))
+    return `dispatch://artifact/${artifact}`;
+}
+
 export function finalCreateScope(path: string, body: Record<string, unknown>): string {
   const kind = createBodyKind(body);
+  if (path === finalDispatchAskPath && kind === "final_ask") {
+    const destination = finalAskDestination(body);
+    if (destination) return destination;
+  }
+  if (kind === "redelivery") {
+    const delivery = dispatchDeliveryAttemptId(path);
+    if (delivery !== undefined) return `dispatch://delivery/${delivery}`;
+  }
   if (path === "/api/v2/comments" && kind === "comment" && body.ask_id === undefined) {
     const targets = commentTargets.filter((field) => body[field] !== undefined);
     const [target] = targets;
@@ -314,7 +428,7 @@ async function readAttempts(file: FileHandle, store: DispatchCreateStore): Promi
     ) {
       throw new Error("Invalid saved Dispatch create identity");
     }
-    const identity = { origin, path, key };
+    const identity = { origin, path: canonicalDispatchCreatePath(path), key };
     if (type === "dispatch_create_attempt" || type === "dispatch_create_replanned") {
       const { requestKey, keyed, login } = row;
       const body = asObject(row.body);
@@ -346,7 +460,7 @@ async function readAttempts(file: FileHandle, store: DispatchCreateStore): Promi
         (keyed === undefined ||
           (keyed === false && isFinalArtifactWritePath(path) && isDispatchCreateLogin(login))) &&
         (endpoint === undefined || typeof endpoint === "string") &&
-        (endpoint === path ||
+        ((endpoint !== undefined && canonicalDispatchCreatePath(endpoint) === identity.path) ||
           (!isFinalCreatePath(path) &&
             (endpoint === undefined ||
               (savedIssueCommentPath.test(path) &&
@@ -434,14 +548,27 @@ async function readAttempts(file: FileHandle, store: DispatchCreateStore): Promi
     ) {
       return { ...identity, type, status: row.status, code: row.code };
     } else if (
+      type === "dispatch_create_ask_in_flight" &&
+      path === finalDispatchAskPath &&
+      row.status === 409 &&
+      row.code === "KEY_IN_FLIGHT"
+    ) {
+      return { ...identity, type, status: row.status, code: row.code };
+    } else if (
       type === "dispatch_create_committed" ||
       type === "dispatch_create_confirmed" ||
-      type === "dispatch_create_unknown"
+      type === "dispatch_create_unknown" ||
+      type === "dispatch_create_handoff_absent"
     ) {
       return { ...identity, type };
     }
     throw new Error("Invalid saved Dispatch create record");
   });
+}
+
+export interface DispatchCreatePredecessor {
+  key: string;
+  source: AttemptState;
 }
 
 export interface AttemptState {
@@ -451,12 +578,17 @@ export interface AttemptState {
   endpoint?: string;
   login?: string;
   keyHeld?: boolean;
+  askInFlight?: boolean;
   refusal?: string;
   committed?: boolean;
   confirmed?: boolean;
   unknown?: boolean;
   handoffFrom?: string;
+  handoffStarted?: boolean;
   handoffTo?: string;
+  handoffAbsent?: boolean;
+  retiredHandoff?: DispatchCreatePredecessor;
+  supersededBeforeExpiry?: DispatchCreatePredecessor;
   supersededBy?: DispatchCreateSuccessor;
 }
 
@@ -476,11 +608,17 @@ export function noticeIssue(endpoint: string, body: Record<string, unknown>): st
 function applyDispatchCreateSupersession(
   paths: Map<string, Map<string, AttemptState>>,
   attempts: Map<string, AttemptState>,
-  row: AttemptIdentity & DispatchCreateSupersession
+  row: AttemptIdentity & DispatchCreateSupersession,
+  appending: boolean
 ) {
   const history = scopedDispatchCreateHistory(paths, row.path, row.key, row.previousPaths);
   const previousKey = savedDispatchCreateResumeKey(row.path, row.key, history);
   const previous = history.get(previousKey);
+  const firstPostAt = previous?.firstPostAt;
+  const legacyStart =
+    !appending && previous?.handoffStarted
+      ? previous.retiredHandoff?.source.firstPostAt
+      : undefined;
   const { body, login, session, requestKey, keyed, ...next } = row.next;
   const actor = asObject(body.actor);
   if (
@@ -488,8 +626,8 @@ function applyDispatchCreateSupersession(
     previous.path !== row.previousPath ||
     previousKey !== row.previousKey ||
     (previous.endpoint ?? previous.path) !== row.previousEndpoint ||
-    previous.firstPostAt === undefined ||
-    row.at - previous.firstPostAt < keyRetentionMs ||
+    firstPostAt === undefined ||
+    row.at - (legacyStart ?? firstPostAt) < keyRetentionMs ||
     previous.request.keyed === false ||
     previous.confirmed ||
     previous.committed ||
@@ -545,26 +683,40 @@ function applyDispatchCreateSupersession(
     path: next.path,
     login,
     request: { session, requestKey, keyed, body },
+    retiredHandoff: previous.retiredHandoff,
+    supersededBeforeExpiry:
+      row.at - firstPostAt < keyRetentionMs ? { key: previousKey, source: previous } : undefined,
   });
   paths.set(row.path, attempts);
 }
 
-function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
+function attemptsByPath(
+  rows: readonly AttemptRow[],
+  origin: string,
+  appendedSupersession?: AttemptIdentity & DispatchCreateSupersession
+) {
   const paths = new Map<string, Map<string, AttemptState>>();
+  const replacementHandoffs = new Map<string, Map<string, DispatchCreatePredecessor>>();
   for (const row of rows) {
     if (row.origin !== origin) continue;
     const attempts = paths.get(row.path) ?? new Map<string, AttemptState>();
-    const state = attempts.get(row.key) ?? { path: row.path };
-    if (state.supersededBy) throw new Error("Dispatch create history continued after supersession");
+    const handoffs = replacementHandoffs.get(row.path);
+    const state = attempts.get(row.key) ?? {
+      path: row.path,
+      retiredHandoff: handoffs?.get(row.key),
+    };
+    const readingPrior = canObserveDispatchCreatePredecessor(state, row.type);
+    if (state.supersededBy && !readingPrior)
+      throw new Error("Dispatch create history continued after supersession");
     if (row.type === "dispatch_create_superseded") {
-      applyDispatchCreateSupersession(paths, attempts, row);
+      applyDispatchCreateSupersession(paths, attempts, row, row === appendedSupersession);
       continue;
     }
     if (
       isFinalCreatePath(row.path) &&
       ((row.type === "dispatch_create_started" &&
         (!state.request ||
-          state.firstPostAt !== undefined ||
+          (state.firstPostAt !== undefined && (!state.handoffFrom || state.handoffStarted)) ||
           row.keyed !== state.request.keyed ||
           (state.login !== undefined && row.login !== state.login))) ||
         (row.type === "dispatch_create_attempt" && state.request) ||
@@ -572,7 +724,13 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
     ) {
       throw new Error("Invalid saved Dispatch create history for the final route");
     }
-    if (state.handoffTo) throw new Error("Dispatch create history continued on a retired route");
+    if (state.handoffTo && !readingPrior)
+      throw new Error("Dispatch create history continued on a retired route");
+    if (row.type === "dispatch_create_handoff_absent") {
+      if (!state.handoffTo || state.confirmed)
+        throw new Error("Invalid Dispatch create handoff absence");
+      state.handoffAbsent = true;
+    }
     if (row.type === "dispatch_create_handoff") {
       const previous = paths.get(row.previousPath)?.get(row.key);
       if (
@@ -596,6 +754,7 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
       assertHandoffScope(row.previousEndpoint, previous.request.body, row.path, row.body);
       previous.handoffTo = row.path;
       state.handoffFrom = row.previousPath;
+      state.retiredHandoff = { key: row.key, source: previous };
       state.firstPostAt = previous.firstPostAt;
       state.endpoint = row.path;
       state.login = row.login;
@@ -623,16 +782,25 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
       state.request = row;
       if (row.keyed === false) state.login = row.login;
     }
-    if (row.type === "dispatch_create_started" && state.firstPostAt === undefined) {
-      state.firstPostAt = row.at;
-      state.endpoint = row.endpoint;
-      state.login = row.login;
+    if (row.type === "dispatch_create_started") {
+      if (state.firstPostAt === undefined || state.handoffFrom) {
+        state.firstPostAt = row.at;
+        state.endpoint = row.endpoint;
+        state.login = row.login;
+      }
+      if (state.handoffFrom) state.handoffStarted = true;
     }
     if (row.type === "dispatch_create_refused") state.refusal ??= row.code;
     if (row.type === "dispatch_create_committed") state.committed = true;
-    if (row.type === "dispatch_create_confirmed") state.confirmed = true;
+    if (row.type === "dispatch_create_confirmed") {
+      state.confirmed = true;
+      if (state.handoffTo) {
+        const successor = paths.get(state.handoffTo)?.get(row.key);
+        if (successor) successor.confirmed = true;
+      }
+    }
     if (row.type === "dispatch_create_unknown") state.unknown = true;
-    if (row.type === "dispatch_create_key_held") {
+    if (row.type === "dispatch_create_key_held" || row.type === "dispatch_create_ask_in_flight") {
       if (
         state.firstPostAt === undefined ||
         state.request?.keyed === false ||
@@ -642,9 +810,15 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
       ) {
         throw new Error("Invalid held key in the Dispatch create journal");
       }
-      state.keyHeld = true;
+      if (row.type === "dispatch_create_ask_in_flight") state.askInFlight = true;
+      else state.keyHeld = true;
     }
     attempts.set(row.key, state);
+    if (state.retiredHandoff) {
+      const replacements = handoffs ?? new Map<string, DispatchCreatePredecessor>();
+      replacements.set(replacementDispatchCreateKey(row.path, row.key), state.retiredHandoff);
+      replacementHandoffs.set(row.path, replacements);
+    }
     paths.set(row.path, attempts);
   }
   for (const attempts of paths.values()) {
@@ -688,7 +862,7 @@ export async function appendDispatchCreateSupersession(
   store: DispatchCreateStore
 ): Promise<void> {
   const row = { ...identity, ...transition };
-  attemptsByPath([...(await readAttempts(file, store)), row], identity.origin);
+  attemptsByPath([...(await readAttempts(file, store)), row], identity.origin, row);
   await file.writeFile(`${JSON.stringify(row)}\n`);
   await file.sync();
 }
