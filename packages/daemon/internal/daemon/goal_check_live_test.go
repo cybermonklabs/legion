@@ -1473,6 +1473,50 @@ func TestGoalLiveOrdinaryNoticesCannotBlockTheGoalFixture(t *testing.T) {
 	}
 }
 
+func TestGoalLiveFixtureHoldsLaterGoalNotices(t *testing.T) {
+	ctx := t.Context()
+	const root = "notifications.role.root-architect"
+	received := make(chan string, 4)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var notice listenerwire.PublishRequest
+		if err := json.NewDecoder(req.Body).Decode(&notice); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		received <- notice.DedupeKey
+		_, _ = io.WriteString(w, `{"holder":"real-test-listener"}`)
+	}))
+	t.Cleanup(listener.Close)
+	upstream, err := url.Parse(listener.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := &goalLiveNoticeFence{topic: root, upstream: httputil.NewSingleHostReverseProxy(upstream),
+		readState: func(context.Context) error { return nil }, beforeGoal: make(chan error, 1)}
+	server := httptest.NewServer(fence)
+	t.Cleanup(server.Close)
+	publisher := notify.New(server.URL, "")
+	goal := record.Notice{Kind: record.GoalCheckNotice}
+	const first, later = "envoy.role.forward.legion-outbox:21:1798884744154453", "envoy.role.forward.legion-outbox:40:1798885344000000"
+	for _, key := range []string{first, first} {
+		if published, err := publisher.Publish(ctx, root, "goal-check on EXPORT-1", goal, key); err != nil || published.Holder != "real-test-listener" {
+			t.Fatalf("goal-check notice %s did not reach the listener: holder %q, %v", key, published.Holder, err)
+		}
+	}
+	var refusal notify.ErrMessageRefused
+	if _, err := publisher.Publish(ctx, root, "goal-check on EXPORT-1", goal, later); !errors.As(err, &refusal) {
+		t.Errorf("the next timer's goal-check notice was not terminally refused: %v", err)
+	}
+	close(received)
+	var got []string
+	for key := range received {
+		got = append(got, key)
+	}
+	if want := []string{first, first}; !slices.Equal(got, want) || len(fence.beforeGoal) != 1 {
+		t.Fatalf("listener received %q, want the first goal-check notice and its retry %q; checked %d goal publications", got, want, len(fence.beforeGoal))
+	}
+}
+
 func goalLiveHoldNotice(issue string, row record.OutboxRow) bool {
 	if row.Kind != record.OutboxKindNotice || row.Issue != issue {
 		return false
@@ -2474,6 +2518,39 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 			}
 			if err := goalLiveCheckDecision(tail, basis); err == nil || !strings.Contains(err.Error(), wantWithoutRoot) {
 				t.Fatalf("decision check without the earlier root read: %v, want error containing %q", err, wantWithoutRoot)
+			}
+			if test.wantError != "" {
+				return
+			}
+			lines := strings.Split(string(data), "\n")
+			decision := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"register_plan"`) })
+			turnEnd := `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"The goal check is done."}],"stopReason":"stop"}}`
+			failedEnd := `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"The provider failed."}],"stopReason":"error"}}`
+			runnableStop := `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"runnable-stop","name":"read","arguments":{"path":"skill://legion-goal-check"}}],"stopReason":"stop"}}`
+			midTurn := `{"type":"custom_message","customType":"envoy-message","content":"A task of the plan finished."}`
+			runnableResult := `{"type":"message","message":{"role":"toolResult","toolCallId":"runnable-stop","content":"The goal-check skill."}}`
+			approval := `{"type":"message","message":{"role":"user","content":"The design gate of ` + test.root + ` opened: a person approved version 2 of its spec document."}}`
+			for _, variant := range []struct {
+				name  string
+				lines []string
+				want  bool
+			}{
+				{"an approval turn after the decision", slices.Concat(lines, []string{turnEnd, approval, turnEnd}), true},
+				{"the decision moved into the approval turn", slices.Concat(lines[:decision], []string{turnEnd, approval}, lines[decision:]), false},
+				{"the decision moved into the approval turn after a failed reply", slices.Concat(lines[:decision], []string{failedEnd, approval}, lines[decision:]), false},
+				{"an Envoy message while the tool call of a stop reply runs", slices.Concat(lines[:decision], []string{runnableStop, midTurn, runnableResult}, lines[decision:]), true},
+			} {
+				_, check, tail, err := goalLiveRoundTrace([]byte(strings.Join(variant.lines, "\n")), "Run the goal check of "+test.root)
+				if err != nil {
+					t.Fatalf("%s: %v", variant.name, err)
+				}
+				basis.rootRead = goalLiveRootPlanRead(check, test.plans[0])
+				if err := goalLiveCheckDecision(tail, basis); (err == nil) != variant.want {
+					t.Errorf("%s: decision check error %v, want success=%t", variant.name, err, variant.want)
+				}
+				if _, err := goalLiveRecipientsFor(check, test.root, 1, false); (err == nil) != variant.want {
+					t.Errorf("%s: goal-check.md v1 receipt in the goal-check turn: %v, want found=%t", variant.name, err, variant.want)
+				}
 			}
 		})
 	}

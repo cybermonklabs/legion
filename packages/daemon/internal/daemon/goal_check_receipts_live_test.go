@@ -924,6 +924,27 @@ func TestGoalLiveWaitReadsOnlyCompletedBashJobs(t *testing.T) {
 	}
 }
 
+func TestGoalLiveWaitReadNeedsWholeResultLines(t *testing.T) {
+	t.Parallel()
+	call := sessionsCall{name: "bash", args: map[string]any{"command": "git show 4f1c2e9:report_export.py"}}
+	const result = "first line\nlast line\n"
+	for _, tc := range []struct {
+		name, displayed string
+		want            bool
+	}{
+		{"the result, then the next job", "first line\nlast line\nnext job", true},
+		{"the result at the end", "# bg_3\nfirst line\nlast line", true},
+		{"the last line goes on", "first line\nlast line altered", false},
+		{"the first line follows other text", "altered first line\nlast line\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := goalLiveWaitRead(call, result, tc.displayed); ok != tc.want {
+				t.Fatalf("wait read counted %t, want %t", ok, tc.want)
+			}
+		})
+	}
+}
+
 func TestGoalLiveRoundTraceRecognizesHandedEvalAgents(t *testing.T) {
 	t.Parallel()
 	const reason = "Goal-check timer for EXPORT-1"

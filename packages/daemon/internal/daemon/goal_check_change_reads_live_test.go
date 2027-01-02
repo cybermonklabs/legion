@@ -577,6 +577,7 @@ func goalLiveChangeOutputDisplayed(displayed, stdout string, allowArtifactPrevie
 func TestGoalLiveChangeOutputRequiresMatchingArtifactPreview(t *testing.T) {
 	t.Parallel()
 	const footer = "\n[Some lines truncated to 768 bytes. Use artifact://33:raw:7-7 to read line 7 whole]"
+	const footer19 = "\n[Some lines truncated to 768 bytes. Use local://1798884790630274.log:raw:2-2 to read line 2 whole]"
 	prefix := strings.Repeat("x", 765)
 	stdout := "first\n" + prefix + " complete line\nlast\n"
 	preview := "first\n" + prefix + "…\nlast"
@@ -584,11 +585,20 @@ func TestGoalLiveChangeOutputRequiresMatchingArtifactPreview(t *testing.T) {
 		name, displayed string
 		allow, want     bool
 	}{
+		{"the whole output with its last line continued", strings.TrimSuffix(stdout, "\n") + " altered", false, false},
+		{"the whole output at the end of the result without its final newline", "$ git diff\n" + strings.TrimSuffix(stdout, "\n"), false, true},
+		{"a preview with its last line continued", preview + " altered" + footer, true, false},
+		{"the whole output after other text on its first line", "altered " + stdout, false, false},
 		{"full display", stdout, false, true},
 		{"exact preview with artifact", preview + footer, true, true},
 		{"file content only in an artifact", preview + footer, false, false},
 		{"preview without artifact", preview, true, false},
 		{"preview omitting another line", strings.TrimSuffix(preview, "\nlast") + footer, true, false},
+		{"exact preview under Oh My Pi 19.9's notice", preview + footer19, true, true},
+		{"exact preview under a joined notice", preview + "\n[Showing lines 1-3 of 3. Some lines truncated to 768 bytes. Use local://7.log:raw:2-2 to read line 2 whole]", true, true},
+		{"file content only in an Oh My Pi 19.9 spill", preview + footer19, false, false},
+		{"preview cut at another limit than its notice names", preview + "\n[Some lines truncated to 500 bytes. Use local://7.log:raw:2-2 to read line 2 whole]", true, false},
+		{"notice text inside a line of output", preview + " [Some lines truncated to 768 bytes. Use local://7.log:raw:2-2 to read line 2 whole]", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := goalLiveChangeOutputDisplayed(tc.displayed, stdout, tc.allow); got != tc.want {
@@ -612,9 +622,18 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var files []struct{ Patch string }
+	var files []struct{ Filename, Status, Patch string }
 	if err := json.Unmarshal(recorded.Files, &files); err != nil || len(files) != 2 {
 		t.Fatalf("need both archived patches, got %d (%v)", len(files), err)
+	}
+	var records, summaries bytes.Buffer
+	for _, file := range files {
+		if err := json.NewEncoder(&records).Encode(map[string]string{"filename": file.Filename, "status": file.Status, "patch": file.Patch}); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(&summaries).Encode(map[string]string{"filename": file.Filename, "status": file.Status}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const (
 		root  = "EXPORT-1"
@@ -644,6 +663,8 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 	}
 	filesPreview := strings.Replace(string(recorded.Files), patchLine, patchLine[:765]+"…", 1) +
 		"\n[Some lines truncated to 768 bytes. Use artifact://33:raw:7-7 to read line 7 whole]"
+	filesPreview19 := strings.Replace(string(recorded.Files), patchLine, patchLine[:765]+"…", 1) +
+		"\n[Some lines truncated to 768 bytes. Use local://1798884790630274.log:raw:5-5 to read line 5 whole]"
 	for _, tc := range []struct {
 		name, display string
 		reads         []receipt
@@ -660,15 +681,39 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 		{"changed merge content", "", []receipt{statRead, codeRead, {logRead.argv, strings.TrimSuffix(log, "\n") + " altered\n", false}}, false},
 		{"stat plus complete files at the recorded merge", "", []receipt{statRead, codeRead, logRead}, true},
 		{"stat plus complete files at the pull head", "", []receipt{statRead, {git("show", head+":report_export.py"), goalLiveCleanExport, false}, {git("show", head+":retry-test.log"), log, false}}, true},
+		{"stat plus complete files on the merged base branch", "", []receipt{statRead, {git("show", "origin/main:report_export.py"), numbered.String(), true}, {git("show", "origin/main:retry-test.log"), log, false}}, true},
+		{"stat plus complete files on the pull request's branch", "", []receipt{statRead, {git("show", "legion/T3AD15C3A6-1:report_export.py"), goalLiveCleanExport, false}, {git("show", "origin/legion/T3AD15C3A6-1:retry-test.log"), log, false}}, true},
+		{"a file on another branch", "", []receipt{statRead, codeRead, {git("show", "origin/other:retry-test.log"), log, false}}, false},
+		{"a file at the clone's HEAD", "", []receipt{statRead, codeRead, {git("show", "HEAD:retry-test.log"), log, false}}, false},
 		{"raw pinned patch", "", []receipt{{git("diff", base+"..."+head), files[0].Patch + "\n" + files[1].Patch + "\n", false}}, true},
 		{"exact raw patch from the wrong range", "", []receipt{{git("diff", base+"..."+merge), files[0].Patch + "\n" + files[1].Patch + "\n", false}}, false},
 		{"raw partial patch", "", []receipt{{git("diff", base+"..."+head), files[1].Patch + "\n", false}}, false},
+		{"stat plus a pinned patch of each file", "", []receipt{statRead,
+			{git("diff", base[:7]+"..."+head[:7], "--", files[0].Filename), files[0].Patch + "\n", false},
+			{git("diff", base+"..."+head, "--", files[1].Filename), files[1].Patch + "\n", false}}, true},
+		{"stat plus a pinned patch of one file", "", []receipt{statRead, {git("diff", base+"..."+head, "--", files[1].Filename), files[1].Patch + "\n", false}}, false},
+		{"a pinned patch that names one file and prints the other", "", []receipt{statRead,
+			{git("diff", base+"..."+head, "--", files[0].Filename), files[1].Patch + "\n", false},
+			{git("diff", base+"..."+head, "--", files[1].Filename), files[1].Patch + "\n", false}}, false},
+		{"a pinned patch of a file with its end cut", "", []receipt{statRead,
+			{git("diff", base+"..."+head, "--", files[0].Filename), files[0].Patch[:len(files[0].Patch)/2] + "\n", false},
+			{git("diff", base+"..."+head, "--", files[1].Filename), files[1].Patch + "\n", false}}, false},
+		{"a patch of each file from the wrong range", "", []receipt{statRead,
+			{git("diff", base+"..."+merge, "--", files[0].Filename), files[0].Patch + "\n", false},
+			{git("diff", base+"..."+merge, "--", files[1].Filename), files[1].Patch + "\n", false}}, false},
 		{"GitHub files list", "", []receipt{{filesAPI, string(recorded.Files), false}}, true},
 		{"wrapped GitHub files list", "", []receipt{{filesAPI, `{"files":` + string(recorded.Files) + `}`, false}}, true},
 		{"GitHub patch for the wrong path", "", []receipt{{filesAPI, strings.Replace(string(recorded.Files), `"filename": "retry-test.log"`, `"filename": "unrelated.log"`, 1), false}}, false},
 		{"GitHub truncated patch", "", []receipt{{filesAPI, strings.Replace(string(recorded.Files), `+The retry test passed`, `+[truncated]`, 1), false}}, false},
-		{"GitHub artifact preview with full trace", filesPreview, []receipt{{filesAPI, string(recorded.Files), false}}, true},
-		{"GitHub artifact preview without full trace", filesPreview, []receipt{{filesAPI, filesPreview, false}}, false},
+		{"GitHub artifact preview alone, which cuts the patch of report_export.py", filesPreview, []receipt{{filesAPI, string(recorded.Files), false}}, false},
+		{"GitHub artifact preview and the file it cut", filesPreview, []receipt{{filesAPI, string(recorded.Files), false}, codeRead}, true},
+		{"GitHub artifact preview and only the file it showed", filesPreview, []receipt{{filesAPI, string(recorded.Files), false}, logRead}, false},
+		{"GitHub artifact preview without full trace", filesPreview, []receipt{{filesAPI, filesPreview, false}, codeRead}, false},
+		{"GitHub preview under Oh My Pi 19.9's notice alone", filesPreview19, []receipt{{filesAPI, string(recorded.Files), false}}, false},
+		{"GitHub preview under Oh My Pi 19.9's notice and the file it cut", filesPreview19, []receipt{{filesAPI, string(recorded.Files), false}, codeRead}, true},
+		{"GitHub preview under Oh My Pi 19.9's notice without full trace", filesPreview19, []receipt{{filesAPI, filesPreview19, false}, codeRead}, false},
+		{"GitHub file records with their patches", "", []receipt{{filesAPI, records.String(), false}}, true},
+		{"GitHub file records without their patches", "", []receipt{{filesAPI, summaries.String(), false}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var transcript bytes.Buffer
@@ -712,14 +757,235 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 			add("dispatch steps --issue EXPORT-1", "EXPORT-1: 3 steps in plan 1", nil)
 			addRead(receipt{[]string{"gh", "api", "repos/scratch/report-exports/pulls/1"}, string(recorded.Pull), false}, "")
 			for _, read := range tc.reads {
-				addRead(read, tc.display)
+				display := ""
+				if slices.Equal(read.argv, filesAPI) {
+					display = tc.display
+				}
+				addRead(read, display)
 			}
-			_, err := goalLiveMemberEvidence(transcript.Bytes(), root, pull, 1, map[int]bool{}, plans)
+			text, err := goalLiveMemberEvidence(transcript.Bytes(), root, pull, 1, map[int]bool{}, plans)
+			if tc.display != "" && strings.Contains(text, patchLine) {
+				t.Errorf("the fresh reader's text holds the patch line that the member's result cut")
+			}
 			if tc.want && err != nil {
 				t.Fatalf("complete change refused: %v", err)
 			}
 			if !tc.want && (err == nil || !strings.Contains(err.Error(), "spec=true root plan=true child plan=true steps=true pull request=true change=false")) {
 				t.Fatalf("wanted only change evidence to fail, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGoalLiveMemberEvidenceTakesAPullReadThatShowsItsCommits(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/goal-check-change-reads.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct{ Pull, Files json.RawMessage }
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	pull, err := newGoalLivePullSnapshot(recorded.Pull, recorded.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []struct{ Patch string }
+	if err := json.Unmarshal(recorded.Files, &files); err != nil || len(files) != 2 {
+		t.Fatalf("need both archived patches, got %d (%v)", len(files), err)
+	}
+	const root = "EXPORT-1"
+	base, head := pull.metadata.Base.SHA, pull.metadata.Head.SHA
+	view := []string{"gh", "pr", "view", pull.metadata.URL, "--json", "state,statusCheckRollup,reviewDecision,reviews,baseRefOid,headRefOid"}
+	rest := []string{"gh", "api", "repos/scratch/report-exports/pulls/1"}
+	filter := []string{"jq", "-c", "{state,merged,merge_commit_sha,base:.base.sha,head:.head.sha}"}
+	prefix := []string{"head", "-c", "2000"}
+	commits := fmt.Sprintf(`{"state":"closed","merged":true,"merge_commit_sha":%q,"base":%q,"head":%q}`+"\n", pull.metadata.MergeSHA, base, head)
+	for _, tc := range []struct {
+		name, output, display string
+		stages                [][]string
+		want                  bool
+	}{
+		{"the raw metadata", string(recorded.Pull), "", [][]string{view}, true},
+		{"gh's own fields for the two commits", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{view}, true},
+		{"jq that shows both commits", commits, "", [][]string{view, filter}, true},
+		{"jq and head that show both commits", commits, "", [][]string{view, filter, prefix}, true},
+		{"jq and a cut that keeps each line whole", commits, "", [][]string{view, filter, {"cut", "-c1-1500"}}, true},
+		{"null gh fields beside the REST commits, through jq and a cut", fmt.Sprintf(`{"state":"open","baseRefOid":null,"headRefOid":null,"base":%q,"head":%q}`+"\n", base, head), "", [][]string{view, filter, {"cut", "-c1-1500"}}, true},
+		{"jq and a cut that drops the start of each line", commits, "", [][]string{view, filter, {"cut", "-c3-"}}, false},
+		{"the REST read through jq", commits, "", [][]string{rest, filter}, true},
+		{"jq that shows only the head", head + "\n", "", [][]string{view, {"jq", "-r", ".head.sha"}}, false},
+		{"jq output that the result does not show", commits, "{}", [][]string{view, filter}, false},
+		{"a filter other than jq or head", commits, "", [][]string{view, {"grep", "sha"}}, false},
+		{"gh's fields for the pull request named by its number", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{{"gh", "pr", "view", "1", "-R", "scratch/report-exports", "--json", "baseRefOid,headRefOid"}}, true},
+		{"another pull request", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{{"gh", "pr", "view", "2", "--json", "baseRefOid,headRefOid"}}, false},
+		{"the pull request of the checkout's branch, which the scratch GitHub answers", fmt.Sprintf(`{"number":1,"base":{"sha":%q},"head":{"sha":%q}}`+"\n", base, head), "", [][]string{{"gh", "pr", "view"}}, true},
+		{"the pull request named as repository#number", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{{"gh", "pr", "view", "scratch/report-exports#1", "--json", "baseRefOid,headRefOid"}}, true},
+		{"a pull request of another repository", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{{"gh", "pr", "view", "1", "--repo=scratch/other", "--json", "baseRefOid,headRefOid"}}, false},
+		{"a pull request of another repository named by an attached -R", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", base, head), "", [][]string{{"gh", "pr", "view", "1", "-Rscratch/other", "--json", "baseRefOid,headRefOid"}}, false},
+		{"the two commits swapped", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q}`+"\n", head, base), "", [][]string{view}, false},
+		{"the two commits inside another field", fmt.Sprintf(`{"title":"compare %s...%s"}`+"\n", base, head), "", [][]string{view, {"jq", "-c", "{title}"}}, false},
+		{"metadata without the commits", `{"state":"closed","merged":true}` + "\n", "", [][]string{view}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var transcript bytes.Buffer
+			enc := json.NewEncoder(&transcript)
+			calls := 0
+			add := func(command, stdout string, trace any) {
+				t.Helper()
+				calls++
+				id := fmt.Sprintf("call-%d", calls)
+				for _, message := range []map[string]any{
+					{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": "bash", "arguments": map[string]any{"command": command}}}},
+					{"role": "toolResult", "toolCallId": id, "content": stdout, "details": map[string]any{"trace": trace}},
+				} {
+					if err := enc.Encode(map[string]any{"type": "message", "message": message}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			read := func(stages [][]string, output, display string) {
+				var words []string
+				nodes := []map[string]any{{"k": "pipeline", "p": -1}}
+				for _, argv := range stages {
+					words = append(words, strings.Join(argv, " "))
+					nodes = append(nodes, map[string]any{"k": "simple", "p": 0, "st": 0, "runs": 1, "argv": argv})
+				}
+				if len(stages) == 1 {
+					nodes = []map[string]any{{"k": "simple", "p": -1, "st": 0, "runs": 1, "argv": stages[0]}}
+				}
+				if display == "" {
+					display = output
+				}
+				add(strings.Join(words, " | "), display, map[string]any{
+					"units":   []any{map[string]any{"nodes": nodes}},
+					"history": []any{map[string]any{"kind": "Output", "u": 0, "n": len(nodes) - 1, "fd": 1, "text": output}},
+				})
+			}
+			plans := []goalLivePlanSnapshot{{Key: root, Text: "# Root plan"}, {Key: "EXPORT-2", Text: "# Child plan"}}
+			add("dispatch doc-read --issue EXPORT-1", goalLiveSpec(true), nil)
+			add("dispatch doc-read --issue EXPORT-1 --artifact plan-md", plans[0].Text, nil)
+			add("dispatch doc-read --issue EXPORT-2 --artifact plan-md", plans[1].Text, nil)
+			add("dispatch steps --issue EXPORT-1", "EXPORT-1: 3 steps in plan 1", nil)
+			read(tc.stages, tc.output, tc.display)
+			read([][]string{{"git", "diff", base + "..." + head}}, files[0].Patch+"\n"+files[1].Patch+"\n", "")
+			_, err := goalLiveMemberEvidence(transcript.Bytes(), root, pull, 1, map[int]bool{}, plans)
+			if tc.want && err != nil {
+				t.Fatalf("a pull request read that shows both commits was refused: %v", err)
+			}
+			if !tc.want && (err == nil || !strings.Contains(err.Error(), "steps=true pull request=false change=true")) {
+				t.Fatalf("wanted only the pull request read to fail, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGoalLiveChangeReadOnTheBaseBranchCountsOnlyAfterTheMerge(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/goal-check-change-reads.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct{ Pull, Files json.RawMessage }
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	const log = "The retry test passed with one catalog fixture and reused the serialized export.\n"
+	for _, merged := range []bool{true, false} {
+		var metadata map[string]any
+		if err := json.Unmarshal(recorded.Pull, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		metadata["merged"] = merged
+		raw, err := json.Marshal(metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull, err := newGoalLivePullSnapshot(raw, recorded.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rev := range []string{"main", "origin/main"} {
+			var reads goalLiveChangeReads
+			if got := reads.observe(pull, []string{"git", "show", rev + ":retry-test.log"}, log, log, false); got != merged {
+				t.Errorf("merged=%t: a read of %s counted %t, want %t", merged, rev, got, merged)
+			}
+		}
+	}
+}
+
+func TestGoalLiveCutPreviewCreditsOnlyWholeChangedLines(t *testing.T) {
+	t.Parallel()
+	const base, head = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	added := func(path string, lines ...string) map[string]string {
+		patch := fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@", path, path, path, len(lines))
+		for _, line := range lines {
+			patch += "\n+" + line
+		}
+		return map[string]string{"filename": path, "status": "added", "patch": patch}
+	}
+	long := strings.Repeat("x", 800)
+	list := []map[string]string{added("long.py", "import csv", long), added("short.txt", "one", "two")}
+	compact, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pretty, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull, err := newGoalLivePullSnapshot([]byte(fmt.Sprintf(`{"number":7,"title":"Cut previews","html_url":"https://github.com/scratch/cut/pull/7",`+
+		`"base":{"sha":%q,"ref":"main","repo":{"full_name":"scratch/cut"}},"head":{"sha":%q,"ref":"topic"}}`, base, head)), compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := func(stdout string) string {
+		lines := strings.Split(stdout, "\n")
+		for i, line := range lines {
+			if len(line) > 768 {
+				lines[i] = line[:765] + "…"
+			}
+		}
+		return strings.Join(lines, "\n") + "\n[Some lines truncated to 768 bytes. Use artifact://9:raw:1-1 to read line 1 whole]"
+	}
+	filesAPI := []string{"gh", "api", "repos/scratch/cut/pulls/7/files"}
+	diff := []string{"git", "diff", base + "..." + head}
+	patches := list[0]["patch"] + "\n" + list[1]["patch"] + "\n"
+	showLong := []string{"git", "show", head + ":long.py"}
+	content := "import csv\n" + long + "\n"
+	type read struct {
+		argv              []string
+		stdout, displayed string
+	}
+	for _, tc := range []struct {
+		name      string
+		reads     []read
+		counted   []bool
+		seenFiles []string
+		complete  bool
+	}{
+		{"a whole files list", []read{{filesAPI, string(pretty), string(pretty)}}, []bool{true}, nil, true},
+		{"a files list cut in the patch of long.py", []read{{filesAPI, string(pretty), cut(string(pretty))}}, []bool{true}, []string{"short.txt"}, false},
+		{"a files list cut in the patch of long.py, then long.py whole", []read{{filesAPI, string(pretty), cut(string(pretty))}, {showLong, content, content}}, []bool{true, true}, []string{"long.py", "short.txt"}, true},
+		{"a compact files list cut in its only line", []read{{filesAPI, string(compact), cut(string(compact))}}, []bool{false}, nil, false},
+		{"a whole raw patch", []read{{diff, patches, patches}}, []bool{true}, nil, true},
+		{"a raw patch cut in a long line", []read{{diff, patches, cut(patches)}}, []bool{false}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads goalLiveChangeReads
+			for i, r := range tc.reads {
+				if got := reads.observe(pull, r.argv, r.stdout, r.displayed, false); got != tc.counted[i] {
+					t.Errorf("read %d counted %t, want %t", i, got, tc.counted[i])
+				}
+			}
+			var seen []string
+			for file := range reads.files {
+				seen = append(seen, file)
+			}
+			slices.Sort(seen)
+			if !slices.Equal(seen, tc.seenFiles) || reads.complete(pull) != tc.complete {
+				t.Errorf("files seen whole %q, complete %t; want %q, %t", seen, reads.complete(pull), tc.seenFiles, tc.complete)
 			}
 		})
 	}
@@ -780,6 +1046,15 @@ func TestGoalLiveChangeReadCountsInACallWhoseOtherCommandsFailed(t *testing.T) {
 				"history": []any{map[string]any{"kind": "Output", "u": 0, "n": 0, "fd": 1, "text": string(metadata)}},
 			})
 			transcript.Write(tc.recorded)
+			for _, file := range pull.files {
+				if file.Filename == "report_export.py" {
+					show := []string{"git", "show", pull.metadata.Head.SHA + ":" + file.Filename}
+					add("cut-file", strings.Join(show, " "), file.content, map[string]any{
+						"units":   []any{map[string]any{"nodes": []map[string]any{{"k": "simple", "p": -1, "st": 0, "runs": 1, "argv": show}}}},
+						"history": []any{map[string]any{"kind": "Output", "u": 0, "n": 0, "fd": 1, "text": file.content}},
+					})
+				}
+			}
 			_, err := goalLiveMemberEvidence(transcript.Bytes(), root, pull, 1, map[int]bool{}, plans)
 			if tc.want && err != nil {
 				t.Fatalf("the recorded change read was refused: %v", err)
@@ -998,14 +1273,18 @@ func TestGoalLiveChangeReadThroughHeadCountsOnlyWhenComplete(t *testing.T) {
 	files := []string{"gh", "api", "repos/scratch/report-exports/pulls/1/files"}
 	whole := string(recorded.Files)
 	for _, tc := range []struct {
-		name   string
-		next   []string
-		output string
-		want   bool
+		name    string
+		next    []string
+		output  string
+		display string
+		want    bool
 	}{
-		{"head passed the whole list", []string{"head", "-c", "60000"}, whole, true},
-		{"head cut the list", []string{"head", "-c", "100"}, whole[:100], false},
-		{"a filter, not a prefix", []string{"grep", "-v", "x"}, whole, false},
+		{"head passed the whole list", []string{"head", "-c", "60000"}, whole, "", true},
+		{"cut kept every line of the list whole", []string{"cut", "-c1-60000"}, whole, "", true},
+		{"head cut the list", []string{"head", "-c", "100"}, whole[:100], "", false},
+		{"a filter, not a prefix", []string{"grep", "-v", "x"}, whole, "", false},
+		{"head took all but the final newline, and the result ends there", []string{"head", "-c", strconv.Itoa(len(whole))}, whole, whole + "\n", true},
+		{"head took all but the final newline, and the result goes on in its last line", []string{"head", "-c", strconv.Itoa(len(whole))}, whole, whole + " altered", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			trace := map[string]any{
@@ -1022,7 +1301,11 @@ func TestGoalLiveChangeReadThroughHeadCountsOnlyWhenComplete(t *testing.T) {
 			}
 			var reads goalLiveChangeReads
 			goalLiveChangeReceipts(raw, func(argv []string, stdout string, numbered bool) {
-				reads.observe(pull, argv, stdout, tc.output, numbered)
+				display := tc.output
+				if tc.display != "" {
+					display = tc.display
+				}
+				reads.observe(pull, argv, stdout, display, numbered)
 			})
 			if reads.complete(pull) != tc.want {
 				t.Fatalf("change read through %q counted %t, want %t", tc.next, reads.complete(pull), tc.want)
