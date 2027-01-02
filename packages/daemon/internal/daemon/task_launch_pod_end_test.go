@@ -119,6 +119,9 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
 	reconcile("bind and deliver the task")
 	m.Wait()
+	if bound := latest(); bound.Session == "" || bound.Session != persisted().Session {
+		t.Fatalf("the launch records session %q, want the worker's %q", bound.Session, persisted().Session)
+	}
 	handle(supervise.StreamTurnStart{Claim: first.Claim})
 	session := persisted()
 	if reported {
@@ -151,7 +154,4 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("restart calls %+v, want one resume of session %q and file %q at generation %d",
 			resume, session.Session, session.SessionFile, second.ProcessGeneration)
 	}
-	r.conns.Register(second.Claim, fake.NewConn())
-	r.sayReady(second.Claim, m)
-	m.Wait()
 }

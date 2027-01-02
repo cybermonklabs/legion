@@ -379,10 +379,10 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("bind the pane's task while it has no connection: %v", err)
 	}
-	_ = m.Claim()
 	held, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
-	if err != nil || held.Session != session || held.ProcessGeneration != generation || held.ProcessLocator == nil || held.ProcessLocator.Incarnation != loc.Incarnation {
-		t.Fatalf("the first delivery was not held unsent under the exact process and binding: launch=%+v pending= error=%v", held, err)
+	if err != nil || held.Session != session || held.ProcessGeneration != generation ||
+		held.ProcessLocator == nil || held.ProcessLocator.Incarnation != loc.Incarnation {
+		t.Fatalf("the launch does not record its exact process and session: launch=%+v error=%v", held, err)
 	}
 
 }

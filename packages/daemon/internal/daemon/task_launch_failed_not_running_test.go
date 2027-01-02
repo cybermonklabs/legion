@@ -99,11 +99,10 @@ func failedTaskLaunch(t *testing.T, cause supervise.FailureCause) {
 	view := api.ClaimViewOf(failed)
 	if view.State != string(api.ClaimExhausted) || view.InTurn == nil || *view.InTurn || view.Session != "" || view.LastTurnStart != nil ||
 		view.Failure == nil || view.Failure.Cause != cause {
-		t.Fatalf("the daemon's state view of the failed launch = %+v, want it exhausted, in no turn, with no session, no pending task and its failure",
-			view)
+		t.Fatalf("the daemon's state view of the failed launch = %+v, want it exhausted, in no turn, with no session and its failure", view)
 	}
 	if !failed.LastTurnStart.IsZero() {
-		t.Fatalf("the failed launch holds the task and a turn started at %v, want neither", failed.LastTurnStart)
+		t.Fatalf("the failed launch has a turn started at %v, want none", failed.LastTurnStart)
 	}
 
 	sent := client.seen()

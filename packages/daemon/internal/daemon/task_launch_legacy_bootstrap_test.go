@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -24,6 +25,9 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	r.sup.deps.TaskClaim = st.HasTaskClaim
 	const bootstrap = "bootstrap"
 	const repository = "acme/widgets"
+	r.sup.deps.StepStands = func(_ context.Context, c supervise.Claim, start supervise.StartTask) (bool, error) {
+		return c.Issue == custodyTestIssue && start.Phase == phase.Admitted && start.Generation == 1 && start.PlanTask == bootstrap, nil
+	}
 	owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
