@@ -1520,8 +1520,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			}
 		}
 	}
-	if observation.Status == "todo" && handed && stored.Readmittable() {
-		if !proven {
+	if (observation.Status == "todo" || observation.Status == "in_progress") && handed && stored.Readmittable() {
+		if !proven && observation.Status == "todo" {
 			return a.leaveUnproven(ctx, stored, observation)
 		}
 		return a.readmit(ctx, tx, stored, o, false)
