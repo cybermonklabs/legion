@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -902,7 +903,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	held, err := duty.LeaseHeld(ctx, database.Pool, conversations.DeliveryResumeLease)
+	held, err := dutytest.LeaseHeld(ctx, database.Pool, conversations.DeliveryResumeLease)
 	if err != nil || !held {
 		t.Fatalf("delivery-resume is held during the send = %t, %v; want true", held, err)
 	}
@@ -1555,7 +1556,7 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 		testwait.Receive(t, "the listener to receive each worker's send before the cutoff", started)
 	}
 	ticks.Advance(usecases.MaintenanceSweepInterval)
-	if held, err := duty.LeaseHeld(context.Background(), database.Pool, conversations.DeliveryResumeLease); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(context.Background(), database.Pool, conversations.DeliveryResumeLease); err != nil || !held {
 		t.Fatalf("resume lease while the send is still stalled after the cutoff = %t, %v; want true", held, err)
 	}
 	select {

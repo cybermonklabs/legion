@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,7 +149,7 @@ func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T
 	database.Pool.ArmLeaseExit(time.Now())
 	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
 	observer := testwait.Context(t)
-	if held, err := duty.LeaseHeld(observer, other.Pool, name); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(observer, other.Pool, name); err != nil || !held {
 		t.Fatalf("lease held after the holder's pool closed = %t, %v; want true while the callback runs", held, err)
 	}
 
@@ -643,10 +644,10 @@ func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	}()
 	testwait.Receive(t, "the other database's caller to take the lease and enter its pass", taken)
 
-	if held, err := duty.LeaseHeld(t.Context(), elsewhere.Pool, name); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(t.Context(), elsewhere.Pool, name); err != nil || !held {
 		t.Fatalf("the lease reads as held = %v in the database whose session holds it: %v", held, err)
 	}
-	held, err := duty.LeaseHeld(t.Context(), database.Pool, name)
+	held, err := dutytest.LeaseHeld(t.Context(), database.Pool, name)
 	if err != nil {
 		t.Fatalf("read whether the lease is held: %v", err)
 	}
@@ -678,7 +679,7 @@ func TestALeaseHeldInSharedModeIsNotHeld(t *testing.T) {
 		if _, err := tx.Exec(ctx, row.take, advisorystore.LeaseNamespace, name); err != nil {
 			t.Fatalf("%s: %v", row.take, err)
 		}
-		if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || held != row.held {
+		if held, err := dutytest.LeaseHeld(ctx, database.Pool, name); err != nil || held != row.held {
 			t.Errorf("beside a session that ran %s, LeaseHeld answers %v, %v; want %v", row.take, held, err, row.held)
 		}
 		if err := tx.Rollback(ctx); err != nil {

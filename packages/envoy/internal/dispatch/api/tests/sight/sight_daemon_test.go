@@ -111,7 +111,6 @@ func (w *sightWalk) admitDaemons() {
 	w.t.Helper()
 	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(sightDaemonReader, apitest.SightHidden)}
 	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, "NOBODYS")}
-	w.heard[w.daemon.who], w.heard[w.nobodysDaemon.who] = false, false
 }
 
 func sightReadAsTheDaemon(route core.ApiRouteForTest) bool {
@@ -282,7 +281,7 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
+	body := j.pastDirect(j.pastReceived(name, response.Body.String()))
 	rows := apitest.CountMarkers(j.witnesses, call, body)
 	maps.DeleteFunc(rows, func(marker string, _ int) bool { return slices.Contains(call.Sent, marker) })
 	return rows

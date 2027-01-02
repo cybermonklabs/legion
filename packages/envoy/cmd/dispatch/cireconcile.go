@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -87,16 +86,6 @@ func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.Re
 	revisions := cistore.NewRecordRevisions(client, clock.Real())
 	go revisions.Run(ctx)
 	return revisions
-}
-
-type ciRecordStamps struct{ records *cistore.ClientReader }
-
-func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (core.CIStamp, bool, error) {
-	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
-	if err != nil || !found {
-		return core.CIStamp{}, false, err
-	}
-	return core.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 const ciVerifyWatchEnd = 5 * time.Second

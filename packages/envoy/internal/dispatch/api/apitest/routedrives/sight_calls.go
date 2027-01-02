@@ -37,7 +37,7 @@ func (f *SightFixture) hiddenIDs() (issues, ids []string) {
 	}
 	issues = append(issues, f.Hidden.Issue, f.HiddenChild)
 	ids = append(ids, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result, f.HiddenFile, f.HiddenHandoff, f.HiddenSession,
-		f.DriveValues["nearCopy"], f.DriveValues["broadcast"], f.DriveValues["definition"])
+		f.DriveValues["broadcast"], f.DriveValues["definition"])
 	unset := func(id string) bool { return id == "" }
 	return slices.DeleteFunc(issues, unset), slices.DeleteFunc(ids, unset)
 }
@@ -221,7 +221,7 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			key = "ids="
 		}
 		return []string{key + session}
-	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
+	case strings.HasSuffix(pattern, "/projects/{key}/results"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):

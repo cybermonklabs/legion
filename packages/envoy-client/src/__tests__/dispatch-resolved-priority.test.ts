@@ -186,7 +186,9 @@ const server = Bun.serve({
     if (issue !== null && issue[2] !== undefined && issue[2] in ISSUES) {
       const [, version, key = "", part = ""] = issue;
       if (version === "v2" && part === "") return Response.json(issueBody(key));
-      if (part === "/events") return Response.json([]);
+      if (version === "v2" && part === "/events") {
+        return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
+      }
       if (part === "/coverage") return Response.json({ gaps: [] });
     }
     if (pathname === "/api/v2/references") {

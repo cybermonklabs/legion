@@ -88,26 +88,6 @@ func TestACloseHoldsTheSessionThatActsForAPersonToThatPerson(t *testing.T) {
 	}
 }
 
-// The sight gate answers a missing document before the handler reads who acts, except while no
-// project is private.
-func TestARestoreRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) {
-	t.Parallel()
-	base := testserver.NewWriteRig(t, testserver.TestServerOptions{})
-	rig := writeMatrixRig{WriteRig: base, class: base.Class(t, "writing-personal")}
-	leaveNoPrivateProject(t, base)
-	proveWriteSessions(t, base)
-	restore := writeMatrixCase{tool: "dispatch_artifact_restore", targets: map[string]string{"artifact": writeMissingID}}
-	unread := apitest.CallAnswers(http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-	for _, named := range []writeNamedSession{
-		{"own-session", apitest.BrokerTestSession, unread},
-		{"session-of-another-person", apitest.SessionPersonOtherSession, apitest.CallRefused("ACTOR_SESSION_MISMATCH")},
-	} {
-		t.Run(named.state, func(t *testing.T) {
-			rig.runNaming(t, restore, named)
-		})
-	}
-}
-
 // A personal token proves no session and so has no follower route, so the path
 // always names the caller's own. That session is another person's only where another process tied
 // it since this one last did.

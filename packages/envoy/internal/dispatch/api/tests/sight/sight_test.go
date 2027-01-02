@@ -61,7 +61,7 @@ func refusedAsLimitedMember(response *httptest.ResponseRecorder) bool {
 
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
-	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
+	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest,
 		core.CallerIssuePlanForTest, core.CallerNoticeDaemonForTest:
 		return true
 	}

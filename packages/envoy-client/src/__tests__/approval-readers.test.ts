@@ -42,9 +42,14 @@ describe("the client's reads of approval answers", () => {
       payload: { ...(event["payload"] as Json), ...ADDED },
     }));
     for (const answer of [events, withProvenance]) {
-      const { client, requests } = answering(answer);
+      const { client, requests } = answering({
+        items: answer,
+        total: answer.length,
+        limit: 50,
+        offset: 0,
+      });
       expect<unknown>(await client.getIssueEvents("READER-1", 0, 50)).toEqual(answer);
-      expect(requests()).toEqual(["GET /api/v1/issues/READER-1/events?after=0&limit=50"]);
+      expect(requests()).toEqual(["GET /api/v2/issues/READER-1/events?after=0&limit=50"]);
     }
   });
 });

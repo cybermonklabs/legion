@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -15,7 +15,7 @@ func TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal(t *testing.T) {
 	w := newBotWindow(t, mergebot.ModePrint)
 	var ids []int64
 	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
-		held, err := duty.LeaseHeld(ctx, w.h.Store.Pool, "merge-window")
+		held, err := dutytest.LeaseHeld(ctx, w.h.Store.Pool, "merge-window")
 		if err != nil || !held {
 			t.Fatalf("judgement callback is outside the window lease: held=%t error=%v", held, err)
 		}
