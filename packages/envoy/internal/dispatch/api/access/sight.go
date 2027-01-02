@@ -120,6 +120,35 @@ func (s *Server) ViewerNow(r *http.Request) (now model.Viewer, refusal, err erro
 	return now, refusal, err
 }
 
+// ViewerNowAt is ViewerNow for a route whose body names the row that it writes on, of's row at path.
+// stillResolves is the route's Callers.StillResolves.
+func (s *Server) ViewerNowAt(
+	ctx context.Context, caller model.Actor, stillResolves func(context.Context) error, of routing.ProjectPath, path core.PathValues,
+) (now model.Viewer, refusal, err error) {
+	if err := stillResolves(ctx); core.CredentialEnded(err) {
+		return model.Viewer{}, &core.WriteCredentialRefusal{Err: err}, nil
+	} else if err != nil {
+		return model.Viewer{}, nil, err
+	}
+	now, err = s.ViewerOf(ctx, caller)
+	if err != nil {
+		return model.Viewer{}, nil, err
+	}
+	refusal, err = s.UnseenRowRefusal(ctx, of, path, now)
+	return now, refusal, err
+}
+
+// UnseenRowRefusal is what a route whose body names a row answers where that row is not there, and in the
+// same words where viewer does not see it. It is nil for a row that viewer sees.
+func (s *Server) UnseenRowRefusal(ctx context.Context, of routing.ProjectPath, path core.PathValues, viewer model.Viewer) (refusal, err error) {
+	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), s.Deps.Store.Pool, of, path, viewer)
+	if err != nil || found && sees {
+		return nil, err
+	}
+	code, message := SightNotFound(of, nil)
+	return core.Errorf(code, "%s", message), nil
+}
+
 func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 	return human && core.CallerKindFactsOf(route.Caller.Kind).BrowserLate
 }

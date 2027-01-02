@@ -95,12 +95,8 @@ func (k AskKit) ChargeActing(r *http.Request, session string) error {
 	return k.ActThroughSession(r, session)
 }
 
-func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
-	caller, _, ok := core.AdmittedCallerOf(r)
-	if !ok {
-		return model.Actor{}, core.ErrNoAdmittedCaller
-	}
-	return conversationkit.Of(k.Server).UnderReaderOf(r.Context(), caller)
+func (k AskKit) UnderReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
+	return conversationkit.Of(k.Server).UnderReaderOf(ctx, caller)
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
@@ -146,11 +142,11 @@ func (k AskKit) Trees(ctx context.Context, wanted bool) *texttrees.Reader {
 	return k.ReadDisplayTrees(ctx, wanted)
 }
 
-func (k AskKit) Offer(r *http.Request, question string) (offered func(asks.Ask, time.Time) *displaymodel.Suggestions, end func()) {
-	embedding := searchkit.Of(k.Server).StartRelatedEmbedding(r.Context(), question)
+func (k AskKit) Offer(ctx context.Context, caller model.Actor, question string) (offered func(asks.Ask, time.Time) *displaymodel.Suggestions, end func()) {
+	embedding := searchkit.Of(k.Server).StartRelatedEmbedding(ctx, question)
 	return func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions {
 		source := searchkit.SuggestionSource{Kind: "ask", AskID: ask.ID, Actor: ask.Author, IssueKey: core.Deref(ask.IssueKey), ArtifactID: core.Deref(ask.ArtifactID)}
-		suggestions, _ := searchkit.Of(k.Server).RelatedCheckOf(r, searchkit.RelatedInput{
+		suggestions, _ := searchkit.Of(k.Server).RelatedCheckFor(ctx, caller, searchkit.RelatedInput{
 			Text: ask.Question, Title: ask.Question, Source: source, Question: true, Record: true,
 			MeaningBy: searchkit.Of(k.Server).WriteMeaningDeadline(committed, 0), Embedding: embedding,
 		})
@@ -210,21 +206,17 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 	}
 }
 
-func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
-	ctx, q := r.Context(), k.Database()
-	own := core.IssueOwner(r.PathValue("key"))
-	if r.PathValue("key") == "" {
-		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+func (k askKit) MayOpen(ctx context.Context, sender askroutes.Sender, owner asking.Owner, input askroutes.CreateAskInput) error {
+	q := k.Database()
+	own := core.Owner{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}
+	if owner.ArtifactID != nil {
+		_, document, err := k.DocumentOwnerOf(ctx, q, *owner.ArtifactID, core.ApiV2, core.RefusesDeleted)
 		if err != nil {
 			return err
 		}
 		own = document
 	}
-	writer, _, err := k.Writer(r, input.Actor)
-	if err != nil {
-		return err
-	}
-	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
+	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: sender.Writer}
 	if _, err := askroutes.NewAskOf(input, true); err != nil {
 		return err
 	}
@@ -245,7 +237,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		return err
 	}
 	if under != nil {
-		if under.Reader, err = k.UnderReader(r); err != nil {
+		if under.Reader, err = k.UnderReader(ctx, sender.Caller); err != nil {
 			return err
 		}
 		if opening.Under, err = conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {

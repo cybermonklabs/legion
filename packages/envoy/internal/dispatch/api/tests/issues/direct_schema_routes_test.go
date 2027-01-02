@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -77,6 +78,7 @@ var directSchemaRoutes = []string{
 	"POST /api/v2/definitions",
 	"POST /api/v2/issues/{key}/asks",
 	"POST /api/v2/artifacts/{id}/asks",
+	"POST /api/v2/asks",
 	"PATCH /api/v2/asks/{id}",
 	"PUT /api/v2/asks/{id}/state",
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
@@ -126,7 +128,7 @@ func directSchemaSteps() []testserver.TourStep {
 		if !slices.Contains(directSchemaRoutes, step.Route()) {
 			continue
 		}
-		if step.Name == "dry run" {
+		if step.Name == "dry run" || strings.HasPrefix(step.Name, "a dry run") {
 			continue
 		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {

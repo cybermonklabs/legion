@@ -3,6 +3,7 @@
 package writes_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -137,6 +139,7 @@ type writeTargetDrive struct {
 	pathArgs        map[string]any
 	refused         map[string]any
 	noRefusedReason string
+	placedBy        string
 	pathRefusedOnly bool
 	bodyTargets     []writeBodyTarget
 	noTargetReason  string
@@ -156,7 +159,7 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 			for _, routeName := range slices.Sorted(maps.Keys(drives)) {
 				drive := drives[routeName]
 				t.Run(routeName, func(t *testing.T) {
-					mounted := testserver.TableRoute(t, routeName)
+					mounted := apptest.TableRoute(t, routeName)
 					route := &mounted
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
@@ -175,10 +178,11 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					if len(pathKinds) > 1 {
 						t.Fatalf("%s names %d objects in its path, and the test drives the first alone", routeName, len(pathKinds))
 					}
+					placedBy := cmp.Or(drive.placedBy, "project")
 					if route.Scope == core.ScopeProjectInBodyForTest && !slices.ContainsFunc(drive.bodyTargets, func(target writeBodyTarget) bool {
-						return target.argument == "project"
+						return target.argument == placedBy
 					}) {
-						t.Fatalf("%s has scopeProjectInBody and no project body target pair", routeName)
+						t.Fatalf("%s has scopeProjectInBody and no %s body target pair", routeName, placedBy)
 					}
 					if drive.refused == nil && !drive.pathRefusedOnly && drive.noRefusedReason == "" {
 						t.Fatalf("%s declares neither a pre-read refusal policy nor a reason it has none", routeName)
@@ -413,6 +417,21 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			tool:     "dispatch_ask",
 			pathArgs: map[string]any{"question": "Which direction?"},
 			refused:  map[string]any{"question": longQuestion},
+		},
+		"POST /api/v2/asks": {
+			tool:            "dispatch_ask",
+			noRefusedReason: "each body target carries its own pre-read refusal policy",
+			placedBy:        "issue",
+			bodyTargets: []writeBodyTarget{
+				{
+					name: "issue", argument: "issue", pair: issuePair, valueOf: asString, direct: true,
+					base: map[string]any{"question": "Which direction?"}, refused: map[string]any{"question": longQuestion},
+				},
+				{
+					name: "document", argument: "artifact", pair: documentPair, valueOf: asString, direct: true,
+					base: map[string]any{"question": "Which direction?"}, refused: map[string]any{"question": longQuestion},
+				},
+			},
 		},
 		"PATCH /api/v2/asks/{id}": {
 			tool:     "dispatch_edit_ask",

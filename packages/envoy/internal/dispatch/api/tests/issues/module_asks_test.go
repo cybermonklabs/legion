@@ -42,5 +42,13 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 			setting(map[string]any{"after": "dispatch://$"})),
 		issueKeyAnswered("POST /api/v2/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
 			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/asks", "issue", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("on an issue", noProject),
+			setting(map[string]any{"issue": "$"})),
+		issueKeyAnswered("POST /api/v2/asks", "under", http.StatusNotFound, "NOT_FOUND", fromStep("on an issue", noProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/asks", "responds_to", http.StatusNotFound, "NOT_FOUND", fromStep("on an issue", noProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/asks", "after", http.StatusBadRequest, "INVALID_INPUT", fromStep("on an issue", noProject),
+			setting(map[string]any{"after": "dispatch://$"})),
 	},
 })

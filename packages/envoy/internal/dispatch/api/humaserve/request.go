@@ -84,6 +84,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return server.ViewerAt(ctx, caller)
 	}
+	callers.StillResolves = func(ctx context.Context) error { return server.CallerResolvesAgain(r.WithContext(ctx)) }
 	return callers
 }
 

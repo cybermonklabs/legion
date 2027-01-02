@@ -18,7 +18,7 @@ const MaxQuestionUnits = 1000
 // RefuseEmptyQuestion refuses a question without words.
 func RefuseEmptyQuestion(question string) error {
 	if strings.TrimSpace(question) == "" {
-		return apicode.Refuse(apicode.InvalidAsk, "ask question is required")
+		return apicode.RefuseInput("question", apicode.InvalidAsk, "ask question is required")
 	}
 	return nil
 }
