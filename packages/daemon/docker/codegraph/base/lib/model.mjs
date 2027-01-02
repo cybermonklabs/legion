@@ -7,13 +7,23 @@ export const SOURCES_NAME = "v1/sources.json";
 export const ROLE_NAME = "v1/bucket-role.json";
 
 const HASH = /^[a-f0-9]{64}$/;
+// A base's generation, and a pod's UID: a lowercase UUID. Kubernetes UIDs are UUIDs
+// (https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids), written by k8s.io/apimachinery
+// pkg/util/uuid as github.com/google/uuid's String(): lowercase, 8-4-4-4-12.
 const GENERATION = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REPO = /^[a-zA-Z0-9][a-zA-Z0-9.-]*\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
-const JOB = /^[a-z0-9][a-z0-9.-]*$/;
+// A Job's name: a DNS-1123 subdomain (k8s.io/apimachinery pkg/util/validation dns1123SubdomainFmt: labels of
+// [a-z0-9]([-a-z0-9]*[a-z0-9])? joined by '.') of at most 63 characters, since "even when the name is a DNS subdomain,
+// the name must be no longer than 63 characters" (https://kubernetes.io/docs/concepts/workloads/controllers/job/
+// #writing-a-job-spec), the limit of the batch.kubernetes.io/job-name label its pods carry.
+const JOB_LABEL = "[a-z0-9]([-a-z0-9]*[a-z0-9])?";
+const JOB = new RegExp(`^${JOB_LABEL}(\\.${JOB_LABEL})*$`);
+const JOB_MAX_LENGTH = 63;
 
 export const validEngineHash = (s) => HASH.test(s);
 export const validGeneration = (s) => GENERATION.test(s);
-export const validJobName = (s) => typeof s === "string" && JOB.test(s);
+export const validJobName = (s) =>
+  typeof s === "string" && s.length <= JOB_MAX_LENGTH && JOB.test(s);
 
 // A name check's refusal: fixed words and a code, never the value, which a caller gave (a flag, the environment, a
 // record) and can be an absolute path. Where the tool prints an error it prints its code (lib/reason.mjs).

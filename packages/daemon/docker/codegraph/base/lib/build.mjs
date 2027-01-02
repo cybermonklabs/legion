@@ -527,7 +527,7 @@ export async function build(args, env = process.env) {
   const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
   if (!validJobName(job))
     return refuse(
-      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: lowercase letters, digits, '-' and '.', led by a letter or digit"
+      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: at most 63 lowercase letters, digits, '-' and '.', each part between dots led and ended by a letter or digit"
     );
   if (!validGeneration(podUID))
     return refuse("--pod-uid (else POD_UID) must be a pod UID: a lowercase UUID");

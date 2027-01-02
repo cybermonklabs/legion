@@ -205,6 +205,12 @@ test("a Job name or pod UID that is not one, from its flag or the Job's environm
       path.join(dir, "env", "cgb-job"),
       (v) => ({ job: null, extra: { POD_JOB_NAME: v } }),
     ],
+    ["--job ending in '-'", "cgb-name-marker-3-7-", (v) => ({ job: v })],
+    [
+      "POD_JOB_NAME of 64 characters",
+      "a".repeat(64),
+      (v) => ({ job: null, extra: { POD_JOB_NAME: v } }),
+    ],
     ["--pod-uid, an absolute path", path.join(dir, "flag", "pod"), (v) => ({ podUID: v })],
     ["POD_UID with a marker", `${marker}-pod`, (v) => ({ podUID: null, extra: { POD_UID: v } })],
   ]) {
