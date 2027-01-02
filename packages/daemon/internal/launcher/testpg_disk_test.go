@@ -832,6 +832,24 @@ func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T, beforeRes
 	if beforeReset != nil {
 		beforeReset(holder.Process.Pid)
 	}
+	physical, err := filepath.EvalSymlinks(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
+	before, err := os.Stat(proc + "/cwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := os.Stat(data)
+	if err != nil || !os.SameFile(before, cluster) {
+		t.Fatalf("LC4 PLANT holders-none UNKNOWN: process %d did not hold the original cluster: %v", holder.Process.Pid, err)
+	}
+	own, ownErr := os.Readlink("/proc/self/ns/mnt")
+	mnt, mntErr := os.Readlink(proc + "/ns/mnt")
+	if ownErr != nil || mntErr != nil || mnt != own {
+		t.Fatalf("LC4 PLANT holders-none UNKNOWN: process %d was not in the test's mount namespace: %v, %v", holder.Process.Pid, ownErr, mntErr)
+	}
 	checked := r.checkInBackground(t, pgDiskUnder)
 	testwait.WithinPolling(t, 2*time.Minute, 100*time.Millisecond, "the reset to stop the server", func() bool { return !r.listening() })
 	aside := filepath.Join(r.dir, testPGSetAsideName)
@@ -853,6 +871,15 @@ func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T, beforeRes
 		}
 		return true
 	}) {
+		cwd, cwdErr := os.Readlink(proc + "/cwd")
+		after, statErr := os.Stat(proc + "/cwd")
+		afterMnt, afterMntErr := os.Readlink(proc + "/ns/mnt")
+		if cwdErr == nil && statErr == nil && afterMntErr == nil && afterMnt == mnt &&
+			(cwd == physical+".reset" || cwd == physical+".reset (deleted)") && os.SameFile(cluster, after) {
+			t.Logf("LC4 PLANT holders-none MOVED pid=%d from=%q cwd=%q mnt=%q same_inode=true", holder.Process.Pid, physical, cwd, mnt)
+		} else {
+			t.Logf("LC4 PLANT holders-none UNKNOWN: process %d cwd=%q (%v) stat=%v mnt=%q (%v)", holder.Process.Pid, cwd, cwdErr, statErr, afterMnt, afterMntErr)
+		}
 		t.Fatalf("with a process in %s the reset moved the cluster: %s\n%s", data, moved, r.log)
 	}
 	release()
