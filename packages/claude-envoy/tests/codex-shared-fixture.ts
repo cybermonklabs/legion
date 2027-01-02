@@ -9,6 +9,7 @@ import {
 } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -262,18 +263,21 @@ async function startSharedAppServer(
         })
         return response
       }
-      if (
-        podSession !== undefined &&
-        request.method === "GET" &&
-        url.pathname === "/api/v1/whoami"
-      ) {
+      if (podSession !== undefined && request.method === "GET" && url.pathname === "/api/v2/me") {
         return proved
           ? Response.json({
               kind: "agent",
-              owner: "ada@example.com",
-              service: null,
+              person: "ada@example.com",
               session: tradedSession,
-            })
+              service: null,
+              project: null,
+              project_scope: null,
+              scopes: ["person"],
+              cut: null,
+              member_kind: "full",
+              sign_in_required: false,
+              admin: false,
+            } satisfies MeV2)
           : Response.json({ error: "unauthorized" }, { status: 401 })
       }
       if (podSession !== undefined && proved && request.method === "GET") {

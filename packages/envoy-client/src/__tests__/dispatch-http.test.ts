@@ -1504,7 +1504,7 @@ describe("DispatchClient", () => {
       ),
     ]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
-    expect(await client.readRoute("/api/v1/whoami")).toEqual({ status: 200, payload: {} });
+    expect(await client.readRoute("/api/v2/me")).toEqual({ status: 200, payload: {} });
     const refusals = [
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
       await client.sendRoute("POST", "/api/v1/echo", "{}").catch((error: unknown) => error),

@@ -10,6 +10,7 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_SCOPES,
   type GraphEdge,
   type GraphEdgeKind,
   type GraphNode,
@@ -27,7 +28,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStateRow, MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -74,7 +75,7 @@ import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
 import { fakeSearchResponse } from "./fake-search-response";
-import { executeDispatchTool as executeTool } from "./whoami-stand-in";
+import { executeDispatchTool as executeTool, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
 
@@ -6261,14 +6262,11 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("dispatch_whoami returns the session and the personal token's owner", async () => {
-    const requests: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      requests.push(new URL(String(url)).pathname);
-      return response({ kind: "agent", owner: "alice", service: null });
-    };
-
-    const result = await executeDispatchTool({
+  const readsWhoami = (
+    answer: Partial<MeV2>,
+    requests: string[] = []
+  ): Promise<DispatchToolResult> =>
+    executeDispatchTool({
       tool: "dispatch_whoami",
       args: {},
       cwd: "/workspace",
@@ -6277,37 +6275,60 @@ describe("executeDispatchTool", () => {
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl: (async (url: RequestInfo | URL) => {
+        const { pathname } = new URL(String(url));
+        requests.push(pathname);
+        return pathname === "/api/v2/me"
+          ? response({ ...WHOAMI_NO_CUT, session: null, ...answer })
+          : response({ code: "NOT_FOUND", error: `no route for GET ${pathname}` }, 404);
+      }) as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/whoami"]);
+  test("dispatch_whoami returns the session and the personal token's owner", async () => {
+    const requests: string[] = [];
+
+    const result = await readsWhoami({ person: "alice" }, requests);
+
+    expect(requests).toEqual(["/api/v2/me"]);
     expect(result.details).toEqual({
       session: "session-1",
       owner: "alice",
       service: null,
       project: null,
       project_scope: null,
-      scopes: null,
+      scopes: ["person"],
     });
     expect(result.text).toContain("alice");
     expect(result.text).not.toContain("which is not this host session");
   });
 
-  test("dispatch_whoami reports a null owner under the shared token", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({ kind: "agent", owner: null, service: null });
+  test("dispatch_whoami names a person's own sign-in by the lower case of their login", async () => {
+    const scopes = [...DISPATCH_SCOPES];
+    const result = await readsWhoami({ kind: "user", person: "Ada@Example.com", scopes });
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+    expect(result.text).toBe(
+      "Session session-1 acts for ada@example.com: issues you create without an assignee are assigned to ada@example.com. Its credential holds the scopes person, approve, p0, settings, issue-create."
+    );
+    expect(result.details).toEqual({
+      session: "session-1",
+      owner: "ada@example.com",
+      service: null,
+      project: null,
+      project_scope: null,
+      scopes,
     });
+  });
+
+  test("dispatch_whoami names an agent's person as the server writes it", async () => {
+    const person = "\u212aate@example.com";
+    const result = await readsWhoami({ person });
+
+    expect(result.text).toContain(`acts for ${person}: `);
+    expect(result.details).toMatchObject({ owner: person });
+  });
+
+  test("dispatch_whoami reports a null owner under the shared token", async () => {
+    const result = await readsWhoami({ person: null, scopes: [] });
 
     expect(result.details).toEqual({
       session: "session-1",
@@ -6315,29 +6336,16 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
-      scopes: null,
+      scopes: [],
     });
     expect(result.text).toContain("shared token");
   });
 
   test("dispatch_whoami names the service subject a verified token authenticated", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        kind: "agent",
-        owner: null,
-        service: "system:serviceaccount:legion:legion-worker",
-      });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+    const result = await readsWhoami({
+      person: null,
+      service: "system:serviceaccount:legion:legion-worker",
+      scopes: [],
     });
 
     expect(result.details).toEqual({
@@ -6346,7 +6354,7 @@ describe("executeDispatchTool", () => {
       service: "system:serviceaccount:legion:legion-worker",
       project: null,
       project_scope: null,
-      scopes: null,
+      scopes: [],
     });
     expect(result.text).toContain("runs as service legion/legion-worker");
     expect(result.text).not.toContain("shared token");
@@ -6529,26 +6537,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_whoami reports the session the credential proved when it is this host's", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        kind: "agent",
-        owner: "alice",
-        service: null,
-        session: "session-1",
-        project: "INFRA",
-      });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
+    const result = await readsWhoami({ person: "alice", session: "session-1", project: "INFRA" });
 
     expect(result.details).toEqual({
       session: "session-1",
@@ -6556,7 +6545,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: "INFRA",
       project_scope: null,
-      scopes: null,
+      scopes: ["person"],
     });
     expect(result.text).toContain("Session session-1 acts for alice");
     expect(result.text).toContain("Its token names project INFRA.");
@@ -6564,26 +6553,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_whoami says plainly when the credential names another session", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        kind: "agent",
-        owner: "alice",
-        service: null,
-        session: "ses_from_the_broker",
-        project: null,
-      });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
+    const result = await readsWhoami({ person: "alice", session: "ses_from_the_broker" });
 
     expect(result.details).toEqual({
       session: "ses_from_the_broker",
@@ -6591,7 +6561,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
-      scopes: null,
+      scopes: ["person"],
     });
     expect(result.text).toContain("Session ses_from_the_broker acts for alice");
     expect(result.text).toContain(
@@ -6600,84 +6570,14 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("Its token names project");
   });
 
-  test("dispatch_whoami reads an omitted session as an older Dispatch, not as none", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({ kind: "agent", owner: "alice", service: null });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-
-    expect(result.details).toEqual({
-      session: "session-1",
-      owner: "alice",
-      service: null,
-      project: null,
-      project_scope: null,
-      scopes: null,
-    });
-    expect(result.text).toContain("Session session-1 acts for alice");
-    expect(result.text).not.toContain("which is not this host session");
-  });
-
-  test("dispatch_whoami tells a service-only caller of a Dispatch that answers no sign_in_required its writes need a sign-in", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        kind: "agent",
-        owner: null,
-        service: "example-fleet",
-        session: "session-1",
-      });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-
-    expect(result.text).toContain("runs as service example-fleet");
-    expect(result.text).not.toMatch(/issues? you create/);
-    expect(result.text).toContain("agent-secrets login");
-  });
-
   // If this test fails because it is brittle, delete it.
   test("dispatch_whoami names a read-only credential and its cut", async () => {
-    const whoami = async (answer: Record<string, unknown>): Promise<string> => {
-      const result = await executeDispatchTool({
-        tool: "dispatch_whoami",
-        args: {},
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-1",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: (async () => response(answer)) as unknown as typeof fetch,
-      });
-      return result.text;
-    };
+    const whoami = async (answer: Partial<MeV2>): Promise<string> =>
+      (await readsWhoami({ session: "session-1", ...answer })).text;
     const cut = "2026-11-19T08:30:00.123456Z";
 
     const person = await whoami({
-      kind: "agent",
-      owner: "alice",
-      service: null,
-      session: "session-1",
-      project: null,
+      person: "alice",
       scopes: ["person", "read"],
       cut,
     });
@@ -6686,55 +6586,37 @@ describe("executeDispatchTool", () => {
     );
 
     const service = await whoami({
-      kind: "agent",
-      owner: null,
+      person: null,
       service: "example-fleet",
-      session: "session-1",
       project: "INFRA",
       scopes: ["read"],
-      cut: null,
     });
     expect(service).toBe(
       "Session session-1 runs as service example-fleet with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
     const account = await whoami({
-      kind: "agent",
-      owner: null,
+      person: null,
       service: "system:serviceaccount:example-ns:example-public",
-      session: "session-1",
-      project: null,
       scopes: ["read"],
-      cut: null,
-      sign_in_required: false,
     });
     expect(account).toBe(
       "Session session-1 runs as service example-ns/example-public with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
     const lost = await whoami({
-      kind: "agent",
-      owner: "alice",
-      service: null,
-      session: "session-1",
-      project: null,
+      person: "alice",
       project_scope: "named",
       project_lost: true,
       scopes: ["read"],
-      cut: null,
     });
     expect(lost).toBe(
       "Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its token lost the project that it named. Its credential holds the scope read."
     );
 
     const writer = await whoami({
-      kind: "agent",
-      owner: "alice",
-      service: null,
-      session: "session-1",
-      project: null,
+      person: "alice",
       scopes: ["person"],
-      cut: null,
     });
     expect(writer).toContain("issues you create without an assignee are assigned to alice");
     expect(writer).not.toContain("read-only");
@@ -6749,27 +6631,11 @@ describe("executeDispatchTool", () => {
     ],
     ["an empty sign-in", [], "Its credential holds no scope."],
   ] as const)("dispatch_whoami names the scopes of %s", async (_, scopes, says) => {
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: (async () =>
-        response({
-          kind: "agent",
-          owner: "ada@example.com",
-          service: null,
-          session: "session-1",
-          project: null,
-          project_scope: "consented",
-          scopes,
-          cut: null,
-          sign_in_required: false,
-        })) as unknown as typeof fetch,
+    const result = await readsWhoami({
+      person: "ada@example.com",
+      session: "session-1",
+      project_scope: "consented",
+      scopes: [...scopes],
     });
 
     expect(result.details).toEqual({
@@ -6854,26 +6720,12 @@ describe("executeDispatchTool", () => {
       ["It names no one project", "may write wherever", "Its token names project"],
     ],
   ] as const)("dispatch_whoami: %s", async (_, answer, signInRequired, says, never) => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        kind: "agent",
-        owner: null,
-        session: "session-1",
-        scopes: [],
-        ...answer,
-        sign_in_required: signInRequired,
-      });
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_whoami",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+    const result = await readsWhoami({
+      person: null,
+      session: "session-1",
+      scopes: [],
+      ...answer,
+      sign_in_required: signInRequired,
     });
 
     expect(result.details).toEqual({ session: "session-1", owner: null, scopes: [], ...answer });
@@ -22919,15 +22771,17 @@ describe("executeDispatchTool", () => {
       }
     );
 
-    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
-      await expect(
-        readIssue(
-          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
-          [],
-          { references: "in" }
-        )
-      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
-    });
+    test.each([
+      ["ISSUE_NOT_FOUND", 404, "issue not found"],
+      ["UNAUTHORIZED", 401, "the token is revoked"],
+    ] as const)(
+      "a rest page refused %s is the server's refusal, with no command to repeat",
+      async (code, status, error) => {
+        await expect(
+          readIssue({ [pagePath]: response({ code, error }, status) }, [], { references: "in" })
+        ).rejects.toMatchObject({ code, message: error });
+      }
+    );
 
     test("a refused rest page prints the exact refusal and retry command", async () => {
       const { result, requests } = await readIssue(

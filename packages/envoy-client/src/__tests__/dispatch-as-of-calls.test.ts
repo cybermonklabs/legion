@@ -518,7 +518,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["open-asks: this session's asks", "open-asks: --project"],
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
-  { routes: ["GET /api/v1/whoami"], kind: "caller now" },
+  { routes: ["GET /api/v2/me"], kind: "caller now" },
   { routes: ["GET /api/v2/references"], kind: "no history" },
   {
     routes: ["GET /api/v2/artifacts/{id}/reviews"],
@@ -752,7 +752,7 @@ function answerFor(
 ): Response {
   const id = params["id"] ?? "";
   switch (route) {
-    case "GET /api/v1/whoami":
+    case "GET /api/v2/me":
       return Response.json(WHOAMI_NO_CUT);
     case "GET /api/v2/issues":
       return answer(
@@ -1047,12 +1047,12 @@ function asOfProblems(row: Row, ran: Run): string[] {
   }
   const [first] = ran.calls;
   return [
-    ...(first?.route === "GET /api/v1/whoami"
+    ...(first?.route === "GET /api/v2/me"
       ? []
       : [
           first === undefined
-            ? "no call was made, so GET /api/v1/whoami was not read first"
-            : `the first call was ${first.text}, not GET /api/v1/whoami`,
+            ? "no call was made, so GET /api/v2/me was not read first"
+            : `the first call was ${first.text}, not GET /api/v2/me`,
         ]),
     ...ran.calls.flatMap((call) => callProblem(call) ?? []),
     ...missedRoutes(row, ran, true),

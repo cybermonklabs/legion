@@ -615,7 +615,6 @@
     "Version": "type",
     "WhatsappSubject": "type",
     "WhoamiAgent": "type",
-    "WhoamiResponse": "type",
     "WhoamiUser": "type",
     "WriteAdvice": "type",
     "WriteSuggestion": "type",

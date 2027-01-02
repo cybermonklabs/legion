@@ -167,6 +167,7 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
