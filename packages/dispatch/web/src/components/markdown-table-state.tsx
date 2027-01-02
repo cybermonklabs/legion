@@ -13,15 +13,21 @@ export interface MarkdownTableView {
   readonly open: boolean;
   readonly page: TablePage | null;
   readonly allRows: boolean;
+  readonly widths: ReadonlyMap<string, number>;
+  readonly starts: ReadonlyMap<string, number> | undefined;
+  readonly columnsOpen: boolean;
 }
 
 export const EMPTY_VIEW: MarkdownTableView = {
   allRows: false,
+  columnsOpen: false,
   filters: new Map(),
   open: false,
   page: null,
   search: "",
   sort: null,
+  starts: undefined,
+  widths: new Map(),
 };
 
 export function tableViewActive(view: MarkdownTableView): boolean {
@@ -64,7 +70,14 @@ function createTableViews(): MarkdownTableViews {
       if (next.page?.index === 0 && next.page.size === TABLE_PAGE_SIZE) {
         next = { ...next, page: null };
       }
-      if (!next.open && !next.allRows && next.page === null && !tableViewActive(next)) {
+      if (
+        !next.open &&
+        !next.allRows &&
+        next.page === null &&
+        !tableViewActive(next) &&
+        next.widths.size === 0 &&
+        !next.columnsOpen
+      ) {
         views.delete(key);
       } else views.set(key, next);
       revision += 1;

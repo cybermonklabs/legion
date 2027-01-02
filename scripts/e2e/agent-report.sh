@@ -910,7 +910,6 @@ daemon_gone() {
     echo null
   fi
 }
-github() { gh api --hostname github.com "$@"; }
 # published NAME: what the daemon sent about the issue, and the time of the reading.
 published() { staging read "$issue" published | jq --argjson at "$(date +%s)" '{$at, published: .}' >"$dir/published-$1.json"; }
 printed() { talk | printed_in >"$dir/printed.json"; }
@@ -959,7 +958,7 @@ elif [ -n "$lost" ]; then
     pull=$(jq -er --slurpfile d "$dir/during.json" \
       '[.reports[] | select(.answer == null and (.attempt | IN($d[0][].id)))][0].facts[3] | numbers' "$dir/disk-during.json") ||
       unknown "the saved report names no pull request"
-    pushed=$(github "repos/$repo/pulls/$pull" --jq .head.sha) || unknown "the pull request $pull cannot be read"
+    pushed=$(github "repos/$repo/pulls/$pull" | jq -er .head.sha) || unknown "the pull request $pull cannot be read"
     jq -n --argjson pull "$pull" --arg head "$pushed" '{$pull, $head}' >"$dir/branch.json"
   fi
   if [ "$case" = lost-disk-unread ]; then
@@ -1055,7 +1054,7 @@ work_now "$dir/later.json" || unknown "Dispatch cannot be read after the fault"
 staging read "$issue" sent >"$dir/sent.json" || unknown "nobody can read who sent the reports"
 if [ -n "$lost" ] && [ "$case" != lost-disk-counted ] &&
   commit=$(jq -er '[.[] | select(.receipt != null)][0].facts[2] | strings' "$dir/later.json"); then
-  status=$(github "repos/$repo/compare/$pushed...$commit" --jq .status) || unknown "GitHub cannot compare $pushed with $commit"
+  status=$(github "repos/$repo/compare/$pushed...$commit" | jq -er .status) || unknown "GitHub cannot compare $pushed with $commit"
   jq --arg commit "$commit" --arg status "$status" '. + {$commit, $status}' "$dir/branch.json" >"$dir/branch-now.json" &&
     mv "$dir/branch-now.json" "$dir/branch.json"
 fi

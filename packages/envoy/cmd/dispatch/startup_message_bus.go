@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -252,6 +252,7 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	if err != nil {
 		return nil, err
 	}
+	// arch: sends id=dispatch-broker-nats-admission in="Dispatch server" to="Secrets broker" via="NATS (authorization callout)" crosses="Dispatch service credentials and the broker's access decision" direction="two-way" when="NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE"
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 

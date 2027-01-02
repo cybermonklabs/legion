@@ -137,10 +137,14 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("plant the backlog: %v", err)
 	}
 	rows, err := plant.Query(ctx, `
-		insert into messages (issue_key, author, body, target)
-		select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
-		from generate_series(1, $3) as n
-		returning id::text
+		with made as (
+			insert into comments (issue_key, author, body, moved)
+			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, true from generate_series(1, $3) as n
+			returning id
+		)
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select id, 'session:' || $2, 'steer', $2 from made
+		returning comment_id::text
 	`, issue, resumeSession.SessionID, attempts)
 	if err != nil {
 		t.Fatalf("plant the messages of the owed attempts: %v", err)
@@ -151,13 +155,14 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	owed, err := plant.Exec(ctx, `
 		with attempts as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			select id, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author
-			from messages where id = any($1::uuid[])
-			returning message_id
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by,
+				queues_unknown_session)
+			select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author, true
+			from comments where id = any($1::uuid[])
+			returning comment_id
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
-		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
+		select $3, comment_id, 'session:' || $2, 1, $2, $4, 'steer', comment_id::text || ':steer',
 		       now() - interval '10 minutes', now() - interval '10 minutes'
 		from attempts
 	`, ids, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect)

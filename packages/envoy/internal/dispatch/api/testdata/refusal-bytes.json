@@ -1062,14 +1062,6 @@
       "pull_request": 10744
     }
   },
-  "v1/result-check-run-unreadable": {
-    "status": 503,
-    "content_type": "application/json",
-    "headers": {
-      "Link": ["\u003c/api/v2/projects/ACME/spec-check-results\u003e; rel=\"successor-version\""]
-    },
-    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\"}\n"
-  },
   "v1/result-linked-read-unreadable": {
     "status": 502,
     "content_type": "application/json",
@@ -2070,6 +2062,12 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares as_of, exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares as_of, exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"as_of\",\"exclude\",\"include\",\"session\"]}\n"
+  },
+  "v2/result-check-run-unreadable": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_run_unreadable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\",\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\"}\n"
   },
   "v2/scope-missing": {
     "status": 403,

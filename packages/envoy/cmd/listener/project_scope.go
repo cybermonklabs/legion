@@ -80,7 +80,7 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 }
 
 func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause refusal.Cause) {
-	refusals.count(r, cause)
+	refusals.refuse(r, cause, e.status)
 	e.write(w)
 }
 
@@ -300,7 +300,7 @@ func sessionInProject(ctx context.Context, sessions *session.SessionRegistry, se
 }
 
 func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.SessionRegistry, result roles.Resolution) (roles.Resolution, error) {
-	if result.State == roles.Unclaimed {
+	if result.State == roles.Unclaimed || result.EntryListed && s.shows(result.Entry) {
 		return result, nil
 	}
 	shown, err := s.showsConfirmed(ctx, sessions, result.Holder, result.Entry)
@@ -311,11 +311,6 @@ func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.Sessi
 		return roles.Resolution{State: roles.Unclaimed}, nil
 	}
 	return result, nil
-}
-
-func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.SessionRegistry, holderID string) (bool, error) {
-	entry, _ := sessions.Lookup(holderID)
-	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }
 
 func unresolvedHolder(logger *logging.Logger, role string, err error) error {
@@ -471,6 +466,7 @@ type edgeTopicHold struct {
 	checkCounters productionCheckCounters
 	presence      *presenceWriter
 	scanCause     error
+	scopeUnknown  bool
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
@@ -597,6 +593,16 @@ func (h *edgeTopicHold) refusal(ctx context.Context, topics []string) (*edgeRefu
 	return refusal, nil
 }
 
+func (h *edgeTopicHold) scopeIsUnknown() bool { return h != nil && h.scopeUnknown }
+
+func (h *edgeTopicHold) hides(topic string) bool {
+	if !h.scopeIsUnknown() {
+		return false
+	}
+	refused, err := h.private.topicRefused(h.sessionID, topic)
+	return err != nil || refused
+}
+
 func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (store.InterestPlan, []string, error) {
 	if h == nil {
 		return plan, nil, nil
@@ -604,6 +610,9 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	refused, _, err := h.refused(ctx, plan.Topics)
 	if err != nil {
 		return store.InterestPlan{}, nil, err
+	}
+	if h.scopeUnknown {
+		return plan, nil, nil
 	}
 	if len(refused) > 0 {
 		plan.Topics = slices.DeleteFunc(slices.Clone(plan.Topics), func(topic string) bool { return slices.Contains(refused, topic) })
@@ -924,7 +933,8 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	}
 	defer removal.End()
 	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(sessionID, restored, before, unread, logger)))
+	warnStartsFromCopy(logger, sessionID, restored, unread)
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(restored, before)))
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }

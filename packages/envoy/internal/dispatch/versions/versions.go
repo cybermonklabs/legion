@@ -170,6 +170,13 @@ func IsDocument(alias string) string {
 		" and version_form.text_form is not null))"
 }
 
+// NewestDocument is the query for columns, read from the version row v, of the newest document version
+// of the artifact whose id is artifact.
+func NewestDocument(columns, artifact string) string {
+	return `select ` + columns + ` from artifact_versions v
+		where v.artifact_id = ` + artifact + ` and ` + IsDocument("v") + ` order by v.number desc limit 1`
+}
+
 func IsFile(alias string) string {
 	return "(" + colPrefix(alias) + "markdown is null and not exists (select " + formRowOf(alias) +
 		" and version_form.text_form is not null))"

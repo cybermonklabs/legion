@@ -138,7 +138,11 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly cardHand: () => HTMLElement | null;
   readonly cardScope: KeymapScope;
   readonly columns: boolean;
-  readonly dismissThread: (named: InboxDismissRow, keyTarget?: EventTarget | null) => void;
+  readonly dismissThread: (
+    named: InboxDismissRow,
+    keyTarget?: EventTarget | null,
+    mute?: boolean
+  ) => void;
   readonly focusInList: () => boolean;
   readonly focusInPane: () => boolean;
   readonly closeWithoutRow: () => void;
@@ -210,7 +214,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly beforeSettle?: (list: ListPaneState<Row>) => void;
   readonly candidates: readonly Row[];
   readonly composing: boolean;
-  readonly dismissRows?: (rows: readonly InboxDismissRow[]) => void;
+  readonly dismissRows?: (rows: readonly InboxDismissRow[], mute?: boolean) => void;
   readonly documentAddress?: (row: Row | undefined) => string | undefined;
   readonly drawn?: RefObject<readonly PlacedRow<Row>[]>;
   readonly facts: (row: Row) => RowFacts;
@@ -893,7 +897,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   });
 
   // Two columns from the split width, the reading column to the right of the list, each scrolling in
-  // itself inside the height the page gives them (`app.tsx` makes the Inbox page fill the
+  // itself inside the height the page gives them (`app-shell.tsx` makes the Inbox page fill the
   // viewport here). Below that width, a row the reader opened is read in place of the list
   // and its header, under the view's own Inbox control, in a box that scrolls in itself for the
   // same reason (`useInboxFillsViewport`); the list and the header stay mounted, hidden, so the

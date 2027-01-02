@@ -10,6 +10,7 @@ go_test(
         "calls_test.go",
         "channels_test.go",
         "outsider_test.go",
+        "value_lock_saves_test.go",
     ],
     data = [":envoy_go_files"],  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -19,7 +20,6 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

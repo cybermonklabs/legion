@@ -16,8 +16,10 @@ test("a document that failed to load offers Retry, and one that Dispatch refuses
     name: "Runbook",
   });
   let status = 503;
-  await page.route(`**/api/v1/projects/CORE/artifacts/${artifact.slug}`, (route) =>
-    route.fulfill({ json: { error: "no" }, status })
+  await page.route(
+    ({ pathname, searchParams }) =>
+      pathname === "/api/v2/projects/CORE/artifacts" && searchParams.get("slug") === artifact.slug,
+    (route) => route.fulfill({ json: { error: "no" }, status })
   );
   await page.goto(`/projects/CORE/documents/${artifact.slug}`);
   const line = page.getByRole("alert").filter({ hasText: "Could not load this document." });
@@ -64,7 +66,7 @@ test("Retry is the same text button on a page of the app and on an issue's page,
         await withIssuePage(context, "alice");
         const page = await context.newPage();
         for (const read of [
-          `**/api/v1/projects/CORE/artifacts/${artifact.slug}`,
+          `**/api/v2/projects/CORE/artifacts?*slug=${artifact.slug}*`,
           `**/api/v1/issues/${issue.key}/events?*`,
         ]) {
           await page.route(read, (route) => route.fulfill({ json: { error: "no" }, status: 503 }));

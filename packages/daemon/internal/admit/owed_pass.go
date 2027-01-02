@@ -23,6 +23,7 @@ type PassReport struct {
 	Ended           time.Time
 	Paid            uint64
 	DeferredMembers bool
+	CapacityHeld    int
 }
 
 type OwedPassTimer interface {
@@ -34,6 +35,11 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.owedTimer = timer
+}
+
+// RefreshCapacityAdmissions requests the ordinary pass when a capacity hold changes.
+func (a *Admission) RefreshCapacityAdmissions() {
+	a.oweDebt(true, true)
 }
 
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
@@ -62,14 +68,15 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 type factReadsKey struct{}
 
 type passRun struct {
-	report      PassReport
-	paysWrite   bool
-	repairs     bool
-	rereadsMade uint64
-	reads       int
-	paused      bool
-	admitted    int
-	released    int
+	report       PassReport
+	capacityHeld []string
+	paysWrite    bool
+	repairs      bool
+	rereadsMade  uint64
+	reads        int
+	paused       bool
+	admitted     int
+	released     int
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
@@ -346,7 +353,7 @@ func (a *Admission) passed(run *passRun) {
 	a.mu.Lock()
 	a.paid, a.rereadsMade = max(a.paid, report.Paid), max(a.rereadsMade, run.rereadsMade)
 	if !report.Began.Before(a.lastPass.Began) {
-		a.lastPass = report
+		a.lastPass, a.capacityHeld = report, run.capacityHeld
 	}
 	if !report.Began.Before(a.unsettled.Began) {
 		a.unsettled = PassReport{}
@@ -356,6 +363,27 @@ func (a *Admission) passed(run *passRun) {
 	if timer != nil {
 		timer.Passed(report)
 	}
+}
+
+func (a *Admission) capacityHeldAfter(passed []record.SlotPassed, unjudged []record.LineEntry) []string {
+	var held []string
+	for _, p := range passed {
+		if p.Reason == record.PassedProviderCapacity {
+			held = append(held, p.Issue)
+		}
+	}
+	if len(unjudged) == 0 || !a.capacityBlocksAdmission() {
+		return held
+	}
+	a.mu.Lock()
+	earlier := a.capacityHeld
+	a.mu.Unlock()
+	for _, candidate := range unjudged {
+		if key := candidate.Issue.Key; slices.Contains(earlier, key) && !slices.Contains(held, key) {
+			held = append(held, key)
+		}
+	}
+	return held
 }
 
 func (a *Admission) unsettle(report PassReport) {
@@ -389,7 +417,7 @@ func (a *Admission) logPass(run *passRun) {
 	report := run.report
 	a.log.Info("admission: pass", "fact", report.Fact, "owed", report.Owed, "began", report.Began,
 		"duration", report.Ended.Sub(report.Began), "paid", report.Paid, "reads", run.reads, "paused", run.paused,
-		"admitted", run.admitted, "released", run.released)
+		"admitted", run.admitted, "released", run.released, "capacityHeld", report.CapacityHeld)
 }
 
 func afterCommitBeforeNextFact(ctx context.Context, fn func()) {
