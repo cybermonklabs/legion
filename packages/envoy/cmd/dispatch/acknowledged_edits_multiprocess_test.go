@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -54,7 +55,13 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t, nil))
+	run.releaseWithAppendsHeld(t)
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+}
+
+func (run *acknowledgedEditsRun) releaseWithAppendsHeld(t *testing.T) {
+	t.Helper()
 	run.sendWhileTheAgentWrites(t)
 	gate := holdDocUpdates(t, run.pair)
 	held := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
@@ -81,7 +88,6 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
 		}
 	}
-	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
 }
 
 func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
@@ -258,7 +264,7 @@ func (run *acknowledgedEditsRun) requireEveryAcknowledgedEditStoredOnce(t *testi
 func killWithAnAppendHeld(t *testing.T) {
 	t.Helper()
 	dispatchSlots.reserve(t, 2)
-	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t, nil))
 	first := run.browser.send(t, run.ledger.marker(browserWriter))
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
@@ -298,7 +304,7 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPairWithAHeldStore(t)
+	pair := startPairWithAHeldStore(t, nil)
 	project := uniqueProjectKey(t, "HELD")
 	pair.a.createProject(t, project, "Held edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "A browser's edit is answered once stored", "Held edits.")
@@ -633,15 +639,17 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	})
 }
 
-func startPairWithAHeldStore(t *testing.T) *dispatchPair {
+func startPairWithAHeldStore(t *testing.T, env map[string]string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
 	storetest.SetRoleDefault(t, pair.database, testwait.UntilGiveUp(t))
-	pair.start(t, map[string]string{
+	settings := map[string]string{
 		"DISPATCH_TEST_SETTLE_DELAY":             time.Hour.String(),
 		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
 		"DISPATCH_TEST_STORE_DELIVERY_LIMIT":     testwait.UntilGiveUp(t).String(),
-	})
+	}
+	maps.Copy(settings, env)
+	pair.start(t, settings)
 	return pair
 }
 
