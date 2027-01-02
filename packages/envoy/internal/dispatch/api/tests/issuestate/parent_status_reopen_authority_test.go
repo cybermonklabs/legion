@@ -84,15 +84,32 @@ func TestOnlyAPersonCanMoveAStoppedRootToTodo(t *testing.T) {
 			apitest.RequireTaken(t, "controller Todo after the person clears the stop", asController(t, root), http.StatusOK)
 		})
 	}
+	const parentProject = "ABOVE"
+	apitest.CreateTestProject(t, rig.Handler, parentProject)
 	t.Run("root with a parent in another project", func(t *testing.T) {
-		const parentProject = "ABOVE"
-		apitest.CreateTestProject(t, rig.Handler, parentProject)
 		parent := issues.FileIn(t, parentProject, "Parent in another project", "in_progress", "")
 		root := issues.FileIn(t, project, "Root beneath a different project", "in_progress", parent)
 		apitest.SetIssueStatus(t, rig.Handler, parent, "backlog")
 		requireStopRefusal(t, asController(t, root))
 		issues.RequireIssue(t, root, "in_progress", parent)
 		resumeAsPerson(t, root, parent)
+	})
+	t.Run("state write repeats Todo on a stopped root", func(t *testing.T) {
+		parent := issues.FileIn(t, parentProject, "Parent that will stop its cross-project root", "in_progress", "")
+		root := issues.FileIn(t, project, "Root whose controller set Todo before a stop", "in_progress", parent)
+		apitest.RequireTaken(t, "controller Todo before the stop", asController(t, root), http.StatusOK)
+		apitest.SetIssueStatus(t, rig.Handler, parent, "backlog")
+		issues.RequireIssue(t, root, "todo", parent)
+
+		seq := apitest.LatestIssueSeq(t, rig.Database, root)
+		path := "/api/v2/issues/" + root + "/state"
+		state := map[string]any{"state": "todo"}
+		requireStopRefusal(t, rig.Serve(agent.Presenting(t, http.MethodPut, path, ruleControllerToken, state)))
+		if got := apitest.LatestIssueSeq(t, rig.Database, root); got != seq {
+			t.Fatalf("the refused state write changed the issue sequence from %d to %d", seq, got)
+		}
+		reply := issues.Send(t, apitest.RuleWrite{Method: http.MethodPut, Path: path, Body: state})
+		apitest.RequireTaken(t, "person repeats Todo on the same stopped root", reply, http.StatusOK)
 	})
 	t.Run("stopped child", func(t *testing.T) {
 		parent := issues.FileIn(t, project, "Parent of a stopped child", "in_progress", "")
