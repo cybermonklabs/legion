@@ -36,6 +36,7 @@ type upgradeFile struct {
 	RouteConfigMap                    string
 	GitBaseURL, GitCAFile             string
 	Broker                            kindBroker
+	UseTokenCommands                  bool
 }
 
 const upgradeRoundGraceMinutes = 1
@@ -83,6 +84,12 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"pod":                pod,
 			"agent_secrets":      f.Broker.agentSecrets(),
 		}},
+	}
+	if f.UseTokenCommands {
+		file["github_apps"] = map[string]any{
+			"implement": map[string]any{"app_id": "1", "token_command": upgradeGitHubTokenCommand("implement")},
+			"review":    map[string]any{"app_id": "2", "token_command": upgradeGitHubTokenCommand("review")},
+		}
 	}
 	body, err := yaml.Marshal(file)
 	if err != nil {

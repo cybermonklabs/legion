@@ -39,8 +39,13 @@ declare -A control_reason=(
   [discard-pushed]="the successor's workspace does not hold pushed work "
   [old-workspace-hold]="the restored workspace hold kept the original pod "
 )
-usage() { echo "usage: $0 [--positive | --all-published | --test <GoTestName> | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
+usage() { echo "usage: $0 [--released] [--positive | --all-published | --test <GoTestName> | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive all-published controller-minute replace-unsafe discard-task discard-work discard-pushed old-workspace-hold)
+released=0
+if [ "${1:-}" = --released ]; then
+  released=1
+  shift
+fi
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;
@@ -65,6 +70,7 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+if [ "$released" -eq 1 ] && [ "$test_name" != "$upgrade_test" ]; then usage; exit 2; fi
 
 cluster=legion-upgrade-$$
 work=$(mktemp -d "/tmp/legion-e2e-automatic-upgrade.$$.XXXXXXXX")
@@ -126,6 +132,10 @@ fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
+if [ "$released" -eq 1 ]; then
+  test "${LEGION_E2E_TESTED_SHA:-}" = "$head" ||
+    fail "the checkout $head does not match the workflow's tested commit"
+fi
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   kind_sandbox_worker_image "$head" >/dev/null ||
@@ -133,7 +143,20 @@ if [ -z "$image" ]; then
   image=$kind_sandbox_image
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
-note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
+old_image=$image
+old_commit=''
+predecessor=''
+if [ "$released" -eq 1 ]; then
+  mkdir -p "$work/predecessor"
+  bash "$root/scripts/e2e/lib/automatic-upgrade-predecessor.sh" "$head" "$work/predecessor"
+  predecessor=$work/predecessor/predecessor.json
+  old_commit=$(jq -er '.commit' "$predecessor")
+  old_image=$(jq -er '.workerImage | select(test("@sha256:[0-9a-f]{64}$"))' "$predecessor") ||
+    fail "the selected release has no verified worker image"
+  [ "$old_image" != "$image" ] || fail "the predecessor and candidate worker images have the same digest"
+  cp "$predecessor" "$evidence/predecessor.json"
+fi
+note "checkout $head; the image the run starts from is $old_image; runs: ${runs[*]}"
 pass
 
 begin build
@@ -178,6 +201,20 @@ pass
 
 begin image
 kind_sandbox_load_image "$image"
+if [ "$released" -eq 1 ]; then
+  kind_sandbox_load_image "$old_image"
+  docker run --rm --network none --entrypoint /bin/cat "$image" /opt/legion/bin/legiond >"$work/bin/legiond"
+  chmod 0755 "$work/bin/legiond"
+  revision=$("$work/bin/legiond" version)
+  [[ ${revision%%$'\n'*} == "legiond "*" commit $head" ]] ||
+    fail "the candidate worker image includes a daemon that does not report $head"
+  if [[ " ${runs[*]} " == *" old-workspace-hold "* ]]; then
+    stamp=$(bash "$root/scripts/daemon-contract-order.sh" --stamp "$head")
+    CGO_ENABLED=0 go -C "$root/packages/daemon" build -overlay "$work/old-workspace-hold.json" \
+      -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$head -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+      -o "$work/bin/legiond-old-workspace-hold" ./cmd/legiond
+  fi
+fi
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
@@ -186,6 +223,9 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin upgrade-image
+if [ "$released" -eq 1 ]; then
+  new_image=$image
+else
 docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
 printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
   docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
@@ -202,6 +242,7 @@ kind_sandbox_await_image "$kind_node" "$new_image" ||
 size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$new_image") ||
   fail "could not read the size of $new_image on $kind_node"
 note "the image the run upgrades to is $new_image: the node's containerd holds it, $size bytes"
+fi
 pass
 
 begin store
@@ -219,12 +260,20 @@ pass
 
 run_driver() {
   local name=$1 control='' published=0 out status host missing binary="$work/automatic-upgrade.test"
+  local candidate="$work/bin/legiond"
   local -a proof_status
   case "$name" in
     positive) ;;
     "$test_name") ;;
     all-published) published=1 ;;
-    old-workspace-hold) control=$name; binary="$work/old-workspace-hold.test" ;;
+    old-workspace-hold)
+      control=$name
+      if [ "$released" -eq 1 ]; then
+        candidate="$work/bin/legiond-old-workspace-hold"
+      else
+        binary="$work/old-workspace-hold.test"
+      fi
+      ;;
     *) control=$name ;;
   esac
   out=$evidence/$name
@@ -247,7 +296,9 @@ run_driver() {
     -e LEGION_E2E_UPGRADE_ALL_PUBLISHED="$published" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
-    -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
+    -e LEGION_E2E_IMAGE="$old_image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
+    -e LEGION_E2E_UPGRADE_PREDECESSOR="$predecessor" -e LEGION_E2E_UPGRADE_CANDIDATE_DAEMON="$candidate" \
+    -e LEGION_E2E_TESTED_SHA="$head" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
@@ -294,7 +345,15 @@ run_driver() {
       .successor.uid != .evictedUID and
       .successorTurn > 0
     ' "$out/report.json" >/dev/null || fail "the driver's report lacks a required upgrade observation: $out/report.json"
-    jq '{allPublished, images, originalProcess, originalExited, originalVolume, volumeOwnerUID,
+    if [ "$released" -eq 1 ]; then
+      jq -e --arg old "$old_commit" --arg head "$head" --arg old_image "$old_image" --arg new_image "$new_image" '
+        .daemonBoots | length == 2 and
+        .[0].commit == $old and .[1].commit == $head and
+        .[0].image == $old_image and .[1].image == $new_image and
+        .[0].pid > 0 and .[1].pid > 0 and .[0].pid != .[1].pid and .[0].version != .[1].version
+      ' "$out/report.json" >/dev/null || fail "the driver did not prove a change from the signed daemon and worker to the tested head"
+    fi
+    jq '{allPublished, images, daemonBoots, originalProcess, originalExited, originalVolume, volumeOwnerUID,
          evictedAt, evictedUID, originalGoneAt, successor, successorTurn,
          steps: [.steps[] | {name, ok, seconds}]}' "$out/report.json" >"$out/observations.json"
     note "the proof passed: $out/report.json"

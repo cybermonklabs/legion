@@ -7,10 +7,13 @@ on:
       - .github/workflows/automatic-upgrade-proof-trial.yaml
       - packages/daemon/internal/daemon/automatic_upgrade*test.go
       - scripts/e2e/automatic-upgrade-kind.sh
+      - scripts/e2e/lib/automatic-upgrade-predecessor.sh
+      - scripts/e2e/lib/automatic-upgrade-old-hold.py
   workflow_dispatch:
 
 permissions:
   contents: read
+  attestations: read
 cache-mode: read
 
 jobs:
@@ -79,10 +82,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      LEGION_E2E_TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.LEGION_E2E_TESTED_SHA }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Free disk space
         run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -94,16 +101,17 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Run the positive arm
+      - name: Run the released daemon upgrade
         env:
           AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$LEGION_E2E_TESTED_SHA"
           [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR"
-          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\n' "$GITHUB_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/input.txt"
-          bash scripts/e2e/automatic-upgrade-kind.sh --positive 2>&1 | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/output.log"
+          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\n' "$LEGION_E2E_TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/input.txt"
+          bash scripts/e2e/automatic-upgrade-kind.sh --released --positive 2>&1 | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/output.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -111,6 +119,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kind-proof/input.txt
             ${{ runner.temp }}/kind-proof/output.log
+            ${{ runner.temp }}/kind-proof/predecessor.json
             ${{ runner.temp }}/kind-proof/positive/proof.log
             ${{ runner.temp }}/kind-proof/positive/observations.json
           if-no-files-found: error

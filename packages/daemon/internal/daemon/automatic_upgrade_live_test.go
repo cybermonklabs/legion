@@ -138,6 +138,7 @@ type upgradeRun struct {
 	cfg                                   config.Config
 	d                                     *daemon
 	boots                                 int
+	native                                *upgradeNative
 
 	work1       string
 	pushed      string
@@ -179,6 +180,7 @@ type upgradeReport struct {
 	Successor       *upgradePod          `json:"successor,omitempty"`
 	SuccessorTurn   int                  `json:"successorTurn,omitempty"`
 	Failure         string               `json:"failure,omitempty"`
+	DaemonBoots     []upgradeDaemonBoot  `json:"daemonBoots,omitempty"`
 }
 
 type upgradeStepResult struct {
@@ -224,6 +226,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	}
 	r := &upgradeRun{t: t, control: os.Getenv(upgradeControlEnv), allPublished: os.Getenv(upgradePublishedEnv) == "1",
 		evidence: filepath.Dir(daemonLog), work: t.TempDir(), bind: "0.0.0.0"}
+	r.native = upgradeNativeFromEnv(t)
 	if _, known := upgradeControls[r.control]; r.control != "" && !known {
 		t.Fatalf("%s is %q, which names no control of this proof", upgradeControlEnv, r.control)
 	}
@@ -277,6 +280,9 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.origin = serveUpgradeOrigin(t, r.work, r.evidence, r.bind, r.host, upgradeRepository)
 	r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
 	r.github = r.origin.serveGitHub(r.evidence)
+	if r.native != nil {
+		r.configureNativeGitHub()
+	}
 	r.report.Origin = r.origin.base
 	r.model = serveUpgradeModel(t, r.bind, r.host, filepath.Join(r.evidence, "requests"), r.issue, upgradeHex(t, 4),
 		string(r.implementer), string(r.controller))
@@ -325,11 +331,12 @@ func upgradeHex(t *testing.T, n int) string {
 
 func (r *upgradeRun) holdSocket() (*os.File, int) {
 	listener, port := heldPort(r.t, r.bind)
+	defer listener.Close()
 	socket, err := listener.File()
 	if err != nil {
 		r.t.Fatalf("take the socket of port %d: %v", port, err)
 	}
-	r.t.Cleanup(func() { _ = socket.Close(); _ = listener.Close() })
+	r.t.Cleanup(func() { _ = socket.Close() })
 	return socket, port
 }
 
@@ -409,10 +416,15 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
+		UseTokenCommands: r.native != nil,
 	})
 	r.cfg = loadRoleProfileConfig(t, path)
 	if r.boots == 1 {
 		r.seed(s)
+	}
+	if r.native != nil {
+		r.bootNative(s, path, dir, image)
+		return
 	}
 	log := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(dir, "daemon.log")), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLoggingFor(t, t, r.cfg, overrides{
