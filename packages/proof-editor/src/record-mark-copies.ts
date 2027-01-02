@@ -329,6 +329,7 @@ function withoutSpacesAroundWords(content: Fragment): Fragment {
 
 function lastTextblock(content: Fragment): ProseMirrorNode | null {
   const last = content.lastChild;
+  if (last?.type.spec.tableRole !== undefined) return null;
   return last === null || last.isTextblock ? last : lastTextblock(last.content);
 }
 

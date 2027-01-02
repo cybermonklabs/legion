@@ -56,11 +56,10 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	switch char {
 	case '\\':
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\r' ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
-				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
+			offset+1 < len(value) && codedBesideMark(firstRune(value[offset+1:])) &&
+				needsInlineEscape(value, offset+1, firstRune(value[offset+1:]), context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
