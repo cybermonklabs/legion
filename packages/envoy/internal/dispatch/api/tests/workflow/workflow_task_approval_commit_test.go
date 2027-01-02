@@ -122,7 +122,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				t.Fatalf("the reported commit %s changes no file against main %s", r.reported, r.base)
 			}
 			main := r.h.Origin.Commit(t, r.worktree, r.base, "main changes "+changed[0], map[string]string{changed[0]: "main's version\n"})
-			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.h.RecordBase(main)
 			r.base = main
 			resolved := r.tree(t, r.reported+"^{tree}", changed[0], "resolved by hand\n")
 			merge := r.git(t, "commit-tree", resolved, "-p", r.reported, "-p", main, "-m", "Merge main, resolving "+changed[0])
@@ -135,7 +135,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			// branch already holds, beside an edit of its own, is an ordinary commit to the conflict
 			// worker (addsBaseAncestry), and its pass would rightly go stale.
 			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves before the merge", map[string]string{"main_moved.txt": "moved\n"})
-			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.h.RecordBase(main)
 			r.base = main
 			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.reported)
 			changed := r.tree(t, tree, "b.go", "package b\n\nconst Changed = true\n")
@@ -148,6 +148,16 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			r.tip = next
 			tree := r.git(t, "merge-tree", "--write-tree", next, r.reported)
 			merge := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", next, "-m", "Merge a main newer than the recorded base")
+			r.h.Origin.Push(t, r.worktree, merge)
+			return merge
+		}, nil},
+		{"case9c_merge_of_main_after_a_lost_push_to_it", false, func(t *testing.T, r *approvalCommitRig) string {
+			lost := r.h.Origin.Commit(t, r.worktree, r.base, "main moves in a push that is lost", map[string]string{"main_lost.txt": "lost\n"})
+			next := r.h.Origin.Commit(t, r.worktree, lost, "main moves in the next push", map[string]string{"main_next.txt": "next\n"})
+			r.h.PushMain(lost, next)
+			r.tip = next
+			tree := r.git(t, "merge-tree", "--write-tree", next, r.reported)
+			merge := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", next, "-m", "Merge a main whose push before was lost")
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
 		}, nil},
@@ -181,7 +191,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				}
 				return
 			}
-			unknown := c.name == "case9b_merge_of_main_newer_than_recorded_base"
+			unknown := slices.Contains([]string{"case9b_merge_of_main_newer_than_recorded_base", "case9c_merge_of_main_after_a_lost_push_to_it"}, c.name)
 			if unknown && r.retryMarks(t) == 0 {
 				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
 			}
@@ -221,7 +231,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 		}},
 		{"base_moved_after_the_reads", func(t *testing.T, r *approvalCommitRig, moved string) {
 			next := r.h.Origin.Commit(t, r.worktree, r.base, "main moves after the reads", map[string]string{"main_late.txt": "late\n"})
-			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, next, mergewindowtest.Repo)
+			r.h.RecordBase(next)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -630,7 +640,7 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 			r.Settle(t)
 
 			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves after the first merge of main", map[string]string{"main_next.txt": "next\n"})
-			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.h.RecordBase(main)
 			r.base = main
 			onto := r.reported
 			if row.ontoF {
@@ -714,7 +724,7 @@ func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *test
 			}
 
 			main := r.h.Origin.Commit(t, r.worktree, r.base, "main changes t.txt and c.go", map[string]string{"t.txt": "main's version\n", "c.go": mainGo})
-			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.h.RecordBase(main)
 			r.base = main
 			tree := r.tree(t, r.reported+"^{tree}", "t.txt", "resolved by hand\n")
 			if !row.leaveC {
@@ -812,7 +822,7 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 	mainMoves := func(t *testing.T, r *approvalCommitRig, files map[string]string) {
 		t.Helper()
 		main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves before the merge", files)
-		r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+		r.h.RecordBase(main)
 		r.base = main
 	}
 	reportedFile := func(t *testing.T, r *approvalCommitRig) string {
@@ -1031,7 +1041,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 	r.worktree = r.h.Origin.Clone(t)
 	r.reported = r.git(t, "rev-parse", r.forward+"^2")
 	r.base = r.h.Origin.SHA("main")
-	r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, r.base, repo)
+	r.h.RecordBase(r.base)
 	f.SetPlan(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
 		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review", "test"}})

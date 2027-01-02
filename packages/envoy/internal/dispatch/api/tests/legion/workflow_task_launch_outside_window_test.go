@@ -21,7 +21,8 @@ import (
 
 // A joined component passes only against the base its work was reviewed on, its launch's review
 // base (workflowstore.MergeEvidence). In a repository that the merge window reads, a first launch
-// with no pull request base takes the window's base_sha. In one that the window does not read, a
+// with no pull request base takes the newest commit of the default branch that Dispatch knows, and
+// while it knows none, the one that the window read last, if it read that branch. In one that the window does not read, a
 // task whose work another task takes in takes the head of the default branch that GitHub answers
 // before the binding, and a failed read leaves it with no base while the launch still confirms.
 // A task that merges its own work, or whose work no task takes in, makes no read.
@@ -31,6 +32,7 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 	for _, tc := range []struct {
 		name      string
 		window    bool
+		then      string
 		refuse    bool
 		merges    bool
 		untaken   bool
@@ -42,6 +44,10 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 		{name: "outside_the_window_for_a_task_that_merges_its_own_work", merges: true},
 		{name: "outside_the_window_for_a_task_whose_work_no_task_takes_in", untaken: true},
 		{name: "inside_the_window", window: true, wantBase: windowBase},
+		{name: "inside_the_window_after_a_lost_push", window: true, wantBase: windowBase,
+			then: `update workflow_task_readiness_base_tips set sha = null where repo = $1`},
+		{name: "inside_the_window_before_it_read_the_renamed_default_branch", window: true,
+			then: `update repository_default_branches set default_branch = 'trunk' where repo = $1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,6 +71,9 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 				apitest.SeedExec(t, rig.Database, "record the merge window's read of the repository", `
 					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, '{}', now())`, repo, windowBase)
+			}
+			if tc.then != "" {
+				apitest.SeedExec(t, rig.Database, "change what Dispatch knows since that read", tc.then, repo)
 			}
 			tasks := []map[string]any{{"id": "work", "role": "implementer", "merges": tc.merges}}
 			if !tc.merges && !tc.untaken {
