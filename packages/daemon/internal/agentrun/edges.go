@@ -158,6 +158,7 @@ type State struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

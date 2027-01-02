@@ -68,6 +68,45 @@ func TestOnlyAStartAfterACutOffTurnSaysThatATurnWasCutOff(t *testing.T) {
 	wants("once a turn began again", false)
 }
 
+func TestAStartDoesNotAskForATurnThatNobodyOwes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		said    []StreamTurnStart
+		restart bool
+		want    bool
+	}{
+		"a turn that a person stopped":      {said: []StreamTurnStart{{}, {Again: true, Stopped: true}}},
+		"a compaction":                      {said: []StreamTurnStart{{NoWork: true}}},
+		"a turn that asked the model later": {said: []StreamTurnStart{{NoWork: true}, {Again: true}}, want: true},
+		"a compaction that a daemon which started again has not heard of": {said: []StreamTurnStart{{NoWork: true}}, restart: true},
+		"a turn that a daemon which started again has not heard of":       {said: []StreamTurnStart{{}}, restart: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.clock.Advance(time.Minute)
+			for _, said := range tc.said {
+				said.Claim = testToken
+				h.must(said)
+			}
+			if tc.restart {
+				h.restart()
+			}
+			h.m.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+			h.clock.Advance(time.Minute)
+			h.observe(runtime.Gone)
+			spec, err := h.m.spawnSpec(h.ctx, "boot", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.CutTurn != tc.want {
+				t.Errorf("the start says that a turn was cut off: %t, want %t; the ended work is %+v", spec.CutTurn, tc.want, h.claim().EndedWork)
+			}
+		})
+	}
+}
+
 func TestALegacyProcessInterruptionIsNotToldByANewAgentRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
