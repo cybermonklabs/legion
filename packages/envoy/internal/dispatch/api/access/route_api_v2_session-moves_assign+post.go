@@ -44,6 +44,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SessionMoveLegacyRegistrationConflict, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveLegacyBoxReserved, Code: apicode.AlreadyActioned},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

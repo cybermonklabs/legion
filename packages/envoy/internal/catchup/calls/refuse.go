@@ -176,7 +176,7 @@ func (c *refuseCall) sent(ctx context.Context, own lists.State, entry copies.Ent
 	if entry.Body != nil && entry.Header.Kind == native.SessionMailCopyKindMessage {
 		return publicationOf(entry.Body.OriginProject, entry.Body.OriginSubject, []byte(entry.Body.Body)), nil
 	}
-	if entry.Header.LogID != own.Log.Name {
+	if !sameEntry(own.Log, mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}) {
 		return publication{}, nil
 	}
 	got, err := c.store.ReadLog(ctx, entry.Header.LogSeq)

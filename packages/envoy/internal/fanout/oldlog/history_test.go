@@ -34,7 +34,7 @@ func (s *listStores) Row(_ context.Context, session string) (native.FanoutRow, e
 	return s.rows[session], nil
 }
 
-func (s *listStores) Recorded(_ context.Context, session string) ([]Listed, error) {
+func (s *listStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]Listed, error) {
 	return s.recorded[session], s.failing
 }
 
@@ -99,6 +99,18 @@ func told(entries []route.ListEntry) []string {
 		got = append(got, fmt.Sprintf("%s: %v from %d, first %d", e.Session, e.Topics, e.Seq, e.FirstSeq))
 	}
 	return got
+}
+
+// The session left its old path at message 50, and its first list stands at 53.
+func TestAnEntryKeepsItsOwnNumberBesideTheOneFromWhichItCounts(t *testing.T) {
+	const s = "session-a"
+	moved := listed(s, 53, 0, "T").with(func(e *Listed) { e.From = look.Known{LogID: present, Seq: 50} })
+	stores := newListStores(moved)
+	stores.rows[s] = native.FanoutRow{FromChange: moved.Entry.Change}
+	entries, err := NewWalker(stores).At(t.Context(), s, native.FanoutBehind{LogID: present, LogSeq: 52})
+	if err != nil || len(entries) != 1 || entries[0].Seq != 51 || entries[0].OwnSeq != 53 {
+		t.Errorf("the list of a session that moved at message 50 is %+v (%v), want it to count from 51 and to stand at 53", entries, err)
+	}
 }
 
 func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {

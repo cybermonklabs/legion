@@ -66,7 +66,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			documentkit.RevisionMissingRefusal,
 		)...)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })
 

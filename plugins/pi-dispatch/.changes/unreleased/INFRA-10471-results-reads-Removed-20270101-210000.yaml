@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `dispatch results` no longer has the option `--reads`. It is refused as any unknown option is:
+  exit 2, and no request. With `--project` and `--commit` it listed the times that Dispatch read a
+  CI-results run at the commit, and what came of each. Dispatch no longer reads those runs and adds
+  no row to that list. `dispatch results --project <KEY> --commit <sha>` still lists the results.
+time: 2027-01-01T21:00:00Z
+custom:
+  Issue: INFRA-10471

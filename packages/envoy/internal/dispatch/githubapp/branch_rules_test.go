@@ -95,3 +95,44 @@ func TestTheRulesVersionCountsNoOrderOfChecksOrMergeMethods(t *testing.T) {
 		}
 	}
 }
+
+// A rule that requires checks, reviews or code scanning tools, whose answer lacks the parameter
+// that says which, or lists a check or tool with no name, cannot tell what it requires:
+// BranchRulesOf refuses the rules, so the window leaves them unread and judges no pull request
+// ready by them. A rule that lists no checks, and a rule type the window does not read, still read.
+//
+// Fails where a required_status_checks rule with no parameters, or with a check of no context,
+// decodes as one that requires no check, so the window judges a pull request ready while that
+// rule's checks have not passed and the merge bot's staging list leaves them out.
+func TestARuleWithoutItsRequirementIsUnread(t *testing.T) {
+	t.Parallel()
+	rule := func(kind, parameters string) BranchRuleEvidence {
+		return BranchRuleEvidence{Type: kind, Parameters: json.RawMessage(parameters)}
+	}
+	for _, row := range []struct {
+		name string
+		rule BranchRuleEvidence
+		read bool
+	}{
+		{"required checks with no parameters", rule("required_status_checks", ""), false},
+		{"required checks with null parameters", rule("required_status_checks", "null"), false},
+		{"required checks with no list", rule("required_status_checks", `{"strict_required_status_checks_policy":false}`), false},
+		{"required checks with a null list", rule("required_status_checks", `{"required_status_checks":null}`), false},
+		{"reviews with no parameters", rule("pull_request", ""), false},
+		{"reviews with no approval count", rule("pull_request", `{"require_code_owner_review":true}`), false},
+		{"code scanning with no tools", rule("code_scanning", `{}`), false},
+		{"required checks with a check of no context", rule("required_status_checks", `{"required_status_checks":[{}]}`), false},
+		{"code scanning with a null tool", rule("code_scanning", `{"code_scanning_tools":[null]}`), false},
+		{"code scanning with a tool of no name", rule("code_scanning", `{"code_scanning_tools":[{"tool":""}]}`), false},
+		{"control: required checks with an empty list", rule("required_status_checks", `{"required_status_checks":[]}`), true},
+		{"control: reviews with no approvals", rule("pull_request", `{"required_approving_review_count":0}`), true},
+		{"control: code scanning with a tool", rule("code_scanning", `{"code_scanning_tools":[{"tool":"CodeQL"}]}`), true},
+		{"control: a rule type the window does not read", rule("non_fast_forward", ""), true},
+	} {
+		checks := rule("required_status_checks", `{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}`)
+		result, err := BranchRulesOf([]BranchRuleEvidence{checks, row.rule})
+		if read := err == nil; read != row.read {
+			t.Errorf("%s: read %t (%v, required %v), want %t", row.name, read, err, result.Required, row.read)
+		}
+	}
+}

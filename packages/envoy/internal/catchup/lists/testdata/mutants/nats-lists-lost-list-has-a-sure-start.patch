@@ -13,6 +13,6 @@
 -		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
 +		finds = append(finds, *r.lost(since, open))
  	}
- 	if records || fanout {
- 		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
+ 	if records {
+ 		finds = append(finds, *r.lost(c.recovered(old.RecordsID, r.RecordAt.Recovery)))
  	}

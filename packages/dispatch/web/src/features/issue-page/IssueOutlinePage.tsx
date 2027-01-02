@@ -3,10 +3,9 @@ import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { useReadFailure } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, useContentsPaneWidth } from "./contents-frame";
@@ -16,12 +15,14 @@ import { IssuePageFrame } from "./IssuePageFrame";
 import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { PAGE_INSET } from "./page-inset";
+import { STAGE_COLUMN } from "./page-structure";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
+import { ReferencesSlot } from "./slots/references";
 import { StageSlot } from "./slots/stage";
 import { ViewRowSlot } from "./slots/view-row";
 
@@ -69,7 +70,7 @@ export function IssueOutlinePage(): ReactNode {
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const read = issueQuery(route.key, true);
   const issue = useQuery(read);
-  const failed = useFailedRead(read.queryKey);
+  const failure = useReadFailure(read.queryKey, issue);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
@@ -84,11 +85,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError || standsFailed(issue)) {
+  if (failure !== undefined) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
-        error={failed?.error ?? issue.error}
+        error={failure.error}
         issueKey={route.key}
         onRetry={() => issue.refetch()}
         retrying={issue.isFetching}
@@ -115,13 +116,20 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
       <div className="flex min-w-0 items-start" ref={setBody}>
         <IssueContentsPane {...props} width={contentsWidth} />
-        <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 ${PAGE_INSET}`}
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-        >
-          <StageSlot {...props} />
-          <FootSlot {...props} />
+        <div className="min-w-0 flex-1">
+          <div
+            className={`flex min-h-dvh min-w-0 flex-col pt-3 ${PAGE_INSET}`}
+            data-testid="issue-column"
+            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          >
+            <StageSlot {...props} />
+            <FootSlot {...props} />
+          </div>
+          <div className={PAGE_INSET} {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+            <div className={STAGE_COLUMN}>
+              <ReferencesSlot {...props} />
+            </div>
+          </div>
         </div>
       </div>
       <DetailsSlot {...props} />

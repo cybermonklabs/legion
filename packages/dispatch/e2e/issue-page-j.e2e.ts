@@ -135,6 +135,7 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -1801,8 +1802,7 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     const statements = body.locator("[data-spec-tree] [data-spec-statement]");
     await expect
       .poll(
@@ -2496,6 +2496,12 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
           threeThings(page).locator("[data-brief-counts]"),
           `the rows' counts are not as the case needs them ${where}`
         ).toHaveCount(arrived ? 2 : 0);
+        if (arrived) {
+          await expect(
+            threeThings(page).locator("li"),
+            `the three sentences above the rows are not drawn ${where}`
+          ).toHaveCount(3);
+        }
         const faults: string[] = [];
         for (const filter of ["plan", "verification"] as const) {
           faults.push(

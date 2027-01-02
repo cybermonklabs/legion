@@ -597,7 +597,7 @@ func storeAgainstInventory(t *testing.T, ctx context.Context, databaseURL string
 		       ), '') as authored_by,
 		       coalesce((
 		           select a.id::text from artifacts a where a.ref_key = (
-		               select held.to_id from graph_tuples held
+		               select held.to_id from (`+storetest.StatedRowsSQL+`) held
 		               where held.from_kind = n.kind and held.from_id = n.id
 		                 and held.kind in ('in_document', 'owned_by') and held.to_kind = 'artifact'
 		               order by held.seq desc limit 1

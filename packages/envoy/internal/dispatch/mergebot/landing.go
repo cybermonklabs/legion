@@ -461,7 +461,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	for _, u := range notReady {
-		if err := l.leaveNotReady(ctx, u.member, prs[u.member.Number].Head, u.err.Error(), u.named); err != nil {
+		fact, cause := unreadyFact(u.member, u.err)
+		if cause != nil {
+			l.b.log().Warn("dispatch: merge bot: a member leaves the landing not ready", "repo", l.s.Repo, "staging", l.s.ID, "number", u.member.Number, "reason", fact, "error", cause)
+		}
+		if err := l.leaveNotReady(ctx, u.member, prs[u.member.Number].Head, fact, u.named); err != nil {
 			return false, "", err
 		}
 	}
@@ -710,7 +714,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		case state == unitOpen && !answered:
 			return l.mergeFailed(ctx, unit, id, mainAt, err)
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request", top.Number), err)
 	}
 	found, err := l.settle(ctx)
 	if err != nil || found.waiting {
@@ -944,10 +948,18 @@ func (l *landing) end(ctx context.Context, reason string) error {
 // fail stops the landing for reason and records lefts, the departures that end it, in one durable
 // write (LandStore.FailLanding), then settles what the landing posted.
 func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	return l.failFrom(ctx, reason, nil, lefts...)
+}
+
+func (l *landing) failFrom(ctx context.Context, reason string, cause error, lefts ...StagingLeft) error {
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
-	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "reason", reason}
+	if cause != nil {
+		attrs = append(attrs, "error", cause)
+	}
+	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", attrs...)
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err

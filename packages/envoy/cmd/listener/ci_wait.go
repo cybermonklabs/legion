@@ -244,8 +244,10 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 				continue
 			}
 			if latest.merged {
+				summary := latest.summary
+				summary.CheckRunDetails, summary.RunCounts, summary.SupersededRunIDs = nil, nil, nil
 				encoded, err := json.Marshal(mergedCheckWaitReply{
-					Summary:        latest.summary,
+					Summary:        summary,
 					Merged:         true,
 					BaseSettlement: latest.baseVersion(),
 				})

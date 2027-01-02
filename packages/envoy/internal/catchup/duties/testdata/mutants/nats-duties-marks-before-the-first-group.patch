@@ -3,13 +3,13 @@
 # must fail: TestANewSessionWaitsOnlyForTheSessionsWithoutACopy
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -265,6 +265,9 @@
+@@ -306,6 +306,9 @@
  }
  
  func (r *run) compare(ctx context.Context, store *stores.Store) error {
 +	if err := r.mark(ctx); err != nil {
 +		return err
 +	}
- 	first, err := r.group(ctx, store, &r.uncopied)
+ 	first, err := r.group(ctx, store, &r.uncopied, r.keeper.Compare)
  	if err != nil {
  		return err

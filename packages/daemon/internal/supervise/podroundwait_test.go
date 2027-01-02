@@ -96,7 +96,7 @@ func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
 			var began time.Time
 			for try := range 2 {
 				h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
-				if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, refusal) {
+				if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, refusal) {
 					t.Fatalf("the task's start answered %v, want %v", err, refusal)
 				}
 				h.wantState(StateQueued)
@@ -355,7 +355,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: roundRefusal(testRoundPod)}, fake.SpawnResult{Err: roundRefusal(testRoundPod)})
 
 	for n := 1; n <= 2; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("start %d answered %v, want the runtime's wait for the pod's round", n, err)
 		}
 		h.wantState(StateQueued)
@@ -373,7 +373,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	if awaited, _ := h.m.AwaitsPod(); awaited != nil {
 		t.Fatalf("after the round the claim still waits for %+v", awaited)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 		t.Fatalf("the start after the round answered %v", err)
 	}
 	h.wantCalls("Spawn", 3)

@@ -1,5 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -32,6 +40,8 @@ export interface CodexInboxItem {
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
   readonly githubWithheld?: true
+  readonly retentionGap?: true
+  readonly gapShown?: true
   readonly line?: StatusLine
   readonly cameBy?: CameBy
   readonly mayBeRepeat?: true
@@ -134,6 +144,30 @@ export async function hookTakeState(
   return await takenBy(directory, name)
 }
 
+const gapName = (eventId: string): string => `0-retention-${inputDigest(eventId)}.json`
+
+export async function putGapLine(
+  directory: string,
+  eventId: string,
+  content: string,
+): Promise<void> {
+  const name = gapName(eventId)
+  if ((await hookTakeState(directory, name)) !== undefined) return
+  await putInbox(directory, { eventId, content, status: true, retentionGap: true }, name)
+}
+
+export async function gapLineShown(directory: string, eventId: string): Promise<boolean> {
+  const item = await readKeptFile(join(directory, TAKEN_DIRECTORY.hook, gapName(eventId)), asItem)
+  return item?.gapShown === true && item.eventId === eventId
+}
+
+export function statusLineShown(directory: string, name: string, item: CodexInboxItem): void {
+  if (item.retentionGap === true) {
+    writeRecord(join(directory, TAKEN_DIRECTORY.hook), name, { ...item, gapShown: true })
+  }
+  forgetHookTakes(directory, name)
+}
+
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -222,13 +256,25 @@ export async function hookTakes(directory: string, name: string): Promise<readon
 }
 
 export function forgetHookTakes(directory: string, name: string): void {
+  releaseHookTake(directory, name, "forget")
+}
+
+function releaseHookTake(directory: string, name: string, action: "forget" | "retry"): void {
   const takes = join(directory, "takes")
   const notes = namesInSync(join(takes, name))
   const others = namesInSync(takes).filter((other) => other !== name)
   const used = new Set(others.flatMap((other) => namesInSync(join(takes, other))))
-  rmSync(join(takes, name), { recursive: true, force: true })
   for (const note of notes) {
     if (!used.has(note)) rmSync(join(directory, "finished", note), { force: true })
+  }
+  if (action === "retry") {
+    renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  }
+  for (const note of notes) rmSync(join(takes, name, note), { force: true })
+  try {
+    rmdirSync(join(takes, name))
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTEMPTY")) throw error
   }
 }
 
@@ -268,8 +314,7 @@ export async function waitingItems(directory: string): Promise<readonly NamedIte
 }
 
 export function retryHookTake(directory: string, name: string): void {
-  forgetHookTakes(directory, name)
-  renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  releaseHookTake(directory, name, "retry")
 }
 
 async function outageLines(
@@ -330,6 +375,14 @@ async function returnLostLines(directory: string): Promise<void> {
       const takes = await hookTakes(directory, lost.name)
       const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
       if (ended.length === 0 || !ended.every(Boolean)) continue
+      if (
+        lost.item.retentionGap &&
+        lost.item.eventId &&
+        (await gapLineShown(directory, lost.item.eventId))
+      ) {
+        forgetHookTakes(directory, lost.name)
+        continue
+      }
       if (!(await dropWhereOver(directory, lost))) retryHookTake(directory, lost.name)
     }
   } catch (error) {
@@ -358,7 +411,7 @@ export async function discardWaiting(
     return []
   })
   for (const { name, item } of lines) {
-    if (item.githubWithheld !== true) forgetHookTakes(directory, name)
+    if (!item.githubWithheld && !item.retentionGap) forgetHookTakes(directory, name)
   }
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -375,7 +428,7 @@ export async function discardWaiting(
       return null
     })
     if (item === null) continue
-    if (item?.status === true && item.githubWithheld === true) continue
+    if (item?.status === true && (item.githubWithheld || item.retentionGap)) continue
     if (await keep(name, item)) continue
     try {
       await rm(join(waiting, name))

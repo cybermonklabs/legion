@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import type { AskOption } from "../web/src/api/types";
+import type { AskOption } from "@legion/contracts";
 import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,
@@ -52,6 +52,7 @@ import {
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
+import { watchPulses } from "./pulses";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -1521,6 +1522,7 @@ for (const surface of [
           : saved
             ? `/issues/${issue.key}/artifacts/spec?v=1`
             : `/issues/${issue.key}/spec`;
+    const pulses = await watchPulses(page);
     await page.goto(path);
     if (plan !== undefined) {
       await page.locator('[data-node-row][data-node-type="plan_task"]:visible').press("Enter");
@@ -1585,7 +1587,7 @@ for (const surface of [
         await link.click();
         await expect(page).toHaveURL(`${path}#b-${block}`);
         const landed = page.getByTestId("version-view").locator(`[data-block-id="${block}"]`);
-        await expect(landed).toHaveClass(/dispatch-mark-pulse/);
+        await pulses.expectOn(block ?? "");
         await expect(landed).toContainText("The ledger moves first.");
       }
     } else {
@@ -1612,9 +1614,10 @@ for (const surface of [
       expect(stored).toMatchObject({ body: `${quote}What moves next?` });
       const link = await postedSourceLink(page, stored.id);
       await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+      await pulses.forget();
       await link.click();
       await expect(page).toHaveURL(`${path}#b-${block}`);
-      await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
+      await pulses.expectOn(block);
     }
   });
 }
@@ -1629,6 +1632,7 @@ test("a live project quote keeps selected words across paragraphs and links to t
     name: "Order.md",
   });
   const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+  const pulses = await watchPulses(page);
   await page.goto(path);
   const first = page.locator(".ProseMirror p", { hasText: "The ledger moves first." });
   const second = page.locator(".ProseMirror p", { hasText: "The mirror follows it tomorrow." });
@@ -1664,20 +1668,18 @@ test("a live project quote keeps selected words across paragraphs and links to t
   });
   const link = await postedSourceLink(page, stored.id);
   await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
-  const href = await link.getAttribute("href");
-  if (href === null) throw new Error("Expected the live source address");
   await link.click();
   await expect(page).toHaveURL(`${path}#b-${block}`);
-  await expect(first).toHaveClass(/dispatch-mark-pulse/);
+  await pulses.expectOn(block);
   await test.step("the unpinned source address opens the current block after Send", async () => {
     await editArtifact(artifact.id, {
       ops: [{ find: "moves first", op: "replace", with: "waits for the mirror" }],
     });
-    await page.goto(href);
+    await page.reload();
     const current = page.locator(`.ProseMirror p[data-block-id="${block}"]`);
     await expect(page).toHaveURL(`${path}#b-${block}`);
     await expect(current).toContainText("The ledger waits for the mirror.");
-    await expect(current).toHaveClass(/dispatch-mark-pulse/);
+    await pulses.expectOn(block);
   });
 });
 
@@ -1722,6 +1724,7 @@ for (const saved of [false, true]) {
         "The mirror waits.\n\n| First | Second |\n| --- | --- |\n| Left amber tail | Right cobalt tail |",
     });
     const path = `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : ""}`;
+    const pulses = await watchPulses(page);
     if (saved) {
       await page.goto(path);
     } else {
@@ -1789,7 +1792,7 @@ for (const saved of [false, true]) {
     await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
     await link.click();
     await expect(page).toHaveURL(`${path}#b-${block}`);
-    await expect(sourceNode).toHaveClass(/dispatch-mark-pulse/);
+    await pulses.expectOn(block);
   });
 }
 
@@ -1921,6 +1924,7 @@ test("a saved project quote links to the saved block without anchoring to its li
   const [, original] = await getArtifactBlocks(artifact.id);
   if (original === undefined) throw new Error("Expected the selected live block");
   const path = `/projects/${PROJECT}/documents/${artifact.slug}?version=1`;
+  const pulses = await watchPulses(page);
   await page.goto(path);
   const repeated = page
     .getByTestId("version-view")
@@ -1977,8 +1981,8 @@ test("a saved project quote links to the saved block without anchoring to its li
     .getByRole("link", { name: "Source document", exact: true });
   await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
   await link.click();
-  await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
-  await expect(repeated.first()).not.toHaveClass(/dispatch-mark-pulse/);
+  await pulses.expectOn(block);
+  expect(new Set(await pulses.seen())).toEqual(new Set([block]));
 });
 
 for (const mode of ["live", "saved", "live across an empty paragraph"] as const) {
@@ -1995,6 +1999,7 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
       name: "Project quote boundary.md",
     });
     const path = `/projects/${PROJECT}/documents/${artifact.slug}${mode === "saved" ? "?version=1" : ""}`;
+    const pulses = await watchPulses(page);
     await page.goto(path);
     const editor = page.locator(".ProseMirror:visible", { hasText: preceding });
     const first = editor.getByText("The ledger moves first.", { exact: true });
@@ -2120,17 +2125,65 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
       })
     );
     await link.click();
+    await pulses.expectOn(block);
     await editArtifact(artifact.id, {
       ops: [{ find: "moves first", op: "replace", with: "waits for the mirror" }],
     });
-    await page.goto(href);
+    await page.reload();
     await expect(page).toHaveURL(`${path}#b-${block}`);
     const landed = editor.locator(`[data-block-id="${block}"]`);
-    await expect(landed).toHaveClass(/dispatch-mark-pulse/);
+    await pulses.expectOn(block);
     await expect(landed).toHaveText(
       mode === "saved" ? "The ledger moves first." : "The ledger waits for the mirror."
     );
     await expect(editor.getByText(preceding)).toBeVisible();
+  });
+}
+
+for (const saved of [false, true]) {
+  // SLOW(>=2s): a long document, its source link pressed twice and Back, each from the document's end.
+  test(`each press on the source link of a ${saved ? "saved" : "live"} project document shows its block again after the reader scrolled away, and Back leaves the reader there`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const fillers = Array.from({ length: 60 }, (_, index) => `Filler ${index + 1}.`);
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: ["The ledger moves first.", ...fillers].join("\n\n"),
+      name: "Long order.md",
+    });
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : ""}`;
+    const pulses = await watchPulses(page);
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror:visible");
+    const block = editor.getByText("The ledger moves first.", { exact: true });
+    const id = await block.getAttribute("data-block-id");
+    if (id === null) throw new Error("Expected the source block's ID");
+    const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${id}${saved ? "@v1" : ""}`;
+    const comment = await createArtifactComment(artifact.id, {
+      body: `[Source document](${reference})`,
+    });
+    const whole = new RegExp(`#b-${id}$`);
+    await page.goto(saved ? path : `${path}#b-${id.slice(0, 8)}`);
+    if (!saved) await expect(page).toHaveURL(whole);
+    const link = await postedSourceLink(page, comment.id);
+    await expect(block).toBeVisible();
+    const scrollAway = async () => {
+      await editor.getByText("Filler 60.", { exact: true }).scrollIntoViewIfNeeded();
+      await expect(block).not.toBeInViewport();
+      await pulses.forget();
+    };
+    for (const press of ["first", "second"]) {
+      await scrollAway();
+      await link.dispatchEvent("click");
+      await expect(block, `the ${press} press left the block off the screen`).toBeInViewport();
+      await pulses.expectOn(id);
+    }
+    await scrollAway();
+    await page.goBack();
+    await expect(page).toHaveURL(whole);
+    await nextFrames(page);
+    await expect(block).not.toBeInViewport();
+    expect(await pulses.seen()).toEqual([]);
   });
 }
 
@@ -2145,6 +2198,7 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
       name: "Single quote boundary.md",
     });
     const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+    const pulses = await watchPulses(page);
     await page.goto(path);
     const editor = page.locator(".ProseMirror:visible", { hasText: "Unselected before." });
     const paragraph = editor.getByText("The ledger moves first.", { exact: true });
@@ -2282,8 +2336,9 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
     await expect.poll(async () => (await mark.allTextContents()).join("")).toBe(selection.text);
     const link = await postedSourceLink(page, stored.id);
     await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+    await pulses.forget();
     await link.click();
-    await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
+    await pulses.expectOn(block);
   });
 }
 

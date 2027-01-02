@@ -134,7 +134,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
-	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
@@ -541,6 +540,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
 		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
 	}},
+	{job: jobSearchIndexReport, check: (*workerAloneRig).checkSearchIndexReport},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -561,6 +561,9 @@ var workerAloneWork = []workerAloneRow{
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
 		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
 			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
+	{job: jobGraphCopy, seed: (*workerAloneRig).seedGraphCopy, check: workerAloneSQL(`select exists (
+		select from table_copies where copy = 'graph_stores' and proved_at is not null)
+		and exists (select from graph_nodes where kind = 'priority' and id = 'of-before-the-copy')`)},
 	{job: jobVersionWords, wait: time.Second, seed: (*workerAloneRig).seedVersionWords, check: workerAloneSQL(`select
 		not exists (select from artifact_versions where search is null and mime is null)
 		and exists (select from document_search d join artifacts a on a.id = d.artifact_id
@@ -707,6 +710,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
@@ -714,7 +718,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
-	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
+	for _, name := range []string{"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})

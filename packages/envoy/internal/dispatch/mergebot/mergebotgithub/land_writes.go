@@ -97,7 +97,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
-	if neverForwarded(err) {
+	if mergeNotSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	var status *githubapp.StatusError
@@ -110,18 +110,25 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 func proxyRefusedBeforeForwarding(err error) bool {
 	var status *githubapp.StatusError
 	var tunnel *brokertokens.TunnelRefused
-	return errors.As(err, &tunnel) ||
-		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
+	return errors.As(err, &tunnel) || errors.As(err, &status) && status.ProxyNotForwarded
+}
+
+func mergeNotSent(err error) bool {
+	var op *net.OpError
+	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 func notSent(err error) bool {
 	var status *githubapp.StatusError
-	return errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired || neverForwarded(err)
-}
-
-func neverForwarded(err error) bool {
+	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
+		return true
+	}
+	var tunnel *brokertokens.TunnelRefused
+	if errors.As(err, &tunnel) {
+		return true
+	}
 	var op *net.OpError
-	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
@@ -218,6 +225,8 @@ func (c grantCall) mergeFailure(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &status) && (status.ProxyNotForwarded || status.ProxyOutcomeUnknown):
+		return c.failure(err)
 	case limited:
 		return &mergebot.MergeNotApplied{Reason: c.grant.Redact(err.Error())}
 	case !errors.As(err, &status) || status.Status < http.StatusBadRequest || status.Status >= http.StatusInternalServerError ||

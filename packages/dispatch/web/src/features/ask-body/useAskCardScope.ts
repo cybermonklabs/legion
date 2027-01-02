@@ -31,6 +31,7 @@ export function useAskCardScope(
     };
     keyRoot.addEventListener("focusin", enter);
     keyRoot.addEventListener("focusout", leave);
+    if (keyRoot.contains(document.activeElement)) enter();
     return () => {
       keyRoot.removeEventListener("focusin", enter);
       keyRoot.removeEventListener("focusout", leave);

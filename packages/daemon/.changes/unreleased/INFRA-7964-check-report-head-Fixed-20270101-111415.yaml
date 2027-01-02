@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The brief of a check that writes no branch of its own, such as an acceptance in its owner's issue
+  working copy, tells it to give `report` with `head` set to the commit it checked, and names that commit:
+  the revision its placement names, or else the one commit its inputs checked. Before, the brief said
+  nothing of it, an acceptance that gave no `report` named the commit its working copy stood on, the
+  default branch, and Dispatch started no merger of the pull request it accepted, since each check of a
+  merge must name the pull request's head.
+time: 2027-01-01T11:14:15Z
+custom:
+  Issue: INFRA-7964

@@ -85,9 +85,19 @@ func (s *buildStagings) StagingWindowInput(context.Context, string) (string, err
 	return buildRigWindowInput, nil
 }
 
+// RecordBuildRead keeps no stamp: the build rig's bot steps its tester directly, with no stall.
+func (s *buildStagings) RecordBuildRead(context.Context, string, uuid.UUID, int) error {
+	return nil
+}
+
 func (r *buildRig) bot() (*Bot, *buildStagings) {
 	stagings := &buildStagings{staging: &r.s}
 	b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}
+	r.judgedWindow(b)
+	return b, stagings
+}
+
+func (r *buildRig) judgedWindow(b *Bot) {
 	at := r.now
 	snapshot := mergewindow.Snapshot{Repo: r.s.Repo, DefaultBranch: "main", BaseSHA: r.s.BaseSHA, GitHubReadinessCompleteAt: &at}
 	evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: buildRigWindowInput}
@@ -98,7 +108,6 @@ func (r *buildRig) bot() (*Bot, *buildStagings) {
 		evaluation.Admissions = append(evaluation.Admissions, mergewindow.Admission{Number: m.Number, Head: m.Head, Kind: mergewindow.Free})
 	}
 	StagingEvaluationForTest(b, r.s.Repo, snapshot, evaluation)
-	return b, stagings
 }
 
 func (r *buildRig) draftInWindow(b *Bot, number int) {

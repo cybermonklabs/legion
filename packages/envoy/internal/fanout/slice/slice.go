@@ -3,6 +3,7 @@
 package slice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -157,6 +158,10 @@ type StoredList struct {
 
 	from uint64
 }
+
+// ownSeq is the number at which the log holds the list. An entry of History counts from another one, at which another
+// message can stand.
+func (l StoredList) ownSeq() uint64 { return cmp.Or(l.Entry.OwnSeq, l.Entry.Seq) }
 
 // ListOrigin is what an entry says of its own origin, and route has no use for: the number in its
 // Envoy-List-Before, its first_write, the number of the list in its rests_on, and its from, the log number

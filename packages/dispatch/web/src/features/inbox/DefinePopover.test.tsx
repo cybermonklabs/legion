@@ -15,6 +15,8 @@ import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue } from "../margin/margin-fixture";
+import { AppDialog } from "../shell/AppDialog";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 
@@ -202,6 +204,24 @@ test("a scroll of the page moves the popover with the words while they are in vi
   act(() => {
     window.dispatchEvent(new Event("scroll"));
   });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a dialog that opens by a key closes the popover", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  expect(await screen.findByText("A timed claim on a shard.")).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  render(
+    <KeymapProvider>
+      <AppDialog label="New message" onClose={() => {}}>
+        <button type="button">Send</button>
+      </AppDialog>
+    </KeymapProvider>
+  );
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 

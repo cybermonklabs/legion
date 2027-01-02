@@ -95,16 +95,50 @@ function notFound(pointer: string): CtxResult {
   };
 }
 
-export const dispatchGetStub: DispatchGet = async (path) => {
-  if (path.startsWith("/api/v2/projects?")) {
-    return { status: 200, body: { items: [{ key: "ACME" }], total: 1, limit: 200, offset: 0 } };
-  }
-  if (path.startsWith("/api/v1/asks/open?")) {
-    const asOf = new URLSearchParams(path.split("?")[1]).get("as_of");
-    return { status: 200, body: asOf === null ? { asks: [] } : { as_of: asOf, asks: [] } };
-  }
-  return { status: 404, body: {} };
-};
+interface PacketAsk {
+  id: string;
+  question: string;
+  created_at: string;
+  waiting_on_person: string;
+  ref: string;
+  issue: { key: string };
+}
+
+export function dispatchGetWithAsks(items: readonly PacketAsk[], readAt?: string): DispatchGet {
+  return async (path) => {
+    const url = new URL(path, "https://dispatch.example");
+    if (url.pathname === "/api/v2/projects") {
+      return { status: 200, body: { items: [{ key: "ACME" }], total: 1, limit: 200, offset: 0 } };
+    }
+    const query = url.searchParams;
+    const asOf = query.get("as_of");
+    if (
+      url.pathname === "/api/v2/asks" &&
+      query.get("project") === "ACME" &&
+      query.get("state") === "open" &&
+      query.get("sort") === "created_at" &&
+      query.get("limit") === "200" &&
+      query.get("offset") === "0"
+    ) {
+      return {
+        status: 200,
+        body: {
+          items,
+          total: items.length,
+          limit: 200,
+          offset: 0,
+          count: items.length,
+          waiting_on_human: items.length,
+          waiting_on_agent: 0,
+          as_of: readAt ?? asOf?.replace(/\.000Z$/, "Z") ?? T2,
+        },
+      };
+    }
+    return { status: 404, body: {} };
+  };
+}
+
+export const dispatchGetStub = dispatchGetWithAsks([]);
 
 export const ghTimeline: GhGet = async (path) => {
   if (path.startsWith("repos/acme/graph/issues/4/timeline?")) {

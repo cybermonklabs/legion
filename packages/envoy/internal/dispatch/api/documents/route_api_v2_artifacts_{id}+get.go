@@ -37,6 +37,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		}, asof.BlockFields("/blocks/*")),
 		Refusals: documentAtACutRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal,
 			documentkit.VersionMissingRefusal, core.ValueInvalidRefusal),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

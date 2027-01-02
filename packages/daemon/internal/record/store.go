@@ -110,7 +110,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, priority_seq, row_version`)
+	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, priority_seq, row_version, resumed_goal_spec`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -171,7 +171,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, todo_move_seq, priority_seq)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, todo_move_seq, priority_seq, resumed_goal_spec)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
 		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
@@ -179,7 +179,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($55::bigint, 0), $7),
 		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
 		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
-		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, case when $16::text = 'todo' then $69::bigint else 0 end, $70)
+		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, case when $16::text = 'todo' then $69::bigint else 0 end, $70, $71::text)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -217,6 +217,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
 		row_version = issues.row_version + 1,
+		resumed_goal_spec = excluded.resumed_goal_spec,
 		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
@@ -306,7 +307,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &issue.TodoMoveSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.PrioritySeq, &issue.RowVersion); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.PrioritySeq, &issue.RowVersion, &issue.ResumedGoalSpec); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -594,6 +595,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
+		and not (` + string(taskFinishedHoldsClose) + `)
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
@@ -613,6 +615,27 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and coalesce(attested.payload->>'task_block_id', '') = coalesce(outbox.payload->>'task_block_id', '')
 			and coalesce(attested.payload->>'attester_block_id', '') = coalesce(outbox.payload->>'attester_block_id', '')
 			and attested.id < outbox.id))`)
+
+// taskFinishedHoldsClose keeps a teardown row of an issue (taskFinishedClose: the issue's
+// suspension, its linger close, or an end_session or issue_close of its architect) from being
+// claimed while the outbox holds a task-finished notice of the same issue whose close is not freed
+// and that was queued before the teardown row. So the close cannot end the architect's session
+// until such a notice is finished or its close freed, also while its delivery waits for a retry.
+// The rule reads only the order of the rows: a notice queued after the teardown row holds nothing,
+// so the teardown can run first and end the architect's session before the notice
+// is offered; the daemon keeps such a notice owed to the role (keepTaskEnd) for the session that
+// next holds it. A notice whose close is freed (FreeTaskFinishedClose: an attempt gave the end up,
+// or its delivery failed past its bound) stays queued and holds nothing.
+var (
+	taskFinishedClose = builtSQL(`(outbox.kind in (` + sqlText(string(OutboxKindIssueSuspend)) + `, ` + sqlText(string(OutboxKindLingerClose)) + `)
+		or (outbox.kind = $3 and outbox.payload->>'op' in ('end_session', 'issue_close') and coalesce(outbox.payload->>'role', '') = 'architect'))`)
+	olderTaskFinished = builtSQL(`select finished.id from outbox finished
+		where finished.project = outbox.project and finished.issue = outbox.issue
+			and finished.kind = ` + sqlText(string(OutboxKindNotice)) + ` and finished.payload->>'kind' = ` + sqlText(string(TaskFinishedNotice)) + `
+			and not coalesce((finished.payload->'taskFinished'->>'closeFreed')::boolean, false)
+			and finished.id < outbox.id`)
+	taskFinishedHoldsClose = taskFinishedClose + ` and exists (` + olderTaskFinished + `)`
+)
 
 const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue)`
@@ -678,15 +701,23 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
+// claimRowSQL takes the row's lease and writes, once, when the outbox first took it to run it. A
+// row that already has attempts and no first attempt recorded made that attempt before this column
+// existed, so the claim leaves it null rather than stamping its own time over a moment that was
+// earlier: a reader of the bound falls back to created_at for such a row.
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
+		first_attempt_at = coalesce(outbox.first_attempt_at, case when outbox.attempts = 0 then $1 end)
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
-var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
+var heldRowsSQL = `select ` + outboxColumns + `,
+		coalesce(case when ` + taskFinishedClose + ` then (` + olderTaskFinished + ` order by finished.id limit 1) end,
+			(select min(running.id) from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1)) as waits_on
 		from outbox where outbox.project = $6 and ($7::text = '' or outbox.issue = $7::text)
 		and outbox.kind in ` + lifecycleKindInList + `
-		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
+		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `)
+		and (not ` + outboxLaneFree + ` or (` + taskFinishedHoldsClose + `))
 		order by next_at, id`
 
 var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree

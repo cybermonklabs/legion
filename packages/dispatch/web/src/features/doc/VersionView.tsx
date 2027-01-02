@@ -1,13 +1,11 @@
+import type { Ask } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
-
 import { isText } from "../../api/artifact-version";
 import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -28,6 +26,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
+import { useFollowedHash } from "./followed-hash";
 import type { Highlight } from "./highlight";
 import { embedHighlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
@@ -210,16 +209,18 @@ export function VersionView({
     tree,
   ]);
 
-  const { hash } = useLocation();
-  const blockId =
-    keyScope === "document" && hash.startsWith("#b-") ? decodeBlockId(hash.slice(3)) : undefined;
+  const followed = useFollowedHash();
   useEffect(() => {
+    const blockId =
+      keyScope === "document" && followed.hash.startsWith("#b-")
+        ? decodeBlockId(followed.hash.slice(3))
+        : undefined;
     if (editorHandle === undefined || blockId === undefined || theReaderCameBack()) return;
     let found = editorHandle.focusBlock(blockId);
     return refocusWhenSettled(() => {
       if (editorHandle.focusBlock(blockId, { reveal: !found })) found = true;
     }, editorHandle.view.dom);
-  }, [blockId, editorHandle]);
+  }, [editorHandle, followed, keyScope]);
 
   usePageReadsPending(versionQuery.isPending);
 

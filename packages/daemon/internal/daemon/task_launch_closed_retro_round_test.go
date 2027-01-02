@@ -37,7 +37,7 @@ func (p *pacedLaunchRig) podLacksTheRole() *supervision {
 		spawns := p.rt.CallsOf("Spawn")
 		token := spawns[len(spawns)-1].Spec.Claim
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"})
 	}
 	return p.supervisionOf(p.sup)
 }
@@ -204,6 +204,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			held = func(slot claim.Token) bool { return slot == token || slices.Contains(retros, slot) }
 			p.rt.ScriptIssuePod(p.issue, pod)
 		}
+		pod, _ = p.rt.IssuePod(p.issue)
 		process := podUpdateLocator(token, p.issue, pod)
 		process.Incarnation, process.Sandbox.Generation = runtime.SandboxIncarnation(pod, generation), generation
 		if held(token) {
@@ -211,7 +212,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			return nil
 		}
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"})
 	}
 	p.rt.OnSpawn = func(context.Context) error { return enter("Spawn", p.rt.ScriptSpawn) }
 	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }
@@ -343,6 +344,37 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 	}
 }
 
+func TestAWithdrawnRetroHoldsUpNoRoundOfThePodMadeAgain(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newTwoRetrosRig(t, root)
+			p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
+			s := p.supervisionOf(p.sup)
+			p.waitsForItsPodsRound()
+			p.takeTheClose(verifiedClose)
+			p.runTheClosesStops()
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Current = false })
+			p.rt.ScriptIssuePod(p.issue, "pod-made-again")
+			p.nextPacedRead(p.dispatch.asked())
+			testwait.Eventually(t, "the sweeps to replace the pod the other retro waits on", func() bool {
+				s.sweepOnce(p.ctx)
+				return p.replacements() == 1
+			})
+			p.nextPacedRead(p.dispatch.asked())
+			launch := p.secondLaunch()
+			worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+			if err != nil || !found || worker.Locator == nil || launch.ProcessGeneration != worker.Generation {
+				t.Fatalf("after the round the other retro's claim is %+v with launch %+v, found %t, %v; want its process running", worker, launch, found, err)
+			}
+			if p.supervises() {
+				t.Fatal("the supervisor still holds the machine of the withdrawn retro")
+			}
+		})
+	}
+}
+
 func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
@@ -355,6 +387,20 @@ func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	p.sweep(s)
 	if n := p.replacements(); n != 0 {
 		t.Fatalf("the sweeps replaced the closed issue's pod %d times for a worker that starts no more, want never", n)
+	}
+}
+
+func TestATaskRoundWaitReturnsItsPodReadError(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.podLacksTheRole()
+	refuse := p.rt.OnSpawn
+	readErr := errors.New("the pod read failed")
+	p.rt.OnSpawn = func(ctx context.Context) error {
+		return errors.Join(refuse(ctx), readErr)
+	}
+	if err := p.deliver(); !errors.Is(err, readErr) {
+		t.Fatalf("a round wait with a pod read error returned %v, want the read error", err)
 	}
 }
 

@@ -124,7 +124,7 @@ func TestARefusedFoldNotifiesNobody(t *testing.T) {
 }
 
 // TestARepeatedFoldDoesNotFanOutAgain is REPLAY at the producer: the exact retry of a fold
-// returns the already closed issue (issue_patch.go's retry path) and must write no second
+// returns the already closed issue (issuekit's readLocked) and must write no second
 // notification. The receiver's fence is the second line against a replay; this is the first.
 func TestARepeatedFoldDoesNotFanOutAgain(t *testing.T) {
 	t.Parallel()

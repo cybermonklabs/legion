@@ -4,6 +4,7 @@
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   openWithRefusedMoves,
   refuseChanges,
@@ -223,7 +224,7 @@ async function withTable(
     const page = await context.newPage();
     await routeFloats(page, refused);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await offerReload(page);
     await read(page, refused, other);
   } finally {
     await context.close();

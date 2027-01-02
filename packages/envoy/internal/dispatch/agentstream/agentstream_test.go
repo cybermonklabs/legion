@@ -181,7 +181,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	}
 	replied := make(chan result, 1)
 	go func() {
-		answer, err := source.Interrupt(ctx, ctx, sessionID, turnID)
+		answer, err := source.Interrupt(ctx, ctx, sessionID, turnID, "person:ana@example.com")
 		replied <- result{answer, err}
 	}()
 	request, err := sub.NextMsgWithContext(ctx)
@@ -218,7 +218,7 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	t.Cleanup(hold.Release)
 	source := agentstream.NewNATS(dispatch)
 	ctx := testwait.Context(t)
-	if reply, err := source.Interrupt(ctx, ctx, "ses_nobody", "turn-1"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
+	if reply, err := source.Interrupt(ctx, ctx, "ses_nobody", "turn-1", "person:ana@example.com"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Fatalf("Interrupt without a subscriber = %q, %v, want no responder", reply, err)
 	}
 	fake := clocktest.New(time.Now())
@@ -226,7 +226,7 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := source.Interrupt(silentCtx, silentCtx, sessionID, "turn-1")
+		_, err := source.Interrupt(silentCtx, silentCtx, sessionID, "turn-1", "person:ana@example.com")
 		result <- err
 	}()
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {

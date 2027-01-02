@@ -35,10 +35,12 @@ func launcherTokenFlag(path string) string { return " --token-file " + shellpref
 // program when the daemon orders it, and ends everything below it with the pane. It runs in the
 // workspace of the agent, by which VerifyTaskWorktree knows the pane.
 func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
-	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " worker-shim launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
+	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " pane-host launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
 		"--role " + shellprefix.Word(string(role)) + " --sandbox " + shellprefix.Word(c.socket) +
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }
+
+const processKeyFile = "legion-process-key.pem"
 
 // agentRun is the order that starts the agent program in the launcher of a pane.
 func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, workDir, providerEnvDir string) (shimwire.LauncherStart, error) {
@@ -63,7 +65,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 		}
 	}
 	order := &shimwire.LauncherAgentOrder{
-		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: cmp.Or(spec.RoleType, string(spec.Role)),
+		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 		Directory: workDir, Conversation: conversation, Executable: l.launch.Binary, Model: spec.Model,
 		RoleTextFile: filepath.Join(root, prompt), PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
 		ProviderEnvDir: providerEnvDir, NewTries: launcherconn.AgentNewTries,
@@ -77,7 +79,8 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
 		TaskScope: spec.TaskScope, Argv: l.launch.Adapter,
-		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir), Agent: order,
+		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir,
+			shimwire.ProcessKeyFileVariable+"="+filepath.Join(configDir, processKeyFile)), Agent: order,
 	}, nil
 }
 

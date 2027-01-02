@@ -74,10 +74,16 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
+func (r retiredIndex) unique() bool { return strings.HasPrefix(r.definition, "CREATE UNIQUE ") }
+
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+		create := "create index"
+		if index.unique() {
+			create = "create unique index"
+		}
+		statements[i] = create + " concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
 	}
 	return statements
 }
@@ -133,13 +139,25 @@ func (s *Store) standingOwableIndexes(ctx context.Context) (owable int, standing
 
 // DropOwableIndexesForTest drops each index of the store's owable set that stands on its database
 // (standingOwableIndexes) and no other index, and answers how many it dropped of how many the set
-// holds.
+// holds. Where one of them replaces a retired index, it first builds the retired one again: a
+// deployment's stands until its replacement is built, and a unique one keeps its rule until then.
 func (s *Store) DropOwableIndexesForTest(ctx context.Context) (dropped, owable int, err error) {
 	owable, standing, err := s.standingOwableIndexes(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
 	if len(standing) > 0 {
+		rebuilds := RetiredIndexRebuildsForTest()
+		for i, index := range retiredIndexes {
+			if !slices.ContainsFunc(standing, func(owable pgx.Identifier) bool {
+				return owable[0] == index.schema && owable[1] == index.replacement
+			}) {
+				continue
+			}
+			if _, err := s.Pool.Exec(ctx, rebuilds[i]); err != nil {
+				return 0, owable, fmt.Errorf("build the retired index %s again before its replacement goes: %w", index.name, err)
+			}
+		}
 		names := make([]string, len(standing))
 		for i, index := range standing {
 			names[i] = index.Sanitize()

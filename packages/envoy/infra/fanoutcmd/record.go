@@ -28,7 +28,8 @@ const ownEntry = topology.ByCompare + ".fanout-sign"
 const wrongEntry = topology.ByPerson + ".fanout-sign."
 
 // record is topology.LackingServers in the namespace of one set of servers. servers are those of the set,
-// the only ones that an entry there may name.
+// the only ones that an entry there may name. The zero record is for servers outside Kubernetes, where nobody
+// reads one: it holds no entry and takes none.
 type record struct {
 	client    kubernetes.Interface
 	namespace string
@@ -48,6 +49,9 @@ func (r record) String() string {
 // read refuses a record that it cannot read or understand whole, since an entry that nobody understands
 // can name any server.
 func (r record) read(ctx context.Context) (entries, error) {
+	if r.client == nil {
+		return entries{}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	object, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, topology.LackingServers, metav1.GetOptions{})
@@ -137,6 +141,9 @@ func (r record) end(ctx context.Context, isOver func(own topology.LackingEntry) 
 }
 
 func (r record) change(ctx context.Context, edit func(entries) (bool, error)) error {
+	if r.client == nil {
+		return nil
+	}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		found, err := r.read(ctx)
 		if err != nil {
@@ -152,6 +159,22 @@ func (r record) change(ctx context.Context, edit func(entries) (bool, error)) er
 		}
 		return nil
 	})
+}
+
+// found is the command's line about server, which showed a wrong message where another showed the right one.
+func (r record) found(server string) string {
+	if r.client == nil {
+		return server + " showed a wrong message where another server shows the right one: repair its store, then run the command again"
+	}
+	return fmt.Sprintf("%s: the entry %s%s names a server that showed a wrong message", r, wrongEntry, server)
+}
+
+// left adds to err, which kept a run from its end, that the command's own entry stays for it.
+func (r record) left(err error) error {
+	if r.client == nil || err == nil {
+		return err
+	}
+	return fmt.Errorf("the entry %s stays in %s: %w", ownEntry, r, err)
 }
 
 // declaredServers are the names of the servers of a StatefulSet.

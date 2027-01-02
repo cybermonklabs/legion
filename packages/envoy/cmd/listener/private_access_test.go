@@ -61,14 +61,20 @@ func (c *accessCase) register(t *testing.T, want int, token string, topics ...st
 
 func (c *accessCase) registerElsewhere(t *testing.T, sessions *session.SessionRegistry, want int, token string, topics ...string) {
 	t.Helper()
+	here := c.rig
+	c.rig = c.elsewhere(sessions)
+	c.register(t, want, token, topics...)
+	c.rig = here
+}
+
+func (c *accessCase) elsewhere(sessions *session.SessionRegistry) *edgeRig {
 	deps, logger := *c.rig.deps, c.rig.harness.config.logger
 	deps.sessions = sessions
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", logger)
-	here := c.rig.handler
-	c.rig.handler = apiAuth(listenerAPIAuth{brokers: c.private.brokers, logger: logger}, routes)
-	c.register(t, want, token, topics...)
-	c.rig.handler = here
+	rig := *c.rig
+	rig.handler = apiAuth(listenerAPIAuth{brokers: c.private.brokers, logger: logger}, routes)
+	return &rig
 }
 
 func (c *accessCase) record(t *testing.T, project string, private bool) contracts.Envelope {

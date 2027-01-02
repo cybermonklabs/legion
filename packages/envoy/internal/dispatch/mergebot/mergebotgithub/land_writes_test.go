@@ -239,16 +239,23 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 }
 
+// TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent: an answer the secrets broker's proxy
+// wrote itself (Cipher-Proxy-Forwarded false or unknown) is never GitHub's refusal, at any status.
+// With false the call never left the proxy, so it was not sent; with unknown it may have reached
+// GitHub, so its outcome is unknown. Either way the proxy's words are in no refusal. Control: a 405
+// that GitHub gave (no header) is a refusal that holds GitHub's message, and its 403 (true) is a
+// call GitHub did not act on.
 func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
+	const proxyWords = "airlock: the broker released no value for PROBE_NAME (answer 1)"
 	status := http.StatusProxyAuthRequired
 	forwarded := "false"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if status == http.StatusProxyAuthRequired && forwarded != "" {
+		if forwarded != "" {
 			w.Header().Set("Cipher-Proxy-Forwarded", forwarded)
 		}
 		w.WriteHeader(status)
-		if status == http.StatusProxyAuthRequired {
-			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+		if forwarded == "false" || forwarded == "unknown" {
+			_, _ = fmt.Fprint(w, proxyWords)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
@@ -258,26 +265,49 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
 	}
-	for name, merge := range merges {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		status = http.StatusProxyAuthRequired
-		if err := merge(); !errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want a request never sent", name, err)
-		}
-		status = http.StatusMethodNotAllowed
-		if err := merge(); !errors.As(err, &refusal) || errors.As(err, &notSent) {
-			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
-		}
+	const (
+		refused = "a refusal"
+		unsent  = "a request never sent"
+		unknown = "an unknown outcome"
+		unacted = "a call GitHub did not act on"
+	)
+	rows := []struct {
+		status          int
+		forwarded, want string
+	}{
+		{http.StatusProxyAuthRequired, "false", unsent},
+		{http.StatusForbidden, "false", unsent},
+		{http.StatusConflict, "false", unsent},
+		{http.StatusForbidden, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "true", unknown},
+		{http.StatusProxyAuthRequired, "", unknown},
+		{http.StatusMethodNotAllowed, "", refused},
+		{http.StatusForbidden, "true", unacted},
 	}
-	status = http.StatusProxyAuthRequired
 	for name, merge := range merges {
-		for _, forwarded = range []string{"unknown", "true", ""} {
+		for _, row := range rows {
+			status, forwarded = row.status, row.forwarded
+			err := merge()
 			var refusal *mergebot.MergeRefusal
 			var notSent *mergebot.MergeNotSent
 			var notApplied *mergebot.MergeNotApplied
-			if err := merge(); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) || errors.As(err, &notApplied) {
-				t.Errorf("%s 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", name, forwarded, err)
+			got := unknown
+			switch {
+			case err == nil:
+				got = "no error"
+			case errors.As(err, &refusal):
+				got = refused
+			case errors.As(err, &notSent):
+				got = unsent
+			case errors.As(err, &notApplied):
+				got = unacted
+			}
+			if got != row.want {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q = %v (%s); want %s", name, row.status, row.forwarded, err, got, row.want)
+			}
+			if refusal != nil && strings.Contains(refusal.Reason, "airlock") {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q: the refusal %q holds the proxy's words", name, row.status, row.forwarded, refusal.Reason)
 			}
 		}
 	}
@@ -356,7 +386,9 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		if status == http.StatusProxyAuthRequired {
+			w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
