@@ -183,7 +183,8 @@ Where it runs out of the search's time, the answer keeps its page, `total` is `r
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
 Two statements do so.
 The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.
-PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as `search_vector` is not, which the count of status comments calls. It gives none either to a scan that looks up a row of another table for each row.
+PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as `search_vector` is not, which the count of status comments calls.
+It gives none either to a scan that looks up a row of another table for each row.
 The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
