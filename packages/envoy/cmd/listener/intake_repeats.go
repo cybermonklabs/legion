@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger) *webhook.RepeatGuard {
+func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger, opts ...webhook.RepeatGuardOption) *webhook.RepeatGuard {
 	bucket := topology.WebhookHandledBucket
 	var mu sync.Mutex
 	var current *nats.Conn
@@ -68,5 +68,5 @@ func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int
 	if _, err := open(ctx); err != nil {
 		logger.Warn("webhook repeat records unavailable; intake deliveries will retry", "bucket", bucket, "error", err)
 	}
-	return webhook.NewRepeatGuard(open)
+	return webhook.NewRepeatGuard(open, opts...)
 }

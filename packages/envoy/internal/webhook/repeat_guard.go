@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -27,13 +28,26 @@ var errRepeatActive = errors.New("delivery already in progress")
 
 // RepeatGuard keeps authenticated delivery IDs and private CI publication IDs in a shared KV bucket.
 type RepeatGuard struct {
-	open func(context.Context) (bus.KeyValue, error)
-	now  func() time.Time
+	open   func(context.Context) (bus.KeyValue, error)
+	now    func() time.Time
+	settle clock.Clock
+}
+
+// RepeatGuardOption changes how a RepeatGuard is made.
+type RepeatGuardOption func(*RepeatGuard)
+
+// WithSettleClock sets the clock that limits the write with which a delivery ends its claim.
+func WithSettleClock(c clock.Clock) RepeatGuardOption {
+	return func(g *RepeatGuard) { g.settle = c }
 }
 
 // NewRepeatGuard uses the current connection's binding of the 72-hour bucket for each delivery attempt.
-func NewRepeatGuard(open func(context.Context) (bus.KeyValue, error)) *RepeatGuard {
-	return &RepeatGuard{open: open, now: time.Now}
+func NewRepeatGuard(open func(context.Context) (bus.KeyValue, error), opts ...RepeatGuardOption) *RepeatGuard {
+	guard := &RepeatGuard{open: open, now: time.Now, settle: clock.Real()}
+	for _, opt := range opts {
+		opt(guard)
+	}
+	return guard
 }
 
 // WithGitHubRepeatGuard enables shared duplicate detection for GitHub deliveries.
@@ -55,6 +69,7 @@ type repeatClaim struct {
 	key                 string
 	rev                 uint64
 	ciIDs               ciPublishIDs
+	settle              clock.Clock
 	completionAttempted bool
 }
 
@@ -100,7 +115,7 @@ func (g *RepeatGuard) acquire(ctx context.Context, key string, proposed ciPublis
 		if err != nil {
 			return nil, err
 		}
-		return &repeatClaim{kv: kv, key: key, rev: claimed, ciIDs: ids}, nil
+		return &repeatClaim{kv: kv, key: key, rev: claimed, ciIDs: ids, settle: g.settle}, nil
 	}
 	return nil, ctx.Err()
 }
@@ -150,7 +165,7 @@ func webhookResponseWriter[T any](w http.ResponseWriter) (T, bool) {
 
 func (c *repeatClaim) markHandled(ctx context.Context) error {
 	c.completionAttempted = true
-	ctx, cancel := repeatSettlementContext(ctx)
+	ctx, cancel := c.settlementContext(ctx)
 	defer cancel()
 	_, err := c.kv.UpdateWithin(ctx, c.key, []byte(repeatHandled), c.rev)
 	return err
@@ -171,19 +186,24 @@ func (c *repeatClaim) release(ctx context.Context) {
 	if c == nil || c.completionAttempted {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repeatSettleLimit)
+	ctx, cancel := c.settle.WithTimeout(context.WithoutCancel(ctx), repeatSettleLimit)
 	defer cancel()
 	if _, err := c.kv.UpdateWithin(ctx, c.key, repeatValue(repeatRetryable, c.ciIDs), c.rev); err != nil && !bus.IsCASConflict(err) {
 		log.Printf("webhook repeat release failed: %v", err)
 	}
 }
 
-func repeatSettlementContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(repeatSettleLimit)
-	if before, ok := ctx.Deadline(); ok && before.Before(deadline) {
-		deadline = before
+func (c *repeatClaim) settlementContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	settling, cancel := c.settle.WithTimeout(context.WithoutCancel(ctx), repeatSettleLimit)
+	before, ok := ctx.Deadline()
+	if !ok {
+		return settling, cancel
 	}
-	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	bounded, stop := context.WithDeadline(settling, before)
+	return bounded, func() {
+		stop()
+		cancel()
+	}
 }
 
 func webhookOK(w http.ResponseWriter) {
