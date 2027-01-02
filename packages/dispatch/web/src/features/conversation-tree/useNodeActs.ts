@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useRef, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -457,36 +457,19 @@ export function useNodeActs({
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return useMemo(
-    () => ({
-      accept,
-      drop,
-      dropNodes,
-      edited,
-      move,
-      notes,
-      pending,
-      reject,
-      remember,
-      reopen,
-      say,
-      undo,
-      undoSteps,
-    }),
-    [
-      accept,
-      drop,
-      dropNodes,
-      edited,
-      move,
-      notes,
-      pending,
-      reject,
-      remember,
-      reopen,
-      say,
-      undo,
-      undoSteps,
-    ]
-  );
+  return {
+    accept,
+    drop,
+    dropNodes,
+    edited,
+    move,
+    notes,
+    pending,
+    reject,
+    remember,
+    reopen,
+    say,
+    undo,
+    undoSteps,
+  };
 }

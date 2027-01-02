@@ -298,8 +298,12 @@ test.describe("with a keyboard", () => {
     await expect.poll(() => drawnWords(page)).toEqual(IN_ORDER);
     expect(moves.sent(), "one undo takes both back in one write").toBe(2);
 
+    await expect.poll(() => takenRows(page), "the undo selects the first row alone").toEqual([one]);
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect.poll(() => takenRows(page)).toEqual([one, two]);
     await page.keyboard.press("Escape");
     await expect.poll(() => takenRows(page)).toEqual([one]);
+    await expect(rowOf(page, one), "Escape keeps the first row and the focus").toBeFocused();
     await page.keyboard.press("Shift+ArrowDown");
     await page.keyboard.press(await moveKey(page, "ArrowDown"));
     await expect.poll(() => storedWords(key), { timeout: 20_000 }).toEqual(PAIR_DOWN);
