@@ -43,6 +43,7 @@ const (
 
 var (
 	recordsAFailedSync = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
+	recordsAComparison = firstCommitDifference{Tables: []string{"near_copy_checks"}, Reason: "The dry run opens no ask. It writes the row of its comparison outside a transaction, so it has no commit to refuse."}
 	storesASyncedTree  = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
 )
 
@@ -53,6 +54,8 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v1/projects/{key}/architecture-source/sync":                          recordsAFailedSync,
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                         recordsAFailedSync,
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":          recordsAFailedSync,
+	"POST /api/v2/artifacts/{id}/asks: dry run":                                     recordsAComparison,
+	"POST /api/v2/issues/{key}/asks: dry run":                                       recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"message_deliveries", "events", "event_delivery_state"}, Reason: stopsAnAgent,
 	},
@@ -236,8 +239,8 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	return refused
 }
 
-func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+func testFirstCommitRefused(t *testing.T) {
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	named := map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, step := range testserver.TourSteps() {
@@ -258,7 +261,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 		})
 	}
 	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
-	for _, route := range table {
+	for _, route := range apptest.Table(true) {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
 			continue

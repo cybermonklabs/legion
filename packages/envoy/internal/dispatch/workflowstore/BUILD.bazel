@@ -1,6 +1,11 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["task_readmission.sql"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 go_library(
     name = "workflowstore",
     srcs = [
@@ -9,6 +14,7 @@ go_library(
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
+        "milestones.go",
         "native_runs.go",
         "native_steps.go",
         "people.go",
@@ -55,6 +61,7 @@ go_library(
         "workflowstore.go",
         "write.go",
     ],
+    embedsrcs = ["task_readmission.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/workflowstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

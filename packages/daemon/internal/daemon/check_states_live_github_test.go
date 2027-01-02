@@ -64,6 +64,10 @@ type statesGitHubRequest struct {
 	status       int
 }
 
+// statesActionsAppID is the id of the GitHub Actions App, which makes every check run and check
+// suite of the proof's CI.
+const statesActionsAppID = 15368
+
 type statesRun struct {
 	id                       int64
 	name, status, conclusion string
@@ -675,7 +679,7 @@ func statesRunObject(head string, run statesRun) map[string]any {
 		"id": run.id, "name": run.name, "head_sha": head, "status": run.status,
 		"html_url": page, "details_url": page,
 		"started_at":  run.startedAt.UTC().Format(time.RFC3339),
-		"app":         map[string]any{"id": 15368, "slug": "github-actions"},
+		"app":         map[string]any{"id": statesActionsAppID, "slug": "github-actions"},
 		"check_suite": map[string]any{"id": run.suiteID()},
 	}
 	if run.conclusion != "" {
@@ -696,7 +700,7 @@ const statesWorkflowPath = ".github/workflows/ci.yaml"
 func statesSuiteObject(head, branch string, run statesRun) map[string]any {
 	object := map[string]any{
 		"id": run.suiteID(), "head_sha": head, "head_branch": branch, "status": run.status, "conclusion": nil,
-		"latest_check_runs_count": 1, "app": map[string]any{"id": 15368, "slug": "github-actions"},
+		"latest_check_runs_count": 1, "app": map[string]any{"id": statesActionsAppID, "slug": "github-actions"},
 		"created_at": run.startedAt.UTC().Format(time.RFC3339), "updated_at": run.updatedAt().UTC().Format(time.RFC3339), "pull_requests": []any{},
 		"repository": statesRepository(liveRepo),
 	}

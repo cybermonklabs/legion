@@ -148,7 +148,7 @@ type agentHost struct {
 }
 
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
-	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment)
+	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -195,7 +195,10 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 		}
 		return nil, err
 	}
+	startedBefore := h.m.startMayHaveRun
+	h.m.startMayHaveRun = max(h.m.startMayHaveRun, h.generation)
 	if err := process.start(); err != nil {
+		h.m.startMayHaveRun = startedBefore
 		h.m.mu.Unlock()
 		closePipes()
 		return nil, fmt.Errorf("start the agent program: %w", err)
@@ -426,7 +429,7 @@ func taskLaunchOf(launch journal.Launch) claim.TaskLaunch {
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
-		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
+		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction, Unasked: !end.Work(),
 	}
 	if call := end.Overdue; call != nil {
 		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
@@ -464,7 +467,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true

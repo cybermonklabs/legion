@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"regexp"
 	"slices"
@@ -151,6 +152,13 @@ func newUpkeepRemovalBuilds(t *testing.T, title string) *upkeepRemovalBuilds {
 			return err
 		}
 		defer database.Pool.Close()
+		replacement, err := fs.ReadFile(store.Migrations(), "migrations/20261231003000_graph_tuples_repeat_key.up.sql")
+		if err != nil {
+			return err
+		}
+		if _, err := database.Pool.Exec(testwait.Context(t), string(replacement)); err != nil {
+			return fmt.Errorf("build the index that two retired ones wait for: %w", err)
+		}
 		_, err = database.RetireIndexes(testwait.Context(t))
 		return err
 	})
