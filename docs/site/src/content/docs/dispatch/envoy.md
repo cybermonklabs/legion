@@ -1742,12 +1742,18 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
 | `notifications.envoy.github_rate.>` | |
+| `notifications.legion.*.state` | |
+| `notifications.legion.*.worker` | |
 
 The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `github_rate` row is the
 daemon's publish of its GitHub API use, each minute ([Running
-Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
+Legion](/legion/legion/running-legion/)); the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`.
+
+The last two rows are for the daemon's state and worker events.
+The daemon publishes these events through the listener's HTTP route and uses neither row.
+The login of a `daemon/-/-` entry holds `notifications.legion.<token>.state` and `notifications.legion.<token>.worker` for each of its projects in place of the two lanes.
 
 With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's
 oldest waiting message when the daemon does not hold the message. NATS does not answer a refused
