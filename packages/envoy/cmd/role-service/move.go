@@ -81,9 +81,9 @@ var resultOf = map[rolemove.EndReason]moveResult{
 var nextStep = map[moveResult]string{
 	resultUnfinished:   "Start the same call again: it goes on from there.",
 	resultNotConfirmed: "Check each condition on this stack, and add its argument.",
-	resultBlocked:      "Nothing is stopped. Do what the lines above say, and start the move again.",
+	resultBlocked:      "Do what the lines above say, and start the same call again.",
 	resultSuperseded:   "Another mover or a person wrote the group's record. Look at --status, and let the other one go on.",
-	resultThreeStops:   "The group stays where it was. Take the cause away, and start the same call again.",
+	resultThreeStops:   "Take the cause away, and start the same call again.",
 	resultOperator:     "Write the group's record with change-group --side, by the side that served last.",
 	resultLaterRelease: "Use the command of a later release.",
 }
@@ -95,10 +95,6 @@ func runMove(ctx context.Context, args, environ []string, stdout, stderr io.Writ
 		return 0
 	}
 	if err == nil {
-		if missing := call.unconfirmed(); len(missing) > 0 {
-			p.list("The move does not start:", missing)
-			return p.ends(call, resultNotConfirmed, unknownStanding)
-		}
 		call, err = call.withSettings(environ)
 	}
 	if err != nil {
@@ -132,7 +128,7 @@ func runMove(ctx context.Context, args, environ []string, stdout, stderr io.Writ
 			if !errors.Is(why, errTimeIsOver) {
 				why = errStopped
 			}
-			p.say("It ends here: %v. If the group is stopped, a replica of the role service lets its old side go on.", why)
+			p.say("It ends here: %v. %s", why, stopEnds)
 			return p.ends(call, resultUnfinished, now)
 		}
 	}
@@ -150,10 +146,14 @@ func (c moveCall) status(ctx context.Context, p *movePrinter, reach moveReach, s
 	status := rolemove.StatusOf(c.group, notes, sides)
 	p.showStatus(status)
 	result := resultStatus
-	if len(status.Unread) > 0 || slices.ContainsFunc(status.Stores[:], func(s rolemove.StoreStatus) bool { return s.Said == roles.GroupUnread }) {
+	if len(status.Unread) > 0 || lacksAnswer(status) {
 		result.code = resultUnfinished.code
 	}
 	return p.ends(c, result, standingOf(c.group, notes, false))
+}
+
+func lacksAnswer(s rolemove.Status) bool {
+	return slices.ContainsFunc(s.Stores[:], func(s rolemove.StoreStatus) bool { return s.Said == roles.GroupUnread })
 }
 
 // start is one run over connections of its own. An error says why the next start goes on.
@@ -178,7 +178,11 @@ func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, is
 	}
 	last, end := context.WithTimeout(context.WithoutCancel(ctx), lastLook)
 	defer end()
-	return result, standingOf(c.group, m.notes.Read(last), c.firstGone), anew
+	notes := m.notes.Read(last)
+	if result == resultBlocked || result == resultThreeStops {
+		p.say("%s", whereabouts(c.group, notes, c.firstGone))
+	}
+	return result, standingOf(c.group, notes, c.firstGone), anew
 }
 
 type move struct {
@@ -225,7 +229,15 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 	notes, sides := m.read(ctx, m.group)
 	status := rolemove.StatusOf(m.group, notes, sides)
 	m.showStatus(status)
-	if why := m.before(ctx, standingOf(m.group, notes, m.firstGone), notes, sides); len(why) > 0 && ctx.Err() == nil {
+	now := standingOf(m.group, notes, m.firstGone)
+	if missing := m.unconfirmed(); len(missing) > 0 && now.side != string(m.goal) {
+		if lacksAnswer(status) && (!m.isFirst || ctx.Err() != nil) {
+			return resultUnfinished, errors.New("the groups' records gave no answer")
+		}
+		m.list("The move does not start:", missing)
+		return resultNotConfirmed, nil
+	}
+	if why := m.before(ctx, now, notes, sides); len(why) > 0 && ctx.Err() == nil {
 		m.list("The move does not start:", why)
 		if m.isSilence && !m.isFirst {
 			return resultUnfinished, errors.New("servers gave no answer")
@@ -259,17 +271,16 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 	return resultMoved, nil
 }
 
-// check asks what stands in the way. A role of Legion keeps only a fresh move from its start, and not one that is open.
+// check asks what stands in the way. A role of Legion keeps only a fresh move from its start, and not one that is open. Another
+// run can have taken the group back since the first reading, so a confirmation that is missing counts here too.
 func (m *move) check(ctx context.Context, isFresh bool) []string {
 	found := m.ask(ctx)
-	why := movecheck.Obstacles(found)
-	m.isSilence = len(why) > 0 && movecheck.OnlySilence(found)
-	if m.group != bus.RoleGroupSmall || !isFresh {
-		return why
+	why, forAPerson := movecheck.Obstacles(found), m.unconfirmed()
+	if m.group == bus.RoleGroupSmall && isFresh {
+		forAPerson = append(forAPerson, movecheck.LegionRoles(rolemove.RequestOf(m.group, m.records.last).Small)...)
 	}
-	ofLegion := movecheck.LegionRoles(rolemove.RequestOf(m.group, m.records.last).Small)
-	m.isSilence = m.isSilence && len(ofLegion) == 0
-	return append(why, ofLegion...)
+	m.isSilence = len(why) > 0 && len(forAPerson) == 0 && movecheck.OnlySilence(found)
+	return append(why, forAPerson...)
 }
 
 // before is what the servers show against a move that is about to begin, with everything else that keeps it from that, so that

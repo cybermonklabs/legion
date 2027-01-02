@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemovetest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/natscensus"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 var errLost = errors.New("nats: connection closed")
@@ -53,6 +54,59 @@ func TestALostConnectionStartsTheMoveAnew(t *testing.T) {
 			})
 		})
 	}
+}
+
+// lostInRead is a side whose connection is lost while it is read, once the groups' records have answered.
+type lostInRead struct {
+	rolemove.Side
+	reads *int
+	lost  func(error)
+}
+
+func (s lostInRead) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
+	*s.reads++
+	if *s.reads < 2 {
+		return s.Side.Read(ctx, request)
+	}
+	time.Sleep(time.Millisecond)
+	s.lost(errLost)
+	return rolemove.SideRead{Cause: errLost.Error()}
+}
+
+func TestALossThatLeavesASideWithoutAnAnswerStartsTheMoveAnew(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.meets = func(start int, lost func(error)) error {
+			r.listener = r.world.Listener
+			if start == 1 {
+				r.listener = lostInRead{r.world.Listener, new(int), lost}
+			}
+			return nil
+		}
+		end := r.call(toService...)
+		require.Equal(t, "moved", end.word, end.out)
+		require.Equal(t, 2, end.starts, end.out)
+		require.Contains(t, end.out, errLost.Error())
+	})
+}
+
+func TestAHolderThatIsWrittenWithoutAnAnswerStartsTheMoveAnew(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.claim(r.world.Listener, 1)
+		isLost := false
+		r.world.Fate = func(a rolemove.Action) rolemovetest.Fate {
+			if a.Kind == rolemove.ActionHolder && a.Side == rolelease.SideListener && !isLost {
+				isLost = true
+				return rolemovetest.Unanswered
+			}
+			return rolemovetest.Arrives
+		}
+		end := r.call(toService...)
+		require.Equal(t, "moved", end.word, end.out)
+		require.Equal(t, 2, end.starts, end.out)
+		require.Equal(t, standing{"service", "no"}, end.standing)
+	})
 }
 
 func TestAConnectionThatCannotBeMadeIsTriedAgain(t *testing.T) {

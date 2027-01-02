@@ -102,9 +102,9 @@ func readMoveArguments(args []string, stdout io.Writer) (moveCall, error) {
 	return call, nil
 }
 
-// unconfirmed are the confirmations that this call needs and does not have.
+// unconfirmed are the confirmations that this call lacks for a move to the role service. Without the first store it begins none.
 func (c moveCall) unconfirmed() []string {
-	if c.isStatus || c.firstGone || c.goal != rolelease.SideService {
+	if c.firstGone || c.goal != rolelease.SideService {
 		return nil
 	}
 	var missing []string
