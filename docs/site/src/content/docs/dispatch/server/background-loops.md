@@ -215,7 +215,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 Each pass of the delivery reconcile refreshes the pull request heads, prunes old records of applied GitHub deliveries, and does the work of the deliveries that the intake kept.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
-A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.
+A pass takes up to 100 pull request events and up to 100 others, those that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.
 A process with no GitHub App key whose intake runs with the read-only broker reader also runs the reconcile, but a pass there only does the work of the kept events with that reader and deletes what is too old.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
