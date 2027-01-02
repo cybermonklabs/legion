@@ -1,0 +1,13 @@
+Fault: The blocked_by wait ends at the blocker's first protected merge once no other pull request of it is open
+Expect: TOUR2-1 admission = \{Eligible:true .*\} after source revisions \[\], want eligible=false
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -15,5 +15,5 @@
+ 			'delegated', ` + target + `.parent_key = (` + dependent + `),
+-			'integrations', ` + delivery + `.integrations,
++			'integrations', ` + delivery + `.qualified,
+ 			'qualified', ` + delivery + `.qualified,
+-			'owed', ` + delivery + `.owed)`
++			'owed', (select count(*) from pull_request_heads blocker_open where blocker_open.issue_key = ` + target + `.key and blocker_open.state = 'open'))`
+ }
