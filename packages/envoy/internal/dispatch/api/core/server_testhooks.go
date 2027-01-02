@@ -51,6 +51,9 @@ type TestHooks struct {
 	ListenerRosterUncached bool
 }
 
+// On is Enabled, for a file of both builds: the production build's TestHooks has no field.
+func (hooks TestHooks) On() bool { return hooks.Enabled }
+
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`
 	SlowWrites       sync.Map           `json:"-" dispatch:"private"`
@@ -87,13 +90,6 @@ func (h *serverTestHooks) RunBeforeCommentCommit(ctx context.Context, ledger *do
 	return ledger.AfterWrites(func(*store.WriteBatch) error {
 		return h.BeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment, IntentIDs: *intentIDs})
 	})
-}
-
-func (h *serverTestHooks) BeforeMessageCommit(ctx context.Context, tx pgx.Tx, message model.Message, intentIDs []string) error {
-	if message.Target == nil {
-		return nil
-	}
-	return h.RunBeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: intentIDs})
 }
 
 func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write DeliveryWrite) {
