@@ -12,8 +12,53 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
+
+func cutoffIsRead(t *testing.T, r *rig) {
+	r.empty(t, leasesStream)
+	service := roleservice.Group{Side: roleservice.SideService}
+	r.serve(t, roleservice.Groups{Small: service, Rest: service})
+	stores := r.open(t, r.client(t, r.cluster.Servers[0].URL()))
+	kv, err := r.js.KeyValue(bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, last := contracts.CutoffKey(contracts.CutoffRest), uint64(0)
+	writes := func(value string) func() error {
+		return func() (err error) { last, err = kv.Update(key, []byte(value), last); return err }
+	}
+	spoils := func() (err error) { last, err = kv.PutString(key, "spoiled"); return err }
+	for _, step := range []struct {
+		name   string
+		does   func() error
+		number uint64
+		known  bool
+	}{
+		{"none stands", func() error { return nil }, 0, true},
+		{"an empty one", writes(`{"v":1}`), 0, true},
+		{"the first value of a mover", writes(`{"v":1,"number":7}`), 7, true},
+		{"its second value", writes(`{"v":1,"number":7}`), 7, true},
+		{"one spoiled value, written as a mover writes", writes("spoiled"), 7, true},
+		{"two", spoils, 7, true},
+		{"three", spoils, 0, false},
+	} {
+		if err := step.does(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		got, err := stores.LeasesCutoff(t.Context(), contracts.CutoffRest)
+		if want := (rolelease.Cutoff{Known: step.known, Number: step.number}); got != want || (err == nil) != step.known {
+			t.Errorf("%s: the cutoff is %+v (%v), want %+v", step.name, got, err, want)
+		}
+		if other, err := stores.LeasesCutoff(t.Context(), contracts.CutoffSmall); err != nil || other != (rolelease.Cutoff{Known: true}) {
+			t.Errorf("%s: the cutoff of the other group is %+v (%v), want none", step.name, other, err)
+		}
+		if stored, err := kv.Get(key); last > 0 && (err != nil || stored.Revision() != last) {
+			t.Errorf("%s: after the read the key is at %+v (%v), want it untouched at %d", step.name, stored, err, last)
+		}
+	}
+}
 
 func cutoffStands(t *testing.T, r *rig) {
 	r.empty(t, leasesStream)

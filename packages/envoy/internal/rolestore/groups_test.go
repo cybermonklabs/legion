@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -511,7 +512,7 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 const (
 	noNumber     = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
 	unknownField = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9,"note":"x"}`
-	laterRelease = `{"v":2,"side":"listener"}`
+	laterRelease = `{"v":3,"side":"listener"}`
 )
 
 func newestRecordIsCovered(t *testing.T, r *rig) {
@@ -675,7 +676,7 @@ func nobodyMayServe(t *testing.T, r *rig) {
 		"one side under one number with two stories": {first: text(t, key, onService(3)), second: text(t, key, restored)},
 		"a move began under one number":              {first: text(t, key, started), second: text(t, key, onService(3))},
 		"a later release wrote the first store":      {first: laterRelease, second: text(t, key, onService(3)), later: true},
-		"a later release wrote the copy":             {first: text(t, key, onService(3)), second: `{"v":2,"side":"listener","what":"else"}`, later: true},
+		"a later release wrote the copy":             {first: text(t, key, onService(3)), second: `{"v":3,"side":"listener","what":"else"}`, later: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newGroupScene(t, r)
@@ -1131,6 +1132,63 @@ func TestTheFirstStoreOfTheGroupsDoesNotAnswer(t *testing.T) {
 	first.Misdirect(0, 1000, failing)
 	if err := s.tries(first.URL()); err != nil {
 		t.Errorf("a process that has found the first store written does not open its next connection: %v", err)
+	}
+}
+
+// A record of every role takes 16 ms to decode, and each act reads it. A store that was restored can give another
+// record under a revision that this process has read.
+func TestARecordIsDecodedOnceForEachRevision(t *testing.T) {
+	decode, key := rolestore.DecodeGroupIn(), bus.RoleGroupSmall
+	named := func(role string) []byte {
+		return []byte(text(t, key, roles.Group{Side: roles.GroupService, Number: 1, Roles: []string{role}}))
+	}
+	var last *string
+	for _, row := range []struct {
+		what     string
+		revision uint64
+		role     string
+		anew     bool
+	}{
+		{"the first read", 1, "ACME.reviewer", true},
+		{"the same revision", 1, "ACME.reviewer", false},
+		{"a new revision", 2, "ACME.tester", true},
+		{"the new revision again", 2, "ACME.tester", false},
+		{"the same revision of a restored store", 2, "ACME.writer", true},
+	} {
+		got, err := decode(key, row.revision, named(row.role))
+		if err != nil || len(got.Roles) != 1 || got.Roles[0] != row.role {
+			t.Fatalf("%s gives %+v (%v), want the role %s", row.what, got, err, row.role)
+		}
+		if anew := &got.Roles[0] != last; anew != row.anew {
+			t.Errorf("%s is decoded anew: %t, want %t", row.what, anew, row.anew)
+		}
+		last = &got.Roles[0]
+	}
+	for range 2 {
+		if got, err := decode(key, 3, []byte(laterRelease)); !errors.Is(err, roles.ErrNewerGroup) || got.Side != "" {
+			t.Errorf("a record of a later release gives %+v (%v), want that error alone", got, err)
+		}
+	}
+}
+
+func TestAFailedReadAfterAGoodOneIsAnError(t *testing.T) {
+	r := start(t)
+	first := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+groupsStream)
+	both := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.MSG.GET."+copyStream)
+	first.Arm(0)
+	both.Arm(0)
+	s := newGroupScene(t, r)
+	s.writesBoth(onService(1))
+	if err := s.tries(both.URL()); err != nil {
+		t.Fatal(err)
+	}
+	s.reads("while both stores answer", roleservice.SideService, roleservice.SideService, false)
+	first.Arm(1000)
+	both.Arm(1000)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+	defer cancel()
+	if got, err := s.stores.Groups.Read(ctx); err == nil {
+		t.Errorf("without an answer of a store the groups are %+v, want an error", got)
 	}
 }
 

@@ -25,6 +25,7 @@
     "ossv-find-consumers": false,
     "probe": false,
     "proof-frontier": false,
+    "role-move": true,
     "role-service": false,
     "role-storage": true,
     "session-move": false,
