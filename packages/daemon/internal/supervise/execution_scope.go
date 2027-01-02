@@ -58,10 +58,16 @@ func (m *Machine) readScopeEnd(ctx context.Context, scope runtime.ExecutionScope
 }
 
 func (m *Machine) storeScopeEnd(ctx context.Context, st executionScopeStore, scope runtime.ExecutionScope, kind runtime.ExecutionScopeEndKind) error {
-	return st.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
-		Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
-		Locator: scope.Locator, Kind: kind, At: m.deps.Clock.Now(),
-	})
+	return st.ResolveExecutionScope(ctx, scope.End(kind, m.deps.Clock.Now()))
+}
+
+func (m *Machine) settleAvailableScopeEnd(ctx context.Context, st executionScopeStore, scope runtime.ExecutionScope) (bool, error) {
+	kind, err := m.readScopeEnd(ctx, scope)
+	if err != nil || kind == "" {
+		return false, err
+	}
+	err = m.storeScopeEnd(ctx, st, scope, kind)
+	return err == nil, err
 }
 
 func (m *Machine) stopExactScope(ctx context.Context, st executionScopeStore, action processStop) error {
@@ -201,19 +207,16 @@ func (m *Machine) scopeAllowsStart(ctx context.Context, reserved bool) error {
 		if reserved && scope.Generation == m.claim.Generation && scope.Locator == nil && scope.StopRequestedAt.IsZero() {
 			continue
 		}
-		kind, err := m.readScopeEnd(ctx, scope)
+		settled, err := m.settleAvailableScopeEnd(ctx, st, scope)
 		if err != nil {
 			return err
 		}
-		if kind == "" {
+		if !settled {
 			if !scope.StopRequestedAt.IsZero() {
 				m.claim.ExecutionStopOwed = true
 			}
 			m.armInfrastructureStop()
 			return ErrLaunchWaits
-		}
-		if err := m.storeScopeEnd(ctx, st, scope, kind); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -232,15 +235,12 @@ func (m *Machine) settleObservedExecutionScope(ctx context.Context, observed run
 		if scope.Locator == nil || !observesProcess(*scope.Locator, observed) {
 			continue
 		}
-		kind, err := m.readScopeEnd(ctx, scope)
+		settled, err := m.settleAvailableScopeEnd(ctx, st, scope)
 		if err != nil {
 			return err
 		}
-		if kind == "" {
+		if !settled {
 			continue
-		}
-		if err := m.storeScopeEnd(ctx, st, scope, kind); err != nil {
-			return err
 		}
 		if failure := m.claim.InfrastructureFailure; failure != nil && failure.PendingStop != nil &&
 			failure.PendingStop.Release && failure.PendingStop.Locator.Incarnation == scope.Locator.Incarnation {

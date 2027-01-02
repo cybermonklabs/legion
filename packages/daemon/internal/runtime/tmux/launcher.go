@@ -93,7 +93,7 @@ func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (s
 	}
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
-		TaskScope: spec.TaskScope, Env: environment,
+		TaskScope: true, Env: environment,
 		Argv: []string{"/bin/sh", "-c", command + "exec " + omplaunch.WithPrefix(l.prefix, l.invocation) + ` "$@"`, "omp", "acp"},
 		Agent: &shimwire.LauncherAgentOrder{
 			Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),

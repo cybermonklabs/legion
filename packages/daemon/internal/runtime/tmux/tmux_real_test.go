@@ -866,6 +866,75 @@ func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
 	}
 }
 
+func TestRealTmuxPlainWorkerStopsExactlyAndStartsAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	first := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	next := r.spec(first.Tree, first.Issue, first.Role)
+	next.Generation = first.Generation + 1
+	addr := "unix://" + filepath.Join(r.dir, "plain-peer.sock")
+	listenCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	recorded := make(chan runtime.Locator, 1)
+	var rt *Runtime
+	listener, err := stream.Listen(listenCtx, addr, func(token string) (claim.Token, uint64, bool, bool, error) {
+		for _, spec := range []runtime.SpawnSpec{first, next} {
+			if token == spec.BootToken {
+				return spec.Claim, spec.Generation, false, true, nil
+			}
+		}
+		return "", 0, false, false, nil
+	}, stream.Options{
+		RPCTimeout: 5 * time.Second, Log: quietLog(),
+		RecordTaskScopeEnd: func(ctx context.Context, token claim.Token, generation uint64, pid int) error {
+			select {
+			case loc := <-recorded:
+				if token == loc.Claim && generation == first.Generation {
+					return rt.VerifyTaskScopePeer(ctx, loc, pid)
+				}
+				return fmt.Errorf("unexpected scope receipt for %s generation %d", token, generation)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt = r.newRuntime(func(o *Options) {
+		o.StreamAddress, o.Conns = addr, listener
+	})
+	loc, err := rt.Spawn(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.OutsideTask {
+		t.Fatal("the plain worker was recorded as an outside task")
+	}
+	recorded <- loc
+	if _, err := listener.Await(ctx, loc.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StopTaskScope(ctx, loc, first.Generation); err != nil {
+		t.Fatalf("stop the plain worker with proof: %v", err)
+	}
+	if err := rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc, Generation: first.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the first worker to disconnect", func() bool {
+		_, connected := listener.Conn(loc.Claim)
+		return !connected
+	})
+	restarted, err := rt.Spawn(ctx, next)
+	if err != nil || restarted.Incarnation == loc.Incarnation {
+		t.Fatalf("start the next generation: locator %+v, error %v", restarted, err)
+	}
+	if _, err := listener.Await(ctx, restarted.Claim); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRealTmuxShimWithoutKernelChildrenLists runs both processes under one Unix
 // account. TestPaneShimCallersFindTheChildWithoutKernelLists tests the choice of
 // UID when the wrapper and shim belong to different users.

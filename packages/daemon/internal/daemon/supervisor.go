@@ -777,7 +777,21 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 			return "", 0, false, false, err
 		}
 		if _, supervised := s.Machine(launch.Claim); !supervised {
-			return "", 0, false, false, nil
+			if launch.Stale || s.store == nil {
+				return "", 0, false, false, nil
+			}
+			ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
+			defer cancel()
+			scopes, err := s.store.UnresolvedClaimScopes(ctx, launch.Claim)
+			if err != nil {
+				return "", 0, false, false, err
+			}
+			if !slices.ContainsFunc(scopes, func(scope runtime.ExecutionScope) bool {
+				return scope.Project == s.project && scope.Generation == launch.Generation &&
+					scope.Locator != nil && scope.Locator.Tmux != nil && !scope.StopRequestedAt.IsZero()
+			}) {
+				return "", 0, false, false, nil
+			}
 		}
 		if checker, ok := s.deps.Runtime.(runtime.PaneUserHelloChecker); ok {
 			if err := checker.CheckPaneUserHello(launch.Claim); err != nil {
@@ -796,6 +810,28 @@ func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, 
 		return errors.New("the runtime cannot verify the task scope's Unix peer")
 	}
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
+	scope, found, err := s.store.ReadExecutionScope(ctx, token, generation)
+	if err != nil {
+		return err
+	}
+	if !found {
+		scopes, err := s.store.UnresolvedClaimScopes(ctx, token)
+		if err != nil {
+			return err
+		}
+		for _, saved := range scopes {
+			if saved.Generation == generation && saved.Locator != nil && saved.Locator.Tmux != nil {
+				scope = saved
+				break
+			}
+		}
+	}
+	if scope.Locator != nil && scope.Locator.Tmux != nil && scope.Project == s.project {
+		if err := verifier.VerifyTaskScopePeer(ctx, *scope.Locator, pid); err != nil {
+			return err
+		}
+		return s.store.ResolveExecutionScope(ctx, scope.End(runtime.ScopeLocalEnded, s.deps.Clock.Now()))
+	}
 	launches, err := s.store.TaskProcessLaunches(ctx, token, generation)
 	if err != nil {
 		return err

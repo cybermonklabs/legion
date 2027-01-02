@@ -43,6 +43,11 @@ type ExecutionScopeEnd struct {
 	At           time.Time
 }
 
+func (s ExecutionScope) End(kind ExecutionScopeEndKind, at time.Time) ExecutionScopeEnd {
+	return ExecutionScopeEnd{Claim: s.Claim, Generation: s.Generation, StartBinding: s.StartBinding,
+		Locator: s.Locator, Kind: kind, At: at}
+}
+
 // ExecutionScopeEndReader reports only verified evidence that the exact scope ended.
 type ExecutionScopeEndReader interface {
 	ExecutionScopeEnd(context.Context, Locator, uint64) (ExecutionScopeEndKind, error)

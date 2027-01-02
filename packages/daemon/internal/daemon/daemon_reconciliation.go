@@ -206,24 +206,15 @@ func (s *supervision) reconcileScopeInventory(ctx context.Context, known []runti
 	if err != nil {
 		return err
 	}
-	reader, canVerify := s.runtime.(runtime.ExecutionScopeEndReader)
 	var recoveryErr error
 	protected := make([]runtime.Known, 0, len(scopes)+len(known))
 	for _, scope := range scopes {
-		if canVerify && scope.Locator != nil {
-			kind, err := reader.ExecutionScopeEnd(ctx, *scope.Locator, scope.Generation)
-			if err == nil && kind != "" {
-				err = s.supervisor.store.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
-					Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
-					Locator: scope.Locator, Kind: kind, At: s.supervisor.deps.Clock.Now(),
-				})
-				if err == nil {
-					continue
-				}
-			}
-			if err != nil && ctx.Err() == nil {
-				s.log.Debug("reconcile execution scope: proof unavailable", "claim", scope.Claim, "generation", scope.Generation, "error", err)
-			}
+		settled, err := s.supervisor.settleAvailableScopeEnd(ctx, s.runtime, scope)
+		if settled {
+			continue
+		}
+		if err != nil && ctx.Err() == nil {
+			s.log.Debug("reconcile execution scope: proof unavailable", "claim", scope.Claim, "generation", scope.Generation, "error", err)
 		}
 		if scope.Locator != nil && !scope.StopRequestedAt.IsZero() {
 			if _, _, _, _, err := s.supervisor.acquire(ctx, scope.Claim, nil, true); err != nil {

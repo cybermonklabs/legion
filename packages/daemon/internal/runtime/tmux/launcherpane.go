@@ -91,7 +91,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun)
 	}
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
-		TaskScope: spec.TaskScope, Argv: l.launch.Adapter,
+		TaskScope: true, Argv: l.launch.Adapter,
 		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir,
 			shimwire.ProcessKeyFileVariable+"="+filepath.Join(configDir, processKeyFile)), Agent: order,
 	}, nil

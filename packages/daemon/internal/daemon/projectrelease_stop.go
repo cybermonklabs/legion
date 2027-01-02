@@ -159,6 +159,18 @@ func readScopeEnd(ctx context.Context, rt runtime.Runtime, loc *runtime.Locator,
 	return reader.ExecutionScopeEnd(ctx, *loc, generation)
 }
 
+func (s *supervisor) settleAvailableScopeEnd(ctx context.Context, rt runtime.Runtime, scope runtime.ExecutionScope) (bool, error) {
+	kind, err := readScopeEnd(ctx, rt, scope.Locator, scope.Generation)
+	if err != nil {
+		return false, wait.Errorf("read the end of %s generation %d: %w", scope.Claim, scope.Generation, err)
+	}
+	if kind == "" {
+		return false, nil
+	}
+	err = s.store.ResolveExecutionScope(ctx, scope.End(kind, s.deps.Clock.Now()))
+	return err == nil, err
+}
+
 func (s *supervisor) requireScopeEnds(ctx context.Context, rt runtime.Runtime, read func() ([]runtime.ExecutionScope, error),
 	applies func(runtime.ExecutionScope) bool) error {
 	if s.store == nil {
@@ -173,18 +185,12 @@ func (s *supervisor) requireScopeEnds(ctx context.Context, rt runtime.Runtime, r
 		if applies != nil && !applies(scope) {
 			continue
 		}
-		kind, err := readScopeEnd(ctx, rt, scope.Locator, scope.Generation)
+		settled, err := s.settleAvailableScopeEnd(ctx, rt, scope)
 		if err != nil {
-			return wait.Errorf("read the end of %s generation %d: %w", scope.Claim, scope.Generation, err)
-		}
-		if kind == "" {
-			return wait.Errorf("the runtime has not confirmed the stop of %s generation %d", scope.Claim, scope.Generation)
-		}
-		if err := s.store.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
-			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
-			Locator: scope.Locator, Kind: kind, At: s.deps.Clock.Now(),
-		}); err != nil {
 			return err
+		}
+		if !settled {
+			return wait.Errorf("the runtime has not confirmed the stop of %s generation %d", scope.Claim, scope.Generation)
 		}
 		resolved = true
 	}

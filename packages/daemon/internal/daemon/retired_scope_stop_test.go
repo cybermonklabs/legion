@@ -1,15 +1,157 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type exactScopePeer struct {
+	runtime.Runtime
+	locator *runtime.Locator
+}
+
+func (r exactScopePeer) VerifyTaskScopePeer(_ context.Context, loc runtime.Locator, pid int) error {
+	if !reflect.DeepEqual(&loc, r.locator) || pid != 4242 {
+		return errors.New("a different worker sent the scope receipt")
+	}
+	return nil
+}
+
+func TestPlainTmuxScopeReceiptRequiresTheExactPeer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	onTheClaimsStore(r.sup, st, false)
+	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	loc := pluginTestLocator(token)
+	r.sup.deps.Runtime = exactScopePeer{r.rt, loc}
+	c := supervise.Claim{Token: token, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Locator: loc}
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, suspect := range []struct {
+		generation uint64
+		pid        int
+	}{{1, 4243}, {2, 4242}} {
+		if err := r.sup.recordTaskScopeEnd(ctx, token, suspect.generation, suspect.pid); err == nil {
+			t.Fatalf("scope receipt from generation %d PID %d was accepted", suspect.generation, suspect.pid)
+		}
+	}
+	open, found, err := st.ReadExecutionScope(ctx, token, 1)
+	if err != nil || !found || !open.EndedAt.IsZero() {
+		t.Fatalf("scope after unauthorized receipts = %+v, found %t, %v", open, found, err)
+	}
+	if err := r.sup.recordTaskScopeEnd(ctx, token, 1, 4242); err != nil {
+		t.Fatalf("receipt from the ordinary worker's exact peer: %v", err)
+	}
+	closed, found, err := st.ReadExecutionScope(ctx, token, 1)
+	if err != nil || !found || closed.EndKind != runtime.ScopeLocalEnded || !reflect.DeepEqual(closed.Locator, loc) {
+		t.Fatalf("scope after the exact receipt = %+v, found %t, %v", closed, found, err)
+	}
+}
+
+func TestUnprovedTmuxStopKeepsTheStartWaitingWithAReason(t *testing.T) {
+	t.Parallel()
+	for name, cause := range map[string]error{
+		"timeout": context.DeadlineExceeded, "crashed": errors.New("the launcher disappeared without a receipt"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newProjectReleaseCustodyFixture(t, false, false)
+			loc := pluginTestLocator(f.launch.Claim)
+			loc.Tmux.Generation = 1
+			rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+			f.rig.sup.deps.Runtime, f.rig.sup.deps.Clock = rt, &heldClock{at: fleetStart}
+			rt.ScriptSpawn(fake.SpawnResult{Locator: *loc})
+			c, _ := f.process(supervise.StateReady, true)
+			m, found := f.rig.sup.Machine(c.Token)
+			if !found {
+				t.Fatal("the ready claim is not supervised")
+			}
+			refused := &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.StopWorker, Class: fault.Transient,
+				Code: "ScopeEndUnconfirmed", Err: errors.Join(errors.New(loc.Label()), cause)}
+			rt.FailStop(refused)
+			if err := m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Tree: c.Tree, CutsTurn: true}); !errors.Is(err, refused) {
+				t.Fatalf("exact Stop returned %v, want %v", err, refused)
+			}
+			scope, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+			if err != nil || !found || scope.StopRequestedAt.IsZero() || !scope.EndedAt.IsZero() || !reflect.DeepEqual(loc, scope.Locator) {
+				t.Fatalf("scope after the unproved Stop = %+v, found %t, %v", scope, found, err)
+			}
+			stored, found, err := f.store.ReadClaim(ctx, c.Token)
+			if err != nil || !found || stored.InfrastructureFailure == nil || stored.InfrastructureFailure.Code != refused.Code ||
+				!strings.Contains(stored.InfrastructureFailure.Detail, cause.Error()) ||
+				stored.InfrastructureFailure.PendingStop == nil || stored.InfrastructureFailure.PendingStop.Generation != c.Generation ||
+				stored.Budgets != c.Budgets {
+				t.Fatalf("the unproved Stop reason is missing or charged the worker: %+v, found %t, %v", stored.InfrastructureFailure, found, err)
+			}
+			if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
+				t.Fatalf("start before the scope ended = %v, want a wait", err)
+			}
+			if starts := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); starts != 1 {
+				t.Fatalf("%d processes started before the receipt, want only the original", starts)
+			}
+		})
+	}
+}
+
+func TestBootAdmitsOnlyTheRetiredTmuxGenerationThatOwesAStop(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	onTheClaimsStore(r.sup, st, false)
+	r.sup.deps.Clock = &heldClock{}
+	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	const bootToken = "retired-launcher-boot-token"
+	c := putOverClaim(t, st, st.Pool(), supervise.Claim{Token: token, Project: "legion", Issue: custodyTestIssue,
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, Generation: 2, BootTokenHash: supervise.HashBootToken(bootToken)})
+	loc := pluginTestLocator(token)
+	loc.Tmux.Generation = c.Generation
+	scope := runtime.ExecutionScope{Claim: token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree, Locator: loc}
+	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	s := &supervision{supervisor: r.sup, runtime: r.rt, log: quietLogger()}
+	if !s.reconcileBootOrphans(ctx) {
+		t.Fatal("boot did not reconcile the restart inventory")
+	}
+	close(r.sup.restored)
+	if _, offered := r.sup.Machine(token); offered || r.sup.count() != 0 || r.sup.post(token, supervise.RequestSpawn{Claim: token}) {
+		t.Fatal("boot offered the retired claim for work")
+	}
+	wrong := c
+	wrong.Generation--
+	resolveWrong := r.sup.helloResolver(api.NewBootTokens(fixedClaimStore{claim: wrong, found: true}), time.Second)
+	if _, _, _, known, err := resolveWrong(bootToken); err != nil || known {
+		t.Fatalf("a generation with no Stop debt resolved: known=%t, %v", known, err)
+	}
+	resolve := r.sup.helloResolver(api.NewBootTokens(st), time.Second)
+	got, generation, stale, known, err := resolve(bootToken)
+	if err != nil || !known || stale || got != token || generation != c.Generation {
+		t.Fatalf("retired launcher's hello = %s generation %d, known=%t stale=%t, %v", got, generation, known, stale, err)
+	}
+	if err := st.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{Claim: token, Generation: c.Generation,
+		Locator: loc, Kind: runtime.ScopeLocalEnded, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, known, err := resolve(bootToken); err != nil || known {
+		t.Fatalf("the retired launcher still resolved after its proof: known=%t, %v", known, err)
+	}
+}
 
 func bootRetiredScope(t *testing.T, located, stopping bool, refusal string) (*supervision, *heldClock, *scopeReceiptRuntime, runtime.ExecutionScope) {
 	t.Helper()

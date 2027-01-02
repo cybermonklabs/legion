@@ -1,11 +1,13 @@
 package tmux
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -509,14 +512,47 @@ func TestRealTmuxAStopEndsTheJobsThatTheAgentStartedWithTmux(t *testing.T) {
 	}
 }
 
-// The daemon asks for the end of another team's task also after the agent has stopped. The launcher that
-// could answer has then ended, and it ends only when nothing is left below it.
+type paneScopeLedger struct {
+	scope      runtime.ExecutionScope
+	beforeSave func() error
+}
+
+func (l *paneScopeLedger) ReadExecutionScope(_ context.Context, token claim.Token, generation uint64) (runtime.ExecutionScope, bool, error) {
+	return l.scope, token == l.scope.Claim && generation == l.scope.Generation, nil
+}
+
+func (l *paneScopeLedger) UnresolvedClaimScopes(context.Context, claim.Token) ([]runtime.ExecutionScope, error) {
+	return nil, nil
+}
+
+func (l *paneScopeLedger) RequestExecutionScopeStop(_ context.Context, scope runtime.ExecutionScope) error {
+	if scope.Generation != l.scope.Generation || scope.Locator != l.scope.Locator {
+		return errors.New("the Stop was written against a different scope")
+	}
+	l.scope.StopRequestedAt = time.Now()
+	return nil
+}
+
+func (l *paneScopeLedger) ResolveExecutionScope(_ context.Context, proof runtime.ExecutionScopeEnd) error {
+	if proof != l.scope.End(runtime.ScopeLocalEnded, proof.At) || l.scope.StopRequestedAt.IsZero() {
+		return errors.New("the proof was written without the exact Stop obligation")
+	}
+	if l.beforeSave != nil {
+		if err := l.beforeSave(); err != nil {
+			return err
+		}
+	}
+	l.scope.EndKind, l.scope.EndedAt = proof.Kind, proof.At
+	return nil
+}
+
 func TestRealTmuxTheEndOfATaskIsProvedWithAndWithoutItsLauncher(t *testing.T) {
 	t.Parallel()
 	for _, stopped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the agent has stopped before: %t", stopped), func(t *testing.T) {
 			t.Parallel()
-			l := newLauncherPaneRig(t)
+			ledger := &paneScopeLedger{}
+			l := newLauncherPaneRig(t, func(o *Options) { o.ExecutionScopes = ledger })
 			ctx := testwait.Context(t)
 			spec := l.agentSpec("LEGION-29")
 			spec.TaskScope = true
@@ -524,18 +560,138 @@ func TestRealTmuxTheEndOfATaskIsProvedWithAndWithoutItsLauncher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			ledger.scope = runtime.ExecutionScope{Claim: loc.Claim, Generation: spec.Generation, Locator: &loc}
+			ledger.beforeSave = func() error {
+				if _, connected := l.rt.paneLaunchers.State(loc.Claim, loc.LauncherID()); !connected {
+					return errors.New("the launcher disconnected before its exact proof was saved")
+				}
+				return nil
+			}
 			job, lines := l.writer(t, spec)
 			if stopped {
 				if err := l.rt.Stop(ctx, loc); err != nil {
 					t.Fatal(err)
 				}
+				l.restart(t)
+				if _, connected := l.rt.paneLaunchers.State(loc.Claim, loc.LauncherID()); connected {
+					t.Fatal("the stopped launcher is still connected after restart")
+				}
 			}
 			if err := l.rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
 				t.Fatal(err)
 			}
+			if ledger.scope.EndKind != runtime.ScopeLocalEnded || ledger.scope.EndedAt.IsZero() {
+				t.Fatalf("scope after Stop = %+v", ledger.scope)
+			}
 			l.wantNoWork(t, loc, job, lines)
 		})
 	}
+}
+
+func TestRealTmuxDeadLauncherWithADetachedWriterDoesNotProveStop(t *testing.T) {
+	t.Parallel()
+	ledger := &paneScopeLedger{}
+	l := newLauncherPaneRig(t, func(o *Options) { o.ExecutionScopes = ledger })
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-29")
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.scope = runtime.ExecutionScope{Claim: loc.Claim, Generation: spec.Generation, Locator: &loc}
+	_, lines := l.writer(t, spec)
+	_, inc, err := l.rt.paneOf(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _, err := l.rt.paneShim(inc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the killed launcher to disconnect", func() bool {
+		_, connected := l.rt.paneLaunchers.State(loc.Claim, loc.LauncherID())
+		return !connected
+	})
+	l.restart(t)
+	err = l.rt.StopTaskScope(ctx, loc, spec.Generation)
+	var failure *fault.Error
+	if !errors.As(err, &failure) || failure.Code != "ScopeEndUnconfirmed" || !strings.Contains(err.Error(), loc.Label()) {
+		t.Fatalf("exact Stop after launcher death = %v, want the location of the unproved scope", err)
+	}
+	if ledger.scope.StopRequestedAt.IsZero() || !ledger.scope.EndedAt.IsZero() {
+		t.Fatalf("scope after launcher death = %+v, want a Stop still owed", ledger.scope)
+	}
+	before := lines()
+	testwait.Eventually(t, "the detached writer to write after the refused Stop", func() bool { return lines() > before })
+}
+
+func TestRealTmuxSilentLauncherCannotHoldAnExactStop(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-29")
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, lines := l.writer(t, spec)
+	pane, inc, err := l.rt.paneOf(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := l.newRuntime(func(o *Options) {
+		o.StopGrace = 300 * time.Millisecond
+		o.CommandTimeout = time.Second
+	})
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	session := rt.paneLaunchers.Accept(loc.Claim, spec.Issue, time.Time{}, shimwire.LauncherHello{
+		LauncherID: "silent", PodUID: loc.LauncherID(),
+	})
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	if err := shimwire.NewWriter(client).WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	request := make(chan shimwire.Frame, 1)
+	go func() {
+		line, err := shimwire.NewReader(bufio.NewReader(client)).ReadLine()
+		if err != nil {
+			request <- nil
+			return
+		}
+		frame, _ := shimwire.Decode(line)
+		request <- frame
+	}()
+	outer, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = rt.StopTaskScope(outer, loc, spec.Generation)
+	select {
+	case frame := <-request:
+		stop, ok := frame.(shimwire.LauncherStop)
+		if !ok || stop.Generation != spec.Generation || !stop.ProveScope {
+			t.Fatalf("silent launcher received %+v, want an exact Stop", frame)
+		}
+	default:
+		t.Fatal("the Stop returned without ordering the silent launcher")
+	}
+	var failure *fault.Error
+	if !errors.As(err, &failure) || failure.Op != fault.StopWorker || failure.Class != fault.Transient ||
+		failure.Code != "ScopeEndUnconfirmed" || !errors.Is(err, context.DeadlineExceeded) || outer.Err() != nil {
+		t.Fatalf("exact Stop returned %v with caller context %v; want its own expired proof deadline", err, outer.Err())
+	}
+	if kind, err := rt.ExecutionScopeEnd(ctx, loc, spec.Generation); err != nil || kind != "" {
+		t.Fatalf("silent launcher's scope proof = %q, %v", kind, err)
+	}
+	if v, err := l.rt.verifyPane(ctx, pane, inc); err != nil || !v.verified() {
+		t.Fatalf("timed-out Stop touched the pane: %+v, %v", v, err)
+	}
+	if err := l.rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
+		t.Fatal(err)
+	}
+	l.wantNoWork(t, loc, job, lines)
 }
 
 // A closed pane is no proof: its launcher first ends what runs below it.

@@ -598,7 +598,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	shim := shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir, resumedSession: resumedSession,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
+		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: true,
 	}
 	command, own := shimShellCommand(shim), runtime.TmuxLocator{}
 	if start.Agent != nil {
