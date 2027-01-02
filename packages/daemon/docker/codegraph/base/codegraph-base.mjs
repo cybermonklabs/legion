@@ -14,7 +14,7 @@
 //
 // Output names counts, digests and the checkout's own paths; never a path or line of the repository's files.
 import path from "node:path";
-import { contentCheck } from "./lib/check.mjs";
+import { checkIndex } from "./lib/check.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { engineRoot, loadEngine } from "./lib/engine.mjs";
 import { ClassifyError, classify } from "./lib/origin.mjs";
@@ -65,10 +65,11 @@ const COMMANDS = {
     }
     const engine = loadEngine(engineRoot(env), env);
     try {
-      const result = contentCheck({
+      const result = checkIndex({
         db: path.join(found.indexDir, "codegraph.db"),
         root: found.root,
         engine,
+        env,
       });
       print({ state: result.ok ? "match" : "mismatch", engineHash: engine.hash, ...result });
       return result.ok ? 0 : 5;
