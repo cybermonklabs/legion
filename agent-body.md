@@ -28,6 +28,7 @@ Rollout: before an operator ends the old path, every pod runs this `envoy-agent`
 
 ## Verification
 
-@RUNS@
+- `bazel test` on the build cluster at `9b2fdae99501383a56907841e2fbeafe85c8abbc`: `beside_test`, `textcheck_test`, `go_vet_linux_tag_sets` and `gazelle_test` passed. At `3a6265982ce5acbdad9015a0f1522c1d1e23f261` they passed too, with `listener_docs_test` and `changelog_fragments_test`. Between the two lie only three test files of `internal/beside`.
+- Control: with a program that ignores its agent's first turn, `TestLegionsRoleWaitsForTheFirstTurn` fails in `which_begins` and `which_runs_already`.
 
 Chain: none.
