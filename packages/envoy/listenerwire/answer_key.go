@@ -3,8 +3,10 @@ package listenerwire
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -13,6 +15,11 @@ const (
 	AnswerEnvoySend    = "envoy.send"
 	AnswerEnvoyPublish = "envoy.publish"
 )
+
+// AnswerKeyCapability is the capability a writer declares in its listener registration when the
+// code that sends its replies sends AnswerKey with each reply to an AnswerOrigin. Dispatch moves a
+// role between writers only when both declare it.
+const AnswerKeyCapability = "answer_key/v1"
 
 // AnswerOrigin identifies the original delivery and its one permitted reply destination.
 type AnswerOrigin struct {
@@ -77,7 +84,21 @@ func (s AnswerTerminalSubject) Valid() bool {
 		return false
 	}
 	for _, part := range []string{s.Assignment, s.Revision, s.Question, s.Claim, s.Session, s.Principal, s.Origin.Origin, s.Origin.Delivery} {
-		if len(part) == 0 || len(part) > 256 || strings.TrimSpace(part) != part || strings.ContainsAny(part, "\t\r\n\x00") {
+		if len(part) == 0 || len(part) > 256 || strings.TrimSpace(part) != part || !terminalText(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// terminalText reports whether part is valid UTF-8 without control characters, so that it keeps
+// its bytes through JSON and each character takes at most a few bytes on the wire.
+func terminalText(part string) bool {
+	if !utf8.ValidString(part) {
+		return false
+	}
+	for _, c := range part {
+		if c < 0x20 || c == 0x7f {
 			return false
 		}
 	}
@@ -102,7 +123,8 @@ func (r AnswerTerminalRequest) Valid() bool {
 			return false
 		}
 	}
-	return true
+	wire, err := json.Marshal(r)
+	return err == nil && len(wire) <= AnswerTerminalWireLimit
 }
 
 type AnswerTerminalResponse struct {
