@@ -7132,7 +7132,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMachineRefusesLimitsOrTimeoutsThatCannotWork"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMalformedRequestFailsTheClaim"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAMergersTextKeepsAQueuedHeadInPlaceWithoutASecondEntry"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMessageMarkWhoseReadFailsTakesTheEventsMark"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate"]	300	-

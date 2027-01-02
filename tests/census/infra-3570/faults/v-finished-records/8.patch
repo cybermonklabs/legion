@@ -1,0 +1,13 @@
+Fault: the Done view keeps drawing the last page it showed when the next page answers no rows, so the records and the project stay after the server refuses the reader
+Expect: Expected: \"Finished rows in the denied view: 0\"
+diff --git a/packages/dispatch/web/src/features/project/done-issues-data.ts b/packages/dispatch/web/src/features/project/done-issues-data.ts
+index 6f36ab70b363..6db3e4657135 100644
+--- a/packages/dispatch/web/src/features/project/done-issues-data.ts
++++ b/packages/dispatch/web/src/features/project/done-issues-data.ts
+@@ -145,3 +145,5 @@ export function useDoneIssues(
+   const wholeAnswer = readsEvery ? everyRow : undefined;
+-  const answer = whole ? wholeAnswer : shown;
++  const [kept, setKept] = useState(shown);
++  if (shown !== undefined && shown.items.length > 0 && kept !== shown) setKept(shown);
++  const answer = whole ? wholeAnswer : shown?.items.length === 0 ? kept : shown;
+   const failedCount =
