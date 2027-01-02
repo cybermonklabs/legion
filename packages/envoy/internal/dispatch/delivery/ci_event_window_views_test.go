@@ -164,6 +164,38 @@ func TestAHeadIsViewedOnceForManyBatches(t *testing.T) {
 	}
 }
 
+// A webhook that stands still with the merge window's facts of #7 holds up no event of another commit. The
+// write of #7's view waits for that row, and meanwhile the intake applies events of #8's head and of a
+// commit that no pull request has. Once the row is free, both views are written.
+// Mutant: the loop writes a view before its next batch (the events after #7's are never applied).
+func TestAHeldPullRequestHoldsUpNoEventOfAnotherCommit(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx, held, other := t.Context(), repairSHA(906), repairSHA(907)
+	window := seedViewedPull(t, ctx, r.pool, held)
+	seedWindowLanePull(t, ctx, r.pool, window.Repos, viewsRepo, 8, other, "ci-ok")
+	webhook := beginHolding(t, ctx, r.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, windowFactsLock, viewsRepo, 7)
+		return err
+	})
+	startWindowIntake(r, window)
+	first := r.publish(ciOKStatus(t, held, "success", 0))
+	awaitHeldViewWrite(t, ctx, webhook)
+	var last uint64
+	for i, commit := range []string{other, repairSHA(908), other} {
+		last = r.publish(ciOKStatus(t, commit, "success", i+1))
+		r.awaitApplied(last)
+	}
+	if err := webhook.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitCIOK(t, ctx, r.pool, held, first)
+	testwait.Until(t, "the view of #8 to hold ci-ok passed", func() (cievents.WindowChecks, bool) {
+		view, written := windowViewRow(t, ctx, r.pool, viewsRepo, 8, other)
+		return view, written && view.Passed["ci-ok"] != "" && view.Generation >= last
+	})
+}
+
 func sevenAt(t *testing.T, ctx context.Context, pool *store.Pool, head string) mergewindow.PullRequest {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, viewsRepo, time.Now())
