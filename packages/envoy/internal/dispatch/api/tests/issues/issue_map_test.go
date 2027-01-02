@@ -197,7 +197,7 @@ func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 func TestIssueMapAnswersTheSeed(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
 		t.Run(version, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+f.Keys["R"]+"/map", nil, "alice")
 			if response.Code != http.StatusOK {
@@ -412,7 +412,7 @@ func TestIssueMapTooManyCards(t *testing.T) {
 func TestIssueMapUnknownIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/issues/NOPE-404/map", nil, "alice")
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("missing map: %d %s", response.Code, response.Body.String())
@@ -428,7 +428,7 @@ func TestIssueMapWalkBound(t *testing.T) {
 	f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{IssueMapWalkLimit: 3})
 	root := f.Create(t, "R", "", "")
 	seedIssueMapCards(t, f, root, 3)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
 		if cards := issueMapCards(readIssueMap(t, f.Handler, version, root)); len(cards) != 3 {
 			t.Errorf("at the walk bound: cards=%d want 3", len(cards))
 		}
@@ -438,7 +438,7 @@ func TestIssueMapWalkBound(t *testing.T) {
 		from generate_series(1003, 1005) n`, root); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
 		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
 		if response.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("over the walk bound: %d %s", response.Code, response.Body.String())

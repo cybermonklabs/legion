@@ -35,9 +35,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
-		input := core.V2Body[report.LaunchExecution](r)
-		number, err := runReportLaunchNumber(r)
+	s.mutateRunReport(w, r, false, s.recordTaskLaunchExecution(r.PathValue("number"), core.V2Body[report.LaunchExecution](r)))
+}
+
+func (s *Server) recordTaskLaunchExecution(named string, input report.LaunchExecution) func(*runReportWrite) (any, error) {
+	return func(write *runReportWrite) (any, error) {
+		number, err := runReportLaunchNumber(named)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +59,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			// Keep exact replay consistent with PostgreSQL's timestamp precision.
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
-		ctx := r.Context()
+		ctx := write.ctx
 		task, changed, ended, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -100,5 +103,5 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		}
 		write.events = append(write.events, event)
 		return receipt, nil
-	})
+	}
 }

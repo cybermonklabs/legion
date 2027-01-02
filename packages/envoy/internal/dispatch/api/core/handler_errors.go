@@ -212,6 +212,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
+		if apiErr.Body != nil {
+			WriteBody(w, r, apiErr.Code, 0, apiErr.Body)
+			return
+		}
 		WriteError(w, r, apiErr.Code, apiErr.Message)
 		if name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
 			s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)

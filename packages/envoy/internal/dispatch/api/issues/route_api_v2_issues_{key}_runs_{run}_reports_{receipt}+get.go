@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/runs"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -18,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Only the issue's own proven daemon or the receipt's proven worker can read it. " +
 			"With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
 		Handler: (&Server{Server: s}).getRunReport, Resource: "reports", Kind: routing.KindItem, Key: "{run}/{receipt}",
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}}, NoCommand: "program-only:run-report",
+		Shape: core.RouteShape{Status: http.StatusOK, Response: runs.ReceiptWithTrees{}}, NoCommand: "program-only:run-report",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
 			core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
 			core.ProjectNotCoveredRefusal},

@@ -58,6 +58,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/issuemap",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
