@@ -488,3 +488,10 @@ exports_files(
 
 # keep
 request_role_tests()
+
+go_test(
+    name = "zz_fed_by_test",
+    size = "small",
+    srcs = ["zz_fed_by_test.go"],
+    embed = [":store"],
+)
