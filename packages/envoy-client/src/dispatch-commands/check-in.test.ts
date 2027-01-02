@@ -14,6 +14,7 @@ const SESSION = "check-in-session";
 const CHECK_IN = "0193f0aa-0000-7000-8000-000000000001";
 const COMMENT = "0193f0aa-0000-7000-8000-000000000007";
 const AT = "2027-01-01T18:00:00Z";
+const LATER = "2027-01-01T20:00:00Z";
 const FILE = "/work/form.txt";
 const ANSWERS = join(
   import.meta.dir,
@@ -61,7 +62,8 @@ const INJECTED: Partial<CheckInReportFormView> = {
   ],
 };
 
-const FILLED = `Overall: On time for Friday.
+const FILLED = `# Due at: ${AT}
+Overall: On time for Friday.
 Finished: The mail has its new layout.
 Doing: The test send; next I check the links.
 Blocked: nothing
@@ -338,7 +340,11 @@ test("a filled form sends its fields for the check-in and prints the comment and
   ]);
   const { actor, ...sent } = JSON.parse(result.writes[0]?.body ?? "");
   expect(actor).toMatchObject({ kind: "session", id: SESSION });
-  expect(sent).toEqual({ check_in_id: CHECK_IN, fields: parseReportForm(FILLED).report });
+  expect(sent).toEqual({
+    check_in_id: CHECK_IN,
+    due_at: AT,
+    fields: parseReportForm(FILLED).report,
+  });
   expect(result.output).toContain(BODY);
   expect(result.output).toContain(`- "mailer" is a task id. Pat sees task names, not ids.`);
   expect(result.output).toContain(`dispatch edit-comment --comment ${COMMENT}`);
@@ -348,7 +354,7 @@ test("a refused form prints what is missing and fails", async () => {
   const message =
     "the report is not written: The overall line is empty. Say in fields.overall whether the work meets its deadline.";
   const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
-    files: { [FILE]: "Doing: The test send.\n" },
+    files: { [FILE]: `# Due at: ${AT}\nDoing: The test send.\n` },
     report: () => Response.json({ code: "INVALID_INPUT", error: message }, { status: 400 }),
   });
   expect(result.code).not.toBe(0);
@@ -378,6 +384,7 @@ test("every line the form holds of Dispatch's own text is a # line, so an untouc
       tasks: [{ task: "mailer", line: "" }],
     },
     stray: [],
+    dueAt: AT,
   });
   const injected = form.split("\n").filter((line) => line.includes(INJECTION));
   expect(injected.length).toBe(3);
@@ -392,4 +399,56 @@ test("an untouched form is refused, and Dispatch gets nothing", async () => {
   expect(result.code).not.toBe(0);
   expect(result.writes).toEqual([]);
   expect(result.output).toContain("nothing after its colons");
+});
+
+test("a form that answers a due time the check-in has left is refused, and Dispatch gets nothing", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    view: { due_at: LATER },
+    files: { [FILE]: FILLED },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain(`The report answers the due time ${AT}`);
+  expect(result.output).toContain(`is now due at ${LATER}`);
+  expect(result.output).toContain("Run: dispatch check-in --issue ACME-7");
+});
+
+test("a form that answers a due time the check-in has left is refused before its report is named", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    view: { due_at: LATER, report_id: COMMENT },
+    files: { [FILE]: FILLED },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain(`is now due at ${LATER}`);
+});
+
+test("a form file that names no due time is refused, and Dispatch gets nothing", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    files: { [FILE]: "Overall: On time for Friday.\n" },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain("names no due time");
+  expect(result.output).toContain("Run: dispatch check-in --issue ACME-7");
+  expect(result.output).not.toContain(AT);
+});
+
+test("a check-in that moved to another due time while the report went out is refused in the same words", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    files: { [FILE]: FILLED },
+    report: () =>
+      Response.json(
+        {
+          code: "CHECK_IN_DUE_MOVED",
+          error: `check-in ${CHECK_IN}: the report answers the due time ${AT}, and the check-in is now due at ${LATER}`,
+          due_at: LATER,
+        },
+        { status: 409 }
+      ),
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.output).toContain(`The report answers the due time ${AT}`);
+  expect(result.output).toContain(`is now due at ${LATER}`);
+  expect(result.output).toContain("Run: dispatch check-in --issue ACME-7");
 });

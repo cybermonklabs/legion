@@ -27,12 +27,14 @@ var (
 	checkInReportOtherSessionRefusal = apicode.Refusal{Condition: apicode.CheckInReportOfAnotherSession, Code: apicode.CheckInOtherSession}
 	checkInReportRemovedRefusal      = apicode.Refusal{Condition: apicode.CheckInReportOfRemoved, Code: apicode.CheckInRemoved}
 	checkInReportedRefusal           = apicode.Refusal{Condition: apicode.CheckInReportedAlready, Code: apicode.CheckInReported}
+	checkInReportDueMovedRefusal     = apicode.Refusal{Condition: apicode.CheckInReportOfAnotherDueTime, Code: apicode.CheckInDueMoved}
 	checkInReportFieldsRefusal       = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 )
 
 type checkInReportInput struct {
 	CheckInID string               `json:"check_in_id" required:"true" description:"The ID of the check-in of the issue in the path."`
 	Fields    checkinreport.Report `json:"fields" required:"true"`
+	DueAt     *time.Time           `json:"due_at,omitempty" description:"The due time the report answers, as GET /api/v2/issues/{key}/check-in/report-form gave it. Where it is not the due time the report counts for, the report is 409 CHECK_IN_DUE_MOVED and nothing is written; where it is left out, the report counts for that due time whatever it is."`
 	Actor     *model.Actor         `json:"actor,omitempty"`
 }
 
@@ -41,6 +43,12 @@ type checkInReportedBody struct {
 	Error     string    `json:"error"`
 	CommentID string    `json:"comment_id" description:"The comment that is the check-in's report for the due time."`
 	DueAt     time.Time `json:"due_at" description:"The due time that the report counts for."`
+}
+
+type checkInDueMovedBody struct {
+	Code  string    `json:"code" enum:"CHECK_IN_DUE_MOVED"`
+	Error string    `json:"error"`
+	DueAt time.Time `json:"due_at" description:"The due time the check-in is due at now, which the present report form gives."`
 }
 
 type reportTask struct {
@@ -109,7 +117,7 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	var comment core.CommentInput
 	comment.Body, comment.ReplyTo, comment.Actor = checkinreport.Text(issueKey, fields, names), &row.ThreadID, supplied
 	conversationkit.Of(s.Server).ValidateAndWriteReport(w, r, core.IssueOwner(issueKey), comment, &conversationkit.CommentReport{
-		Mark:   reportMark(issueKey, row.ID, session.ID, credential),
+		Mark:   reportMark(issueKey, row.ID, session.ID, credential, input.DueAt),
 		Advice: reportAdvice(issueKey, person, fields, tasks),
 	}, recovery)
 }
@@ -155,7 +163,7 @@ func reportRowRefusal(row checkins.Row, session string) error {
 	return nil
 }
 
-func reportMark(issueKey, id, session string, credential []byte) func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) {
+func reportMark(issueKey, id, session string, credential []byte, answers *time.Time) func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) {
 	return func(ctx context.Context, tx pgx.Tx) (*model.CheckInReportMark, error) {
 		var reminded *time.Time
 		row, err := checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+`, `+checkins.RemindedDueSQL+` `+visibleCheckInReminder+` for update of ci`,
@@ -170,6 +178,13 @@ func reportMark(issueKey, id, session string, credential []byte) func(context.Co
 			return nil, err
 		}
 		due := checkins.ReportDue(row, reminded)
+		if answers != nil && !answers.Equal(due) {
+			message := fmt.Sprintf("check-in %s: the report answers the due time %s, and the check-in is now due at %s; GET /api/v2/issues/%s/check-in/report-form gives the present form",
+				row.ID, answers.UTC().Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), issueKey)
+			return nil, &core.BodyRefusal{Code: apicode.CheckInDueMoved, Message: message, Body: func(name string) any {
+				return checkInDueMovedBody{Code: name, Error: message, DueAt: due}
+			}}
+		}
 		var existing string
 		err = tx.QueryRow(ctx, `select id::text from public.comments
 			where check_in_id = $1 and check_in_due_at = $2 and deleted_at is null order by created_at, id limit 1`, row.ID, due).Scan(&existing)

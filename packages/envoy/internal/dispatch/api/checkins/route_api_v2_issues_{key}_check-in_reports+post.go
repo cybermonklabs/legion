@@ -24,7 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Under a bearer credential, by the named session alone: it names itself in actor where its credential proves none, and a " +
 			"person's cookie or another session is 403 CHECK_IN_OTHER_SESSION. The report counts for the due time of the newest " +
 			"reminder to the session, and before its first reminder for the next due time; a check-in has one report for each due " +
-			"time, and a second is 409 CHECK_IN_REPORTED, whose body names the report in comment_id. A paused check-in takes a " +
+			"time, and a second is 409 CHECK_IN_REPORTED, whose body names the report in comment_id. A report that names in " +
+			"due_at the due time it answers, as the report form gave it, is 409 CHECK_IN_DUE_MOVED where the check-in is due at " +
+			"another time by then, and the body's due_at holds that one; a report without due_at counts for the due time " +
+			"whatever it is. A paused check-in takes a " +
 			"report. 400 INVALID_INPUT, naming each part, for an empty overall line, a task under way with neither a line nor a " +
 			"blocked item, a doing with no item that says something while a task is under way, a blocked item with no " +
 			"cause, and a line or a blocked item that names a task not every reader of the issue sees. A report names and " +
@@ -40,13 +43,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: checkInReportInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
-			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: checkInReportedBody{}}},
+			Refusals: []routing.StatusBody{
+				{Status: http.StatusConflict, Body: checkInReportedBody{}},
+				{Status: http.StatusConflict, Body: checkInDueMovedBody{}},
+			},
 		},
 		Scope: routing.ScopeSession,
 		Refusals: []apicode.Refusal{
 			documentkit.IssueMissingRefusal,
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, checkInReportIDUnknownRefusal, checkInReportOtherSessionRefusal,
-			checkInReportRemovedRefusal, core.IssueClosedRefusal, checkInReportedRefusal, checkInReportFieldsRefusal,
+			checkInReportRemovedRefusal, core.IssueClosedRefusal, checkInReportedRefusal, checkInReportDueMovedRefusal, checkInReportFieldsRefusal,
 		},
 	}
 })

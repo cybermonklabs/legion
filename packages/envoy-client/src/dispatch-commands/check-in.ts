@@ -16,6 +16,8 @@ const BULLET = /^(?:[-*+•]|\d+[.)])\s+/;
 
 const BREAK = /[\s\u0085]*[\r\n\v\f\u0085\u2028\u2029][\s\u0085]*/g;
 
+const DUE = /^#\s*Due at:\s*(\S+)\s*$/;
+
 const NAMED = [
   /^\[([^\]]+)\]\(([^)\s]+)\)\s*:\s*(.*)$/,
   /^\*\*([^*]+?)\s*:?\s*\*\*\s*:?\s*(.*)$/,
@@ -25,6 +27,7 @@ const NAMED = [
 export interface ParsedReportForm {
   readonly report: CheckInReportFields;
   readonly stray: readonly string[];
+  readonly dueAt?: string;
 }
 
 interface Part {
@@ -98,9 +101,14 @@ export function parseReportForm(text: string): ParsedReportForm {
     current = entry[1];
     if (cause !== "") current.push({ text: cause, bullet: false });
   };
+  let dueAt: string | undefined;
   for (const raw of text.split(/\r\n?|\n/)) {
     const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
+    if (line === "" || line.startsWith("#")) {
+      const due = dueAt === undefined ? DUE.exec(line) : null;
+      if (due) dueAt = due[1];
+      continue;
+    }
     const bullet = BULLET.test(line);
     const item = line.replace(BULLET, "");
     const match = LABEL.exec(line.replace(/^[>*_\-\s]+/, ""));
@@ -162,6 +170,7 @@ export function parseReportForm(text: string): ParsedReportForm {
       tasks: [...tasks].map(([task, line]) => ({ task, line: joined(line) })),
     },
     stray,
+    ...(dueAt === undefined ? {} : { dueAt }),
   };
 }
 
@@ -193,6 +202,7 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
   const tasks = view.tasks ?? [];
   return `${[
     oneLine(`# Check-in for ${key}: ${view.title}`),
+    oneLine(`# Due at: ${view.due_at}`),
     "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
     "Overall: ",
     "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
@@ -255,6 +265,37 @@ function nothingWritten(report: CheckInReportFields): boolean {
   );
 }
 
+function takeTheNewForm(
+  view: CheckInReportFormView,
+  key: string,
+  why: string,
+  details: Record<string, unknown> = {}
+): DispatchToolResult {
+  return {
+    text: [
+      `${why} Dispatch posted nothing.`,
+      `Run: dispatch check-in --issue ${key} for the present form, and write the report in the file it saves.`,
+    ].join("\n"),
+    details: { issue: key, check_in_id: view.check_in_id, ...details },
+    refused: true,
+  };
+}
+
+function dueMoved(
+  view: CheckInReportFormView,
+  key: string,
+  answers: string,
+  now: string | undefined
+): DispatchToolResult {
+  const moved = now === undefined ? `is due at another time now.` : `is now due at ${now}.`;
+  return takeTheNewForm(
+    view,
+    key,
+    `The report answers the due time ${answers}, and the check-in of ${key} ${moved}`,
+    { answers_due_at: answers, ...(now === undefined ? {} : { due_at: now }) }
+  );
+}
+
 export async function checkInCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, actor, client, issue } = context;
   const key = await client.resolveIssue(issue());
@@ -266,9 +307,9 @@ export async function checkInCommand(context: CommandContext): Promise<DispatchT
       refused: true,
     };
   }
-  if (view.report_id !== null) return reported(view, key, view.report_id);
   const filled = optionalString(args, "form");
   if (filled === undefined) {
+    if (view.report_id !== null) return reported(view, key, view.report_id);
     const form = reportForm(view, key);
     const path = formFile(context, key, form);
     return {
@@ -282,7 +323,16 @@ export async function checkInCommand(context: CommandContext): Promise<DispatchT
       },
     };
   }
-  const { report, stray } = parseReportForm(filled);
+  const { report, stray, dueAt } = parseReportForm(filled);
+  if (dueAt === undefined) {
+    return takeTheNewForm(
+      view,
+      key,
+      "The form file names no due time, and a report answers the one reminder its form was made for."
+    );
+  }
+  if (dueAt !== view.due_at) return dueMoved(view, key, dueAt, view.due_at);
+  if (view.report_id !== null) return reported(view, key, view.report_id);
   if (nothingWritten(report)) {
     return {
       text: [
@@ -299,9 +349,17 @@ export async function checkInCommand(context: CommandContext): Promise<DispatchT
     sent = await client.sendCheckInReport(key, {
       actor,
       check_in_id: view.check_in_id,
+      due_at: dueAt,
       fields: report,
     });
   } catch (error) {
+    if (
+      error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      error.code === "CHECK_IN_DUE_MOVED"
+    ) {
+      return dueMoved(view, key, dueAt, error.dueAt);
+    }
     if (
       error instanceof DispatchServiceError &&
       error.fromDispatch &&

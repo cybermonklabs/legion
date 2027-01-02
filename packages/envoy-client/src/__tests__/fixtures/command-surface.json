@@ -911,6 +911,7 @@
         "The form, also saved at $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt:",
         "",
         "# Check-in for DSP-1: A title",
+        "# Due at: 2026-01-02T03:04:05Z",
         "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
         "Overall: ",
         "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",

@@ -707,7 +707,7 @@ const writeVariants = [
     tool: "dispatch_check_in",
     args: {
       issue: ISSUE,
-      form: "Overall: On time.\nFinished: nothing\nDoing: The tests.\nBlocked: nothing\nFrom you: nothing\nTask t1: Its tests pass.\n",
+      form: `# Due at: ${AT}\nOverall: On time.\nFinished: nothing\nDoing: The tests.\nBlocked: nothing\nFrom you: nothing\nTask t1: Its tests pass.\n`,
     },
   },
   { tool: "dispatch_comment", args: { issue: ISSUE, reply_to: UUID, body: "A thread reply." } },

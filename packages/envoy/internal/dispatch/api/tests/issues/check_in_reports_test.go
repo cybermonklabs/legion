@@ -42,6 +42,12 @@ type reportedRefusal struct {
 	DueAt     time.Time `json:"due_at"`
 }
 
+type dueMovedRefusal struct {
+	Code  string    `json:"code"`
+	Error string    `json:"error"`
+	DueAt time.Time `json:"due_at"`
+}
+
 const (
 	taskBuilding = "build-form"
 	taskWaiting  = "ship-form"
@@ -64,6 +70,15 @@ func (f checkInFixture) report(t *testing.T, issue, checkIn, session string, fie
 	t.Helper()
 	return f.bearer(t, "agent-token", http.MethodPost, checkInReportsTarget(issue),
 		map[string]any{"check_in_id": checkIn, "fields": fields, "actor": apitest.AnswersActor(session)}, key)
+}
+
+func (f checkInFixture) reportAnswering(t *testing.T, checkIn string, fields checkinreport.Report, answers *time.Time) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"check_in_id": checkIn, "fields": fields, "actor": apitest.AnswersActor(apitest.AnswersSession)}
+	if answers != nil {
+		body["due_at"] = answers.Format(time.RFC3339Nano)
+	}
+	return f.bearer(t, "agent-token", http.MethodPost, checkInReportsTarget(f.Issue), body, "")
 }
 
 func (f checkInFixture) reported(t *testing.T, step, checkIn string, fields checkinreport.Report) reportAnswer {
@@ -440,6 +455,46 @@ func TestACheckInHasOneReportForEachDueTime(t *testing.T) {
 	late := f.reported(t, "the report after the second reminder", view.ID, reportFields("Late by half an hour."))
 	if late.CheckInReport == nil || !late.CheckInReport.DueAt.Equal(reminded.Reminder.DueAt) || !late.CheckInReport.DueAt.Equal(secondDue) {
 		t.Fatalf("the report after the second reminder counts as %+v, want that reminder's due time %s", late.CheckInReport, secondDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 2 {
+		t.Fatalf("the check-in holds %d reports, want two", rows)
+	}
+}
+
+func TestAReportThatNamesADueTimeTheCheckInHasLeftIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	firstDue := checkInStart.Add(2 * time.Hour)
+	f.clock.Set(firstDue)
+	f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
+	secondDue := firstDue.Add(2 * time.Hour)
+	f.clock.Set(secondDue)
+	f.recorded(t, "the second reminder", f.Issue, view.ID, apitest.AnswersSession)
+
+	stale := f.reportAnswering(t, view.ID, reportFields("On time, for the reminder before."), &firstDue)
+	requireStatus(t, "a report that answers the due time before", stale, http.StatusConflict, "CHECK_IN_DUE_MOVED")
+	refusal := apitest.DecodeBody[dueMovedRefusal](t, stale)
+	if !refusal.DueAt.Equal(secondDue) || !strings.Contains(refusal.Error, firstDue.Format(time.RFC3339Nano)) {
+		t.Fatalf("the refusal holds %+v, want the due time now %s and the due time %s in its words", refusal, secondDue, firstDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 0 {
+		t.Fatalf("the report for the due time before stored %d reports", rows)
+	}
+
+	present := f.reportAnswering(t, view.ID, reportFields("On time, for the reminder now."), &secondDue)
+	requireStatus(t, "a report that answers the due time now", present, http.StatusCreated, "")
+	if got := apitest.DecodeBody[reportAnswer](t, present).CheckInReport; got == nil || !got.DueAt.Equal(secondDue) {
+		t.Fatalf("the report counts as %+v, want the due time %s", got, secondDue)
+	}
+
+	thirdDue := secondDue.Add(2 * time.Hour)
+	f.clock.Set(thirdDue)
+	f.recorded(t, "the third reminder", f.Issue, view.ID, apitest.AnswersSession)
+	named := f.reportAnswering(t, view.ID, reportFields("On time, and this report names no due time."), nil)
+	requireStatus(t, "a report that names no due time", named, http.StatusCreated, "")
+	if got := apitest.DecodeBody[reportAnswer](t, named).CheckInReport; got == nil || !got.DueAt.Equal(thirdDue) {
+		t.Fatalf("the report that names no due time counts as %+v, want the due time %s", got, thirdDue)
 	}
 	if rows := f.reportsOf(t, view.ID); rows != 2 {
 		t.Fatalf("the check-in holds %d reports, want two", rows)

@@ -765,6 +765,7 @@ That reply is a comment like any other: it reaches the Inbox, marks the thread u
   `advice.check_in_report` says what the report could say better; Dispatch keeps the report as it was sent.
 - A report counts for the due time of the newest reminder to your session, and before the first reminder for the next due time.
   A check-in has one report for each due time: `409 CHECK_IN_REPORTED` answers a second one, and its body names the first in `comment_id`.
+  Send `due_at`, the due time the report answers as the report form gave it, and a reminder recorded since you read that form is `409 CHECK_IN_DUE_MOVED` with the present due time in its `due_at`, instead of your old words under the new due time.
   To change the report, edit that comment. Where the edited text no longer reads as a report, `fields` is null.
 - `409 CHECK_IN_REMOVED` (the check-in was removed or moved) and `409 ISSUE_CLOSED` mean that a person stopped the check-in, and `403 CHECK_IN_OTHER_SESSION` that it names another session.
 
