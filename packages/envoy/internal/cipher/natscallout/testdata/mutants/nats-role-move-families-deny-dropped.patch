@@ -1,0 +1,15 @@
+# nats-role-move-families-deny-dropped: the service issues role-move without the protected-family denies, so it may mark the leases as held, as moved to other servers and as rebuilt.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRoleMoveLoginReadsAndWritesWhatAMoveCarriesAndNothingElse
+# must fail: TestLoginLevelRecordIssued
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -344,8 +344,6 @@
+ 		return natsgrant.FamilyGrantCatchupStore
+ 	case config.NATSSessionMove:
+ 		return natsgrant.FamilyGrantSessionMove
+-	case config.NATSRoleMove:
+-		return natsgrant.FamilyGrantRoleMove
+ 	default:
+ 		return natsgrant.FamilyGrantNone
+ 	}

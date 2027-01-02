@@ -15,4 +15,4 @@
 +	if system && natsgrant.IsConnectionCut(judged) {
  		return nil
  	}
- 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+ 	if system && natsgrant.IsRoleMoveCensus(d.Grant) {
