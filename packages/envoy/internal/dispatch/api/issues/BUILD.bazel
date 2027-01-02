@@ -294,6 +294,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/reviewer",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
