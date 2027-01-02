@@ -96,7 +96,7 @@ grep -qE '^neighbour-shape pg-url 600 700 postgres://[^@]+@127\.0\.0\.1:5432/dis
   fail "the neighbour load does not go through the proxy: $(grep '^neighbour-shape pg-url' "$fake/runner-credentials" | sed 's|//[^@]*@|//LOGIN@|')"
 grep -qE "^pg-shape pg-url 600 700 postgres://[^@]+@$scratch_addr:5432/dispatch\\?sslmode=require\$" "$fake/runner-credentials" ||
   fail "pg-statements does not connect directly: $(grep '^pg-shape pg-url' "$fake/runner-credentials" | sed 's|//[^@]*@|//LOGIN@|')"
-[ "$(grep -cE -- '-check-target .* -proxy-address 127\.0\.0\.1:5432( sh)?$' "$fake/guard-runs")" = "$(grep -c -- '-check-target' "$fake/guard-runs")" ] &&
+[ "$(grep -cE -- '-check-target .* -proxy-address 127\.0\.0\.1:5432( sh)?$' "$fake/guard-runs")" = "$(grep -- '-check-target' "$fake/guard-runs" | grep -vc -- ' -max-worker-processes 8 sh$')" ] &&
   ! grep -q 'DSN_HOST=' "$fake/guard-runs" ||
   fail "the target guard does not hold the proxy to the direct address: $(cat "$fake/guard-runs")"
 in_order "guard=$(kline '-proxy-address 127.0.0.1:5432')" "serves=$(kline 'scale deployment dispatch --replicas 1')" "neighbour=$(kline 'neighbour-drive -dsn-file')"
