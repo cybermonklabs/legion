@@ -7,6 +7,7 @@ import (
 
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -32,20 +33,16 @@ var (
 )
 
 type ArtifactV2 struct {
-	ID                string                                 `json:"id"`
+	documents.ArtifactLookup
 	IssueKey          *string                                `json:"issue_key"`
 	Project           string                                 `json:"project"`
 	SessionID         *string                                `json:"session_id"`
 	RefKey            string                                 `json:"ref_key"`
-	Slug              string                                 `json:"slug"`
-	Name              string                                 `json:"name"`
 	Kind              string                                 `json:"kind"`
-	Primary           bool                                   `json:"primary"`
 	Role              string                                 `json:"role,omitempty"`
 	CreatedBy         model.Actor                            `json:"created_by"`
 	CreatedAt         time.Time                              `json:"created_at"`
 	Retired           bool                                   `json:"retired,omitempty"`
-	DeletedAt         *time.Time                             `json:"deleted_at,omitempty"`
 	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
 	LatestVersion     *int                                   `json:"latest_version"`
 	LatestVersionAt   *time.Time                             `json:"latest_version_at"`
@@ -69,10 +66,11 @@ type ArtifactV2Include struct {
 func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHead) ArtifactV2 {
 	artifact = core.VisibleArtifactAttribution(ctx, artifact)
 	row := ArtifactV2{
-		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
-		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
-		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		Retired: artifact.Retired, DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
+		ArtifactLookup: artifact.ArtifactLookup,
+		IssueKey:       artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
+		RefKey: artifact.RefKey, Kind: artifact.Kind, Role: artifact.Role,
+		CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
+		Retired: artifact.Retired, DeletedBy: artifact.DeletedBy,
 		LatestVersion: head.Number, LatestVersionAt: head.WrittenAt, LatestVersionSize: head.Size, VersionCount: head.Count,
 	}
 	row.Approval = ArtifactApprovalWithTree(artifact.Approval)

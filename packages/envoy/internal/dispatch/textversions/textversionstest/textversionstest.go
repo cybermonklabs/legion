@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -212,7 +213,7 @@ func InsertIssue(t Failer, tx pgx.Tx, n int, title string, markdown ...string) W
 func (issue WrittenIssue) Event(eventType, title string) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
-		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue.Key, Title: title, PrimaryArtifactID: issue.Artifact}}}
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue.Key, Title: title, PrimaryArtifact: issuewire.PrimaryArtifact{PrimaryArtifactID: issue.Artifact}}}}
 }
 
 func (issue WrittenIssue) postEvent(eventType, id, body string) model.Event {
