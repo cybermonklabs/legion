@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -291,7 +293,22 @@ func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var watch atomic.Pointer[eventProgressRequest]
-			r := newEventProgressRig(t, &watch, nil)
+			var live atomic.Bool
+			live.Store(true)
+			diag := func(format string, args ...any) {
+				if live.Load() {
+					t.Logf("DIAG %s "+format, append([]any{time.Now().UTC().Format(time.RFC3339Nano)}, args...)...)
+				}
+			}
+			r := newEventProgressRig(t, &watch, func(o *overrides) {
+				o.beforeTaskSnapshot = func(_ context.Context, issue string) { diag("task snapshot of %s", issue) }
+				o.modelTotalsJoined = func(token claim.Token) { diag("a fact joined the pending totals read of %s", token) }
+			})
+			t.Cleanup(func() {
+				live.Store(false)
+				t.Logf("DIAG the daemon's log of %s:\n%s", tc.name, r.logs.String())
+			})
+			diag("rig ready")
 			requestIssue := r.key
 			if tc.other {
 				requestIssue = r.issues[1].key
@@ -314,7 +331,9 @@ func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
 
 			relay := func(issue, title, status string) eventProgressChange {
 				change := recordEventProgressChange(r, issue, title, status)
+				diag("Dispatch holds %s at revision %d (event %s); relaying it", issue, change.LastSeq, change.id)
 				r.relayIssueEvent(change.Key, status, "issue.updated", change.createdIssue)
+				diag("relayed %s revision %d", issue, change.LastSeq)
 				return change
 			}
 			setup := relay(requestIssue, "Park to request model totals", "backlog")
@@ -647,7 +666,7 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 	var processed bool
 	var observed error
 	var statusCommitted bool
-	applied := testwait.Holds(2*time.Second, 20*time.Millisecond, func() bool {
+	committed := func() bool {
 		processed, observed = store.ReadOnly(t.Context(), r.st.Pool(), "read the committed Dispatch issue change", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			issue, err := r.records.Issue(ctx, tx, event.Key)
 			if err == nil && issue != nil {
@@ -662,7 +681,18 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 			return marked, err
 		})
 		return held.pending(readCtx) != nil || ((!requireReceipt || processed) && observed == nil && recordedTitle == event.title && recordedSeq >= event.LastSeq && statusCommitted)
-	})
+	}
+	began := time.Now()
+	applied := testwait.Holds(2*time.Second, 20*time.Millisecond, committed)
+	if !applied {
+		diagDump(r, fmt.Sprintf("%s revision %d not committed at the 2 s bound", event.Key, event.LastSeq))
+		late := testwait.Holds(20*time.Second, 20*time.Millisecond, committed)
+		t.Logf("DIAG %s: after %s, commit seen %t; read pending: %v; title %q revision %d",
+			time.Now().UTC().Format(time.RFC3339Nano), time.Since(began), late, held.pending(readCtx), recordedTitle, recordedSeq)
+		if !late {
+			diagDump(r, "still not committed 20 s later")
+		}
+	}
 	if err := held.pending(readCtx); err != nil {
 		return recordedSeq, fmt.Errorf("before committing %q for %s at revision %d: %w", event.title, event.Key, event.LastSeq, err)
 	}
@@ -709,4 +739,34 @@ func (r *eventProgressRecoveryRead) hold(issue string) func() {
 		r.barrier.Store(nil)
 		close(barrier.release)
 	})
+}
+
+func diagDump(r *ownerStepsRig, label string) {
+	t := r.t
+	buf := make([]byte, 64<<20)
+	n := goruntime.Stack(buf, true)
+	var kept []string
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if strings.Contains(g, "legion/daemon/internal/") && !strings.Contains(g, "diagDump") {
+			kept = append(kept, g)
+		}
+	}
+	t.Logf("DIAG %s %s: %d goroutines with daemon frames:\n%s", time.Now().UTC().Format(time.RFC3339Nano), label, len(kept), strings.Join(kept, "\n\n"))
+	rows, err := r.st.Pool().Query(t.Context(), `select pid, coalesce(application_name, ''), coalesce(state, ''), coalesce(wait_event_type, ''),
+		coalesce(wait_event, ''), coalesce((extract(epoch from now() - xact_start))::text, ''), left(coalesce(query, ''), 400)
+		from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and coalesce(state, '') <> 'idle'`)
+	if err != nil {
+		t.Logf("DIAG pg_stat_activity: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int
+		var app, state, waitType, wait, age, query string
+		if err := rows.Scan(&pid, &app, &state, &waitType, &wait, &age, &query); err != nil {
+			t.Logf("DIAG pg_stat_activity row: %v", err)
+			return
+		}
+		t.Logf("DIAG backend %d app %q state %q wait %s/%s xact age %s: %s", pid, app, state, waitType, wait, age, query)
+	}
 }
