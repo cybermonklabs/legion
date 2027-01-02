@@ -33,7 +33,7 @@ type GroupNote struct {
 }
 
 // NoteOf is the note of a record that names side, without a place. from is the side that a group in SideMoving leaves.
-// Both sides read a record with it, since with two rules both could serve a role.
+// Whoever reads a record asks it, since with two rules both sides could serve a role.
 func NoteOf(side, from Side, startedAt time.Time, number uint64) GroupNote {
 	note := GroupNote{Side: side, Unfinished: !startedAt.IsZero(), Number: number}
 	if side == SideMoving {

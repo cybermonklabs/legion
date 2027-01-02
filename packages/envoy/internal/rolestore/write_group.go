@@ -322,9 +322,6 @@ func (w groupWriter) write(ctx context.Context, state groupState, record roles.G
 	return written, nil
 }
 
-// overtaken reads again what counts, after the first store took a record and another writer was first in the second
-// one. A minute pass of a role service brings the same record there. A move brings another one, and then the record
-// that the first store took does not count.
 func (w groupWriter) overtaken(ctx context.Context, key string, written GroupWrite, cause error) (GroupWrite, error) {
 	state, err := w.look(ctx, key)
 	if err != nil {
