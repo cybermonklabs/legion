@@ -237,7 +237,18 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	input.Repository = requested
 	var currentHead, currentRepository string
-	if assigned != nil {
+	var original *workflowstore.TaskAttempt
+	if mayTakeNewTaskPlace(a, turn) || sameLaunchBinding {
+		original = workflow.ImportedRetroSource(a)
+	}
+	if original != nil && original.Report != nil {
+		pull := workflow.RecordedResultPull(original)
+		if pull != nil && pull.RepositoryID == 0 && pull.PullID == 0 {
+			// The retrospective can read the recorded change without claiming a current pull by name.
+			assigned, currentRepository, currentHead = pull, pull.Repository, original.Report.Commit
+		}
+	}
+	if currentHead == "" && assigned != nil {
 		currentRepository = assigned.Repository
 		pull := delivery
 		if !production && assigned.RepositoryID == 0 && assigned.PullID == 0 {

@@ -417,12 +417,26 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				if original := apitest.TaskAttemptIn(t, view, work); original.Delivered || original.PassStands {
 					t.Fatalf("expected only the original positional evidence to stand beside newer work: %+v", original)
 				}
-				apitest.WantStatus(t, "confirm the original retrospective launch beside newer work", f.Call(t,
-					http.MethodPut, "/runs/"+retro+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
-						TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(), AgentKey: worker.Token,
-						Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
-						ReadinessRevision: f.LaunchRevision(t, retro),
-					}), http.StatusOK)
+				binding := report.Binding{
+					TeamRun: team, BindingID: uuid.NewString(), AgentKey: worker.Token,
+					Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull,
+					Revision: strings.Repeat("e", 40), ReadinessRevision: f.LaunchRevision(t, retro),
+				}
+				url := "/runs/" + retro + "/launches/1" + apitest.DurableReportBind
+				apitest.WantStatus(t, "refuse a checkout other than the original result",
+					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusConflict)
+				binding.Revision = apitest.TaskWorkflowHead
+				confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t,
+					"confirm the original retrospective launch beside newer work",
+					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK))
+				if p := confirmation.Placement; p == nil || p.Revision != apitest.TaskWorkflowHead ||
+					p.RepositoryID != 0 || p.PullID != 0 {
+					t.Fatalf("confirmation changed the original revision or assigned a pull identity: %+v", p)
+				}
+				binding.Session = worker.Token
+				binding.ReadinessRevision = f.LaunchRevision(t, retro)
+				apitest.WantStatus(t, "register the session on the original retrospective launch",
+					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK)
 			} else if tc.protectedPull && !apitest.TaskAttemptIn(t, view, work).Delivered {
 				t.Fatal("the fixture has not established protected delivery")
 			}

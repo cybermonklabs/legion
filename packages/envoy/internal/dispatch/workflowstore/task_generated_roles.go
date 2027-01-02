@@ -264,6 +264,15 @@ func (w *TaskWorkflow) HasRetroOrigin(attempt *TaskAttempt) bool {
 	return source != nil
 }
 
+// ImportedRetroSource returns the original result carried into the import, not the current result of its task.
+func (w *TaskWorkflow) ImportedRetroSource(attempt *TaskAttempt) *TaskAttempt {
+	if !w.byAttempt[attempt.ID].imported {
+		return nil
+	}
+	_, source := w.retroOrigin(attempt)
+	return source
+}
+
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it
 // checks: that pull request's verified protected delivery (TaskPull.DeliveryMerge), its own
 // protected merge or the merge of the pull request it merged through when that one delivers it.
