@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 type windowOwnMergeRow struct {
@@ -184,6 +185,92 @@ func TestAtAHeadSharedWithAPullRequestWhoseFactIsNotReadACleanOwnMergeGivesNoAdm
 				t.Fatalf("setup: the window judges #9 %+v (found %t) and admits #1 %t; want #9 Not judged and no admission at the head", nine, found, oneAdmitted)
 			}
 			requireStagingEnd(t, r, row)
+		})
+	}
+}
+
+// A pull request whose own run holds a fact that was not read keeps its own verdict at a head it
+// shares, and once another pull request there is ready, the head's admissions read, in its place,
+// the verdict of the head's top subjects (mergewindow's combineHead). Here #9, at #1's head, has its
+// queue place unread under the bot's own head checks, and its head's ci-ok still runs, so it is not
+// ready: with no queue cap the window admits a MERGEABLE #1 though #9 is Not judged. A clean own
+// merge stands for #1's conflict result, so #1 then ends the staging as a MERGEABLE #1 does: the
+// staging passes. Under a queue cap, the cap gives no place to a head whose check fails for such a
+// pull request, so a MERGEABLE #1 has no admission, and a clean own merge gives #1 none either.
+// Where #9's own delivery rank is owed too (subject_too), a fact of its own subject, #9's verdict
+// stays in the head's admissions, so a MERGEABLE #1 has no admission with no cap either, and a
+// clean own merge gives #1 none. GitHub's MERGEABLE is the control of each.
+//
+// Fails where a clean own merge refuses #1 for #9's own verdict with no queue cap (#1 leaves), or
+// counts #1 as Free where the head has no admission for it: under a cap that gives the head no
+// place, or beside #9's unread rank (the staging passes).
+func TestAtAHeadSharedWithAPullRequestThatKeepsItsOwnRunACleanOwnMergeEndsAsMergeableDoes(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		windowOwnMergeRow
+		capped, subjectToo bool
+	}{
+		{windowOwnMergeRow: windowOwnMergeRow{name: "no_cap_mergeable", answer: mergewindow.MergeableYes}},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "no_cap_conflicting_and_clean", answer: mergewindow.MergeableConflicting}},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "no_cap_pending_and_clean", answer: "UNKNOWN"}},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "cap_mergeable", answer: mergewindow.MergeableYes}, capped: true},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "cap_conflicting_and_clean", answer: mergewindow.MergeableConflicting}, capped: true},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "cap_pending_and_clean", answer: "UNKNOWN"}, capped: true},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "subject_too_mergeable", answer: mergewindow.MergeableYes}, subjectToo: true},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "subject_too_conflicting_and_clean", answer: mergewindow.MergeableConflicting}, subjectToo: true},
+		{windowOwnMergeRow: windowOwnMergeRow{name: "subject_too_pending_and_clean", answer: "UNKNOWN"}, subjectToo: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := stagedOnTheWindow(t, row.answer, func(s *mergewindow.Snapshot) {
+				useProductionAdmission(s)
+				if row.capped {
+					s.QueueCap = 1
+				}
+				twin := readyPull(9, 1)
+				twin.Head = s.PullRequests[0].Head
+				setStagingGitHubInputs(&twin, s.BaseSHA)
+				twin.Unread = []string{mergewindow.UnreadQueue}
+				o := twin.GitHubReadiness
+				o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{
+					Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS",
+				})
+				o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+				if row.subjectToo {
+					twin.Rank.Known = false
+				}
+				s.PullRequests = append(s.PullRequests, twin)
+			})
+			e := r.readiness.Evaluation
+			nine, found := windowVerdictOf(e, 9)
+			one, _ := windowVerdictOf(e, 1)
+			a, oneAdmitted := admitted(e, 1)
+			free := oneAdmitted && a.Kind == mergewindow.Free
+			held := row.capped || row.subjectToo
+			var want string
+			switch {
+			case !found || nine.Kind != mergewindow.NotJudged:
+				want = "#9 Not judged"
+			case row.answer == mergewindow.MergeableYes && free == held:
+				want = "a MERGEABLE #1 Free only with no queue cap and no unread rank of #9"
+			case row.answer != mergewindow.MergeableYes && free:
+				want = "no Free admission of #1 while GitHub's result keeps it out"
+			case row.answer == "UNKNOWN" && !row.capped && (one.Kind != mergewindow.NotJudged || len(one.Unread) != 1 || len(one.Holders) != 0):
+				want = "#1 Not judged for its conflict result alone"
+			}
+			if want != "" {
+				t.Fatalf("setup: the window judges #9 %+v (found %t) and #1 %+v, and admits #1 as %+v (admitted %t); want %s", nine, found, one, a, oneAdmitted, want)
+			}
+			if !held {
+				requireStagingEnd(t, r, row.windowOwnMergeRow)
+				return
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			if st := r.first(t); st.Verdict == mergebot.StagingPassed {
+				t.Fatalf("GitHub answers %s where the head has no admission for a MERGEABLE #1: the staging passed with #1; want no pass, as with a MERGEABLE #1; %s", row.answer, r.logs.String())
+			}
 		})
 	}
 }
