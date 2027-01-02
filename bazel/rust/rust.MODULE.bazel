@@ -1,5 +1,5 @@
-# Rust: the rules, the toolchain and the crates of tools/incremental/observer. A change here selects that package's
-# tests (.github/scripts/ci-required.py).
+# Rust: the rules, the toolchain and the crates of tools/incremental/observer and tools/incremental/engine. A change here
+# selects the tests of both packages (.github/scripts/ci-required.py).
 
 # rules_rust holds each archive of Rust 1.98.0 to the sha256 in its rust/private/known_shas.bzl, and the registry holds
 # rules_rust to its integrity.
@@ -13,12 +13,38 @@ rust.toolchain(
 )
 use_repo(rust, "rust_toolchains")
 
-# Each crate of the Cargo.lock, held to the checksum that the Cargo.lock gives it.
+# One set of crates for both packages: the crates that their Cargo.toml files name, with the features that they ask for.
+# They are named here, as crate_universe cannot read the engine's Cargo.toml: it names the recorder by the path
+# ../observer, which its copy of a package does not have. Cargo.lock beside this file holds each crate at the version and
+# checksum of the packages' own Cargo.lock files, and is held to its own checksums.
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
-crate.from_cargo(
+crate.spec(
+    package = "libc",
+    version = "0.2",
+)
+crate.spec(
+    package = "memchr",
+    version = "2",
+)
+crate.spec(
+    features = [
+        "derive",
+        "rc",
+    ],
+    package = "serde",
+    version = "1",
+)
+crate.spec(
+    package = "serde_json",
+    version = "1",
+)
+crate.spec(
+    package = "sha2",
+    version = "0.10",
+)
+crate.from_specs(
     name = "rust_crates",
-    cargo_lockfile = "//tools/incremental/observer:Cargo.lock",
-    manifests = ["//tools/incremental/observer:Cargo.toml"],
+    cargo_lockfile = "//bazel/rust:Cargo.lock",
     supported_platform_triples = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",

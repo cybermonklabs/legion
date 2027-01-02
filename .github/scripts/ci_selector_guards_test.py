@@ -400,19 +400,27 @@ class RequiredTest(RequiredFixture):
                     self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
                     base = head
 
-    def test_a_change_of_the_rust_rules_selects_the_recorders_package(self):
+    def test_a_change_of_the_rust_rules_or_the_recorder_selects_the_packages_built_on_them(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         (self.root / 'bazel').unlink()  # the fixture's stand-in for Bazel, which this selection does not run
-        for path in ('bazel/rust/BUILD.bazel', 'tools/incremental/observer/BUILD.bazel'):
+        observer, engine = 'tools/incremental/observer', 'tools/incremental/engine'
+        for path in ('bazel/rust/BUILD.bazel', f'{observer}/BUILD.bazel', f'{engine}/BUILD.bazel'):
             self.write(path)
-        for path in ('bazel/rust/rust.MODULE.bazel', 'bazel/rust/defs.bzl'):
+        cases = (
+            ('bazel/rust/rust.MODULE.bazel', {'bazel/rust', observer, engine}),
+            ('bazel/rust/Cargo.lock', {'bazel/rust', observer, engine}),
+            ('bazel/rust/defs.bzl', {'bazel/rust', observer, engine}),
+            (f'{observer}/src/lib.rs', {observer, engine}),
+            (f'{engine}/src/lib.rs', {engine}),
+        )
+        for path, selected in cases:
             with self.subTest(path=path):
                 self.write(path, 'one\n')
                 base = self.commit()
                 self.write(path, 'two\n')
                 head = self.commit()
                 with contextlib.chdir(self.root):
-                    self.assertEqual({'bazel/rust', 'tools/incremental/observer'}, inputs(base, head)[1])
+                    self.assertEqual(selected, inputs(base, head)[1])
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'

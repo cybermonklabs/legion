@@ -1,0 +1,129 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/rust:defs.bzl", "program_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The package's filegroups, which //:gazelle_test and //:tree read for every package.
+all_files()
+
+# Cargo.toml takes the recorder on Linux on x86_64 alone.
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+)
+
+CRATES = [
+    "@rust_crates//:libc",
+    "@rust_crates//:memchr",
+    "@rust_crates//:serde",
+    "@rust_crates//:serde_json",
+    "@rust_crates//:sha2",
+] + select({
+    ":linux_x86_64": ["//tools/incremental/observer:observer"],
+    "//conditions:default": [],
+})
+
+# build.rs asks git for the commit of the tree, which incremental::COMMIT names. No action may depend on the commit, so
+# Bazel does not run build.rs and gives the value that it gives where git has no answer.
+COMMIT = {"INCREMENTAL_BUILT_COMMIT": "unknown"}
+
+LIBRARY = glob(["src/**/*.rs"])
+
+rust_library(
+    name = "incremental",
+    srcs = LIBRARY,
+    crate_name = "incremental",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_env = COMMIT,
+    deps = CRATES,
+)
+
+# The tests. As in //tools/incremental/observer, each test program is a rust_binary that rustc builds with --test, and a
+# program_test runs it (bazel/rust/defs.bzl), so the compile may run on the executors. Only the tests run on the runner
+# (no-remote): the unit tests start the recorder, which needs seccomp() and ptrace. Each link builds Zig's parts of the C
+# library anew, about a minute on CI's runner, so files share programs where they can.
+
+# The library's unit tests. src/message.rs reads README.md.
+rust_binary(
+    name = "unit_tests",
+    testonly = True,
+    srcs = LIBRARY,
+    compile_data = ["README.md"],
+    crate_name = "incremental",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_env = COMMIT,
+    rustc_flags = ["--test"],
+    deps = CRATES,
+)
+
+program_test(
+    name = "engine_test",
+    size = "small",
+    program = ":unit_tests",
+    tags = ["no-remote"],
+)
+
+# Files that stay programs of their own: away and away_inside take the place of functions of the C library (renameat2,
+# rename, unlink, read), and away starts its program again with --exact and a test's name, which in a shared program
+# has the file's module before it.
+ALONE = [
+    "away",
+    "away_inside",
+]
+
+[
+    rust_binary(
+        name = name + "_tests",
+        testonly = True,
+        srcs = ["tests/%s.rs" % name],
+        crate_root = "tests/%s.rs" % name,
+        edition = "2024",
+        rustc_flags = ["--test"],
+        deps = CRATES + [":incremental"],
+    )
+    for name in ALONE
+]
+
+# The other files are modules of one program, and the target of each runs it with the module as its filter: no test of
+# another file comes into its process.
+SHARED = [
+    "lock",
+]
+
+write_file(
+    name = "shared_tests_rs",
+    out = "shared_tests.rs",
+    content = ["//! The files of tests/ that share one test program, each as a module (BUILD.bazel)."] + [
+        "#[path = \"tests/%s.rs\"]\nmod %s;" % (name, name)
+        for name in SHARED
+    ],
+)
+
+rust_binary(
+    name = "shared_tests",
+    testonly = True,
+    srcs = [":shared_tests_rs"] + ["tests/%s.rs" % name for name in SHARED],
+    crate_root = ":shared_tests_rs",
+    edition = "2024",
+    rustc_flags = ["--test"],
+    deps = CRATES + [":incremental"],
+)
+
+# One target for each file tests/*.rs.
+[
+    program_test(
+        name = name + "_test",
+        size = "small",
+        args = [] if name in ALONE else [name + "::"],
+        program = ":%s_tests" % name if name in ALONE else ":shared_tests",
+        tags = ["no-remote"],
+    )
+    for name in ALONE + SHARED
+]

@@ -621,8 +621,10 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
-        if path.startswith('bazel/rust/'):  # the Rust rules, the crates of the recorder and its test rule
-            packages.add('tools/incremental/observer')
+        if path.startswith('bazel/rust/'):  # the Rust rules, the crates of tools/incremental and the test rule
+            packages.update(('tools/incremental/observer', 'tools/incremental/engine'))
+        if path.startswith('tools/incremental/observer/'):  # the engine is built on the recorder
+            packages.add('tools/incremental/engine')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
