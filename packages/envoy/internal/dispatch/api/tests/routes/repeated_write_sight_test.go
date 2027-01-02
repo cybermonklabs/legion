@@ -438,7 +438,7 @@ func TestAMessageKeepsItsSenderAndItsEventsWhereItsServerDiedAtTheDelivery(t *te
 	var message string
 	var created int64
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
-		select payload ->> 'id', id from events where type = 'message.created' order by id desc limit 1`).Scan(&message, &created); err != nil {
+		select payload ->> 'id', id from events where type = 'comment.created' order by id desc limit 1`).Scan(&message, &created); err != nil {
 		t.Fatal(err)
 	}
 
