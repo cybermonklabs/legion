@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -42,6 +43,7 @@ var questionHistories = []struct {
 	{events: []string{askOpened}, revision: 0, answer: noEvent, wait: noEvent},
 	{events: []string{askOpened, askEdited}, revision: 1, answer: noEvent, wait: noEvent},
 	{events: []string{askOpened, askHandedBack}, revision: 1, answer: noEvent, wait: noEvent},
+	{events: []string{askOpened, askOpened}, revision: 1, answer: noEvent, wait: noEvent},
 	{events: []string{askOpened, askAnswered}, revision: 0, answer: 1, wait: noEvent},
 	{events: []string{askOpened, askAnswered, askAnswered, askAnswered}, revision: 0, answer: 2, wait: noEvent},
 	{events: []string{askOpened, askAnsweredBySession, askAnsweredByAnother, askAnswered}, revision: 0, answer: 3, wait: noEvent},
@@ -186,9 +188,10 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 			       coalesce(word.payload || jsonb_build_object(coalesce(word.key, ''), md5('other ' || n)::uuid), '{}'), false, now()
 			from generate_series(1, $3::int) n
 			left join (values
-				(0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb, 'ask_id', '{"ask_waiting_on":"agent"}'::jsonb),
-				(1, 'ask.answered', '{"kind":"user","id":"alice"}', 'id', '{"answer":{"user":"alice"}}')
-			) word (place, type, actor, key, payload) on word.place = n % 20`
+				(0, 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb, 'ask_id', '{"ask_waiting_on":"agent"}'::jsonb),
+				(1, 1, 'ask.answered', '{"kind":"user","id":"alice"}', 'id', '{"answer":{"user":"alice"}}'),
+				(2, 5, 'ask.edited', '{"kind":"session","id":"worker"}', 'id', '{}')
+			) word (first, last, type, actor, key, payload) on n % 20 between word.first and word.last`
 		if _, err := tx.Exec(ctx, logOf, issue, long.nextSeq, log); err != nil {
 			return err
 		}
@@ -197,11 +200,11 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `analyze events, asks, workflow_people_waits`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, asks, workflow_people_waits`); err != nil {
 		t.Fatal(err)
 	}
 
-	sent := func(read func(q *explaintest.RecordedTx) error) []explaintest.Statement {
+	sent := func(read func(q *explaintest.RecordedTx) error) *explaintest.RecordedTx {
 		t.Helper()
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -212,82 +215,93 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 		if err := read(q); err != nil {
 			t.Fatal(err)
 		}
-		return q.Sent
+		return q
 	}
-	question := regexp.MustCompile(`payload ->> '(ask_)?id'::text\) = `)
 	requireFew := func(t testing.TB, name string, plan json.RawMessage, items int) {
 		t.Helper()
 		var read float64
 		for _, scan := range explaintest.ScanReads(t, plan) {
 			if scan.Relation == "events" {
 				read += scan.RowsRead
-				node := scan.Node
-				waitsOwnEvent := node.Index == "events_pkey" && (node.Alias == "origin" || node.Alias == "ack")
-				if node.Type != "Bitmap Heap Scan" && !waitsOwnEvent && !question.MatchString(node.IndexCond) {
-					t.Errorf("%s reads %s under the index condition `%s`, which names no question", name, node, node.IndexCond)
-				}
 			}
 		}
 		if limit := float64(mostRows * items); read > limit {
 			t.Errorf("%s read %.0f rows and index entries of events for %d questions or waits, want at most %.0f:\n%s", name, read, items, limit, explaintest.Outline(t, plan))
 		}
 	}
+	question := regexp.MustCompile(`payload ->> '(ask_)?id'::text\) = `)
+	requireLookups := func(name string, statement explaintest.Statement, mode string, items int) {
+		t.Helper()
+		name = mode + ", " + name
+		plan := explaintest.ExplainBuffered(t, ctx, pool, statement, mode, "json")
+		requireFew(t, name, plan, items)
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			node := scan.Node
+			waitsOwnEvent := node.Index == "events_pkey" && (node.Alias == "origin" || node.Alias == "ack")
+			if scan.Relation == "events" && node.Type != "Bitmap Heap Scan" && !waitsOwnEvent && !question.MatchString(node.IndexCond) {
+				t.Errorf("%s reads %s under the index condition `%s`, which names no question", name, node, node.IndexCond)
+			}
+		}
+	}
 
 	oneAsk := sent(func(q *explaintest.RecordedTx) error {
 		_, err := legionkit.WorkflowAsksOf(ctx, q, issue, &long.someAsk)
 		return err
-	})[0]
+	}).Sent[0]
 	oneWait := sent(func(q *explaintest.RecordedTx) error {
 		_, err := workflowstore.ReadWorkflowWait(ctx, q, issue, long.someWait)
 		return err
-	})[0]
+	}).Sent[0]
 	for _, mode := range explaintest.PlanCacheModes {
-		requireFew(t, mode+", one question", explaintest.ExplainBuffered(t, ctx, pool, oneAsk, mode, "json"), 1)
-		requireFew(t, mode+", one wait", explaintest.ExplainBuffered(t, ctx, pool, oneWait, mode, "json"), 1)
+		requireLookups("one question", oneAsk, mode, 1)
+		requireLookups("one wait", oneWait, mode, 1)
 	}
 	if t.Failed() {
 		return
 	}
 
-	const comparison, undated = "e.created_at > '-infinity'", "e.created_at is not null"
-	merged := func(from, test string) string {
-		return strings.NewReplacer("offset 0", "", comparison, test).Replace(from)
+	const former, compared, fenced = "e.created_at is not null", "e.created_at > '-infinity'", "e.created_at > '-infinity' offset 0"
+	with := func(ask, types, test string) explaintest.Part {
+		return explaintest.Part{
+			Name: "the lookup of " + types, Opens: askrows.EventsOf(ask, types), Closes: "where e.issue_key = $1",
+			Text: `(select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+				where e.payload->>'id' = ` + ask + `::text and e.type in ` + types + ` and ` + test + `) e
+			`,
+		}
 	}
-	opening, revision := askrows.EventsOf("a.id", "('ask.opened')"), askrows.EventsOf("a.id", workflowstore.WorkflowAskRevisionEventsSQL)
-	answer, laterRevision := askrows.EventsOf("a.id", "('ask.answered')"), askrows.EventsOf("w.ask_id", workflowstore.WorkflowAskRevisionEventsSQL)
-	waitAnswer, reply := askrows.EventsOf("w.ask_id", "('ask.answered', 'ask.resolved')"), "e.payload->>'ask_id' = w.ask_id::text and "+comparison
+	const opened, answered, decided = "('ask.opened')", "('ask.answered')", "('ask.answered', 'ask.resolved')"
+	const revised = workflowstore.WorkflowAskRevisionEventsSQL
+	formerReply := explaintest.Part{
+		Name: "the lookup of a reply", Opens: "w.ask_id::text and " + compared, Closes: "and e.type = 'comment.created'",
+		Text: "w.ask_id::text and " + former + " ",
+	}
 	everyPlan, onePlan := explaintest.PlanCacheModes, []string{"force_generic_plan"}
-	formerAsks, formerWaits := oneAsk.SQL, oneWait.SQL
-	for _, lookup := range []struct {
-		name      string
-		statement explaintest.Statement
-		former    *string
-		now, test string
-		fails     []string
+	for _, control := range []struct {
+		name, form string
+		statement  explaintest.Statement
+		part       explaintest.Part
+		fails      []string
 	}{
-		{"the opening", oneAsk, &formerAsks, opening, undated, onePlan},
-		{"the revision", oneAsk, &formerAsks, revision, undated, everyPlan},
-		{"the answer", oneAsk, &formerAsks, answer, undated, onePlan},
-		{"the answer with the comparison alone", oneAsk, nil, answer, comparison, everyPlan},
-		{"a wait's later revision", oneWait, &formerWaits, laterRevision, undated, everyPlan},
-		{"a wait's answer", oneWait, &formerWaits, waitAnswer, undated, nil},
-		{"a person's reply", oneWait, &formerWaits, reply, undated, everyPlan},
+		{"the opening", "in its former form", oneAsk, with("a.id", opened, former), onePlan},
+		{"the revision", "in its former form", oneAsk, with("a.id", revised, former), everyPlan},
+		{"the answer", "in its former form", oneAsk, with("a.id", answered, former), onePlan},
+		{"the answer", "with the comparison alone", oneAsk, with("a.id", answered, compared), everyPlan},
+		{"a wait's later revision", "in its former form", oneWait, with("w.ask_id", revised, former), everyPlan},
+		{"a person's reply", "in its former form", oneWait, formerReply, everyPlan},
+		{"the opening", "with its own type alone behind the fence", oneAsk, with("a.id", opened, fenced), everyPlan},
+		{"the answer", "with its own type alone behind the fence", oneAsk, with("a.id", answered, fenced), everyPlan},
+		{"a wait's answer", "with its own types alone behind the fence", oneWait, with("w.ask_id", decided, fenced), everyPlan},
 	} {
-		then := merged(lookup.now, lookup.test)
-		if count := strings.Count(lookup.statement.SQL, lookup.now); count != 1 {
-			t.Fatalf("the statement holds %s %d times, want once:\n%s", lookup.name, count, lookup.statement.SQL)
-		}
-		if lookup.former != nil {
-			*lookup.former = strings.Replace(*lookup.former, lookup.now, then, 1)
-		}
-		before := explaintest.Statement{SQL: strings.Replace(lookup.statement.SQL, lookup.now, then, 1), Args: lookup.statement.Args}
-		for _, mode := range lookup.fails {
-			name := mode + ", " + lookup.name
+		before := explaintest.Statement{SQL: explaintest.Spliced(t, control.statement.SQL, control.part), Args: control.statement.Args}
+		for _, mode := range control.fails {
+			name := mode + ", " + control.name + " " + control.form
 			plan := explaintest.ExplainBuffered(t, ctx, pool, before, mode, "json")
-			explaintest.RequireControlFails(t, name, "in its former form", "a lookup by the question from a read of a log", plan,
+			explaintest.RequireControlFails(t, name, "a control", "a lookup by the question from a read of a log", plan,
 				func(t testing.TB) { requireFew(t, name, plan, 1) })
 		}
 	}
+	formerAsks := explaintest.Spliced(t, oneAsk.SQL, with("a.id", opened, former), with("a.id", revised, former), with("a.id", answered, former))
+	formerWaits := explaintest.Spliced(t, oneWait.SQL, with("w.ask_id", revised, former), with("w.ask_id", decided, former), formerReply)
 
 	sequence := func(source *workflowstore.WorkflowPeopleSource) any {
 		if source == nil {
@@ -300,7 +314,7 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 		want  seededQuestions
 	}{{issue, long}, {short, brief}} {
 		var people workflowstore.WorkflowPeople
-		statements := sent(func(q *explaintest.RecordedTx) (err error) {
+		recorded := sent(func(q *explaintest.RecordedTx) (err error) {
 			people, err = workflowstore.WorkflowPeopleOf(ctx, q, read.issue, func() ([]workflowstore.WorkflowAsk, error) {
 				return legionkit.WorkflowAsksOf(ctx, q, read.issue, nil)
 			})
@@ -323,14 +337,10 @@ func TestTheWorkflowReadOfALongIssueFindsAQuestionsEventsByItsId(t *testing.T) {
 			{"every question", oneAsk.SQL, formerAsks, len(read.want.wantAsks)},
 			{"every wait", oneWait.SQL, formerWaits, len(read.want.wantWaits)},
 		} {
-			at := slices.IndexFunc(statements, func(statement explaintest.Statement) bool { return statement.SQL == whole.now })
-			if at < 0 {
-				t.Fatalf("the read of %s sent no statement of %s", read.issue, whole.name)
-			}
-			statement := statements[at]
+			statement := recorded.Holding(t, whole.now)
 			if read.issue == issue {
 				for _, mode := range explaintest.PlanCacheModes {
-					requireFew(t, mode+", "+whole.name, explaintest.ExplainBuffered(t, ctx, pool, statement, mode, "json"), whole.items)
+					requireLookups(whole.name, statement, mode, whole.items)
 				}
 				continue
 			}
