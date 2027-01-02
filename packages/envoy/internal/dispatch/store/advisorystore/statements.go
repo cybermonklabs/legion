@@ -113,7 +113,7 @@ const (
 	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
 	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
-	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
+	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank-fault'))`
 	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
 	buildAnnounceSession     = `select pg_try_advisory_lock($1)`

@@ -235,7 +235,7 @@ var (
 		Statements: []Statement{{Tried, Session, filesBackfillSQL}}, unlockSQL: filesBackfillUnlock,
 	}
 	PriorityRank = Row{
-		Name: "priority-rank", Key: single(hashName("priority-rank")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Name: "priority-rank", Key: single(hashName("priority-rank-fault")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "Rank allocation in the priority order.",
 		Why:        "A priority belongs to no project; every move reads neighbours in the same order.",
 		Statements: []Statement{{Exclusive, Transaction, priorityRankSQL}},
