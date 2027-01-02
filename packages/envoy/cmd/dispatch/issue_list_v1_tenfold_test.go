@@ -35,6 +35,8 @@ const (
 	v1PairIssues    = 30000
 	v1PairSmallKeys = 500
 	v1PairSmallMS   = 2.0
+	v1PairIdleSpan  = 5 * time.Second
+	v1PairIdleTrips = 200
 )
 
 type v1ListForm struct {
@@ -140,6 +142,10 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 // project is private: from then on the server judges each answer by its reader, who owns that
 // project and still sees every issue.
 //
+// The reads start once neither server makes more than v1PairIdleTrips round trips a second of its
+// own over v1PairIdleSpan. The server of the head starts first and takes most of the work that a new
+// corpus leaves to a server, and a list it answers meanwhile takes longer for that.
+//
 // It runs in the load test's Job alone (issue-list-run.sh v1-tenfold), which names the servers.
 //
 //nolint:paralleltest // it times two servers' reads in turns.
@@ -176,6 +182,7 @@ func compareV1Lists(t *testing.T, profile issuelistseed.Profile, name string) {
 			pair.proxies[side] = startV1Proxy(t, loadgen, database)
 			pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, build, roster)
 		}
+		pair.waitIdle(t)
 		tenfold := profile == issuelistseed.Tenfold
 		small := 200
 		if tenfold {
@@ -226,6 +233,21 @@ type v1ListPair struct {
 	servers [2]*dispatchProcess
 	proxies [2]v1Proxy
 	report  *strings.Builder
+}
+
+func (pair v1ListPair) waitIdle(t *testing.T) {
+	t.Helper()
+	t.Log(testwait.Until(t, "both servers to end the work of their start", func() (string, bool) {
+		var before, perSecond [2]float64
+		for side, proxy := range pair.proxies {
+			before[side] = proxy.roundTrips(t)
+		}
+		testwait.Pause(v1PairIdleSpan)
+		for side, proxy := range pair.proxies {
+			perSecond[side] = (proxy.roundTrips(t) - before[side]) / v1PairIdleSpan.Seconds()
+		}
+		return fmt.Sprintf("%.0f round trips a second of the head's server and %.0f of the base's", perSecond[0], perSecond[1]), max(perSecond[0], perSecond[1]) <= v1PairIdleTrips
+	}))
 }
 
 func (pair v1ListPair) baseAnswersWhole(t *testing.T, form v1ListForm) bool {

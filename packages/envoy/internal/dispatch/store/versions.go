@@ -55,7 +55,7 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 // UnappliedMigrations is the versions that the database does not record, in order: those of this
 // build's files, and those that its baseline covers and it holds no file of (pgmigrate.MissingCovers).
 func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := embeddedMigrations()
+	migrations, err := EmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}

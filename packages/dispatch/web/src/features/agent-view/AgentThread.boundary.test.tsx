@@ -456,7 +456,7 @@ test("a compaction is a divider that names it, and its summary is one press away
   expect(within(row).getByTestId("agent-event-body").textContent).toBe(summary);
 });
 
-test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", () => {
+test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", async () => {
   const rows = drawnEvents(
     kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "First line.\nA second line."),
     kindedEvent(2, "e:cut", "compaction", "Claude Code compaction:", "Before.\nThe next step.")
@@ -473,7 +473,7 @@ test("a folded notice and a folded compaction summary keep every word in the pag
     act(() => {
       folded?.dispatchEvent(new Event("beforematch"));
     });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
     expect(folded).not.toHaveAttribute("hidden");
   }
 });

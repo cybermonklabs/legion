@@ -301,7 +301,7 @@ test("RI16: an open whole list stays as it is under the fresh token, and asks th
   const whole = listOf(rig);
   expect(whole).toMatchObject({ whole: true, start: true });
   rig.event({ kind: "signed-in-again" }).run();
-  rig.advance(rig.now + 7_000);
+  rig.advance(rig.now + 12_000);
   expect(listOf(rig)).toEqual(whole);
   disk.stores(rig);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);

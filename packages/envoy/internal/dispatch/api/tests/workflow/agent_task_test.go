@@ -163,7 +163,16 @@ func TestTwoOpenTasksOfOneSessionComeInTheirOrder(t *testing.T) {
 	requireAgentTask(t, "the newest launch was taken and an older one is open", read(), first, "zebra", "Do zebra.")
 	apitest.WantStatus(t, "report the first", rig.Submit(t, first.Attempt, first.Binding, worker,
 		report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
-	requireTextRefusal(t, "the newest launch was taken and no other is open", read(), apicode.TaskLaunchTaken)
+	taken := read()
+	requireTextRefusal(t, "the newest launch was taken and no other is open", taken, apicode.TaskLaunchTaken)
+	named := apitest.DecodeBody[struct {
+		Error   string `json:"error"`
+		Attempt string `json:"attempt"`
+		Launch  int64  `json:"launch"`
+	}](t, taken)
+	if named.Attempt != second.Attempt || named.Launch != 1 || !strings.Contains(named.Error, "Legion ended this start of its agent") {
+		t.Fatalf("the refusal = %+v, want the taken launch %s:1 and the reason for retirement", named, second.Attempt)
+	}
 }
 
 func TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne(t *testing.T) {
@@ -172,8 +181,14 @@ func TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne(t *testing.T) {
 	rig.SetPlan(t, map[string]any{"id": "older", "role": "implementer"}, map[string]any{"id": "newer", "role": "implementer"})
 	team, worker := uuid.NewString(), rig.Worker(t, "session-of-a-newer-task")
 	older, newer := openTask(t, rig, worker, team, "older"), openTask(t, rig, worker, team, "newer")
-	requireAgentTask(t, "the older report is on its way", rig.AgentTask(t, worker.Token, worker, older.Attempt+":1"), newer, "newer", "Do newer.")
-	requireAgentTask(t, "a repeat that forgot the report", rig.AgentTask(t, worker.Token, worker), newer, "newer", "Do newer.")
+	initial := rig.AgentTask(t, worker.Token, worker, older.Attempt+":1")
+	requireAgentTask(t, "the older report is on its way", initial, newer, "newer", "Do newer.")
+	requireAgentTask(t, "only the older launch has not yet been read", rig.AgentTask(t, worker.Token, worker, newer.Attempt+":1"), older, "older", "Do older.")
+	replay := rig.AgentTask(t, worker.Token, worker)
+	requireAgentTask(t, "both were read: first read wins over first confirmation", replay, newer, "newer", "Do newer.")
+	if replay.Body.String() != initial.Body.String() {
+		t.Fatalf("the first read returned %s, but reading the same launch again returned %s", initial.Body, replay.Body)
+	}
 }
 
 // No call returns the report of a task today, so the row is changed by hand.

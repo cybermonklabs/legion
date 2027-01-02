@@ -32,7 +32,7 @@ const FirstLockTimeout = 2 * time.Second
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
 // Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
-// internal/dispatch/api/search/searchkit/search.go), and production records statements of up to 165.2 s
+// internal/dispatch/api/search/searchkit/search_bounds.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -107,21 +107,22 @@ const diagnosisCleanupTimeout = 1 * time.Second
 
 // Locking.GiveWayTo and Locking.GiveWayKeys name the sessions the lock watch cancels: a session of
 // the current database whose application_name is GiveWayTo and that holds a key of GiveWayKeys, an
-// advisory key taken with pg_advisory_lock(bigint), granted in that database.
+// advisory key taken as one bigint or as its two halves, granted in that database.
 // GiveWayTo "" cancels none, as cipherd's runner does, which sets neither. The name alone does not
 // make a session give way, since a role's or a database's default application_name gives it to
 // every session of that role or database. Under GiveWayTo, each reading of the watch, from its
 // first tick, calls pg_cancel_backend on each such session that pg_blocking_pids names for the
 // runner's backend's wait for a relation lock and that holds or waits for a lock on that relation,
-// whether that session builds an index or drops one, and logs each such session once at WARN with
-// the migration, the index, the table, its pid and the mode waited for. The watch logs that cancel
-// from the reading's answer. So when the statement returns, the watch lets a reading in flight
-// finish within its bound. A wait of any other locktype cancels nobody. The watch signs in as the
-// runner does, so the runner's login must be that session's role or a member of pg_signal_backend;
-// where it may not cancel, Postgres refuses the reading and the wait keeps its own bound.
+// whether that session builds an index, drops one or vacuums the table, and logs each such session
+// once at WARN with the migration, the index, the table, its pid and the mode waited for. The watch
+// logs that cancel from the reading's answer. So when the statement returns, the watch lets a
+// reading in flight finish within its bound. A wait of any other locktype cancels nobody. The watch
+// signs in as the runner does, so the runner's login must be that session's role or a member of
+// pg_signal_backend; where it may not cancel, Postgres refuses the reading and the wait keeps its
+// own bound.
 // RetryLockTimeouts tries every attempt that lost a deadlock again, with whatever session it was
-// (lostDeadlock). Only the session that runs a runner's background builds and drops may hold a key
-// of GiveWayKeys under that application_name: the watch cancels whatever such a session runs.
+// (lostDeadlock). Only the session that runs a runner's background builds, drops and vacuums may hold
+// a key of GiveWayKeys under that application_name: the watch cancels whatever such a session runs.
 //
 // Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
 // its row within deadlineCancelTimeout, or within the bound a test sets in its place, so that it

@@ -625,7 +625,6 @@ export function DataTable<Row>({
           loading={waits !== undefined}
           noun={noun}
           pagerRef={layout.pagerRef}
-          size={size}
           table={table}
           unread={unread}
         />

@@ -367,6 +367,8 @@ var (
 	wakeKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
 	checkpointKeyGet    = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
 	checkpointOneKeyGet = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
+	signKeys            = "$KV.envoy_fanout.sign.*"
+	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
 	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
@@ -786,6 +788,25 @@ func verifierRows() []verifierRow {
 		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
+		{"fanout-key-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-prefix-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-get-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, fanoutStreamGet + ".$KV.envoy_fanout.>", false},
+		{"sign-keys-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
+		{"sign-key-get-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeyGet)
+		}, RuleFanoutCrossing, signKeyGet, false},
+		{"sign-keys-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, signKeys)
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},

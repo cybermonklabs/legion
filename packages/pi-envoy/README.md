@@ -140,16 +140,19 @@ A client connects, writes one line, `status\n`, `close\n` or `open\n`, and reads
 ```
 
 - `turn_running`: a turn runs in any session of the actor, a subagent is running, or Envoy holds
-  work the host does not count yet: a relay frame taken and not settled, a card or typed turn
-  waiting to be written, an ask self-check, or a turn start waiting for `open`.
+  work the host does not count yet: a message taken from either path and not settled, a card or
+  typed turn waiting to be written, an ask self-check, or a turn start waiting for `open`.
 - `background_jobs`: the host's running background jobs. The top-level session counts the jobs of
   every agent on its job manager and a subagent its own; the answer is the larger of the two
   counts, so it is more than 0 whenever any job runs.
 - `earliest_wakeup`: the earliest timer the host manages (`ctx.setTimeout`, `ctx.setInterval`) in
   any live session, an idle subagent included, in Unix milliseconds, or `null`.
-- `mailbox_attached`: the listener accepted the registration at the relay's current epoch, and the
-  NATS connection is up. It is false after a refusal, after a disconnect, and while a registration
-  at a new epoch waits for its answer.
+- `mailbox_attached`: the session's path to its messages stands. On the relay, the listener
+  accepted the registration at the relay's current epoch, and the NATS connection is up. It is
+  false after a refusal, after a disconnect, and while a registration at a new epoch waits for
+  its answer. On Envoy's native path, Envoy has stored the session's topics since the session
+  came to that path, the last sign-in gave the session rights, and the connection is up. It is
+  false while the session signs in again.
 - `input_since_close`: input reached a session after the latest `close`; false before any `close`
   and again after each new one.
 
@@ -163,7 +166,11 @@ reported. A `close` answered that way leaves admission as it was; `open` opens e
 
 - The relay answers no frame that arrives after the close, neither `received` nor `done` nor
   `nak`, and hands none to the host. Frames it took before the close may still settle. This covers
-  cards, person turns, controller requests and mail for subagents, which all come through the relay.
+  cards, person turns, controller requests and mail for subagents.
+- On Envoy's native path the session gives Envoy no word on a message that arrives after the
+  close, and takes it at `open`. Envoy keeps the message open meanwhile and sends no second copy.
+  Dispatch shows a person's message as sent and not as taken. A message taken before the close
+  may still start its turn.
 - Card wakes, ask self-checks and their reminders, failure notices, subagent revivals and the
   hand-back of a withdrawn card that would start a turn wait for `open`. Inert cards and notices,
   which start no turn, are still handed.
@@ -180,6 +187,8 @@ message once; the relay keeps one small copy per resend until `open`.
 
 - a relay frame that is not a copy of one the relay holds already, whether it waits for `open` or
   goes to the host (cards, person turns, answers to asks, subagent mail);
+- a message or a notice of missing messages that Envoy gives on the native path, whether it waits
+  for `open` or not;
 - the host's `input` event in any session: typed input, RPC prompts and extension input;
 - the start of a turn in any session, which also covers wakes, subagent results, IRC messages and
   subagents Oh My Pi revives on its own.

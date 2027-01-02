@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -28,9 +27,9 @@ type ServerResultsState struct {
 const resultsComputationConcurrency = 8
 
 type resultsReadLimit struct {
-	once    sync.Once
-	slots   chan struct{}
-	waiting atomic.Pointer[func(context.Context)]
+	once  sync.Once
+	slots chan struct{}
+	hooks resultsReadTestHooks
 }
 
 func (l *resultsReadLimit) Take(ctx context.Context) (func(), error) {
@@ -38,9 +37,7 @@ func (l *resultsReadLimit) Take(ctx context.Context) (func(), error) {
 		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
 	release := func() { <-l.slots }
-	if observe := l.waiting.Load(); observe != nil && len(l.slots) == cap(l.slots) {
-		(*observe)(ctx)
-	}
+	l.hooks.beforeTake(ctx, l.slots)
 	select {
 	case l.slots <- struct{}{}:
 		if err := ctx.Err(); err != nil {

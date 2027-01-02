@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -553,9 +556,10 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
 				"readiness_revision": source.LaunchRevision(t, grant.Attempt),
 			}), http.StatusOK)
-			source.ReportFor(t, grant.Attempt, binding, worker,
+			produced := source.ReportFor(t, grant.Attempt, binding, worker,
 				report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 			source.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
+			source.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "join", "session-architect", produced, nil, "build")
 			workflow := source.Workflow(t)
 			slot := apitest.TaskSlotIn(t, workflow, "join")
 			fix := apitest.TaskAttemptIn(t, workflow, slot.Attempt)
@@ -648,11 +652,12 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	work := take("work", "implementer")
 	worker := taker.Worker(t, "session-outside-failed-review-producer")
 	binding := confirm(work, worker)
-	source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	produced := source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := take("review", "reviewer")
 	reviewer := taker.Worker(t, "session-outside-failed-review-reviewer")
-	source.ReportFor(t, review, confirm(review, reviewer), reviewer,
+	failed := source.ReportFor(t, review, confirm(review, reviewer), reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	source.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "work", "session-architect", produced, []string{failed.ID})
 	workflow := source.Workflow(t)
 	slot := apitest.TaskSlotIn(t, workflow, "work")
 	next := apitest.TaskAttemptIn(t, workflow, slot.Attempt)
@@ -814,6 +819,85 @@ func TestPersonOpenOfRetiredOutsideLaunchRequiresExactBinding(t *testing.T) {
 			open["ended"] = personalClose.StopProofLaunches
 			apitest.WantStatus(t, "the independently verified stop opens the same release",
 				source.Call(t, http.MethodPost, path+"open", testserver.TourPerson("alice"), open), http.StatusOK)
+		})
+	}
+}
+
+func TestRepositoryImplementationLaunchRequiresAnAssignedChecker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pull    int
+		checked bool
+	}{
+		{name: "repository only"},
+		{name: "pull bound", pull: apitest.SettlementPull},
+		{name: "assigned checker", checked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const repo = apitest.SettlementRepo
+			source := testserver.NewTaskSettlementFixture(t)
+			work := map[string]any{"id": "build", "role": "repo-builder"}
+			if tc.pull != 0 {
+				work["repository"], work["pull_request"] = repo, tc.pull
+			}
+			tasks := []map[string]any{work}
+			if tc.checked {
+				tasks = append(tasks, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"build"}})
+			}
+			source.SetPlan(t, tasks...)
+			holder, planTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
+			taker, workTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
+			plan := testserver.ReadDependencyWorkflow(t, source.TaskWorkflowRig).PlanCustody
+			if plan == nil || !plan.Ready {
+				t.Fatalf("the source has no ready plan task: %+v", plan)
+			}
+			apitest.WantStatus(t, "take custody of the source plan", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
+				apitest.OutsideTaskTakeBody(holder.Issue.Key, planTeam, plan.ReadinessRevision, repo, "planner")), http.StatusOK)
+			apitest.WantStatus(t, "register the holding team's architect", holder.Call(t, http.MethodPut, "/role-holder-session-set", holder.Daemon,
+				map[string]any{"holders": []map[string]string{{"role": "architect", "session": apitest.TourRecipient}}}), http.StatusOK)
+
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "a different team takes the untyped task",
+				source.Call(t, http.MethodPost, "/tasks/build/take", taker.Daemon,
+					apitest.OutsideTaskTakeBody(taker.Issue.Key, workTeam, source.Revision(t, "build"), repo, "repo-builder")), http.StatusOK))
+			body := report.Binding{TeamRun: workTeam, BindingID: uuid.NewString(), ReadinessRevision: source.LaunchRevision(t, grant.Attempt),
+				Repository: repo, PullRequest: tc.pull, RoleType: "implementation"}
+			if tc.pull != 0 {
+				body.Revision = apitest.TaskWorkflowHead
+			}
+			path := "/runs/" + grant.Attempt + "/launches/1"
+			before := source.Snapshot(t)
+			bind := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return source.Call(t, http.MethodPut, path, taker.Daemon, body)
+			}
+			if tc.checked {
+				apitest.WantStatus(t, "confirm the implementation with a checker", bind(), http.StatusOK)
+				return
+			}
+			for range 2 {
+				answer := bind()
+				apitest.RequireRefused(t, answer, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if !strings.Contains(answer.Body.String(), "no task checks build") {
+					t.Fatalf("the refusal did not name the task and its missing assignment: %s", answer.Body)
+				}
+			}
+			after := source.Snapshot(t)
+			if !reflect.DeepEqual(before.Plan, after.Plan) || !reflect.DeepEqual(before.Tasks, after.Tasks) ||
+				!reflect.DeepEqual(before.Attempts, after.Attempts) {
+				t.Fatalf("the refusal changed the plan, attempts or launch bindings: before %+v, after %+v", before, after)
+			}
+			notices := taskNoticeDeliveries(t, source)
+			if len(notices) != 1 || notices[0].Target != "session:"+apitest.TourRecipient ||
+				!strings.Contains(notices[0].Body, "no task checks build") {
+				t.Fatalf("wanted one notice about the missing checker to the plan holder: %+v", notices)
+			}
+			testserver.RelaySeededIntents(t, source.Served, source.Database, notices[0].ID)
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), source.Database.Pool, notices[0].ID, 1)
+			if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
+				t.Fatalf("the plan holder did not receive the notice: %+v (%v)", delivery, err)
+			}
 		})
 	}
 }
@@ -986,7 +1070,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	response := source.Submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ErrReportStaleForTest.Message {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Error != core.ErrReportStaleForTest.Message {
 			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
 		}
 		after := source.Snapshot(t)

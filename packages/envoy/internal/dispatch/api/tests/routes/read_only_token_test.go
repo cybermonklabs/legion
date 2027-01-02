@@ -87,7 +87,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 			return contracts.DispatchReadOnlyToken
 		}
 		name := route.Method + " " + route.Pattern
-		read := testserver.DeclaredClass(route)
+		read := route.Read
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken

@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
  	"github.com/sjawhar/envoy/internal/fanout/look"
  	"github.com/sjawhar/envoy/internal/fanout/route"
  	"github.com/sjawhar/envoy/listenerwire/native"
-@@ -67,16 +66,6 @@
+@@ -67,19 +66,6 @@
  			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
  				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
  			return signOfList(known, named.WriteID), nil
@@ -23,6 +23,9 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
 -				return nil, err
 -			}
 -			s.Lists = append(s.Lists, list)
+-			if err := s.followNamed(ctx, cfg, d, list.Entry); err != nil {
+-				return nil, err
+-			}
  		}
  	}
  	return nil, nil

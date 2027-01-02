@@ -18,7 +18,9 @@ var compared = []string{
 	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
 	"push: to the holder", "push: none",
 	"pass: writes the key", "pass: leaves the key unwritten", "pass: the key that it writes", "pass: key is old", "pass: key stays",
-	"end: expired", "end: recipient_refused",
+	"decide: open", "decide: decided", "decide: again", "decide: gone",
+	"end: confirmed", "end: expired", "end: recipient_refused",
+	"repeat: confirmed", "repeat: expired", "repeat: recipient_refused",
 	"a key alone: claim", "a key alone: holderCall", "a key alone: send", "a key alone: dropKey",
 }
 
@@ -27,7 +29,7 @@ var compared = []string{
 func TestTheRulesFollowTheModel(t *testing.T) {
 	opts := modelreplay.RunOptions{
 		Main: "tests/models/role-service/role_service_checks.qnt", Module: "role_service_replay",
-		Seed: "0x8535", Traces: 1000, Samples: 1000, Steps: 15,
+		Seed: "0x1", Traces: 1000, Samples: 1000, Steps: 25,
 	}
 	r := replay{t: t, counts: map[string]int{}, wrong: map[string]bool{}}
 	for _, trace := range modelreplay.Quint(t).Run(t, opts) {
@@ -71,6 +73,9 @@ func (r *replay) compare(was, is step) {
 	if marked := f.Mark.Stands == rolelease.Yes; marked || f.Lease.Holder == nil {
 		r.ask(was.Now.facts(true, is.Picks.Over || marked), was, is)
 	}
+	if a, decides := is.decides(was); decides {
+		r.decide(was, is, a)
+	}
 }
 
 func (r *replay) ask(f rolelease.Facts, was, is step) {
@@ -95,10 +100,6 @@ func (r *replay) ask(f rolelease.Facts, was, is step) {
 		key, tidy := rolelease.TidyKey(f)
 		goes := tidy == rolelease.Delete || tidy == rolelease.Write && key.Session != was.Now.Key.Session
 		r.same("pass: "+is.Said, is.Said == "key is old", goes)
-	case "nextWrite":
-		if is.Picks.A.Todo[0] == recordEnded {
-			r.end(was, is)
-		}
 	}
 }
 
@@ -159,7 +160,7 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	m := is.Picks.M
 	x := was.Now.Mail[m]
 	in := sending(f, m)
-	in.Found, in.Recorded = x.Copy, recorded(x.Outcome)
+	in.Found, in.Recorded = x.Copy, recorded(x)
 	d := rolelease.Send(in)
 	r.same("send: "+is.Said, is.Said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
@@ -176,14 +177,37 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	r.same(what, is.Said == rolelease.SendDelivered, pushes)
 }
 
-func (r *replay) end(was, is step) {
-	m, reason := is.Picks.A.Of, rolelease.EndRefused
-	if slices.Contains(is.Picks.A.Todo, noteGap) {
-		reason = rolelease.EndExpired
+var copyEnds = map[rolelease.CopyEnd]string{
+	rolelease.CopyOpen: "open", rolelease.CopyDecided: "decided", rolelease.CopyAgain: "again", rolelease.CopyGone: "gone",
+}
+
+func (s step) decides(was step) (act, bool) {
+	m := s.Picks.M
+	switch s.Action {
+	case "nextWrite":
+		return s.Picks.A, s.Picks.A.Todo[0] == decideEnd
+	case "refusal":
+		return act{Of: m, Number: was.Now.Mail[m].Stored, End: rolelease.EndRefused}, was.Now.Mail[m].Copy
+	case "expire":
+		return act{Of: m, Number: was.Now.Mail[m].Stored, End: rolelease.EndExpired}, true
 	}
-	o := rolelease.EndOutcome(recorded(was.Now.Mail[m].Outcome), mailbox, reason)
-	again := sending(was.Now.facts(false, false), m)
+	return act{}, false
+}
+
+func (r *replay) decide(was, is step, a act) {
+	x, y := was.Now.Mail[a.Of], is.Now.Mail[a.Of]
+	r.same("decide: "+is.Said, is.Said, copyEnds[recorded(x).EndFor(mailbox, uint64(a.Number))])
+	if y.End == x.End && y.EndOf == x.EndOf {
+		return
+	}
+	o := rolelease.EndOutcome(recorded(x), mailbox, a.End, uint64(a.Number), endedAt)
+	r.same("end: "+a.End, fmt.Sprint(y.Outcome, " ", y.End, " ", y.EndOf), fmt.Sprint(o.Answer.Result, " ", o.Ended, " ", o.Sequence))
+	repeat := rolelease.SendEnded + " " + y.End
+	if y.End == rolelease.EndConfirmed {
+		repeat = y.Outcome + " "
+	}
+	again := sending(was.Now.facts(false, false), a.Of)
 	again.Recorded = &o
 	answer := rolelease.Send(again).Answer
-	r.same("end: "+reason, is.Now.Mail[m].Outcome+" "+reason, answer.Result+" "+answer.Reason)
+	r.same("repeat: "+a.End, repeat, answer.Result+" "+answer.Reason)
 }

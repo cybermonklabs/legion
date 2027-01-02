@@ -19,7 +19,9 @@ import {
 } from "../test/confirmed-host";
 import { rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
+import { start, useNativePath } from "../test/native-rows";
 import { settlement, useRecordedRows } from "../test/recorded-rows";
+import { StandInEnvoy } from "../test/stand-in-envoy";
 import { followChangesIn, followsIn, removalsIn } from "../test/stored-records";
 
 useRecordedRows();
@@ -825,6 +827,84 @@ describe("a task subagent's topic", () => {
       expect(FORMS.map(host.listed)).toEqual([false, false]);
       await settle();
       expect(owed(host)).toBeUndefined();
+    })
+  );
+});
+
+describe("a person's unsubscribe on the native path", () => {
+  useNativePath();
+
+  const AT = { logId: "log-a", listSeq: 1n, write: "write-a" };
+  const asksOf = ({ library }: StandInEnvoy) =>
+    library.changes.map(({ kind, topic }) => `${kind} ${topic}`).sort();
+  const UNFOLLOWS = FORMS.map((topic) => `unfollow ${topic}`);
+  const isVisible = ({ display }: JournalRow): boolean => display === true;
+
+  const followingOnNative = async (label: string, options: RecordedHostOptions) => {
+    const { host, envoy } = await start(label, new StandInEnvoy(), options);
+    await host.follow(TOPIC);
+    expect(asksOf(envoy)).toEqual(FORMS.map((topic) => `follow ${topic}`));
+    const answered = envoy.library.changes.splice(0).map(({ id }) => id);
+    await envoy.library.save({ answered, list: { topics: FORMS, leavesOut: [], at: AT } });
+    return { host, envoy };
+  };
+  const reporting = (reports: readonly string[]) =>
+    until(
+      "the report",
+      rowProbe(() => reports.length > 0)
+    );
+
+  test(
+    "takes the topic off Envoy's list, and Dispatch hears of it once Envoy has answered",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const { host, envoy } = await followingOnNative("unsubscribe", { dispatch });
+      expect(await envoy.library.give("m-1", removalNotice())).toBe("handled");
+      expect(host.journal().cards("").filter(isVisible)).toHaveLength(1);
+      await settle();
+      expect([asksOf(envoy), reports]).toEqual([UNFOLLOWS, []]);
+      expect(followsIn(host.journal().rows)?.topics).not.toContain(TOPIC);
+
+      const answered = envoy.library.changes.map(({ id }) => id);
+      await envoy.library.save({
+        answered,
+        list: { topics: [], leavesOut: [], at: { ...AT, listSeq: 2n } },
+      });
+      await reporting(reports);
+      expect([reports, host.releases, host.registrations]).toEqual([[EVENT], [], []]);
+    })
+  );
+
+  test(
+    "that Dispatch lists at a start is carried out there",
+    inRow(async () => {
+      const { dispatch, open } = requestingDispatch();
+      const { host } = await followingOnNative("unsubscribe-away", { dispatch });
+      const kept = await killed(host);
+      open.push(requestNow());
+      const { envoy } = await start("unsubscribe-start", new StandInEnvoy(), { dispatch }, kept);
+      await until(
+        "the unfollow",
+        rowProbe(() => envoy.library.changes.length > 0)
+      );
+      expect(asksOf(envoy)).toEqual(UNFOLLOWS);
+    })
+  );
+
+  test(
+    "that Envoy has not answered as the session moves to the relay ends at the listener",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const followedAtListener = [RECORDED_AGENT, ...FORMS];
+      const { host, envoy } = await followingOnNative("unsubscribe-moved", {
+        dispatch,
+        followedAtListener,
+      });
+      expect(await envoy.library.give("m-1", removalNotice())).toBe("handled");
+      await envoy.moveToRelay();
+      await reporting(reports);
+      expect(reports).toEqual([EVENT]);
+      expect(FORMS.map(host.listed)).toEqual([false, false]);
     })
   );
 });
