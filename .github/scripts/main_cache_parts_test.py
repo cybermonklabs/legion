@@ -572,6 +572,80 @@ class LocalReportsTest(unittest.TestCase):
             self.assertEqual((self.records / "test-reports/scripts/typed_block_parity_test" / name).read_bytes(),
                              name.encode())
 
+    def test_the_parity_copy_writes_only_into_the_artifact_tree_the_collector_opened(self):
+        parity_names = {Path(name).name for name in self.parity_files}
+        runner, opened, elsewhere = (self.root / name for name in ("runner", "runner-opened", "elsewhere"))
+        self.records = runner / "bazel-bep"
+        self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records)))
+        _, outputs = self.parity_tree("k8-fastbuild")
+        events = json.dumps({
+            "id": {"testResult": {"label": self.parity_label}},
+            "testResult": {"status": "PASSED", "testActionOutput": [
+                {"name": name, "uri": uri} for name, uri in outputs.items()
+            ]},
+        }) + "\n"
+        system_open, copy = os.open, shutil.copyfileobj
+
+        def name_of(path):
+            return os.path.basename(os.fspath(path))
+
+        for moment, swaps_at, kept in (
+                ("before the first folder opens", lambda path, flags, done: not done, False),
+                ("before the artifact folder opens", lambda path, flags, done: not done and name_of(path) == "bazel-bep", True),
+                ("after a proof opens, before it is staged",
+                 lambda path, flags, done: done and name_of(path) in parity_names and not flags & os.O_CREAT, True)):
+            with self.subTest(moment), contextlib.ExitStack() as during:
+                for path in (runner, opened, elsewhere):
+                    if path.is_symlink():
+                        path.unlink()
+                    elif path.exists():
+                        shutil.rmtree(path)
+                self.records.mkdir(parents=True)
+                (self.records / "bep.json").write_text(events)
+                (elsewhere / "bazel-bep").mkdir(parents=True)
+                (elsewhere / "bazel-bep/bep.json").write_text(events)
+                self.output.seek(0)
+                self.output.truncate()
+                swapped, outside = [], []
+
+                def look_outside():
+                    outside.extend(path for path in elsewhere.rglob("*") if path.name in parity_names)
+
+                def swap():
+                    runner.rename(opened)
+                    runner.symlink_to(elsewhere)
+                    swapped.append(True)
+
+                def open_and_swap(path, flags, *args, **kwargs):
+                    if not swapped and swaps_at(path, flags, False):
+                        swap()
+                    descriptor = system_open(path, flags, *args, **kwargs)
+                    if not swapped and swaps_at(path, flags, True):
+                        swap()
+                    return descriptor
+
+                def copy_and_look(*args, **kwargs):
+                    copy(*args, **kwargs)
+                    look_outside()
+
+                during.enter_context(patch("os.open", open_and_swap))
+                during.enter_context(patch("shutil.copyfileobj", copy_and_look))
+                exec(self.collector, {})
+                during.close()
+                look_outside()
+                self.assertEqual(swapped, [True])
+                self.assertEqual(outside, [])
+                self.assertEqual(sorted(path.name for path in opened.iterdir()), ["bazel-bep"])
+                reports = opened / "bazel-bep/test-reports/scripts/typed_block_parity_test"
+                for name in self.parity_files:
+                    if kept:
+                        self.assertEqual((reports / name).read_bytes(), name.encode())
+                    else:
+                        self.assertFalse((reports / name).exists(), name)
+                refused = () if kept else self.parity_files
+                self.assertEqual(sorted(self.warnings()), sorted(
+                    f"::warning::No {name} available for {self.parity_label} (run 1, shard 1, attempt 1)" for name in refused))
+
     def test_a_parity_proof_that_is_not_its_own_regular_file_is_refused_with_a_warning(self):
         record, log = self.parity_files
         bazel_out = self.testlogs.parents[1]
@@ -661,7 +735,9 @@ class LocalReportsTest(unittest.TestCase):
                 self.reset()
                 directory, outputs = self.parity_tree(f"k8-case-{number}")
                 refused = plant(directory, outputs)
+                beside = set(self.root.iterdir())
                 self.collect_outputs(self.parity_label, outputs)
+                self.assertEqual(set(self.root.iterdir()), beside)
                 reports = self.records / "test-reports/scripts/typed_block_parity_test"
                 self.assertEqual(sorted(self.warnings()), sorted(
                     f"::warning::No {name} available for {self.parity_label} (run 1, shard 1, attempt 1)" for name in refused))

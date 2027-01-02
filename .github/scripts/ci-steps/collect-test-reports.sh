@@ -16,7 +16,7 @@ collector_entry=$(git ls-tree "$collector_ref" -- "$collector")
 if [[ -z "$collector_entry" ]]; then
   # The change introducing the collector can use only its reviewed blob.
   collector_ref=$TESTED_SHA
-  if [[ $(git rev-parse --verify "$collector_ref:$collector") != 36a2cb3071001944af366f14b8d8fd2f610e61d7 ]]; then
+  if [[ $(git rev-parse --verify "$collector_ref:$collector") != 805eff545e16c4b0cfd4d613a39aedc721d2aedc ]]; then
     echo '::error::The comparison base has no report collector and the tested collector differs from the reviewed file.'
     exit 1
   fi

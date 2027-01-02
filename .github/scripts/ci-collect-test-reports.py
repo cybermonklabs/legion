@@ -7,10 +7,10 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from stat import S_ISREG
-from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 dest = Path(os.environ['BEP_DIR'])
+destination = dest.parent.resolve()
 outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
 output_roots = {Path(os.environ['TESTLOGS']).parents[1].parts, outputs.parts}
 reports = {'test.log', 'test.xml'}
@@ -37,21 +37,27 @@ def descend(start, parts, create=False):
     return directory
 
 
-def open_directory(path, parts):
+def discard(name, directory):
     try:
-        start = os.open(path, DIRECTORY)
-    except OSError:
+        os.unlink(name, dir_fd=directory)
+    except FileNotFoundError:
+        pass
+
+
+def open_directory(start, parts):
+    if start is None:
         return None
     try:
         return descend(start, parts)
     except OSError:
         return None
-    finally:
-        os.close(start)
 
 
-output_tree = open_directory('/', outputs.parts[1:])
-artifacts = open_directory(dest, ())
+filesystem_root = os.open('/', DIRECTORY)
+output_tree = open_directory(filesystem_root, outputs.parts[1:])
+artifact_parent = open_directory(filesystem_root, destination.parts[1:])
+os.close(filesystem_root)
+artifacts = open_directory(artifact_parent, (dest.name,))
 
 
 def report_key(identity):
@@ -116,9 +122,12 @@ def copy_parity_proof(uri, report, logs, name, attempt):
             opened.callback(os.close, descriptor)
             if not S_ISREG(os.fstat(descriptor).st_mode):
                 return False
-            scratch = opened.enter_context(TemporaryDirectory(dir=dest.parent))
-            staging = os.open(scratch, DIRECTORY)
+            scratch = f'.parity-proof-{os.urandom(8).hex()}'
+            os.mkdir(scratch, 0o700, dir_fd=artifact_parent)
+            opened.callback(os.rmdir, scratch, dir_fd=artifact_parent)
+            staging = os.open(scratch, DIRECTORY, dir_fd=artifact_parent)
             opened.callback(os.close, staging)
+            opened.callback(discard, target[-1], staging)
             staged = os.open(target[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=staging)
             with os.fdopen(staged, 'wb') as sink, os.fdopen(descriptor, 'rb', closefd=False) as proof:
                 shutil.copyfileobj(proof, sink)
@@ -182,7 +191,7 @@ def collect(entry):
 
 with ThreadPoolExecutor(max_workers=12) as workers:
     xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
-for descriptor in (output_tree, artifacts):
+for descriptor in (output_tree, artifact_parent, artifacts):
     if descriptor is not None:
         os.close(descriptor)
 (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
