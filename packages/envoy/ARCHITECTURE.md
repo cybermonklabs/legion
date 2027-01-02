@@ -6005,7 +6005,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A trade that is refused is thus told to nobody, and the claim on the session's name has already refused one that would put another person on somebody's agent.
   The login goes out whatever Dispatch answers, since a broker that refused it would stop every agent whenever Dispatch is away.
   The first login that Dispatch does not take waits a second at most, and while one is behind, the later ones do not wait.
-  Each that is behind is told again every 2 seconds for an hour, and after a restart of the broker at the login's next renewal, which comes before the login ends.
+  Every 2 seconds the next of those that are behind is told, in turn, and the others right after it once Dispatch answers.
+  One that has waited for an hour when its turn comes is given up.
+  A broker that restarts has forgotten them, and tells Dispatch of each at the login's next renewal, which comes before the login ends.
   A login that names no project is not told: no project hides its agent, and a row that names none would show an agent that Dispatch does not know.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.

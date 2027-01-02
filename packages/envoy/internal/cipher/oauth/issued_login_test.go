@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
 const toldSession = "example-told-session"
@@ -50,6 +52,28 @@ func TestDispatchHasALoginOfProjectsWhenTheBrokerHandsItOut(t *testing.T) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), toldSession)
 		return f.exchange(t, form, newKey(t))
 	}
+	podWithoutAPath := func(t *testing.T, tells func(*oauth.Config)) (int, map[string]any) {
+		var question pathQuestion
+		f := newExchangeFixture(t, func(c *oauth.Config) {
+			tells(c)
+			question.configure(c)
+		})
+		f.registers(t, account, "pod-uid-1", toldSession)
+		f.refusesTokenRewrites(t)
+		question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+		return f.exchange(t, f.podPathForm(t, "pod-uid-1", toldSession, url.Values{oauthwire.FormPaths: {"native"}}), newKey(t))
+	}
+	approve := func(t *testing.T, tells func(*oauth.Config)) (int, map[string]any) {
+		f := newSignInFixtureWith(t, func(c *oauth.Config) {
+			tells(c)
+			c.Approve = approveSettings()
+		})
+		return f.exchange(t, withProjects(f.placeholderForm(t, toldSession), project), newKey(t))
+	}
+	results := func(t *testing.T, tells func(*oauth.Config)) (int, map[string]any) {
+		f := newResultsFixture(t, tells)
+		return f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
+	}
 	hidden := projectaccesstest.Row{Visibility: "private", Listed: []string{"carol@example.com"}}
 	for _, tc := range []struct {
 		name  string
@@ -67,7 +91,11 @@ func TestDispatchHasALoginOfProjectsWhenTheBrokerHandsItOut(t *testing.T) {
 		{name: "a person's sign-in that names it", row: privateFor(person), trade: signIn,
 			want: []oauthwire.IssuedLogin{{Session: toldSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopePerson}}},
 		{name: "a sign-in that names no project", row: privateFor(person), trade: signInForNone},
+		{name: "a result entry's placeholder, whose grant names its project", row: privateFor(person), trade: results,
+			want: []oauthwire.IssuedLogin{{Session: resultsSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopeResults}}},
+		{name: "a sign-in's approve placeholder, whose grant names no project", row: privateFor(person), trade: approve},
 		{name: "a pod's entry whose person does not see the project", row: hidden, trade: pod, fails: true},
+		{name: "a pod's entry whose token cannot be given its mail path", row: privateFor(person), trade: podWithoutAPath, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

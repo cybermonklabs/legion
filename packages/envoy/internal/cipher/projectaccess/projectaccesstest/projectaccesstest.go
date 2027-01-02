@@ -45,6 +45,7 @@ type Server struct {
 	Account StaticAccount
 
 	released     bool
+	logins       *Logins
 	mu           sync.Mutex
 	rows         map[string]Row
 	people       map[string]string
@@ -104,6 +105,7 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 	server := httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(server.Close)
 	s.URL = server.URL
+	s.logins = &Logins{URL: s.URL, Account: s.Account}
 	return s
 }
 
@@ -239,7 +241,7 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			path = "/api/v2/" + route
 		}
 	}
-	if r.Method == http.MethodPost && path == oauthwire.IssuedLoginPath {
+	if path == oauthwire.IssuedLoginPath {
 		s.takeLogin(w, r)
 		return
 	}
@@ -337,14 +339,11 @@ func (s *Server) takeLogin(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	down := s.down
 	s.mu.Unlock()
-	switch {
-	case down:
+	if down {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the stand-in is down"})
-	case r.Header.Get("Authorization") != "Bearer "+s.Token:
-		writeJSON(w, http.StatusForbidden, map[string]any{"code": "ACCESS_ACCOUNT_REQUIRED", "error": "the stand-in takes its own bearer alone"})
-	default:
-		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	s.logins.serve(w, r)
 }
 
 func (s *Server) row(key string) (Row, bool) {

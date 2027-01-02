@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Logins stands in for the address at which Dispatch records the broker's logins.
+// Logins is the part of a Server at which Dispatch records the broker's logins.
 type Logins struct {
 	URL     string
 	Account StaticAccount
@@ -27,11 +26,7 @@ type Logins struct {
 // NewLogins is a Dispatch that records every login.
 func NewLogins(t testing.TB) *Logins {
 	t.Helper()
-	l := &Logins{Account: "dispatch-login-account"}
-	server := httptest.NewServer(http.HandlerFunc(l.serve))
-	t.Cleanup(server.Close)
-	l.URL = server.URL
-	return l
+	return NewServer(t, nil, nil).logins
 }
 
 // Answers has answer give the status of each later request; nil, or http.StatusNoContent, records the login.
@@ -59,7 +54,7 @@ func (l *Logins) serve(w http.ResponseWriter, r *http.Request) {
 	var login oauthwire.IssuedLogin
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err != nil || r.Method != http.MethodPost || r.URL.Path != oauthwire.IssuedLoginPath || r.Header.Get("Content-Type") != "application/json" ||
+	if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
 		r.Header.Get("Authorization") != "Bearer "+string(l.Account) || decoder.Decode(&login) != nil {
 		writeJSON(w, http.StatusTeapot, map[string]any{"error": "the stand-in takes a login from its own account alone"})
 		return

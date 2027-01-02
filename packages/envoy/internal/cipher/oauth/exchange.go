@@ -560,8 +560,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	logNoWord(ctx, decided.Session, noWord)
-	p.tellLogin(ctx, decided)
 	if placeholderTrade {
+		if resultTrade(decided) {
+			p.tellLogin(ctx, decided)
+		}
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
@@ -584,11 +586,13 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	p.tellLogin(ctx, decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
 }
 
-// tellLogin tells Dispatch of the login that decided gives, once the broker has committed it and before it
-// hands it out: a trade that is refused is told to nobody, and no other holder can use the session's name.
+// tellLogin tells Dispatch of the login that decided gives, once the broker has committed it and right before
+// it hands it out: a trade that is refused is told to nobody, and no other holder can use the session's name.
+// A trade for the approve placeholder is not told either, since its grant names no project (grantApprove).
 func (p *Provider) tellLogin(ctx context.Context, decided oauthwire.Claims) {
 	login, names := oauthwire.IssuedLoginOf(decided)
 	if p.exchange.Logins == nil || !names {

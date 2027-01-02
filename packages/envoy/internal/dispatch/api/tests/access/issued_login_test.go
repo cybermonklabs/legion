@@ -37,7 +37,7 @@ func newLoginRig(t *testing.T) loginRig {
 
 func (r loginRig) record(t *testing.T, what string, login any, status int, code apicode.Code) {
 	t.Helper()
-	apitest.WantAccess(t, what, apitest.AgentRequest(t, r.Handler, http.MethodPost, "/api/internal/access/logins", login, r.account), status, code)
+	apitest.WantAccess(t, what, apitest.AgentRequest(t, r.Handler, http.MethodPost, cipheroauth.IssuedLoginPath, login, r.account), status, code)
 }
 
 func (r loginRig) row(t *testing.T, session string) (content, version string) {
@@ -74,19 +74,27 @@ func TestARecordedLoginIsTheUseThatItsFirstRequestStores(t *testing.T) {
 		{"a limited member's agent", cipheroauth.IssuedLogin{Person: "limited@example.com", Projects: []string{"OTHER"}, ProjectScope: cipheroauth.ProjectScopePerson}},
 		{"a job's agent with one project", cipheroauth.IssuedLogin{Projects: []string{"OTHER"}, ProjectScope: cipheroauth.ProjectScopeNamed}},
 		{"a job's agent with two projects", cipheroauth.IssuedLogin{Projects: both, ProjectScope: cipheroauth.ProjectScopePublic}},
+		{"a run that hands in results for a person", cipheroauth.IssuedLogin{Person: "alice", Projects: []string{"OTHER"}, ProjectScope: cipheroauth.ProjectScopeResults}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := testserver.NewBrokerCaller(t)
+			holder := tc.login.Person
+			if tc.login.ProjectScope == cipheroauth.ProjectScopeResults {
+				holder = ""
+			}
 			firstRequest := func(session string) {
 				t.Helper()
-				answer := apitest.LiveNamedToken(caller.Jkt)
+				answer, path := apitest.LiveNamedToken(caller.Jkt), "/api/v2/me"
+				if tc.login.ProjectScope == cipheroauth.ProjectScopeResults {
+					answer, path = apitest.ResultsOnlyToken(caller.Jkt, "OTHER"), "/api/v2/openapi"
+				}
 				answer.Session, answer.Person, answer.Projects, answer.ProjectScope = session, tc.login.Person, tc.login.Projects, tc.login.ProjectScope
 				if answer.Person == "" {
 					answer.Service, answer.Scope = apitest.BrokerTestJob, ""
 				}
 				rig.Broker.Says("token-of-"+session, answer)
-				if me := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "token-of-"+session, nil)); me.Code != http.StatusOK {
-					t.Fatalf("the first request of %s: %d %s", session, me.Code, me.Body.String())
+				if got := rig.Serve(caller.Presenting(t, http.MethodGet, path, "token-of-"+session, nil)); got.Code != http.StatusOK {
+					t.Fatalf("the first request of %s: %d %s", session, got.Code, got.Body.String())
 				}
 			}
 			name := strings.ReplaceAll(tc.name, " ", "-")
@@ -105,8 +113,8 @@ func TestARecordedLoginIsTheUseThatItsFirstRequestStores(t *testing.T) {
 			}
 			wantPersons := func(when string) {
 				t.Helper()
-				if got, want := rig.persons(t, login.Session), rig.persons(t, "unannounced-"+name); got != want || want != login.Person {
-					t.Errorf("%s the agent is %q's, want %q's as after a first request alone, whose login is %q's", when, got, want, login.Person)
+				if got, want := rig.persons(t, login.Session), rig.persons(t, "unannounced-"+name); got != want || want != holder {
+					t.Errorf("%s the agent is %q's, want %q's as after a first request alone, which shall be %q's", when, got, want, holder)
 				}
 			}
 			wantPersons("after the login")

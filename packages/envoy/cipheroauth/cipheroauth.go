@@ -46,6 +46,7 @@ const (
 	ProjectScopeConsented      = oauthwire.ProjectScopeConsented
 	DispatchJudge              = oauthwire.DispatchJudge
 	MaxValidFor                = oauthwire.MaxValidFor
+	IssuedLoginPath            = oauthwire.IssuedLoginPath
 	NotHeldUntilPassed         = oauthwire.NotHeldUntilPassed
 )
 

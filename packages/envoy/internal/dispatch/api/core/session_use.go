@@ -43,7 +43,7 @@ func (s *Server) RecordIssuedLogin(ctx context.Context, login cipheroauth.Issued
 		ResultsOnly: login.ProjectScope == cipheroauth.ProjectScopeResults,
 	}
 	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
-	err := s.recordIssuedUse(ctx, provenSessionUse(caller))
+	err := s.recordSessionUseOnce(ctx, provenSessionUse(caller))
 	if err == nil {
 		err = s.recordSessionPerson(caller, func() (bool, error) {
 			newest, err := writeSessionTie(ctx, s.Deps.Store.Pool, sessionUseSettings, caller.Session, caller.Person, access.ProofUnasked)
@@ -53,19 +53,8 @@ func (s *Server) RecordIssuedLogin(ctx context.Context, login cipheroauth.Issued
 			return newest, err
 		})
 	}
-	if err != nil && missedRecordReason(err) != "error" {
+	if recordHeldUp(err) {
 		return fmt.Errorf("%w: %w", Errorf(apicode.TransactionTimeout, "the login could not be recorded in time; send it again"), err)
-	}
-	return err
-}
-
-func (s *Server) recordIssuedUse(ctx context.Context, use store.SessionUse) error {
-	if s.SessionRecords.Recorded(use) {
-		return nil
-	}
-	settled, err := s.writeSessionUseBriefly(ctx, use)
-	if err == nil && settled {
-		s.rememberSessionUse(use)
 	}
 	return err
 }
@@ -131,31 +120,41 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes {
 		return nil
 	}
 	request := ctx
 	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
-	settled, err := s.writeSessionUseBriefly(ctx, use)
-	if err != nil {
-		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
-			return err
-		}
-		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
-		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
-			reason := missedRecordReason(err)
-			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
-				"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
-			return nil
-		}
-		if settled, err = s.writeSessionUseBounded(ctx, use); err != nil {
-			return err
-		}
+	err := s.recordSessionUseOnce(ctx, use)
+	if err == nil {
+		return nil
 	}
-	if settled {
+	if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+		return err
+	}
+	_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+	if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		reason := missedRecordReason(err)
+		s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+			"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
+		return nil
+	}
+	settled, err := s.writeSessionUseBounded(ctx, use)
+	if err == nil && settled {
 		s.rememberSessionUse(use)
 	}
-	return nil
+	return err
+}
+
+func (s *Server) recordSessionUseOnce(ctx context.Context, use store.SessionUse) error {
+	if s.SessionRecords.Recorded(use) {
+		return nil
+	}
+	settled, err := s.writeSessionUseBriefly(ctx, use)
+	if err == nil && settled {
+		s.rememberSessionUse(use)
+	}
+	return err
 }
 
 func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
