@@ -1373,31 +1373,52 @@ test("the test's held clock, moved past a store's wait, leaves that wait to real
 })
 
 test("the test's held clock, once it follows real time, reads it in whole milliseconds at every call and ends each wait and look at its time", async () => {
-  const { clock, follows, passes, timers } = heldClock({ holdsLooks: true })
+  let real = 0.5
+  let tick = (): void => undefined
+  const { clock, follows, passes, timers } = heldClock({
+    holdsLooks: true,
+    monotonic: () => real,
+    ticks: (each) => {
+      tick = each
+      return () => undefined
+    },
+  })
   passes(A_MINUTE_MS)
   const held = Date.now()
-  const lateness = new Map<string, number>()
-  const ends = (what: string, ms: number) => (): void => {
-    lateness.set(what, Date.now() - held - ms)
+  let ended: string[] = []
+  const ends = (what: string) => (): void => {
+    ended.push(what)
   }
-  const shortMs = 250
-  void clock.sleep(A_SECOND_MS).then(ends("a held wait", A_SECOND_MS))
-  void clock.sleep(shortMs).then(ends("a short sleep", shortMs))
-  const before = performance.now()
+  void clock.sleep(A_SECOND_MS).then(ends("a held wait"))
+  void clock.sleep(MOD_APART_READ_MS).then(ends("a short sleep made before the switch"))
   follows()
   const switched = Date.now() - held
-  const real = performance.now() - before
-  timers.setTimeout(ends("a link look", MOD_APART_READ_MS), MOD_APART_READ_MS)
-  const started = performance.now()
-  while (performance.now() - started < 5) {}
-  const read = Date.now() - held
-  await until("each wait and look to end as real time passes its end", () => lateness.size === 3)
-  expect({
-    isSmooth: switched >= 0 && switched <= real + 1,
-    isRead: read >= 5,
-    isWhole: Number.isInteger(read),
-    early: [...lateness].filter(([, ms]) => ms < -1).map(([what]) => what),
-  }).toEqual({ isSmooth: true, isRead: true, isWhole: true, early: [] })
+  void clock.sleep(A_SECOND_MS / 10).then(ends("a short sleep"))
+  timers.setTimeout(ends("a link look"), MOD_APART_READ_MS)
+  await turn()
+  const reads: number[] = []
+  const steps = [ended]
+  for (const at of [99.75, 100.25, 249.75, 250.25, 999.75, 1000.25]) {
+    ended = []
+    real = at
+    reads.push(Date.now() - held)
+    tick()
+    await turn()
+    steps.push(ended.toSorted())
+  }
+  expect({ switched, reads, steps }).toEqual({
+    switched: 0,
+    reads: [99, 100, 249, 250, 999, 1000],
+    steps: [
+      [],
+      [],
+      ["a short sleep"],
+      [],
+      ["a link look", "a short sleep made before the switch"],
+      [],
+      ["a held wait"],
+    ],
+  })
 })
 
 test("a batch that the link took is not refused where its repeat comes after the link gave its mod up", async () => {

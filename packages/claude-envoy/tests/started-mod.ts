@@ -136,15 +136,26 @@ interface HeldLook {
 interface HeldClockRig {
   readonly holdsLooks?: boolean
   readonly limitsAnswers?: boolean
+  readonly monotonic?: () => number
+  readonly ticks?: (tick: () => void) => () => void
 }
 
-export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClockRig = {}) {
+const followingTicks = (tick: () => void): (() => void) => {
+  const timer = setInterval(tick, FOLLOWING_TICK_MS)
+  return () => clearInterval(timer)
+}
+
+export function heldClock({
+  holdsLooks = false,
+  limitsAnswers = false,
+  monotonic = () => performance.now(),
+  ticks = followingTicks,
+}: HeldClockRig = {}) {
   let now = Date.now()
   let offset: number | undefined
   let waits: readonly HeldWait[] = []
   const looks = new Map<unknown, HeldLook>()
-  const current = (): number =>
-    offset === undefined ? now : Math.floor(performance.now() + offset)
+  const current = (): number => (offset === undefined ? now : Math.floor(monotonic() + offset))
   const moves = (ms: number): void => {
     if (offset === undefined) now += ms
     else offset += ms
@@ -180,23 +191,21 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
       if (!limitsAnswers && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = current() + ms
-      if (ms >= HELD_WAIT_MS) {
+      const holds = (): void => {
         const wait = { due, wake: resolve, stop: reject }
         waits = [...waits, wait]
         signal?.addEventListener("abort", () => {
           waits = waits.filter((each) => each !== wait)
           reject(new Error("the wait was aborted"))
         })
-      } else if (offset !== undefined) {
-        setTimeout(resolve, ms)
+      }
+      if (ms >= HELD_WAIT_MS || offset !== undefined) {
+        holds()
       } else {
         setImmediate(() => {
-          if (offset === undefined) {
-            now = Math.max(now, due)
-            resolve()
-          } else {
-            setTimeout(resolve, due - current())
-          }
+          if (offset !== undefined) return holds()
+          now = Math.max(now, due)
+          resolve()
         })
       }
       return promise
@@ -223,11 +232,8 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
     passes,
     follows(): void {
       if (offset !== undefined) return
-      offset = now - performance.now()
-      const ticks = setInterval(() => passes(0), FOLLOWING_TICK_MS)
-      onTestFinished(() => {
-        clearInterval(ticks)
-      })
+      offset = now - Math.floor(monotonic())
+      onTestFinished(ticks(() => passes(0)))
     },
     breaks(ms: number): void {
       moves(ms)

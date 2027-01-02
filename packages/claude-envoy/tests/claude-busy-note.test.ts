@@ -1893,8 +1893,18 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
+    let ranAheadMs = 0
+    let looked = performance.now()
     const runsAhead = (): void => {
-      if (!hasTakenOver && sleeping > 0) passes(A_SECOND_MS)
+      const realMs = Math.floor(performance.now() - looked)
+      looked += realMs
+      if (hasTakenOver || sleeping === 0) return
+      if (ranAheadMs === A_MINUTE_MS) {
+        passes(realMs)
+      } else {
+        ranAheadMs += A_SECOND_MS
+        passes(A_SECOND_MS)
+      }
     }
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
     await until("the end of the first send", () => {
