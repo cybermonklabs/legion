@@ -490,9 +490,9 @@ func outside651OldPlan(t *testing.T, f *composedOutside, db *pgx.Conn, team, own
  newer := outside651HolderDocument(t, f, owner, "holder-restores-retirement-plan-document", issue, "produce", "review", "consume", "sibling", "discard", "late", "retire", "custody-check")
  if newer != artifact { t.Fatal("retirement_amendment_changed_document_identity") }
  f.selectAs("keep-g-on-current-plan", owner, issue, plan,
-  map[string]any{"source":"owner", "generation":1, "artifact_id":artifact, "version":3, "tasks":all}, http.StatusOK)
+  map[string]any{"source":"owner", "generation":1, "plan_group":"owner", "artifact_id":artifact, "version":3, "tasks":all}, http.StatusOK)
  body := f.selectAs("deny-stale-cancellation-of-g", owner, issue, plan,
-  map[string]any{"source":"owner", "generation":1, "artifact_id":artifact, "version":2, "tasks":older,
+  map[string]any{"source":"owner", "generation":1, "plan_group":"owner", "artifact_id":artifact, "version":2, "tasks":older,
    "cancellations": []report.PlanTaskCancellation{{Task:"retire", Reason:"This is the earlier discarded plan."}}}, http.StatusOK)
  var selection struct { Version int `json:"version"` }
  current := outside643View(t, f, team, issue)
@@ -726,7 +726,7 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 		t.Fatal("amendment_created_another_plan_document")
 	}
 	f.selectPlan("signed-owner-cancels-only-discard", issue, plan, map[string]any{
-		"source": "owner", "generation": 1, "artifact_id": artifact, "version": 4,
+		"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 4,
 		"tasks": kept, "plan_attempt": owner.attempt, "architect_session": owner.architectSession,
 		"cancellations": []report.PlanTaskCancellation{{Task: "discard", Reason: "This work is no longer needed."}, {Task: "late", Reason: "The held request is no longer needed."}, {Task: "retire", Reason: "End the original active outside launch."}, {Task: "custody-check", Reason: "Its inputs were cancelled."}},
 	})
