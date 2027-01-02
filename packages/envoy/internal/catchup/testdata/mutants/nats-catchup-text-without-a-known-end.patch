@@ -3,12 +3,12 @@
 # must fail: TestWithoutAKnownEndNoTextGoesOut
 --- a/packages/envoy/internal/catchup/mail.go
 +++ b/packages/envoy/internal/catchup/mail.go
-@@ -44,9 +44,6 @@
+@@ -45,9 +45,6 @@
  }
  
  func (s *Service) readMail(ctx context.Context, on *judging, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
--	if !s.knowsEnd(ctx, on.p.answer, on.judged.answer) {
--		return native.SessionMailPage{}, on.explain(ctx, errNoKnownEnd)
+-	if err := s.knowsEnd(ctx, on.p.answer, on.judged.answer); err != nil {
+-		return native.SessionMailPage{}, on.explain(ctx, err)
 -	}
  	page, err := s.calls.Mail(ctx, on.p.conns(), caller, request)
  	return page, on.explain(ctx, err)

@@ -117,7 +117,7 @@ func (w *Walker) ask(ctx context.Context, q Question, at uint64) Run {
 	answer, err := w.Old.Run(within, q)
 	if w.unanswered(err) {
 		if w.cutShort(ctx, began, oldWithin) {
-			waits.Why = ForTime
+			waits.Why = ForReader
 		}
 		return waits
 	}

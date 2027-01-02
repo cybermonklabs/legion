@@ -3,6 +3,7 @@
 package calls
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -143,6 +144,26 @@ func TestAMailboxWhoseMoveIsNotJudgedIsNotFinished(t *testing.T) {
 	require.Len(t, s.hearsAtABeat(reader).Gaps, 1, "no other mail has come")
 	s.saves(reader, s.tellsLoss(reader, replaced, moveBegan, false))
 	s.leavesAfterTwoLooks(reader)
+}
+
+func TestALossIsToldBesideMailboxesThatGiveNoAnswer(t *testing.T) {
+	s := stock(startRig(t))
+	const reader, replaced = "ses_a", "ses_b"
+	s.signIn(reader, ownTopic)
+	silent := []string{"ses_c", "ses_d"}
+	s.replaces(reader, append([]string{replaced}, silent...)...)
+	for _, session := range silent {
+		s.holds(session, nil)
+	}
+	s.changeRecord(replaced, func(record *stores.Session) { record.MoveLost = 7 })
+	s.moved(replaced, s.moveThatLost(7, native.TransferLoss{Since: moveBegan}))
+	ctx, cancel := context.WithTimeout(s.context(), 4500*time.Millisecond)
+	defer cancel()
+	page, err := s.mailOf(ctx, s.losing(valueRead+native.MailboxStream), reader, nil)
+	require.NoError(t, err)
+	require.Empty(t, page.Copies)
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, replaced, page.Gaps[0].Session)
 }
 
 func TestAMoveWithItsOwnGapTellsNoSecondOne(t *testing.T) {

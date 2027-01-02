@@ -24,6 +24,8 @@ import (
 
 const (
 	handedOnFor  = 5 * time.Second
+	handsOnFor   = 4300 * time.Millisecond
+	headerLeft   = "Envoy-Catchup-Left-Ms"
 	readerSilent = `envoy_catchup_cases_total{case="reader_silent"}`
 )
 
@@ -111,19 +113,84 @@ func TestAReaderThatAnswersLateIsNotWaitedFor(t *testing.T) {
 	b := startBench(t, benchWith{calls: needsAnother()})
 	asked := make(chan *natsgo.Msg, 1)
 	b.readsOldMail(t, func(msg *natsgo.Msg) { asked <- msg })
-	until := b.clock.Now().Add(handedOnFor)
-	require.Less(t, handedOnFor, callLimit)
+	until := b.clock.Now().Add(handsOnFor)
+	require.Less(t, handsOnFor, mailWithin)
 	id := b.call(t, native.SessionCallVerbMail, benchSession)
 	question := testwait.Receive(t, "the question to the reader", asked)
 	b.clock.AwaitArmedAt(t, "the end of the wait for the reader", until)
-	b.clock.Advance(handedOnFor)
-	requireWaiting(t, hear(t, b, id, native.DecodeSessionMailAnswer), benchWaits.RetryAfterMs)
+	b.clock.Advance(handsOnFor)
+	requireWait(t, hear(t, b, id, native.DecodeSessionMailAnswer).Result.RetryAfterMs, soonMin, soonMax)
 	require.EqualValues(t, 1, b.metric(t, readerSilent))
 	require.NoError(t, b.conn.Publish(b.replies+"."+id, pageText(t, id, benchPage)))
 	require.NoError(t, question.Respond([]byte("answered")))
 	requireText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
 	require.NotNil(t, b.receipt(t).Result)
 	require.Zero(t, b.metric(t, calledWith(native.SessionCallVerbMail, "handed_on")))
+}
+
+func TestTheReaderHearsHowMuchTimeIsLeftAndIsNotAskedWithoutEnough(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		late time.Duration
+		asks bool
+	}{{time.Second, true}, {3 * time.Second, false}} {
+		b := startBench(t, benchWith{calls: needsAnother(), late: row.late})
+		asked := make(chan *natsgo.Msg, 1)
+		b.readsOldMail(t, func(msg *natsgo.Msg) {
+			asked <- msg
+			_ = msg.Respond([]byte("7000"))
+		})
+		answer := b.mail(t)
+		if row.asks {
+			requireWaiting(t, answer, 7000)
+			left, err := strconv.Atoi(testwait.Receive(t, "the question to the reader", asked).Header.Get(headerLeft))
+			require.NoError(t, err)
+			require.Less(t, left, int((handsOnFor - row.late).Milliseconds()))
+			continue
+		}
+		require.NotNil(t, answer.Result)
+		requireWait(t, answer.Result.RetryAfterMs, soonMin, soonMax)
+		require.Empty(t, asked)
+		require.Zero(t, b.metric(t, readerSilent))
+	}
+}
+
+func TestTheReaderOfOldMailKeepsToTheTimeThatIsLeft(t *testing.T) {
+	t.Parallel()
+	judging, judged := make(chan struct{}, 2), make(chan struct{}, 1)
+	with := givesMail()
+	with.mail = func(calls.Caller, native.SessionMailRequest) (native.SessionMailPage, error) {
+		judging <- struct{}{}
+		<-judged
+		return benchPage, nil
+	}
+	right := newRight()
+	b := startBench(t, benchWith{calls: with, prepare: right.on})
+	defer close(judged)
+	other := b.otherReplica(t)
+	right.given(t)
+	judged <- struct{}{}
+	id, _ := heardBy(t, other)
+	requireText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
+	<-judging
+	for _, row := range []struct {
+		left string
+		ends time.Duration
+	}{{"3000", 3 * time.Second}, {"", handedOnFor}} {
+		question := handedOnQuestion(t, b.contextID, string(bodyOf(t, native.SessionCallVerbMail, benchSession, benchID())))
+		question.Reply = b.replies + ".word"
+		if row.left != "" {
+			question.Header.Set(headerLeft, row.left)
+		}
+		now := b.clock.Now()
+		require.NoError(t, b.conn.PublishMsg(question))
+		testwait.Receive(t, "the page to be judged", judging)
+		b.clock.AwaitArmedAt(t, "the end of the time that is left", now.Add(row.ends))
+		b.clock.Advance(row.ends)
+		ms, err := strconv.ParseUint(string(b.answer(t, "word")), 10, 32)
+		require.NoError(t, err)
+		requireWait(t, ms, soonMin, soonMax)
+	}
 }
 
 func TestAHubWithoutTheRightToAskKeepsAllOtherMail(t *testing.T) {
@@ -138,13 +205,13 @@ func TestAHubWithoutTheRightToAskKeepsAllOtherMail(t *testing.T) {
 	b := startBench(t, benchWith{calls: with, grant: &older, prepare: right.on})
 	b.readsOldMail(t, func(*natsgo.Msg) { t.Error("a question came past the server's refusal") })
 
-	until := b.clock.Now().Add(handedOnFor)
+	until := b.clock.Now().Add(handsOnFor)
 	id := b.call(t, native.SessionCallVerbMail, benchSession)
 	testwait.Eventually(t, "the refusal to be said", func() bool {
 		return strings.Contains(b.logs.String(), "the NATS server refuses catch-up the questions for old mail between its replicas")
 	})
 	b.clock.AwaitArmedAt(t, "the end of the wait for the reader", until)
-	b.clock.Advance(handedOnFor)
+	b.clock.Advance(handsOnFor)
 	requireWaiting(t, hear(t, b, id, native.DecodeSessionMailAnswer), benchWaits.RetryAfterMs)
 	requireWaiting(t, b.mail(t), benchWaits.RetryAfterMs)
 	require.Zero(t, b.metric(t, "envoy_catchup_answers_refused_total"))

@@ -129,11 +129,12 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 
 	for name, row := range map[string]struct {
 		ago   time.Duration
+		why   Why
 		asked int
 		ends  time.Duration
 	}{
-		"a_second_before_the_end":     {5 * time.Second, 1, time.Second},
-		"six_seconds_after_the_begin": {6 * time.Second, 0, 0},
+		"a_second_before_the_end":     {5 * time.Second, ForReader, 1, time.Second},
+		"six_seconds_after_the_begin": {6 * time.Second, ForTime, 0, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -142,7 +143,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 				now := time.Now()
 				old := &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}
 				run := b.walksWith(old, Start{After: 100, Row: rowOf(100, 150_000), Began: now.Add(-row.ago)})
-				require.Equal(t, Run{Stop: Waits, Why: ForTime, At: 150_000}, run)
+				require.Equal(t, Run{Stop: Waits, Why: row.why, At: 150_000}, run)
 				require.Len(t, old.asked, row.asked)
 				require.Equal(t, row.ends, time.Since(now))
 			})
@@ -196,6 +197,9 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 		{"a_number_below_the_first_one", 149_999, &oldReader{}, func(*box) {}, Below, "", 0},
 		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, "", 20},
 		{"no_answer", 290_000, nil, func(b *box) { b.says[290_000] = silent }, NoAnswer, ForCopy, 1},
+		{"no_free_place", 290_000, nil, func(b *box) {
+			b.says[290_000] = func(context.Context, int) error { return stores.ErrNoPlace }
+		}, NoAnswer, ForTime, 1},
 		{"an_old_entry_without_a_reader", 150_000, nil, func(*box) {}, NoAnswer, ForOld, 0},
 		{"an_old_entry", 150_000, &oldReader{says: answers(OldRun{Entries: []copies.Entry{aged}})}, func(*box) {}, Here, "", 0},
 		{"an_old_entry_of_which_the_reader_says_nothing", 150_000, &oldReader{says: func(ctx context.Context) (OldRun, error) {
@@ -303,7 +307,8 @@ func TestASingleReadThatTheCallCutShortWaitsForTime(t *testing.T) {
 	}{
 		{"the_leader_had_no_time", 290_000, silentAfter - time.Millisecond, ForTime},
 		{"the_leader_had_its_time", 290_000, silentAfter, ForCopy},
-		{"the_reader_had_no_time", 150_000, oldWithin - time.Millisecond, ForTime},
+		{"the_reader_was_not_asked", 150_000, 0, ForTime},
+		{"the_reader_had_too_little_time", 150_000, oldWithin - time.Millisecond, ForReader},
 		{"the_reader_had_its_time", 150_000, oldWithin + time.Millisecond, ForOld},
 	} {
 		t.Run(row.name, func(t *testing.T) {

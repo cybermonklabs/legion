@@ -169,6 +169,13 @@ func (s *Service) FillCalls(verb string) (release func()) {
 	return fill(s.served[s.servedAt(verb)].places)
 }
 
+// FillLines has the replica take no call of mail and of receipt into its line. It is for before Run.
+func (s *Service) FillLines() {
+	for verb, serve := range map[string]serves{native.SessionCallVerbMail: s.serveMail, native.SessionCallVerbReceipt: s.serveReceipt} {
+		s.served[s.servedAt(verb)] = s.inTime(verb, callPrefix(verb)+"*.*", callLimit, turnWithin, &pool{}, serve)
+	}
+}
+
 func (s *Service) servedAt(verb string) int {
 	return slices.IndexFunc(s.served, func(call servedCall) bool { return call.verb == verb })
 }

@@ -163,6 +163,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A question beyond that number is given up after its second, so its place always comes free and lost questions cannot keep the other calls out.
   A read for a page of mail waits for a place as long as its call has time, and every other read for a second.
   The store of the CI events is asked for its values alone, since the login may not ask for that store's state.
+  A `mail` is answered within 4.5 seconds of its arrival, before its session asks again, so that no replica works for a question that nobody hears any more.
+  One that has not begun when 2 seconds are left begins nothing, and each step of a page ends early enough for the one after it: first the names of the replaced sessions, then the walks over their copies, then all other reads.
+  A `mail` or a `receipt` that a crowd has kept back, and a page whose time ended before all was read, come again after 1 to 2 seconds; the 5 to 30 seconds are for old mail that its reader was asked for, for a right, for a server build that is refused, and for what no repeat brings nearer, such as lists that were not compared yet.
   Before all that, a `mail` and a `list` wait until 2 seconds before their end for each storage login of the service to be connected, and only then note the connections that their answer is judged on.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
@@ -350,7 +353,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and only one that has been told how much memory it may use takes that duty.
   Every other one hands a call that needs old mail on to it, by a subject that only the answering login may publish and hear and with the rights of the session's own call in it.
   The replica that reads judges the call as if the session had asked it, and sends the page to the session itself.
-  Back comes one word, that it has answered or when to ask again, and never a text; without a word within 5 seconds the session hears when to ask again.
+  Back comes one word, that it has answered or when to ask again, and never a text; the question says how much time the call has left, and without a word in that time the session hears when to ask again.
   It goes through the mailboxes once for all sessions that wait, from the lowest number that one of them lacks.
   It resets the consumer only while no pull of its own is open, and takes a copy only if its delivery number is one above the last, beginning with 1 after a reset.
   The first copy that does not fit ends the stretch: that one and all after it are dropped, and the next stretch begins with a reset.

@@ -45,8 +45,11 @@ const (
 	benchToken   = "a-bench-token"
 	benchSession = "ses_c"
 
-	callLimit = 9 * time.Second
-	mailLimit = 4 * time.Second
+	callLimit   = 9 * time.Second
+	mailLimit   = 4 * time.Second
+	mailWithin  = 4500 * time.Millisecond
+	turnWithin  = 2500 * time.Millisecond
+	turnsAtOnce = 512
 )
 
 var benchScope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
@@ -154,6 +157,18 @@ func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
+type lateClock struct {
+	waveClock
+	late time.Duration
+}
+
+func (c lateClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == mailWithin && c.late != 0 {
+		return clock.Real().WithTimeout(ctx, d-c.late)
+	}
+	return c.waveClock.WithTimeout(ctx, d)
+}
+
 const benchOldMailBytes = 2 << 30
 
 type benchWith struct {
@@ -164,6 +179,7 @@ type benchWith struct {
 	asksEnd   bool
 	noOldMail bool
 	twoSets   bool
+	late      time.Duration
 	dials     func(set topology.ServerSet, url string) string
 }
 
@@ -228,7 +244,7 @@ func startBench(t *testing.T, with benchWith) *bench {
 	_, err = b.conn.ChanSubscribe(b.replies+".>", b.answers)
 	require.NoError(t, err)
 
-	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
+	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), lateClock{waveClock{b.clock}, with.late})
 	b.service.AnswerBy(b.calls)
 	b.service.ListPrivateBy(clocktest.New(time.Now()))
 	if !with.asksEnd {

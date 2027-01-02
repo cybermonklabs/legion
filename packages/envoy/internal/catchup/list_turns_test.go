@@ -15,9 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const signInWait = 7 * time.Second
@@ -314,6 +316,31 @@ func TestAnEndOrChangeWithoutAPlaceWithinASecondHearsUnavailable(t *testing.T) {
 		b.awaitMetric(t, calledWith(native.SessionCallVerbList, counted), 1)
 	}
 	require.EqualValues(t, 2, b.calls.asked.Load())
+}
+
+func TestAChangeHasItsSecondForAPlaceOnceALostStoreIsBack(t *testing.T) {
+	t.Parallel()
+	with, works := worksByHand()
+	var log *testnats.Proxy
+	b := startBench(t, benchWith{calls: with, twoSets: true, dials: func(set topology.ServerSet, url string) string {
+		if set != topology.LogServers {
+			return url
+		}
+		log = testnats.StartProxy(t, url)
+		return log.URL()
+	}})
+	leave := b.service.FillChanges()
+	log.Cut()
+	testwait.Eventually(t, "the service to lose the log's servers", func() bool { return !b.service.StorageLogin().IsConnected() })
+	came := b.clock.Now()
+	id := b.asksForAList(t, changesItsList)
+	b.clock.AwaitArmedAt(t, "the limit of the change", came.Add(callLimit))
+	b.clock.Advance(time.Second)
+	log.Restore()
+	b.clock.AwaitArmedAt(t, "the wait for a place", came.Add(2*time.Second))
+	leave()
+	testwait.Receive(t, "the change to be carried out", works).answers <- listEnded
+	require.NotNil(t, b.hearsOfAList(t, id).Result)
 }
 
 func TestACallAboveTheRoomOfItsKindIsRefusedAtOnce(t *testing.T) {

@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
@@ -204,7 +206,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 		connections = append(connections, func() *nats.Conn { return l.Conn })
 	}
 	p.gate = s.newGate(connections...)
-	s.knowsEnd(ctx, p.answer, p.answer.connection())
+	_ = s.knowsEnd(ctx, p.answer, p.answer.connection())
 	p.changed = p.answer.StatusChanged()
 	p.unfollow = s.private.Follow(p.conns(), s.listClock)
 	if err := s.begin(p); err != nil {
@@ -280,37 +282,49 @@ func (l *login) connection() uint64 {
 	return l.Stats().Reconnects + 1
 }
 
-func (s *Service) knowsEnd(ctx context.Context, l *login, connection uint64) bool {
-	if connection == 0 || l.endKnown.Load() == connection {
-		return connection != 0
+func (s *Service) knowsEnd(ctx context.Context, l *login, connection uint64) error {
+	if connection == 0 {
+		return errNoKnownEnd
 	}
-	select {
-	case <-l.askedEnd.DoChan("", func() (any, error) { s.learnEnd(l); return nil, nil }):
-	case <-ctx.Done():
+	why := errNoKnownEnd
+	if l.endKnown.Load() != connection {
+		select {
+		case asked := <-l.askedEnd.DoChan("", func() (any, error) { return nil, s.learnEnd(l) }):
+			why = cmp.Or(asked.Err, why)
+		case <-ctx.Done():
+		}
 	}
-	return l.endKnown.Load() == connection
+	if l.endKnown.Load() != connection {
+		return why
+	}
+	return nil
 }
 
-func (s *Service) learnEnd(l *login) {
+func (s *Service) learnEnd(l *login) error {
 	connection := l.connection()
 	if connection == 0 || l.endRefused.Load() == connection {
-		return
+		return nil
 	}
 	left, err := s.askEnd(l)
+	var unheard error
+	if err != nil && !errors.Is(err, nats.ErrPermissionViolation) {
+		unheard = calls.Soon(fmt.Errorf("%w: %w", errNoKnownEnd, err))
+	}
 	if latest := time.UnixMilli(l.ends.Load()).Add(clocksApart); err == nil && (left <= 0 || s.clock.Now().Add(left).After(latest)) {
 		err = fmt.Errorf("the NATS server ends it after %s, where 0s is never, and the sign-in ends at %s", left, latest.Add(-clocksApart).UTC().Format(time.RFC3339))
 	}
 	if l.connection() != connection {
-		return
+		return nil
 	}
 	switch {
 	case err == nil:
 		l.endKnown.Store(connection)
-		return
+		return nil
 	case errors.Is(err, nats.ErrPermissionViolation):
 		l.endRefused.Store(connection)
 	}
 	s.sayAtTimes("login_end", "catch-up does not know when its answering connection ends, so no session gets its mail", "error", err)
+	return unheard
 }
 
 func askEnd(l *login) (left time.Duration, err error) {

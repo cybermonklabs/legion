@@ -163,6 +163,16 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 		{"a store that was silent, and no room for a gap", func() (time.Duration, bool) {
 			return Wait(againSoon(again(func(e *lists.TryAgain) { e.GapsFull = true }), true))
 		}, shortRetryMin, shortRetryMax, true},
+		{"another writer was first each time", func() (time.Duration, bool) {
+			_, err := readAnew(func() (struct{}, error) { return struct{}{}, lists.ErrChanged })
+			return Wait(soonInACrowd(t.Context(), new(stores.Store), err))
+		}, shortRetryMin, shortRetryMax, false},
+		{"no server led a stream", func() (time.Duration, bool) {
+			return Wait(soonInACrowd(t.Context(), new(stores.Store), again(func(e *lists.TryAgain) { e.Err = bus.ErrNoLeaderAnswered })))
+		}, shortRetryMin, shortRetryMax, false},
+		{"what no repeat brings nearer", func() (time.Duration, bool) {
+			return Wait(soonInACrowd(t.Context(), new(stores.Store), again(func(*lists.TryAgain) {})))
+		}, RetryMin, RetryMax, false},
 		{"another crowded call", func() (time.Duration, bool) {
 			return Wait(notCrowded(again(func(e *lists.TryAgain) { e.Crowded, e.GapsFull = true, true })))
 		}, RetryMin, RetryMax, true},

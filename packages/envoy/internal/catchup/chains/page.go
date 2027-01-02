@@ -16,7 +16,7 @@ import (
 // OldBehind is how many newer entries make a copy old.
 const OldBehind = 100_000
 
-// RowWithin is how old a copy or a handover can be while only fan-out's own note of it is behind, since fan-out writes that
+// RowWithin is how old a copy can be while only fan-out's own note of it is behind, since fan-out writes that
 // up to a second later.
 const RowWithin = 3 * time.Second
 
@@ -49,7 +49,9 @@ const (
 // Why is what a run waits for: the row of fan-out, the answer for a copy, the reader of old copies, a copy at the row's
 // newest number, or nothing but more time. A run waits for the row only at a copy that is younger than three seconds,
 // since fan-out writes the row up to a second after the copy. ForTime says that the walk had to end before a server had
-// two seconds for the copy, or the reader the three that it has for a question, so it says nothing of either.
+// two seconds for the copy, or the reader was asked, so it says nothing of either. ForReader says that the reader was asked
+// and the walk had to end before the three seconds that it has for a question: the copy is the reader's to bring, and it
+// reads on for the next question.
 type Why string
 
 const (
@@ -58,6 +60,7 @@ const (
 	ForOld    Why = "old"
 	ForNewest Why = "newest"
 	ForTime   Why = "time"
+	ForReader Why = "reader"
 )
 
 // Run is what follows Start.After, the lowest number first. Lost is empty unless Old has answered. A run of Old can have

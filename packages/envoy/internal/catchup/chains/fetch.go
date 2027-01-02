@@ -38,8 +38,9 @@ const (
 )
 
 // Single is what one number has brought. Entry is set for Here alone, and Why for NoAnswer alone: ForOld where the copy is
-// old or only another replica can ask the reader of old copies, ForTime where the call ended before a server or the reader
-// had its time, and else ForCopy.
+// old or only another replica can ask the reader of old copies, ForTime where the call ended before a server had its time or
+// the reader was asked, or where no place became free for the question, ForReader where it ended before the reader had its
+// time, and else ForCopy.
 type Single struct {
 	Entry copies.Entry
 	Found Found
@@ -87,6 +88,10 @@ func (w *Walker) fromOld(ctx context.Context, from leader, session string, seq u
 		return silent
 	}
 	began := w.Clock.Now()
+	if w.cutShort(ctx, began, oldWithin) {
+		silent.Why = ForTime
+		return silent
+	}
 	within, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
 	entry, found, err := w.Old.Entry(within, from.at, session, seq)
@@ -95,7 +100,7 @@ func (w *Walker) fromOld(ctx context.Context, from leader, session string, seq u
 		case errors.Is(err, ErrElsewhere):
 			silent.Why = ForOld
 		case w.cutShort(ctx, began, oldWithin):
-			silent.Why = ForTime
+			silent.Why = ForReader
 		}
 		return silent
 	}
@@ -148,6 +153,9 @@ func (w *Walker) get(ctx context.Context, from leader, session string, seq uint6
 				w.took(read.entry)
 			}
 			return read
+		}
+		if errors.Is(err, stores.ErrNoPlace) {
+			return got{found: NoAnswer, cut: true}
 		}
 		if !errors.Is(err, bus.ErrNoMessage) {
 			break

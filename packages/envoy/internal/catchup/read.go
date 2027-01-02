@@ -34,7 +34,7 @@ func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outc
 		decode: native.DecodeSessionReadRequest,
 		id:     func(request native.SessionReadRequest) string { return request.RequestID },
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionReadRequest) (answer readAnswer, err error) {
-			if !s.knowsEnd(ctx, p.answer, judged.answer) {
+			if s.knowsEnd(ctx, p.answer, judged.answer) != nil {
 				return readAnswer{}, errNoKnownEnd
 			}
 			if request.One != nil {

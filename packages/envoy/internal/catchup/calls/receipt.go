@@ -36,7 +36,8 @@ func readAnew[T any](try func() (T, error)) (T, error) {
 
 // Receipt notes how far a session has handled its mailbox and those of the sessions that it replaced, and answers with
 // the places that stand then. It first ends the gaps that it names, each where it stands and by a write that needs no
-// list. So a full record gets room also where the rest of the receipt has to come again.
+// list. So a full record gets room also where the rest of the receipt has to come again. One that a crowd has kept back
+// comes again after Wait's shortest time, as for Mail.
 //
 // The rest goes by the last finished list, so it waits for none. A replaced session's mailbox whose place it does not
 // name keeps the places that stand.
@@ -48,10 +49,11 @@ func (c *Calls) Receipt(ctx context.Context, conns stores.Conns, caller Caller, 
 	call := &receiptCall{Calls: c, store: store, session: caller.Session, said: saidBy(caller, request)}
 	if len(call.said.Gaps) != 0 {
 		if _, err := readAnew(func() (struct{}, error) { return struct{}{}, call.endGaps(ctx) }); err != nil {
-			return native.SessionPlaces{}, err
+			return native.SessionPlaces{}, soonInACrowd(ctx, store, err)
 		}
 	}
-	return readAnew(func() (native.SessionPlaces, error) { return call.try(ctx) })
+	places, err := readAnew(func() (native.SessionPlaces, error) { return call.try(ctx) })
+	return places, soonInACrowd(ctx, store, err)
 }
 
 func saidBy(caller Caller, request native.SessionReceiptRequest) mailrules.Receipt {

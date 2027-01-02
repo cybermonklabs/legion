@@ -876,19 +876,18 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 
 func TestACallThatWaitedForASilentStoreComesBackSoon(t *testing.T) {
 	for _, row := range []struct {
-		name          string
-		within        time.Duration
-		breaks, lists bool
+		name   string
+		within time.Duration
+		breaks bool
 	}{
-		{"the_store_stays_silent", 3 * time.Second, false, false},
-		{"the_connection_breaks_meanwhile", time.Minute, true, false},
-		{"the_store_stays_silent_for_a_list", 3 * time.Second, false, true},
+		{"the_store_stays_silent", 3 * time.Second, false},
+		{"the_connection_breaks_meanwhile", time.Minute, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startRig(t)
 			s := stock(r)
 			const session = "ses_a"
-			base := &s.signIn(session, ownTopic).SessionListBase
+			s.signIn(session, ownTopic)
 			value := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+"KV_"+native.FanoutBucket)
 			state := testnats.StartUnansweredRelayOn(t, value.URL(), "$JS.API.STREAM.INFO.KV_"+native.FanoutBucket)
 			silent := s.equips(s.startReplica(state.URL()))
@@ -897,17 +896,10 @@ func TestACallThatWaitedForASilentStoreComesBackSoon(t *testing.T) {
 			ctx, cancel := context.WithTimeout(s.context(), row.within)
 			defer cancel()
 			failed := make(chan error, 1)
-			asks := func() error {
+			go func() {
 				_, err := s.mailOf(ctx, silent, session, nil)
-				return err
-			}
-			if caller := callerOf(t, session, fullScope); row.lists {
-				asks = func() error {
-					_, err := silent.calls.List(ctx, silent.conn, caller, native.SessionListRequest{Base: base}, noPresence)
-					return err
-				}
-			}
-			go func() { failed <- asks() }()
+				failed <- err
+			}()
 			if row.breaks {
 				testwait.Until(t, "the store to be asked a third time", func() (int, bool) { return state.Sent(), state.Sent() >= 3 })
 				state.Drop()
@@ -951,17 +943,14 @@ func TestAPageThatWaitedForThePrivateProjectsComesAgainSoon(t *testing.T) {
 	s := stock(r)
 	const session = "ses_a"
 	s.signIn(session, ownTopic)
-	s.holdsEvent(session, "BETA")
+	s.holdsEvent(session, "ALPHA")
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
 	p := s.equips(s.startReplica(relay.URL()))
-	scope := fullScope
-	scope.Member = native.TokenMemberFull
-	caller := callerOf(t, session, scope)
 	waits := func() time.Duration {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(s.context(), 6*time.Second)
 		defer cancel()
-		page, err := p.calls.Mail(ctx, p.conn, caller, native.SessionMailRequest{RequestID: gapID})
+		page, err := s.mailOf(ctx, p, session, nil)
 		require.NoError(t, err)
 		require.Empty(t, page.Copies)
 		return time.Duration(page.RetryAfterMs) * time.Millisecond
@@ -978,6 +967,65 @@ func TestAPageThatWaitedForThePrivateProjectsComesAgainSoon(t *testing.T) {
 	after := waits()
 	require.NotZero(t, after)
 	require.LessOrEqual(t, after, shortRetryMax)
+}
+
+func TestACallThatACrowdKeepsBackComesAgainSoon(t *testing.T) {
+	const session = "ses_a"
+	withheld := func(subject, carrying string) func(*stocked) *replica {
+		return func(s *stocked) *replica {
+			relay := testnats.StartUnansweredRelayOn(s.t, s.cluster.URLs()[0], subject)
+			relay.DropCarrying(carrying, math.MaxInt)
+			return s.equips(s.startReplica(relay.URL()))
+		}
+	}
+	full := func(kind stores.Kind) func(*stocked) *replica {
+		return func(s *stocked) *replica {
+			s.takesEachRead(kind)
+			return s.replica
+		}
+	}
+	const noTimeForCopies, longer = 900 * time.Millisecond, 2 * time.Second
+	for _, row := range []struct {
+		name    string
+		crowd   func(*stocked) *replica
+		within  time.Duration
+		receipt bool
+	}{
+		{name: "no_time_for_the_list", crowd: withheld(valueRead+recordsStream, "list."+session), within: noTimeForCopies},
+		{name: "no_time_for_the_record", crowd: withheld(valueRead+recordsStream, "session."+session), within: noTimeForCopies},
+		{name: "no_time_for_the_names", crowd: func(s *stocked) *replica {
+			s.replaces(session, "ses_b", "ses_c")
+			return withheld(valueRead+recordsStream, "replaced."+session)(s)
+		}, within: noTimeForCopies},
+		{name: "no_time_for_the_copies", crowd: func(s *stocked) *replica { return s.replica }, within: noTimeForCopies},
+		{name: "no_time_for_the_private_projects", crowd: withheld(indexRead+"KV_"+bus.PrivateProjectsBucket, ""), within: longer},
+		{name: "no_place_for_a_mail", crowd: full(stores.Mail), within: noTimeForCopies},
+		{name: "no_place_for_a_receipt", crowd: full(stores.Receipt), receipt: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t)
+			s := stock(r)
+			s.signIn(session, ownTopic)
+			s.holdsEvent(session, "ALPHA")
+			p := row.crowd(s)
+			var page native.SessionMailPage
+			var err error
+			if row.receipt {
+				_, err = s.receiptOf(p, session, fullScope, native.SessionReceiptRequest{})
+			} else {
+				ctx, cancel := context.WithTimeout(s.context(), row.within)
+				defer cancel()
+				page, err = s.mailOf(ctx, p, session, nil)
+			}
+			wait := time.Duration(page.RetryAfterMs) * time.Millisecond
+			if err != nil {
+				wait, _ = Wait(err)
+			}
+			require.Empty(t, page.Copies)
+			require.GreaterOrEqual(t, wait, shortRetryMin, "%v", err)
+			require.LessOrEqual(t, wait, shortRetryMax, "%v", err)
+		})
+	}
 }
 
 func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {

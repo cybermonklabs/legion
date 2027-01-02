@@ -30,6 +30,7 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 		decode:  native.DecodeSessionMailRequest,
 		id:      func(request native.SessionMailRequest) string { return request.RequestID },
 		judging: on,
+		soon:    true,
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 			page, err := s.readMail(ctx, on, caller, request)
 			if errors.Is(err, calls.ErrElsewhere) {
@@ -44,8 +45,8 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 }
 
 func (s *Service) readMail(ctx context.Context, on *judging, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
-	if !s.knowsEnd(ctx, on.p.answer, on.judged.answer) {
-		return native.SessionMailPage{}, on.explain(ctx, errNoKnownEnd)
+	if err := s.knowsEnd(ctx, on.p.answer, on.judged.answer); err != nil {
+		return native.SessionMailPage{}, on.explain(ctx, err)
 	}
 	page, err := s.calls.Mail(ctx, on.p.conns(), caller, request)
 	return page, on.explain(ctx, err)

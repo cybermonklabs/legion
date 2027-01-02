@@ -318,7 +318,7 @@ func (r *reporting) judgesOldest(box *reportBox) {
 		box.oldestRead = true
 	case why == forRight:
 		r.unread[unreadPrivate] = true
-	case why == chains.ForCopy || why == chains.ForTime:
+	case why == chains.ForCopy || why == chains.ForTime || why == chains.ForReader:
 		r.unread[unreadMailboxes] = true
 	case why == chains.ForOld:
 		r.unread[unreadOldCopy] = true

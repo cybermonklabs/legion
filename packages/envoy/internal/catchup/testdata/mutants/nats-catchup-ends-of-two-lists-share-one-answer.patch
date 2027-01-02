@@ -7,8 +7,8 @@
  				return result, on.explain(ctx, err)
  			}
  			if request.End != "" {
--				return s.endOnce(ctx, waiting, caller.Session, request.End, carryOut)
-+				return s.endOnce(ctx, waiting, caller.Session, "", carryOut)
+-				return s.endOnce(ctx, caller.Session, request.End, carryOut)
++				return s.endOnce(ctx, caller.Session, "", carryOut)
  			}
  			return carryOut()
  		},

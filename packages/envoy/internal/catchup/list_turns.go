@@ -38,6 +38,10 @@ func newChanges(atOnce, calls, bytes int) *pool {
 	return &pool{places: make(chan struct{}, atOnce), wait: placeTimeout, calls: calls, bytes: bytes}
 }
 
+func newTurns(atOnce int) *pool {
+	return &pool{places: make(chan struct{}, atOnce), calls: requestsAtOnce, bytes: pendingBytes}
+}
+
 func newFewCalls(atOnce int) *pool {
 	return &pool{places: make(chan struct{}, atOnce), calls: requestsAtOnce / 32, bytes: pendingBytes / 32}
 }
@@ -98,11 +102,11 @@ func (s *Service) takeList(p *logins, msg *nats.Msg) {
 	list.request, list.unread = native.DecodeSessionListRequest(msg.Data)
 	size := msg.Size()
 	msg.Data = nil
-	turns := s.changes
+	turns, waiting, stop := s.changes, ctx, cancel
 	if list.request.Start {
 		turns = s.signIns
+		waiting, stop = s.clock.WithTimeout(ctx, turns.wait)
 	}
-	waiting, stop := s.clock.WithTimeout(ctx, turns.wait)
 	serve := func() {
 		defer cancel()
 		defer stop()
@@ -148,9 +152,15 @@ func (s *Service) signInTurn(waiting context.Context, p *logins, session string)
 	return s.signIns.take(waiting)
 }
 
-func (s *Service) endOnce(ctx, waiting context.Context, session, list string, end func() (native.SessionListResult, error)) (native.SessionListResult, error) {
+func (s *Service) changeTurn(ctx context.Context) (done func(), err error) {
+	waiting, stop := s.clock.WithTimeout(ctx, s.changes.wait)
+	defer stop()
+	return s.changes.take(waiting)
+}
+
+func (s *Service) endOnce(ctx context.Context, session, list string, end func() (native.SessionListResult, error)) (native.SessionListResult, error) {
 	ended, err, _ := s.ends.Do(session+"."+list, func() (any, error) {
-		done, err := s.changes.take(waiting)
+		done, err := s.changeTurn(ctx)
 		if err != nil {
 			return nil, err
 		}

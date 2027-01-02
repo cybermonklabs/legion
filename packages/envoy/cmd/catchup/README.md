@@ -130,7 +130,7 @@ A text goes out only while the replica knows that the hub will end the connectio
 So the answering login asks the server, by `$SYS.REQ.USER.INFO`, how long its connection has to live, and compares that with the end of its sign-in.
 It asks when it is made, and with the first `mail` or `read` after each reconnect.
 The two may lie 10 seconds apart, for the clocks and the rounding.
-Where the server refuses the question, gives no answer within 2 seconds, or names no end or a later one, each `mail` and each `read` is `unavailable` and is counted as `no_known_end`.
+Where the server refuses the question, gives no answer within 2 seconds, or names no end or a later one, each `mail` and each `read` is `unavailable` and is counted as `no_known_end`. Where the server gave no answer, a `mail` names 1 to 2 seconds.
 The log then says `catch-up does not know when its answering connection ends`.
 The next of these calls makes the replica ask again, but for a refusal: that one holds until the next connect.
 Heartbeats and the other calls go on.
@@ -250,7 +250,7 @@ The replicas share this call and those [of the mail](#the-mail-of-a-session) thr
 
 1. A request that cannot be read is refused with `bad_request`. Without a valid `request_id` it gets no answer. It is counted and logged all the same.
 2. The header `Envoy-Role-Authority` states the caller's rights. It counts only if the context of the subject is the hash of these rights. Without exactly one that fits, the answer is `unavailable` with a wait of 60 seconds, and the log names a session but never the header.
-3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, between 2 and 10 for a sign-in that waited behind others, or between 1 and 2 while the session's list is being written. A `list` or a `mail` that failed after one of its reads had waited more than a second for a silent store also names 1 to 2 seconds. A `list` that found no free place among those reads does not.
+3. Every other answer comes within 9 seconds of the call, and that to a `mail` within 4.5, since a session without an answer asks again after 5. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, between 2 and 10 for a sign-in that waited behind others, or between 1 and 2 while the session's list is being written. A `mail` or a `receipt` that a crowd kept back names 1 to 2 seconds too: it was not begun in time, its time was up, it found no free place, another writer was first each time, or no leader answered. So does each of the three that failed after one of its reads had waited more than a second for a silent store. A `list` that found no free place among those reads does not.
 
 A replica reads each call of `list` as it comes, and only then lets it wait for a place, so calls of one kind hold up none of the other:
 
@@ -297,22 +297,27 @@ Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<
 
 | Call | What it does | At one time |
 | --- | --- | --- |
-| `mail` | Gives a page of the copies that the session lacks, those of the sessions that it replaced first, with what was lost | 2,048 |
-| `receipt` | Says up to where the session has handled its mail and which losses it knows of. The place in its record moves forward only | 2,048 |
+| `mail` | Gives a page of the copies that the session lacks, those of the sessions that it replaced first, with what was lost | 512 |
+| `receipt` | Says up to where the session has handled its mail and which losses it knows of. The place in its record moves forward only | 512 |
 | `refuse` | Says that the session's host can never take one copy. The sender hears of it, and no page has the copy again | 256 |
 
 Each call has its own bound, so reads of mail that hang hold up no receipt.
+A replica reads each `mail` and each `receipt` as it comes, and its time runs from then. Those above the 512 wait in the order in which they came, up to 32,768 calls and 64 MiB of each kind.
+One that is not begun 2.5 seconds after it came reads nothing any more, and is `unavailable` with a wait of 1 to 2 seconds.
+
+Where the stores are slow or a session has replaced many others, a `mail` may not come to all of their mailboxes in its time. Its page then has the copies of those that it came to, or names a wait of 1 to 2 seconds.
+The next `mail` that the same replica takes goes on behind the last of them. The session's own mail waits until one call has come to the end.
 
 After the sudden death of a server, a store that it led has no leader for 4 to 10 seconds, and nobody answers a question for it.
 A question from that time never gets an answer, so the service asks again each second, once for all calls of one kind, and goes on as soon as the new leader has answered.
-A `mail` waits for that, and for a free place among the reads, until its 9 seconds are almost over.
+A `mail` waits for that, and for a free place among the reads, until its 4.5 seconds are almost over.
 If it then still has no answer or no place, or if its connection breaks after more than a second of waiting, it is `unavailable` with a wait of 1 to 2 seconds, since the session gets no new mail before its first page.
-A page names the same short wait where the answer came, but too late to read all copies, or where the call waited more than a second for the list of private projects.
+A page names the same short wait where the answer came, but too late to read all copies, or where the list of private projects was not read in time.
 A `mail` or a `list` that comes while the service itself has lost its connection to a store's servers waits for it until 2 seconds before its end, and then reads.
 Where one of the service's connections breaks during such a call and the call fails for it, the wait is 1 to 2 seconds as well. A `list` that found no free place keeps its longer wait.
 Each replica writes one line when a store has given no answer for a second, `catch-up gets no answer from a store`, and one when its leader answers again, `catch-up gets answers from a store again`, with the time between in `silent_for`.
 
-A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, where the session's own mail waits only for fan-out to pass a handover that is less than 3 seconds old, where the replica that reads [old mail](#old-mail) met the session's list while it was being written, or where the call waited more than a second for its store, for a place or for the list of private projects, else 5 to 30.
+A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, where the session's own mail waits only for fan-out to pass a handover, where the replica that reads [old mail](#old-mail) met the session's list while it was being written, or where its time ended before it had read all, or where the call waited more than a second for its store, for a place or for the list of private projects. Else it waits for old mail, for a right, or for what no repeat brings nearer, and names 5 to 30.
 Its texts are judged on the connections that read the stores and on the one that answers.
 If any of them is lost or made anew before the page is sent, the page does not go out: the session hears `unavailable` in its place, and asks again after the wait. The call is counted as `not_sent`.
 Nothing is lost by that, since only a receipt moves a place.
@@ -438,7 +443,8 @@ A `mail` that needs old mail waits for up to 3 seconds for it. Where the copies 
 A replica that does not read hands such a `mail` on to the one that does, on `envoy.catchup.v1.old_mail.service.<session>.<context>`, where only `catchup-answer` may publish and subscribe.
 That one judges the call by the rights in its subject, as if the session had asked it, and sends the page to the session itself.
 One word comes back: `answered`, or the milliseconds after which to ask again. No text goes from one replica to another.
-Without a word within 5 seconds the page says when to ask again, and so it does at once where no replica reads, and the case is `reader_silent`.
+The question says in the header `Envoy-Catchup-Left-Ms` how much of the call's 4.5 seconds is left, and both replicas keep to that. A replica of an earlier release does not say it, and then it is 5 seconds.
+Without a word in that time a page that waits names 1 to 2 seconds. Where no replica reads, it goes out at once as it stands. The case is `reader_silent` both times. With less than 2 seconds left no replica is asked, and a page that waits names 1 to 2 seconds as well.
 The one that reads ends its reading 1 second before that, so that a `mail` whose mailboxes all wait for old mail still gets its page.
 A `mail` that has a copy to give is not handed on. A loss or a copy given again stands on each page until the session confirms it, so neither keeps old mail back.
 Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
@@ -630,7 +636,7 @@ That copy counts only if the look before found the same one: an agent that comes
 | `list_too_large` | `list` | The list would be above its limit |
 | `no_list` | `list`, `mail` | No list counts, and the session has to sign in first |
 | `page` | `mail`, `read` | A page that is whole, or that says `more` |
-| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note of a copy or of a handover less than 3 seconds old is behind, since the replica that reads [old mail](#old-mail) met the session's list while it was being written, or since a read of the call waited more than a second for its store or for a place |
+| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note of a copy or of a handover is behind, since the replica that reads [old mail](#old-mail) met the session's list while it was being written, since the time of the call ended before it had read all, or since one of its reads waited more than a second for its store or for a place |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for [old mail](#old-mail), or for anything else that cannot be read or judged now |
 | `handed_on` | `mail` | The replica that reads [old mail](#old-mail) has answered the session instead of this one. It counts nothing here for that |
 | `gaps_full` | `mail` | The record holds 32 gaps or more that no receipt has named, and the page gives the first 32 of them alone |

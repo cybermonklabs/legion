@@ -142,7 +142,7 @@ func TestAMailboxIsReadToItsEndOnlyWhereThePageSaysSo(t *testing.T) {
 
 func TestACopyOfAHostIsUnreadByTheStoreThatLacksIt(t *testing.T) {
 	t.Parallel()
-	for why, want := range map[chains.Why]string{chains.ForOld: "old_copy", chains.ForCopy: "mailboxes", chains.ForTime: "mailboxes"} {
+	for why, want := range map[chains.Why]string{chains.ForOld: "old_copy", chains.ForCopy: "mailboxes", chains.ForTime: "mailboxes", chains.ForReader: "mailboxes"} {
 		require.Equal(t, want, unreadBy(why), why)
 	}
 }

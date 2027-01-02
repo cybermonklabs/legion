@@ -3,6 +3,7 @@
 package calls
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,6 +123,49 @@ func TestAHandoverIsFoundBehindABrokenHeaderOfSomebodyElse(t *testing.T) {
 	renewed.FirstSeq, renewed.FirstWrite = &foreign, ownWrite
 	s.plant(replaced, renewed)
 	require.Equal(t, map[string]uint64{replaced: others}, reached(s.mail(session, nil)))
+}
+
+func TestASessionComesToItsOwnMailThroughManyMailboxesAtASlowStore(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, count = "ses_a", 96
+	const calls = count/readsAtOnce + 2
+	s.signIn(session, ownTopic)
+	names, known := make([]string, count), make([]map[string]any, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("ses_old_%02d", i)
+		known[i] = map[string]any{"session": names[i], "since": 1}
+	}
+	s.replaces(session, names...)
+	body, err := json.Marshal(map[string]any{"v": 1, "sessions": known, "left_out": 0})
+	require.NoError(t, err)
+	s.put(recordsBucket+"replaced."+session, body)
+	oldest := names[count-1]
+	s.holds(oldest, nil)
+	s.holds(session, nil)
+	s.fanoutPasses(s.lastNumber())
+	slow := s.equips(s.startReplica(testnats.StartProxy(t, s.cluster.URLs()[0], testnats.ProxyLatency(60*time.Millisecond)).URL()))
+
+	var came []string
+	for call := 1; !slices.Contains(came, session); call++ {
+		require.LessOrEqual(t, call, calls, "no call comes to the last mailbox")
+		ctx, cancel := context.WithTimeout(s.context(), 4500*time.Millisecond)
+		began := testwait.Now()
+		page, err := s.mailOf(ctx, slow, session, nil)
+		cancel()
+		require.NoError(t, err)
+		t.Logf("call %d: %s, %d names left, copies of %q", call, testwait.Now().Sub(began), page.MoreMailboxes, sessionsOf(page))
+		came = append(came, slices.Compact(sessionsOf(page))...)
+		if !Gives(page) {
+			require.NotZero(t, page.MoreMailboxes)
+			require.NotContains(t, page.Through, session)
+			wait := time.Duration(page.RetryAfterMs) * time.Millisecond
+			require.True(t, wait >= shortRetryMin && wait <= shortRetryMax, "it waits %s", wait)
+			continue
+		}
+		s.saves(session, page)
+	}
+	require.Equal(t, []string{oldest, session}, came)
 }
 
 func TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail(t *testing.T) {

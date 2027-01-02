@@ -21,12 +21,15 @@ import (
 
 const (
 	handedOnFor    = 5 * time.Second
+	wordWithin     = 200 * time.Millisecond
 	handedOnAtOnce = 2048
 	wordAnswered   = "answered"
+	headerLeft     = "Envoy-Catchup-Left-Ms"
 )
 
 var (
 	errAnswered   = errors.New("the replica that reads old mail has answered")
+	errNoTimeLeft = errors.New("no time was left to ask the replica that reads old mail")
 	oldMailPrefix = strings.TrimSuffix(natsgrant.CatchupOldMail, "*.*")
 )
 
@@ -39,13 +42,24 @@ func refusesHandOn(err error) bool {
 }
 
 func (s *Service) handsOn(ctx context.Context, p *logins, msg *nats.Msg, caller calls.Caller, page native.SessionMailPage) (native.SessionMailPage, error) {
-	again, err := s.asksTheReader(ctx, p, &nats.Msg{
+	ends, _ := ctx.Deadline()
+	left := min(time.Until(ends), mailWithin) - wordWithin
+	if left < leftToAnswer {
+		return comesSoon(page), nil
+	}
+	again, err := s.asksTheReader(ctx, p, left, &nats.Msg{
 		Subject: oldMailPrefix + caller.Session + "." + caller.ContextID, Data: msg.Data,
-		Header: nats.Header{rolecaller.AuthorityHeader: msg.Header.Values(rolecaller.AuthorityHeader)},
+		Header: nats.Header{
+			rolecaller.AuthorityHeader: msg.Header.Values(rolecaller.AuthorityHeader),
+			headerLeft:                 {strconv.FormatInt(left.Milliseconds(), 10)},
+		},
 	})
 	switch {
 	case err != nil:
 		s.oldMailSilent(fmt.Errorf("ask the replica that reads old mail: %w", err))
+		if errors.Is(err, context.DeadlineExceeded) && p.answer.refusedHandOn.Load() != p.answer.connection() {
+			return comesSoon(page), nil
+		}
 	case again == 0:
 		return page, errAnswered
 	case page.RetryAfterMs != 0:
@@ -54,11 +68,19 @@ func (s *Service) handsOn(ctx context.Context, p *logins, msg *nats.Msg, caller 
 	return page, nil
 }
 
-func (s *Service) asksTheReader(ctx context.Context, p *logins, question *nats.Msg) (again uint64, err error) {
+func comesSoon(page native.SessionMailPage) native.SessionMailPage {
+	if page.RetryAfterMs != 0 {
+		after, _ := calls.Wait(calls.Soon(errNoTimeLeft))
+		page.RetryAfterMs = uint64(after.Milliseconds())
+	}
+	return page
+}
+
+func (s *Service) asksTheReader(ctx context.Context, p *logins, within time.Duration, question *nats.Msg) (again uint64, err error) {
 	if connection := p.answer.connection(); connection == 0 || p.answer.refusedHandOn.Load() == connection {
 		return 0, nats.ErrPermissionViolation
 	}
-	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, handedOnFor)
+	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, within)
 	defer cancel()
 	word, err := p.answer.RequestMsgWithContext(ctx, question)
 	if err != nil {
@@ -75,11 +97,8 @@ func (s *Service) asksTheReader(ctx context.Context, p *logins, question *nats.M
 
 func (s *Service) takesHandedOn(p *logins) (stop func(), err error) {
 	sub, err := p.answer.Subscribe(natsgrant.CatchupOldMail, func(msg *nats.Msg) {
-		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), handedOnFor)
-		s.handedOn <- struct{}{}
-		p.underWay.Go(func() {
-			defer cancel()
-			defer func() { <-s.handedOn }()
+		left := leftOf(msg)
+		s.inLine(p, s.handedOn, left, left-leftToAnswer, msg.Size(), func(ctx context.Context) {
 			word := wordAnswered
 			if again := s.answersFor(ctx, p, msg); again != 0 {
 				word = strconv.FormatInt(again.Milliseconds(), 10)
@@ -100,6 +119,14 @@ func (s *Service) takesHandedOn(p *logins) (stop func(), err error) {
 			<-ended
 		}
 	}, nil
+}
+
+func leftOf(question *nats.Msg) time.Duration {
+	ms, err := strconv.ParseUint(question.Header.Get(headerLeft), 10, 32)
+	if err != nil {
+		return handedOnFor
+	}
+	return min(time.Duration(ms)*time.Millisecond, handedOnFor)
 }
 
 func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (again time.Duration) {
@@ -131,7 +158,7 @@ func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (aga
 			err = on.explain(ctx, errNotSent)
 		}
 	}
-	again, _ = calls.Wait(err)
+	again, _ = calls.Wait(soonInACrowd(ctx, err))
 	return again
 }
 

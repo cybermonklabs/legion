@@ -63,7 +63,7 @@ func (s *Service) operatorCalls() (served []servedCall) {
 		{verbGiveAgain, native.CatchupOperatorGiveAgainSubject, operatorRequest.namesMail, s.carryOutGiveAgain},
 		{verbSetPlace, native.CatchupOperatorSetPlaceSubject, operatorRequest.namesSession, s.carryOutSetPlace},
 	} {
-		served = append(served, s.inTime(call.verb, call.subject, turns, func(ctx context.Context, p *logins, msg *nats.Msg) string {
+		served = append(served, s.inTime(call.verb, call.subject, callLimit, callLimit, turns, func(ctx context.Context, p *logins, msg *nats.Msg) string {
 			return s.serveOperator(ctx, p, msg, call)
 		}))
 	}
@@ -140,7 +140,7 @@ func (s *Service) stopsMail(ctx context.Context, p *logins) lists.Case {
 		return lists.StoreSettings
 	case err != nil:
 		return calls.BuildRefused
-	case !s.knowsEnd(ctx, p.answer, p.answer.connection()):
+	case s.knowsEnd(ctx, p.answer, p.answer.connection()) != nil:
 		return calls.NoConnectionEnd
 	}
 	return ""

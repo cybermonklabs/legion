@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A session gets its mail sooner when many sessions ask at once, as after the death of a hub server.
+  Until now the read service worked for up to 9 seconds on a question that its session had given up
+  after 5, and then began again on the next one. Now it answers each question for mail within 4.5
+  seconds, with a page or with a wait of 1 to 2 seconds, and a question whose turn does not come in
+  2.5 seconds costs no reading. A question that the crowd kept back comes again after 1 to 2 seconds,
+  where it could wait for up to 30. A session that has replaced many others gets their mail in parts
+  where the stores are slow.
+time: 2027-01-02T14:00:00Z
+custom:
+    Issue: INFRA-8632

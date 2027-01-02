@@ -307,18 +307,21 @@ func TestWithoutAKnownEndNoTextGoesOut(t *testing.T) {
 	ends := func(left time.Duration, err error) func(*catchup.Service) {
 		return func(s *catchup.Service) { s.EndsBy(func() (time.Duration, error) { return left, err }) }
 	}
-	for name, with := range map[string]benchWith{
-		"the server refuses the question":       {asksEnd: true, grant: &refused},
-		"the server never ends the connection":  {asksEnd: true, grant: &never},
-		"the server gives no answer":            {prepare: ends(0, errors.New("no answer"))},
-		"the end is later than the sign-in has": {prepare: ends(natsgrant.MailLoginLife+11*time.Second, nil)},
+	for name, row := range map[string]struct {
+		with        benchWith
+		least, most time.Duration
+	}{
+		"the server refuses the question":       {benchWith{asksEnd: true, grant: &refused}, calls.RetryMin, calls.RetryMax},
+		"the server never ends the connection":  {benchWith{asksEnd: true, grant: &never}, calls.RetryMin, calls.RetryMax},
+		"the server gives no answer":            {benchWith{prepare: ends(0, errors.New("no answer"))}, soonMin, soonMax},
+		"the end is later than the sign-in has": {benchWith{prepare: ends(natsgrant.MailLoginLife+11*time.Second, nil)}, calls.RetryMin, calls.RetryMax},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			with.calls = givesMail()
-			b := startBench(t, with)
-			requireNoText(t, b.mail(t))
-			requireNoText(t, b.mail(t))
+			row.with.calls = givesMail()
+			b := startBench(t, row.with)
+			requireNoTextFor(t, b.mail(t), row.least, row.most)
+			requireNoTextFor(t, b.mail(t), row.least, row.most)
 			require.Zero(t, b.calls.asked.Load(), "a page was read that cannot go out")
 			require.Equal(t, benchPlaces, *b.receipt(t).Result)
 			require.Equal(t, native.HeartbeatPresenceStands, b.beat(t, "c1", nil).Presence)
@@ -369,7 +372,7 @@ func TestEachVerbHasItsOwnBound(t *testing.T) {
 		verb  string
 		bound int64
 		taken *atomic.Int64
-	}{{native.SessionCallVerbMail, 2048, &mails}, {native.SessionCallVerbRefuse, 256, &refusals}} {
+	}{{native.SessionCallVerbMail, turnsAtOnce, &mails}, {native.SessionCallVerbRefuse, 256, &refusals}} {
 		for range row.bound + 8 {
 			b.call(t, row.verb, "ses_hangs")
 		}
@@ -381,7 +384,7 @@ func TestEachVerbHasItsOwnBound(t *testing.T) {
 	require.NotNil(t, b.receipt(t).Result)
 	require.Equal(t, &listEnded, b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Result)
 	requireUnknownMail(t, b.beat(t, "c1", &native.HeartbeatMailRequest{}), calls.RetryMin, calls.RetryMax)
-	require.EqualValues(t, 2048, mails.Load())
+	require.EqualValues(t, turnsAtOnce, mails.Load())
 	require.EqualValues(t, 256, refusals.Load())
 }
 
@@ -536,4 +539,73 @@ func TestAServerThatRefusesOneCallLeavesTheOthers(t *testing.T) {
 	require.NotNil(t, b.refuse(t).Result)
 	require.Equal(t, native.HeartbeatPresenceStands, b.beat(t, "c1", nil).Presence)
 	logtest.AwaitLogged(t, b.logs, "the refused subscription to be logged", "refuses catch-up the calls of mail")
+}
+
+func TestACallThatACrowdKeepsBackHearsToComeAgainSoon(t *testing.T) {
+	t.Parallel()
+	mail := []string{native.SessionCallVerbMail}
+	both := append(mail, native.SessionCallVerbReceipt)
+	nothing := func(*testing.T, *bench, string) (ends func()) { return func() {} }
+	noTurn := func(_ *testing.T, b *bench, verb string) (ends func()) { return b.service.FillCalls(verb) }
+	for _, row := range []struct {
+		name  string
+		verbs []string
+		with  benchWith
+		crowd func(t *testing.T, b *bench, verb string) (ends func())
+		ends  time.Duration
+		works bool
+	}{
+		{name: "the line is full", verbs: both, with: benchWith{calls: givesMail(), prepare: (*catchup.Service).FillLines}, crowd: nothing},
+		{name: "its turn does not come", verbs: both, with: benchWith{calls: givesMail()}, crowd: noTurn, ends: turnWithin},
+		{name: "its time ends while it is read", verbs: mail, crowd: nothing, ends: mailWithin, works: true},
+		{name: "no time is left for the reader of old mail", verbs: mail, with: benchWith{calls: needsAnother(), late: 3 * time.Second}, crowd: nothing, works: true},
+		{name: "the reader of old mail gives no word", verbs: mail, with: benchWith{calls: needsAnother()}, crowd: func(t *testing.T, b *bench, _ string) (ends func()) {
+			b.readsOldMail(t, func(*natsgo.Msg) {})
+			return func() {}
+		}, ends: handsOnFor, works: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			read := make(chan struct{})
+			if row.with.calls == nil {
+				row.with.calls = givesMail()
+				row.with.calls.mail = func(calls.Caller, native.SessionMailRequest) (native.SessionMailPage, error) {
+					<-read
+					return benchPage, nil
+				}
+			}
+			b := startBench(t, row.with)
+			defer close(read)
+			for _, verb := range row.verbs {
+				ends := row.crowd(t, b, verb)
+				until := b.clock.Now().Add(row.ends)
+				id := b.call(t, verb, benchSession)
+				if row.ends != 0 {
+					testwait.Eventually(t, "the "+verb+" to be read", func() bool { return b.calls.asked.Load() != 0 || !row.works })
+					b.clock.AwaitArmedAt(t, "the end of the wait of a "+verb, until)
+					b.clock.Advance(row.ends)
+				}
+				requireWait(t, waitOf(t, b, verb, id), soonMin, soonMax)
+				ends()
+			}
+			require.Equal(t, row.works, b.calls.asked.Load() != 0, "it begins to read")
+		})
+	}
+}
+
+func waitOf(t *testing.T, b *bench, verb, id string) (ms uint64) {
+	t.Helper()
+	var refusal *native.SessionCallRefusal
+	if verb == native.SessionCallVerbReceipt {
+		refusal = hear(t, b, id, native.DecodeSessionReceiptAnswer).Refusal
+	} else {
+		answer := hear(t, b, id, native.DecodeSessionMailAnswer)
+		if answer.Result != nil {
+			return answer.Result.RetryAfterMs
+		}
+		refusal = answer.Refusal
+	}
+	require.NotNil(t, refusal)
+	require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code)
+	return refusal.RetryAfterMs
 }

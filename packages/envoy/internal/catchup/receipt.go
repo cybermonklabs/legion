@@ -14,6 +14,7 @@ func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (o
 		verb:   native.SessionCallVerbReceipt,
 		decode: native.DecodeSessionReceiptRequest,
 		id:     func(request native.SessionReceiptRequest) string { return request.RequestID },
+		soon:   true,
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
 			return s.calls.Receipt(ctx, p.conns(), caller, request)
 		},

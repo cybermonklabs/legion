@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
@@ -106,13 +107,14 @@ type Calls struct {
 	taken  map[takenEntry]int64
 	hidden map[string]hiddenLate
 	asked  map[string]time.Time
+	rounds map[string]round
 
 	searches, singles sync.Map
 	oneTurn           chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, oneTurn: make(chan struct{}, 1)}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, rounds: map[string]round{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.
@@ -140,6 +142,14 @@ func againSoon(err error, soon bool) error {
 	return soonAgain{err}
 }
 
+func soonInACrowd(ctx context.Context, store *stores.Store, err error) error {
+	soon := ctx.Err() != nil || store.MetSilence()
+	for _, met := range []error{context.DeadlineExceeded, stores.ErrNoPlace, bus.ErrNoLeaderAnswered, lists.ErrChanged} {
+		soon = soon || errors.Is(err, met)
+	}
+	return againSoon(err, soon)
+}
+
 // Soon gives err the shortest time of Wait, for a call that failed while a connection of its service was lost or made
 // anew. An error that says that others had taken all places keeps its time.
 func Soon(err error) error {
@@ -163,8 +173,8 @@ func inTimeToSayWhy(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
 // drawn at random between Min and Max. It is shorter for a sign-in that waited behind others. It is shortest where the
-// list is being written, since that is soon over, where the call has waited long for a store, or for Mail a place, and
-// for an error of Soon.
+// list is being written, since that is soon over, where the call has waited long for a store, where a crowd has kept a
+// Mail or a Receipt back, and for an error of Soon.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
 	decidesLater := errors.As(err, &again)

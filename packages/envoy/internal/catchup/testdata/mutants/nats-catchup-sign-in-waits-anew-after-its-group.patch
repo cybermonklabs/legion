@@ -13,4 +13,4 @@
 +	return s.signIns.take(anew)
  }
  
- func (s *Service) endOnce(ctx, waiting context.Context, session, list string, end func() (native.SessionListResult, error)) (native.SessionListResult, error) {
+ func (s *Service) endOnce(ctx context.Context, session, list string, end func() (native.SessionListResult, error)) (native.SessionListResult, error) {

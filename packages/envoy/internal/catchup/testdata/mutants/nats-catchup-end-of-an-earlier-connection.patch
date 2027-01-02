@@ -3,12 +3,20 @@
 # must fail: TestAKnownEndIsThatOfOneConnection
 --- a/packages/envoy/internal/catchup/logins.go
 +++ b/packages/envoy/internal/catchup/logins.go
-@@ -236,7 +236,7 @@
- }
- 
- func (s *Service) knowsEnd(ctx context.Context, l *login, connection uint64) bool {
--	if connection == 0 || l.endKnown.Load() == connection {
-+	if connection == 0 || l.endKnown.Load() != 0 {
- 		return connection != 0
+@@ -287,14 +287,14 @@
+ 		return errNoKnownEnd
  	}
- 	select {
+ 	why := errNoKnownEnd
+-	if l.endKnown.Load() != connection {
++	if l.endKnown.Load() == 0 {
+ 		select {
+ 		case asked := <-l.askedEnd.DoChan("", func() (any, error) { return nil, s.learnEnd(l) }):
+ 			why = cmp.Or(asked.Err, why)
+ 		case <-ctx.Done():
+ 		}
+ 	}
+-	if l.endKnown.Load() != connection {
++	if l.endKnown.Load() == 0 {
+ 		return why
+ 	}
+ 	return nil

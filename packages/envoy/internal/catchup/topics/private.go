@@ -53,18 +53,25 @@ func (p *Private) Follow(conns stores.Conns, c clock.Clock) (stop func()) {
 // time that ctx has left: a store that does not answer holds up only what needs the list, and not the whole call. The list
 // is unread for connections that nobody follows.
 func (p *Private) List(ctx context.Context, conns stores.Conns) visible.PrivateList {
+	list, _ := p.Await(ctx, conns)
+	return list
+}
+
+// Await is List, and reports whether its time ended while that first reading was under way.
+func (p *Private) Await(ctx context.Context, conns stores.Conns) (list visible.PrivateList, late bool) {
 	p.mu.Lock()
 	reader := p.readers[conns]
 	p.mu.Unlock()
 	if reader == nil {
-		return visible.PrivateList{}
+		return visible.PrivateList{}, false
 	}
 	if deadline, limited := ctx.Deadline(); limited {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
 		defer cancel()
 	}
-	return reader.Await(ctx)
+	list = reader.Await(ctx)
+	return list, ctx.Err() != nil
 }
 
 func (p *Private) ended(err error) {

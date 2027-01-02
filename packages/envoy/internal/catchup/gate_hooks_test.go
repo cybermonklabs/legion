@@ -169,4 +169,5 @@ func TestARefusedBuildIsLoggedOnceUntilTheGateServesOrGivesAnotherReason(t *test
 		require.EqualValues(t, refused, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`), now.what)
 		require.Equal(t, logged, strings.Count(b.logs.String(), `"case":"build_refused"`), now.what)
 	}
+	requireNoTextFor(t, b.mail(t), soonMin, soonMax)
 }
