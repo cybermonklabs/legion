@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -68,6 +70,19 @@ func (p *privateProjects) withholdsPost(target sendTarget, subject string, item 
 	}
 	verdict := p.frameVerdict(target.sessionID, subject, frame, func() mailAccess { return p.mailAccessOf(target.entry) })
 	return verdict.reason == withheldPrivateProject, nil
+}
+
+func (d *listenerDeps) refusesPost(ctx context.Context, target sendTarget, subject string, item contracts.Envelope) (bool, error) {
+	withheld, err := d.privateProjects.withholdsPost(target, subject, item)
+	if !withheld || !target.hasEntry {
+		return withheld, err
+	}
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
+	defer cancel()
+	if target.entry, err = d.sessions.RefreshFromLeader(ctx, target.sessionID); err != nil {
+		return false, nil
+	}
+	return d.privateProjects.withholdsPost(target, subject, item)
 }
 
 func unnamedPrivateRole(held mailAccess, private visible.PrivateList, role string) bool {

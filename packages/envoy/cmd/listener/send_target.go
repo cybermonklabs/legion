@@ -222,11 +222,11 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 		}
 	}
 	if target.repeat == nil {
-		withheld, err := d.privateProjects.withholdsPost(*target, duty.subject, duty.item)
+		refuses, err := d.refusesPost(ctx, *target, duty.subject, duty.item)
 		if err != nil {
 			return sendDecision{}, err
 		}
-		if withheld {
+		if refuses {
 			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: listenerwire.NoLoginForPost}, nil
 		}
 	}

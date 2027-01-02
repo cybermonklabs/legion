@@ -360,7 +360,8 @@ func (rig *endpointsRig) sendAsDispatch(t *testing.T, sessionID string, fields m
 // TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath sends a post of a private project as Dispatch does, through the route and
 // through the resolve. An agent whose present login names another project gets it on neither path: the answer is a refusal that says
 // why, the stream stores nothing, and nobody is woken. An agent whose login names the project gets the same post, and so does one whose
-// posts a later session reads, since that session's login decides then.
+// posts a later session reads, since that session's login decides then. An agent that registered with such a login through another
+// listener gets it too while this listener's copy still holds the login before.
 func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 	t.Parallel()
 	rig := newEndpointsRig(t)
@@ -369,12 +370,20 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 	rig.readsListEntries(t)
 	rig.deps.delivery.recipients.clock = clock.Real()
 	rig.serve(t)
+	loginFor := func(project string) func(*session.SessionEntry) {
+		return func(entry *session.SessionEntry) {
+			entry.Projects, entry.BrokerToken, entry.ProjectsCheckedAt = []string{project}, true, time.Now().UnixMilli()
+		}
+	}
 	registered := func(t *testing.T, sessionID, project string) {
 		rig.register(t, sessionID, deliveryModes(nil))
 		rig.standIn(t, sessionID)
-		rig.storeEntry(t, sessionID, func(entry *session.SessionEntry) {
-			entry.Projects, entry.BrokerToken, entry.ProjectsCheckedAt = []string{project}, true, time.Now().UnixMilli()
-		})
+		rig.storeEntry(t, sessionID, loginFor(project))
+	}
+	registeredElsewhereSince := func(t *testing.T, sessionID, project string) {
+		registered(t, sessionID, "INFRA")
+		rig.deps.sessions.StopWatch()
+		rig.putEntry(t, sessionID, loginFor(project))
 	}
 	listed := func(t *testing.T, sessionID, project string) { rig.putListEntry(t, sessionID, project, nil) }
 	handedOn := func(t *testing.T, sessionID, project string) {
@@ -393,6 +402,7 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 		{"on the new path, for another project", "ses_left_there", "INFRA", listed, listenerwire.DispatchOutcomeRefused},
 		{"on the new path, for this project", "ses_stayed_there", "PRIV", listed, sessionStateStopped},
 		{"on the new path, for another project, and a session for this one reads its posts", "ses_replaced", "INFRA", handedOn, sessionStateStopped},
+		{"registered, for this project since this listener's copy", "ses_back", "PRIV", registeredElsewhereSince, sessionStateConnected},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.joins(t, row.sessionID, row.project)
@@ -409,8 +419,6 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 			if said, _ := resolved["error"].(string); resolved["outcome"] != row.outcome || said != refusal {
 				t.Errorf("the resolve answers %v, want the outcome %s and the error %q", resolved, row.outcome, refusal)
 			}
-			awaitNoWakeInFlight(t, rig.deps.wakes)
-			woken := storedWakeCopies(t, rig.harness.client, wakeKindAgent, row.sessionID)
 			if sent := rig.sendAsDispatch(t, row.sessionID, map[string]any{"payload": payload}); sent.status != status || !strings.Contains(sent.raw, refusal) {
 				t.Errorf("the route answers %d %s, want %d and %q", sent.status, sent.raw, status, refusal)
 			}
@@ -422,7 +430,8 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 			if info.State.Subjects[subject] != stored {
 				t.Errorf("the stream holds %d posts for %s, want %d", info.State.Subjects[subject], row.sessionID, stored)
 			}
-			if row.outcome == listenerwire.DispatchOutcomeRefused && len(woken) != 0 {
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			if woken := storedWakeCopies(t, rig.harness.client, wakeKindAgent, row.sessionID); row.outcome == listenerwire.DispatchOutcomeRefused && len(woken) != 0 {
 				t.Errorf("the stream holds the wakes %v of %s, want none", woken, row.sessionID)
 			}
 		})

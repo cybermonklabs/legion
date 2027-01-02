@@ -6,7 +6,7 @@
 # must fail: TestThePrivateRecordVerdictByListingState/no_listing_object
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -32,7 +32,7 @@
+@@ -34,7 +34,7 @@
  	if refusal := frame.Refusal(); refusal != "" {
  		return frameDrops(refusal)
  	}
