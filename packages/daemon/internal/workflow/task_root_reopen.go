@@ -138,15 +138,11 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err := e.closeEarlierChecks(ctx, tx, checks, next, ""); err != nil {
 		return nil, err
 	}
-	start, err := e.branchStartOf(ctx, tx, *issue)
-	if err != nil {
-		return nil, err
-	}
 	started := *issue
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
 	started.NextChangeFollows, started.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
-	started.NextChangeStart = start
+	started.NextChangeStart = record.Merge{}
 	started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.TodoMoveSeq
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
@@ -158,9 +154,6 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	}
 	started, err = e.writeIssue(ctx, tx, started)
 	if err != nil {
-		return nil, err
-	}
-	if err := e.store.PutNextChangeStart(ctx, tx, key, start); err != nil {
 		return nil, err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, key, now); err != nil {
