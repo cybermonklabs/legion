@@ -214,7 +214,7 @@ const openView = async (page: Page, view: "Done" | "Open") => {
 
 for (const view of ["Done", "Open"] as const) {
   // SLOW(>=2s): 2.0 to 3.2 s in a gVisor pod - one load of the page at each of two widths
-  test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone`, async ({
+  test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone @webkit`, async ({
     hasTouch,
     page,
   }) => {
@@ -273,7 +273,8 @@ for (const [view, widths] of [
   ["Done", [860, 960]],
   ["Open", [740, 840]],
 ] as const) {
-  test(`in ${view} Title stays in its place where the longest key leaves it no room, and a key takes two lines at most`, async ({
+  // SLOW(>=2s): 1.2 to 1.8 s in Chromium and 2.8 to 3.4 s in WebKit in a gVisor pod - the page at two widths after its first load
+  test(`in ${view} Title stays in its place where the longest key leaves it no room, and a key takes two lines at most @webkit`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -299,46 +300,63 @@ for (const [view, widths] of [
   });
 }
 
-// SLOW(>=2s): 4.0 s in WebKit in a gVisor pod - one load of the page at each of two widths
-test("in Done each title starts on the first line of its row, and its second line says that it goes on @webkit", async ({
-  page,
-}) => {
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ height: 900, width });
-    await openView(page, "Done");
-    const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll((links) =>
-      links.map((link) => {
-        const words = document.createRange();
-        words.selectNodeContents(link);
-        const top = link.closest("[title]")?.getBoundingClientRect().top ?? Number.NaN;
-        const height = Number.parseFloat(getComputedStyle(link).lineHeight);
-        const lineOf = (drawn: DOMRect) => Math.floor((drawn.top - top) / height);
-        const lines = [...words.getClientRects()].map(lineOf);
-        const beside = [
-          ...(link.parentElement?.querySelectorAll("a[title], [data-testid^=issue-progress-]") ??
-            []),
-        ].map((part) => lineOf(part.getBoundingClientRect()));
-        return {
-          besideItsSecondLine: beside.includes(1) && !beside.includes(0),
-          endsUnsaid: Math.max(...lines) > 1 && !lines.includes(1),
-          onFirstLine: lines[0] === 0,
-          title: link.textContent,
-        };
-      })
-    );
-    expect(titles, `at ${width} px`).toEqual(
-      rows.map(({ parent, progress, title }) => ({
-        besideItsSecondLine: parent !== null || progress.tasks !== null,
-        endsUnsaid: false,
-        onFirstLine: true,
-        title,
-      }))
-    );
-  }
-});
+for (const view of ["Done", "Open"] as const) {
+  // SLOW(>=2s): 2.4 s in Chromium and 3.1 s in WebKit in a gVisor pod - one load of the page at each of two widths
+  test(`in ${view} each title starts on the first line of its row, and its second line says that it goes on @webkit`, async ({
+    page,
+  }) => {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await openView(page, view);
+      const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll(
+        (links, view) =>
+          links.map((link) => {
+            const words = document.createRange();
+            words.selectNodeContents(link);
+            const { top } = (link.closest("[title]") ?? link).getBoundingClientRect();
+            const height = Number.parseFloat(getComputedStyle(link).lineHeight);
+            const lineOf = (drawn: DOMRect) => Math.floor((drawn.top - top) / height);
+            const lines = [...words.getClientRects()].map(lineOf);
+            const beside = [
+              ...(link.parentElement?.querySelectorAll(
+                "a:not([data-issue-link]), [data-testid^=issue-progress-]"
+              ) ?? []),
+            ].map((part) => lineOf(part.getBoundingClientRect()));
+            return {
+              endsUnsaid: Math.max(...lines) > 1 && !lines.includes(1),
+              onFirstLine: lines[0] === 0,
+              parentAndCounts:
+                beside.length === 0
+                  ? "none"
+                  : view === "Done"
+                    ? `on line ${Math.min(...beside) + 1}`
+                    : Math.min(...beside) > Math.min(1, ...lines.slice(-1))
+                      ? "under the title"
+                      : "in the title",
+              title: link.textContent,
+            };
+          }),
+        view
+      );
+      expect(titles, `at ${width} px`).toEqual(
+        rows.map(({ parent, progress, title }) => ({
+          endsUnsaid: false,
+          onFirstLine: true,
+          parentAndCounts:
+            parent === null && progress.tasks === null
+              ? "none"
+              : view === "Done"
+                ? "on line 2"
+                : "under the title",
+          title,
+        }))
+      );
+    }
+  });
+}
 
 // SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
-test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar", async ({
+test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar @webkit", async ({
   page,
 }) => {
   const listed = Array.from({ length: 40 }, (_, index) =>
