@@ -105,10 +105,11 @@ type Deps struct {
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
 	// RoleClaims and Sessions are where a role route's holder is resolved (roleresolution.ResolveHolder,
-	// resolveRoleHolders): role claims read from the role bucket and holders read from the
-	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roleresolution.Buckets for both, reading on the connection the outbox publishes through (Publisher),
-	// so the publisher hold's test of that connection covers these reads too.
+	// resolveRoleHolders), which writes to neither. cmd/dispatch passes one roleresolution.Buckets for
+	// both, reading the role and session buckets on the connection the outbox publishes through
+	// (Publisher), so the publisher hold's test of that connection covers these reads too. Where
+	// Dispatch asks the role service who holds a role, RoleClaims reads on that service's own
+	// connection, which the hold's test does not cover.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,

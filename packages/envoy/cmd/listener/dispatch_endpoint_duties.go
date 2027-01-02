@@ -188,7 +188,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	}
 	switch {
 	case errors.Is(err, errSendAnswered):
-		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{})
+		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{Stored: true})
 	case err != nil:
 		return "", nil, d.refusedSend(err)
 	}
@@ -205,7 +205,10 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
 	}
-	connection := target.connection(ctx, d, logger, request.ConnectedOnly && target.repeat == nil)
+	if target.repeat != nil {
+		return answered(target.connection(ctx, d, logger, false), listenerwire.SendsResolveAnswer{Stored: true})
+	}
+	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
 	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
@@ -213,8 +216,6 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	return answered(connection, answer)
 }
 
-// refusedSend makes err the request's own fault where the send route answers it with a 400, a 403 or a 413.
-// A refusal after an earlier try of the same publish went unanswered is no such fault: that try may be stored.
 func (d *listenerDeps) refusedSend(err error) error {
 	var refused *errSendRefused
 	if errors.As(err, &refused) {
@@ -326,7 +327,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
 	}
-	if err := records.Err(); err != nil && !errors.Is(err, kvwatch.ErrRefilling) {
+	if err := records.Err(); knownNeverOpened(err) {
 		return "", nil, err
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
