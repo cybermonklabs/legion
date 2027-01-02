@@ -8,6 +8,8 @@ It reads one commit with `git` and one image with `crane`, and it changes nothin
 The script has one row for each part of Legion v1:
 
 - Legion's parts of the plugins for Oh My Pi, Claude Code and Codex.
+  `packages/pi-legion` stays for a controller that a person starts.
+  Each file and each operation of the tool `legion` in it counts, except those that the script lists in `KEPT_PI_FILES` and `KEPT_OPERATIONS`.
 
 - The version checks between the daemon and these plugins.
   The one version number that the daemon still sends, `daemonApiVersion`, does not count.
@@ -24,23 +26,27 @@ The script has one row for each part of Legion v1:
 - The setting `acp_roles`.
 
 Each row has names: files, words in files, files in the image, words in the image's program `legion`, and commands that this program must not know.
-Changelogs, change notes, database migrations, the plans and research under `docs/`, and the script with this page do not count.
+A word counts in the whole tree, or in the folders that its row gives for it.
+Changelogs, change notes, database migrations, the plans and research under `docs/`, links, and the script with this page do not count.
+Each run prints how many files it read, in which folders, and how many it left out for each of these reasons.
 
 ## How to run it
 
 `old-way-gone.py --control <commit> --control-image <image> --rev <commit> --image <image> --record <file>` judges the commit `--rev` and the image `--image`.
 The control is a commit from before the first deletion, such as `a0aafce3ca9a`, and the worker image of a release from that time.
 An image is a reference such as `ghcr.io/cybermonklabs/legion-worker:<version>`, or a file that `crane export` wrote.
+The image of `--image` must be built from the commit `--rev`, which its program names in `legion version`.
 The clone must hold both commits with their files: `git fetch origin <commit>` gets one that is missing.
 
 - PASS, exit 0: the control has every name, and the commit and the image have none.
 
 - FAIL, exit 1: some name is left, and the script prints each with the first three places.
 
-- UNKNOWN, exit 2: the control does not have one of the names, so the search uses a wrong name; or a tree, an image or a route list could not be read.
+- UNKNOWN, exit 2: the control does not have one of the names, so the search uses a wrong name; or a tree, an image, a route or the list of operations could not be read; or the image is cut off or was built from another commit.
   Without an image the result is always UNKNOWN.
 
 Without `--rev` only the control runs, and EVERY ROW FOUND with exit 0 is its good result.
+An empty value, and `--image` without `--rev`, are refused with exit 2.
 
 The table compares the lines of each row, Go and TypeScript without tests, with the estimate of the design.
 It also counts the new lines that replaced them.
