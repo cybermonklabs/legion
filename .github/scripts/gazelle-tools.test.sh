@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gazelle-tools.sh: the key names each thing that Gazelle's programs are built from, `pack` copies their
-# entry out of Bazel's repo contents cache and `take` moves it into one, and the action restores what the
-# workflow saves and takes it only when the restore was complete.
+# entry out of Bazel's repo contents cache, and the action restores what the workflow saves and moves it
+# into that cache only when the restore was complete.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -81,24 +81,6 @@ FETCHED_INTO="$work/elsewhere" LEGION_GAZELLE_TOOLS="$work/none" bash "$action/g
 check "an entry outside the cache is an error" "$(is "$status" 1)"
 check "and nothing is packed" "$([[ ! -e $work/none ]] && echo true || echo false)"
 
-# take <contents cache>: on a copy of the packed entry, as a job restores it.
-take() {
-  rm -rf "$work/restored"
-  cp -a "$work/aside" "$work/restored"
-  LEGION_GAZELLE_TOOLS="$work/restored" LEGION_REPO_CONTENTS_CACHE="$1" bash "$action/gazelle-tools.sh" take > "$work/out" 2>&1
-}
-take "$work/new/contents"
-check "take gives the entry to Bazel's cache" "$(is "$(files "$work/new/contents")" "$entry")"
-mkdir -p "$work/built/hash/own"
-touch "$work/built/hash/own.recorded_inputs"
-take "$work/built"
-check "take leaves an entry that Bazel has built" "$(is "$(files "$work/built")" "./hash/own.recorded_inputs ")"
-check "and says so" "$(contains "$(cat "$work/out")" '^::notice::The kept programs')"
-status=0
-mkdir "$work/empty"
-LEGION_GAZELLE_TOOLS="$work/empty" bash "$action/gazelle-tools.sh" take > "$work/out" 2>&1 || status=$?
-check "nothing to take is an error" "$(is "$status" 1)"
-
 # caches <file>: what each of its steps does that uses actions/cache on the entry, with the path and the key.
 # GitHub finds an entry by both, so a restore that differs in either finds nothing.
 caches() {
@@ -120,7 +102,12 @@ check "the workflow looks up and saves one path and key" \
   "$(is "$(caches "$script_dir/../workflows/repository-cache.yaml")" "restore $place"$'\n'"save $place")"
 check "the action restores that path and key" "$(is "$(caches "$action/action.yml")" "restore $place")"
 check "the script uses that path" "$(contains "$(cat "$action/gazelle-tools.sh")" "^aside=.*:-${place%% *}}\$")"
-check "the action takes the entry only after a complete restore" \
-  "$(is "$(grep -B 2 'gazelle-tools.sh" take' "$action/action.yml" | head -n 1 | sed 's/^ *//')" "if: steps.restore.outputs.cache-hit == 'true'")"
+check "the action moves the entry only after a complete restore" \
+  "$(is "$(grep -A 1 'name: Move the entry' "$action/action.yml" | sed -n '2s/^ *//p')" "if: steps.restore.outputs.cache-hit == 'true'")"
+mkdir "$work/job"
+cp -a "$work/aside" "$work/job/gazelle-tools"
+move=$(sed -n '/^ *mkdir -p/,$p' "$action/action.yml")
+bash -euo pipefail -c "${move//\/tmp\/legion-bazel/$work/job}"
+check "the action moves the whole entry into Bazel's cache" "$(is "$(files "$work/job/repository-cache/contents")" "$entry")"
 
 summary "Gazelle's built programs"

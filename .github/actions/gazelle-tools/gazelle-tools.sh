@@ -10,7 +10,6 @@
 #                                Gazelle with its patches, Go and Bazel, as $GITHUB_WORKSPACE names them
 #        gazelle-tools.sh pack   build the entry where Bazel's cache has none, and copy it to the directory
 #                                that is saved and restored, which Bazel does not read
-#        gazelle-tools.sh take   move the restored entry into Bazel's cache
 set -euo pipefail
 
 aside=${LEGION_GAZELLE_TOOLS:-/tmp/legion-bazel/gazelle-tools}
@@ -43,16 +42,7 @@ pack() {
   du -sh "$aside"
 }
 
-take() {
-  local entries=("$aside"/*)
-  [ "${#entries[@]}" = 1 ] && [ -d "${entries[0]}" ] || fail "$aside does not hold one entry: ${entries[*]}"
-  mkdir -p "$cache"
-  # One rename, so Bazel never sees a part of the entry. Where Bazel has built its own by now, that one stays.
-  mv -T "${entries[0]}" "$cache/${entries[0]##*/}" ||
-    echo "::notice::The kept programs of Gazelle were not taken. Bazel has its own or builds them."
-}
-
 case ${1:-} in
-  key | pack | take) "$1" ;;
-  *) fail "usage: gazelle-tools.sh key|pack|take" ;;
+  key | pack) "$1" ;;
+  *) fail "usage: gazelle-tools.sh key|pack" ;;
 esac

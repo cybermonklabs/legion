@@ -11,7 +11,7 @@ paths:
       - 'unexpected key "cache-mode" for "job" section'
   .github/workflows/{ci,main-cache,test-target-run}.yaml:
     ignore:
-      - '^unexpected key "background" for step to (run shell command|execute action)\.'
+      - '^unexpected key "background" for step to run shell command\.'
   .github/workflows/{alpine-tools-mirror,dispatch-ci-inputs,release}.yaml:
     ignore:
       - 'unexpected key "cache-mode" for "workflow" section'
