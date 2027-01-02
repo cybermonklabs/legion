@@ -234,6 +234,7 @@ bun_test(
     size = "small",
     srcs = _PARSER_TESTS,
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+        "tests/block-id-paste-fixture.ts",
         "tests/cpu-time.ts",
     ],
     tags = ["resources:memory:1200"],
