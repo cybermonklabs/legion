@@ -2915,3 +2915,14 @@ request_role_tests(
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
 )
+
+# keep
+harness_test(
+    name = "export_iap_openapi",
+    size = "small",
+    timeout = "short",
+    src = "export-iap-openapi.sh",
+    args = ["$(rootpath :dispatch)", "$(rootpath :dispatch_test_plain)"],
+    data = [":dispatch", ":dispatch_test_plain"],
+    deadline = 60,
+)
