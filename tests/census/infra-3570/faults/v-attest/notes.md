@@ -90,6 +90,7 @@ its named assertion; the same test passes without any fault.
 - 8.2: T's failure of undelivered A is recorded as a defect and T's decision turns to pass.
 - 9.2: D's session gets no notice when A fails.
 - 10.2: D's running attempt is repointed to A's new attempt.
-Not shown on the joined test: fault 2 (daemon side; its patched test binary is not yet run), fault 7
+- 2.2: a daemon-side change. The return of A runs as a fresh agent in a new session, not in A's own.
+Not shown on the joined test: fault 7
 and faults 11 to 18. The original fault 11 patch fails earlier, at J's rerun, not at D's old report,
 and a narrower change that keeps only an unchecked dependent's pass did not fail the test.
