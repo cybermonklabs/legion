@@ -42,11 +42,13 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
+import { placeInView } from "../../lib/readers-place";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
@@ -90,7 +92,6 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
-import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName, Avatar } from "../refs/AgentName";
@@ -139,7 +140,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))

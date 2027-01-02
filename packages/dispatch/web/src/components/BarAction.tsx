@@ -49,7 +49,7 @@ export function PanelAction({
       readonly children?: never;
     }
   | {
-      readonly appearance: Exclude<PanelTriggerAppearance, { readonly kind: "bar" }>;
+      readonly appearance: Exclude<PanelTriggerAppearance, { readonly kind: "bar" | "text" }>;
       readonly children: ReactNode;
     }
 )): ReactNode {

@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
-import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { MODIFIER_KEYS } from "../../lib/modifier-keys";
-import { valueStore } from "../../lib/value-store";
+import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../components/panel-attribute";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
+import { valueStore } from "../lib/value-store";
+import { inputMethodKey } from "./inputMethodKey";
 
 export type KeymapScope =
   | "global"

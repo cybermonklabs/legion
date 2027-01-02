@@ -24,6 +24,7 @@ import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { appKeymap } from "../../hooks/keymap";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import {
   FIRST_SCREEN_TARGETS,
@@ -37,7 +38,6 @@ import { focusVisibleRing } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
-import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { setAnswerDraft, setAnswerPick } from "./answer-drafts";
 import {
