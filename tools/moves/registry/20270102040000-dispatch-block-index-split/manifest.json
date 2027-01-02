@@ -47,5 +47,5 @@
     "packages/envoy/ARCHITECTURE.md"
   ],
   "patches": ["diffs/build.diff", "diffs/references.diff"],
-  "patches_base": "fc89d94ba3581dc8e21ed20d194fd38efba77490"
+  "patches_base": "ee3381f4309787836401876cebeb3a11e47e3bb2"
 }

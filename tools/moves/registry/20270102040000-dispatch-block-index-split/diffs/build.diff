@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/dispatch/refs/BUILD.bazel b/packages/envoy/internal/dispatch/refs/BUILD.bazel
-index 59d15a39c79f309e7272d16208a1cc35c01b22dc..dd1b99f7ce6fde6b892aa51355d3a33db6884106 100644
+index 9e1ca8dde9e0099c1710dc3b91b8ff21ce5957ad..42b5c3cfb1ef92a5d9766a0ca6dbfa1113a6b69b 100644
 --- a/packages/envoy/internal/dispatch/refs/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/refs/BUILD.bazel
 @@ -31,9 +31,13 @@ go_library(
@@ -13,10 +13,10 @@ index 59d15a39c79f309e7272d16208a1cc35c01b22dc..dd1b99f7ce6fde6b892aa51355d3a33d
          "block_numbers.go",
          "block_stand.go",
 +        "block_targets.go",
+         "block_text_compaction.go",
          "block_texts.go",
          "blocks.go",
-         "blocks_respelled.go",
-@@ -49,6 +53,7 @@ go_library(
+@@ -50,6 +54,7 @@ go_library(
          "documents.go",
          "edge_names.go",
          "edge_statement.go",
@@ -24,7 +24,7 @@ index 59d15a39c79f309e7272d16208a1cc35c01b22dc..dd1b99f7ce6fde6b892aa51355d3a33d
          "event_post_marks.go",
          "excerpts.go",
          "external_ref.go",
-@@ -69,6 +74,7 @@ go_library(
+@@ -70,6 +75,7 @@ go_library(
          "nohooks.go",
          "nohooks_cache_counts.go",
          "one_source_seed.go",

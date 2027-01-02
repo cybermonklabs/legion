@@ -40,7 +40,7 @@ function plain(value: object): Record<string, unknown> {
 
 test("the shared role vectors hold their rows", () => {
   expect(readRequests.length).toBeGreaterThanOrEqual(26);
-  expect(reads.length).toBeGreaterThanOrEqual(98);
+  expect(reads.length).toBeGreaterThanOrEqual(106);
 });
 
 describe("decodeRoleLeaseReadRequest", () => {
@@ -119,11 +119,16 @@ describe("decodeRoleLeaseRead", () => {
     }
   });
 
-  test("the encoder refuses an unavailable read with no wait a caller can keep", () => {
+  test("the encoder refuses an unavailable read with no wait or epoch a caller can keep", () => {
     for (const retry_after_ms of [0, -1, 0.5, 2 ** 53]) {
       expect(() => encodeRoleLeaseRead({ result: "unavailable", retry_after_ms })).toThrow(
         TypeError
       );
+    }
+    for (const holder_epoch of [0n, -1n, 2n ** 53n]) {
+      expect(() =>
+        encodeRoleLeaseRead({ result: "unavailable", retry_after_ms: 1000, holder_epoch })
+      ).toThrow(TypeError);
     }
   });
 
@@ -149,7 +154,6 @@ describe("decodeRoleLeaseRead", () => {
       { ...notAllowed, retry_after_ms: 1000 },
       { ...unavailable, holder },
       { ...unavailable, holder: null },
-      { ...unavailable, holder_epoch: 8n },
       { ...lease, retry_after_ms: 1000 },
     ];
     for (const read of carrying) expect(() => encodeRoleLeaseRead(read)).toThrow(TypeError);

@@ -225,6 +225,7 @@ export type Debt =
             readonly messageId: string;
             readonly project: string;
             readonly storedAt: number;
+            readonly wasNamed?: boolean | undefined;
           }
         | undefined;
     }
@@ -775,7 +776,13 @@ const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
         subject: text,
         raw: text,
         handledElsewhere: z
-          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
+          .object({
+            from: text.optional(),
+            messageId: text,
+            project: z.string(),
+            storedAt: time,
+            wasNamed: z.boolean().optional(),
+          })
           .optional(),
       })
       .passthrough(),
