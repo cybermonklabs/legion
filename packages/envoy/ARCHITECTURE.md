@@ -4433,7 +4433,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The project's Legion daemon, the event store and each other login that reads the stream take those subjects past the listener, so nothing cuts the message for them later.
   The server makes the text with the lists' own functions, so a rule of the lists holds for the message without a second copy of it.
   The outbox asks about the event as the database stores it, since its own text for agents may have lost the project that an author's entry names (`placedNotices`), and the lists judge an author by that project too.
-  The message still says no more than that text: each agent that loses its origin there works in a private project other than the event's own, and the lists hide such an agent's origin from this reader.
+  Where the outbox could read which agents work in a private project, the message says no more than that text: each agent that loses its origin there works in a private project other than the event's own, and the lists hide such an agent's origin from this reader.
+  Where it could not, every agent loses its origin in that text, and the message keeps the origins that the lists show this reader.
   An agent that follows such a subject gets this text too, also where it may see more: it reads the rest in Dispatch.
   It gets no `result.recorded` or `result.retracted` of a hidden issue, since the text does not name that issue and the listener gives nobody a result that it cannot place.
   An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.
