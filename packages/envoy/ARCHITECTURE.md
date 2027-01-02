@@ -221,6 +221,8 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
   A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
+  A change of which nothing is taken, because each topic that it adds waits for the private projects, writes no list, and its answer names the one that stands.
+  Every other change writes one, also where nothing differs, so that an older call on the same base is not taken after it.
   Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
   Until then no call decides by that list, unless the entry is a mere renewal.
   A loss is noted in the session's record before the list goes on, so a stop between two writes can tell a loss twice and never hides one.
