@@ -4761,6 +4761,132 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 	}
 }
 
+// newerFixture gives a stand-in database (wayBackChainFixture) to testrollback.Newer, as a test of the
+// ways-back runner gives its database before the runner reads it, and logs each block Newer ran and the
+// versions the database records after it. FIXTURE_PROJECTS holds the project keys.
+const newerFixture = `package testrollback
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNewer(t *testing.T) {
+	d := newDatabase()
+	defer func() {
+		ran, _ := json.Marshal(append([]string{}, d.ran...))
+		recorded, _ := json.Marshal(slices.Sorted(maps.Keys(d.recorded)))
+		t.Logf("ran %s", ran)
+		t.Logf("recorded %s", recorded)
+	}()
+	var projects []string
+	if keys := os.Getenv("FIXTURE_PROJECTS"); keys != "" {
+		projects = strings.Split(keys, ",")
+	}
+	Newer(t, projects, d.exec)
+}
+`
+
+// TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack builds internal/testrollback
+// as this tree has it, with the replay's overlay, beside a fixture test that gives a stand-in database
+// to testrollback.Newer (newerFixture). The ways-back runner refuses a database that records a
+// migration its release lacks, so on the candidate-migrated run the previous release's runner tests
+// take their database back through Newer first, as an operator runs the candidate's ways back with the
+// candidate's image before the previous release's runner. The candidate here is the template replay's
+// fixture migration (ci-daemon-rollback.py fixture), whose way back deletes its schema_version row:
+// after Newer the database records the previous release's migrations alone. Newer asks the database, so
+// a database the candidate never migrated, and the untouched run, run no way back. A candidate way back
+// that fails fails the test.
+func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *testing.T) {
+	t.Parallel()
+	base, previous := t.TempDir(), t.TempDir()
+	tree := filepath.Join(previous, daemon)
+	files := replayOverlayFixture(t)
+	files["go.mod"] = "module github.com/sjawhar/legion/daemon\n\ngo 1.24\n"
+	files["internal/testrollback/chain_test.go"] = wayBackChainFixture
+	files["internal/testrollback/newer_test.go"] = newerFixture
+	files["internal/store/migrations/migrations.go"] = previousMigrationsFixture
+	files["internal/store/migrations/20261224031636_daemon_task_writes_removed.up.sql"] = "select 1;\n"
+	files["internal/store/migrations/20261224031758_task_preparation_removed.up.sql"] = "select 1;\n"
+	writeTree(t, tree, files)
+	overlay, err := prepareReplayOverlay(base, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var environment []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "LEGION_ROLLBACK_MIGRATIONS=") && !strings.HasPrefix(variable, "FIXTURE_") {
+			environment = append(environment, variable)
+		}
+	}
+	const candidate = "20270101215503_rollback_check_fixture.up.sql"
+	const fixtureWayBack = "delete from schema_version where version = 20270101215503;"
+	const migratedDatabase = "20261224031636 20261224031758 20270101215503"
+	const previousVersions = "[20261224031636,20261224031758]"
+	for _, tc := range []struct {
+		name, wayBack, recorded, projects, wantRecorded, wantFailure string
+		migrated                                                     bool
+		wantRan                                                      []string
+	}{
+		{name: "a clone of the candidate-migrated template", wayBack: fixtureWayBack, migrated: true, recorded: migratedDatabase,
+			wantRan: []string{"probe 20270101215503", fixtureWayBack}, wantRecorded: previousVersions},
+		{name: "a way back for each project", wayBack: "project <PROJECT>;\n" + fixtureWayBack, migrated: true, recorded: migratedDatabase,
+			projects: "TEST", wantRan: []string{"probe 20270101215503", "project TEST;"}, wantRecorded: previousVersions},
+		{name: "a database the candidate never migrated", wayBack: fixtureWayBack, migrated: true, recorded: "20261224031636 20261224031758",
+			wantRan: []string{"probe 20270101215503"}, wantRecorded: previousVersions},
+		{name: "the untouched run", wayBack: fixtureWayBack, recorded: "20261224031636 20261224031758",
+			wantRan: []string{}, wantRecorded: previousVersions},
+		{name: "a candidate way back that fails", wayBack: "fail the candidate's way back;", migrated: true, recorded: migratedDatabase,
+			wantRan: []string{"probe 20270101215503", "fail the candidate's way back;"}, wantRecorded: "[20261224031636,20261224031758,20270101215503]",
+			wantFailure: "rollback replay: run the candidate's way back of " + candidate + " before the previous release's: ERROR: the candidate's way back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			migrationsDir := t.TempDir()
+			source := "-- " + candidate + ": the daemon rollback check's fixture.\n--\n-- " +
+				strings.ReplaceAll(tc.wayBack, "\n", "\n-- ") + "\ncomment on table schema_version is 'the fixture';\n"
+			if err := os.WriteFile(filepath.Join(migrationsDir, candidate), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations")); err != nil {
+				t.Fatal(err)
+			}
+			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_PROJECTS=" + tc.projects}
+			if tc.migrated {
+				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
+			}
+			test := exec.Command("go", "test", "-overlay", overlay, "-vet=off", "-count=1", "-v", "-run", "^TestNewer$", "./internal/testrollback")
+			test.Dir, test.Env = tree, append(slices.Clone(environment), variables...)
+			output, runErr := testgo.Output(test)
+			logged := regexp.MustCompile(`ran (\[.*\])\n`).FindSubmatch(output)
+			recorded := regexp.MustCompile(`recorded (\[.*\])\n`).FindSubmatch(output)
+			if logged == nil || recorded == nil {
+				t.Fatalf("the fixture logged no blocks or no versions: %v\n%s", runErr, output)
+			}
+			var ran []string
+			if err := json.Unmarshal(logged[1], &ran); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ran, tc.wantRan) {
+				t.Errorf("Newer ran %q, want %q\n%s", ran, tc.wantRan, output)
+			}
+			if string(recorded[1]) != tc.wantRecorded {
+				t.Errorf("after Newer the database records %s, want %s\n%s", recorded[1], tc.wantRecorded, output)
+			}
+			switch {
+			case tc.wantFailure == "" && runErr != nil:
+				t.Errorf("Newer failed: %v\n%s", runErr, output)
+			case tc.wantFailure != "" && (runErr == nil || !strings.Contains(string(output), tc.wantFailure)):
+				t.Errorf("Newer = %v, want it to fail with %q:\n%s", runErr, tc.wantFailure, output)
+			}
+		})
+	}
+}
+
 // TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks writes the way back of
 // each candidate migration that the previous release lacks, newest first, and says whether it keeps
 // its migration's schema_version row: a way back that deletes only another migration's row keeps its
@@ -4815,23 +4941,50 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 }
 
 // TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
-// has it, so that it runs the candidate's ways back before it reads the previous release's chain. It
-// refuses a Run it does not recognize, since the replay would then run the previous release's chain
-// alone.
+// has it, so that it runs the candidate's ways back before it reads the previous release's chain, and
+// testrollback.Newer, where the tests of the ways-back runner take their database back before the
+// runner reads it. A release before the runner has no Newer, and its Run still takes the candidate's
+// ways back. It refuses a Run or a Newer it does not recognize, since the replay would then run the
+// previous release's chain, or its runner, on a database that records the candidate's migrations.
 func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T) {
 	t.Parallel()
 	chain := previousWayBackChain(t)
+	body := func(source, signature string) (string, bool) {
+		_, rest, found := strings.Cut(source, "\nfunc "+signature+"(")
+		rest, _, _ = strings.Cut(rest, "\n}\n")
+		return rest, found
+	}
 	got, err := injectReplayWaysBack(chain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, _ := strings.Cut(got, "\nfunc Run(")
+	run, _ := body(got, "Run")
 	hook, previous := strings.Index(run, "rollbackReplayWaysBack("), strings.Index(run, "migrations.WaysBackAbove(")
-	if strings.Count(got, "rollbackReplayWaysBack(") != 1 || hook < 0 || previous < 0 || hook > previous {
+	if strings.Count(run, "rollbackReplayWaysBack(") != 1 || hook < 0 || previous < 0 || hook > previous {
 		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayWaysBack in Run before it reads the previous chain:\n%s", got)
+	}
+	if newer, found := body(got, "Newer"); !found || strings.Count(newer, "rollbackReplayWaysBack(") != 1 {
+		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayWaysBack in Newer, where the runner's tests take their database back:\n%s", got)
+	}
+	if calls := strings.Count(got, "rollbackReplayWaysBack("); calls != 2 {
+		t.Errorf("injectReplayWaysBack gave %d calls of rollbackReplayWaysBack, want one in Run and one in Newer:\n%s", calls, got)
+	}
+
+	newer, found := body(chain, "Newer")
+	if !found {
+		t.Fatalf("this tree's testrollback has no Newer:\n%s", chain)
+	}
+	older := strings.Replace(chain, "\nfunc Newer("+newer+"\n}\n", "\n", 1)
+	if got, err := injectReplayWaysBack(older); err != nil || strings.Count(got, "rollbackReplayWaysBack(") != 1 {
+		t.Errorf("injectReplayWaysBack of a chain with no Newer = %v, want one call of rollbackReplayWaysBack, in Run:\n%s", err, got)
 	}
 	if _, err := injectReplayWaysBack(strings.Replace(chain, "\tt.Helper()\n", "", 1)); err == nil ||
 		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Run" {
 		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
+	}
+	const signature = "func Newer(t testing.TB, projects []string, exec func(string) error) {\n"
+	if _, err := injectReplayWaysBack(strings.Replace(chain, signature+"\tt.Helper()\n", signature, 1)); err == nil ||
+		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Newer" {
+		t.Errorf("injectReplayWaysBack of a Newer with no t.Helper() = %v, want its refusal", err)
 	}
 }
