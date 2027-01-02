@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1566,6 +1567,10 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	return hint, nil
 }
 
+// controlFinalized is a fault for a control run only: the first stream sequence of a
+// pull_request.finalized notification of each issue. Every later one is returned unhandled.
+var controlFinalized sync.Map
+
 func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
@@ -1582,6 +1587,12 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		return true
+	}
+	if hint.Kind == PullRequestFinalizedEventType {
+		if first, _ := controlFinalized.LoadOrStore(hint.Issue, metadata.Sequence.Stream); first.(uint64) != metadata.Sequence.Stream {
+			c.returnDispatchMessage(message, metadata)
+			return true
+		}
 	}
 	complete := func(err error) {
 		if ctx.Err() != nil {
