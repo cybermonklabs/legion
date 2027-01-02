@@ -1,7 +1,11 @@
-import type { GoingBlockData } from "@legion/contracts";
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useRef, useState } from "react";
+
+import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
-import { textSecondaryOnSurface } from "../../../theme/shell-classes";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
+import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
+import { AppDialog } from "../../shell/AppDialog";
 import { AgentStatusBlock } from "./AgentStatusBlock";
 import { ChartBlock } from "./ChartBlock";
 import { IssueListBlock } from "./IssueListBlock";
@@ -58,7 +62,7 @@ export function AnswerBlock({
   }
   const caption = blockCaption(block.title, asOf);
   return (
-    <figure className="mt-3 w-full" data-kind={block.kind} data-testid="going-block">
+    <figure className="w-full" data-kind={block.kind} data-testid="going-block">
       {caption === "" ? null : (
         <figcaption
           className={`mb-1 text-xs font-medium ${textSecondaryOnSurface}`}
@@ -69,5 +73,62 @@ export function AnswerBlock({
       )}
       {body}
     </figure>
+  );
+}
+
+function WholeBlock({
+  asOf,
+  block,
+  onClose,
+}: {
+  readonly asOf: number | undefined;
+  readonly block: GoingBlockData;
+  readonly onClose: () => void;
+}): ReactNode {
+  const close = useRef<HTMLButtonElement>(null);
+  const caption = blockCaption(block.title, asOf);
+  return (
+    <AppDialog
+      className="flex flex-col gap-3"
+      initialFocusRef={close}
+      label={caption === "" ? "Table" : caption}
+      onClose={onClose}
+      placement="top"
+      width="2xl"
+    >
+      <div
+        className={`flex shrink-0 items-center justify-between gap-2 border-b pb-2 ${borderDefault}`}
+      >
+        <span className={`min-w-0 truncate text-xs font-medium ${textSecondaryOnSurface}`}>
+          {caption}
+        </span>
+        <Button onClick={onClose} ref={close} variant="secondary-compact">
+          Close
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">{blockBody(block, undefined, true)}</div>
+    </AppDialog>
+  );
+}
+
+export function AnswerBlocks({
+  asOf,
+  blocks,
+}: {
+  readonly asOf: number | undefined;
+  readonly blocks: readonly GoingBlockData[];
+}): ReactNode {
+  const [whole, setWhole] = useState<number | undefined>(undefined);
+  const shown = whole === undefined ? undefined : blocks[whole];
+  const keys = occurrenceKeys(blocks, (block) => `${block.kind}\n${block.title}`);
+  return (
+    <>
+      {blocks.map((block, at) => (
+        <AnswerBlock asOf={asOf} block={block} key={keys[at]} onShowAll={() => setWhole(at)} />
+      ))}
+      {shown === undefined ? null : (
+        <WholeBlock asOf={asOf} block={shown} onClose={() => setWhole(undefined)} />
+      )}
+    </>
   );
 }

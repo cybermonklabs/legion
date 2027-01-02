@@ -54,6 +54,7 @@ import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
 import { IssueFootReferences } from "../refs/IssueReferencedBy";
+import { PlanDrawingPage, PlannedChanges } from "../refs/Planned";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -129,7 +130,9 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} route={route} />
+      <PlanDrawingPage>
+        <IssueDetail key={route.key} route={route} />
+      </PlanDrawingPage>
     </FollowingReaderActsProvider>
   );
 }
@@ -737,6 +740,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         priorityWrite={priorityWrite}
         state={issueState}
       />
+      <PlannedChanges item={issueKey} newIssues={false} />
       <IssueTabs
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}

@@ -12,7 +12,10 @@ no_model='without an answer model'
 case "${1:?name the models: fake or none}" in
 fake)
   export DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake
-  "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts --grep-invert "$no_model" --output "$output"
+  status=0
+  "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts --grep-invert "$no_model" --output "$output/answers" || status=$?
+  "${browser[@]}" e2e/going-run-controls.e2e.ts --output "$output/run-controls" || status=$?
+  exit "$status"
   ;;
 none)
   unset DISPATCH_E2E_MODELS DISPATCH_E2E_DECISIONS

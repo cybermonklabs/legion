@@ -13,7 +13,6 @@ import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type AnswerAgentStream, agentStreamTest } from "./agent-stream-test";
 import { type FakeSession, setLiveSessions } from "./agents";
-import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createAsk,
@@ -555,6 +554,17 @@ async function seedCheckInVisit(issue: string): Promise<Visit> {
   };
 }
 
+async function withEarlierReleaseAnswerCard(context: BrowserContext, login: string): Promise<void> {
+  await context.addInitScript(
+    ({ key }) => {
+      try {
+        window.localStorage.setItem(key, "on");
+      } catch {}
+    },
+    { key: `dispatch.search.answer-card:${login.toLowerCase()}` }
+  );
+}
+
 async function asAdministrator(context: BrowserContext): Promise<void> {
   await context.route("**/api/v2/me", (route) =>
     route.fulfill({
@@ -600,6 +610,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   const drawsTableControls = hasChunk(dist, "MarkdownTableFrame");
+  const commandBarHistory = hasChunk(dist, "HistoryPage");
   return [
     {
       after: async (page) => {
@@ -644,6 +655,37 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
           .or(heading(page, "Answered by you")),
       ],
       url: "/answers",
+    },
+    {
+      route: "/command-bar",
+      shows: (page) =>
+        commandBarHistory
+          ? [
+              heading(page, "Command bar"),
+              page
+                .getByTestId("command-bar-history")
+                .getByText("Your conversations with the command bar. Only you see them."),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/command-bar",
+    },
+    {
+      loads: ["side-panel"],
+      route: "/command-bar/:id",
+      shows: (page) =>
+        commandBarHistory
+          ? [
+              page
+                .getByTestId("command-bar-conversation")
+                .getByRole("link", { exact: true, name: "Command bar" }),
+              page
+                .getByTestId("command-bar-conversation")
+                .getByText(
+                  "Dispatch cannot show this. The conversation had no new turn for 7 days, or it used something that you can no longer open."
+                ),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/command-bar/00000000-0000-4000-8000-000000000000",
     },
     {
       route: "/unsent-edits",
@@ -1345,7 +1387,7 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
-  await withAnswerCard(context, "alice");
+  await withEarlierReleaseAnswerCard(context, "alice");
   await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
@@ -1730,7 +1772,7 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
-  await withAnswerCard(context, "alice");
+  await withEarlierReleaseAnswerCard(context, "alice");
   await asAdministrator(context);
   const page = await context.newPage();
   const watched = watchPage(page, from.dist);

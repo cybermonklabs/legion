@@ -85,6 +85,8 @@ import {
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
+import { resetPagePlan, setPagePlan } from "../search/page/page-plan";
+import { changePlan, planRow } from "../search/plan-card/plan-fixture";
 import { FootNotice } from "../shell/FootNotice";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -5720,5 +5722,40 @@ test("a tab put back where the reader left it is the page's own move", async () 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("the issue page draws a waiting plan's changes under its header, and its new children on the Children tab", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({
+    ...issue,
+    children: [],
+  });
+  const view = renderIssuePage("/issues/CORE-1");
+  const plan = changePlan([
+    planRow(0, { issue: "CORE-1", item: "CORE-1" }),
+    planRow(1, {
+      after: { parent: "CORE-1", title: "Parse footnotes" },
+      class: "create_plain",
+      issue: undefined,
+      item: "CORE",
+    }),
+  ]);
+  try {
+    await screen.findByRole("heading", { level: 1, name: stubbedIssue.title });
+    act(() => {
+      setPagePlan({ edits: {}, plan, runId: "run-1", ticks: {}, values: {} });
+    });
+    const drawn = await screen.findByTestId("going-planned");
+    expect(drawn).toHaveTextContent("P1");
+    expect(screen.queryByTestId("going-planned-new")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: /Children/u }));
+    expect(await screen.findByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+  } finally {
+    act(() => {
+      resetPagePlan();
+    });
+    view.unmount();
+    restore();
   }
 });

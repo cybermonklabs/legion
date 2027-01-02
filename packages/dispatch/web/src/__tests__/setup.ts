@@ -21,6 +21,7 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { loadRunView } from "../features/search/plan-card/run-view-store";
 import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetDraftStorage } from "../features/writes/draft-store";
@@ -42,6 +43,7 @@ import { resetRouteAnswers } from "./send-answers";
 expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
+await loadRunView();
 await loadDialogParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;

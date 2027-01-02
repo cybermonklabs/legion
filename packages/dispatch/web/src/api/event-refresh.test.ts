@@ -12,6 +12,8 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
+import { changePlan, changeRun, planRow } from "../features/search/plan-card/plan-fixture";
+import { runQuery } from "../features/search/plan-card/run-reads";
 import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
@@ -107,6 +109,34 @@ function refreshes(
       (when === undefined || when(query.state.data, query, client))
   );
 }
+
+test("an issue's event reads again each ended run with an Undo left whose plan names the issue, and no other run", () => {
+  const client = new QueryClient();
+  const ended = (id: string, undoable: boolean, row: Parameters<typeof planRow>[1]) =>
+    changeRun({
+      id,
+      plan: changePlan([planRow(0, { state: "done", ...row })]),
+      state: "done",
+      undoable,
+    });
+  const runs = [
+    ended("changed", true, { issue: "CORE-1", item: "CORE-1" }),
+    ended("filed", true, {
+      class: "create_plain",
+      created: "CORE-1",
+      issue: undefined,
+      item: "CORE",
+    }),
+    ended("elsewhere", true, { issue: "CORE-2", item: "CORE-2" }),
+    ended("undone", false, { issue: "CORE-1", item: "CORE-1" }),
+    changeRun({ id: "running", plan: changePlan([planRow(0, { issue: "CORE-1" })]) }),
+  ];
+  for (const run of runs) client.setQueryData(runQuery(run.id).queryKey, run);
+  const targets = eventRefreshTargets(eventOf("issue.updated", PAYLOAD));
+  expect(
+    runs.filter((run) => refreshes(client, targets, runQuery(run.id).queryKey)).map(({ id }) => id)
+  ).toEqual(["changed", "filed"]);
+});
 
 function refreshesAskCountsOrThreads(
   client: QueryClient,

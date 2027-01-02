@@ -2,8 +2,22 @@ import { type RefCallback, type RefObject, useCallback, useEffect, useRef, useSt
 
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
+export interface EnterKeys {
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}
+
+export const PLAIN_ENTER: EnterKeys = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+};
+
 interface Said {
-  readonly entered: boolean;
+  readonly entered: EnterKeys | false;
   readonly sendsTo: string | undefined;
   readonly text: string;
 }
@@ -28,10 +42,10 @@ export function useEarlyWords(open = true): [EarlyWords, SayEarly] {
 
 export function useLeaveCaret(
   { caret }: EarlyWords,
-  field: RefObject<HTMLInputElement | null>
-): RefCallback<HTMLInputElement> {
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
+): RefCallback<HTMLInputElement | HTMLTextAreaElement> {
   return useCallback(
-    (input: HTMLInputElement | null) => {
+    (input: HTMLInputElement | HTMLTextAreaElement | null) => {
       const left = field.current;
       field.current = input;
       if (input !== null || left === null) return;
@@ -44,11 +58,11 @@ export function useLeaveCaret(
 
 export function useTakeCaret(
   early: EarlyWords | undefined,
-  field: RefObject<HTMLInputElement | null>
-): RefCallback<HTMLInputElement> {
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
+): RefCallback<HTMLInputElement | HTMLTextAreaElement> {
   const caret = early?.caret;
   return useCallback(
-    (input: HTMLInputElement | null) => {
+    (input: HTMLInputElement | HTMLTextAreaElement | null) => {
       field.current = input;
       const left = caret?.current;
       if (caret === undefined || left == null || input === null) return;

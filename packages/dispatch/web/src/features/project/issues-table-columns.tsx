@@ -27,6 +27,7 @@ import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
+import { PlannedChanges } from "../refs/Planned";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { FACT_COLUMNS, type FactColumnId } from "./done-issues-columns";
@@ -188,6 +189,7 @@ const renderings = (
             ) : null}
           </span>
         ) : null}
+        <PlannedChanges item={row.original.issue.key} />
       </div>
     ),
   },

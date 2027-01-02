@@ -29,6 +29,7 @@ import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { STORE_NAMES, type StoreName } from "../writes/draft-store";
+import { keepPanelBox } from "../writes/going-drafts";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import { AppDialog } from "./AppDialog";
@@ -1237,6 +1238,10 @@ const KEPT_DRAFTS: Readonly<
         owner: KEPT_OWNER,
         replyTo: null,
       }),
+  },
+  going: {
+    key: "panel-box",
+    keep: () => keepPanelBox(KEPT_LOGIN, undefined, "A question the reader typed"),
   },
   live: {
     key: KEPT_SESSION,

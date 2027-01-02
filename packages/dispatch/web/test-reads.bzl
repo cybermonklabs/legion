@@ -6,6 +6,7 @@ _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
     "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
+    "web/src/features/search/plan-card/run-view-split.test.ts": ["web/src/"],
     "web/src/hooks/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
@@ -48,6 +49,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
     ],
+    "web/src/features/search/plan-card/step-words.test.ts": ["../envoy/going/question/question.go"],
     "web/src/first-route.test.ts": [
         "web/src/features/refs/markdown-engine-code.ts",
         "web/src/first-route.ts",

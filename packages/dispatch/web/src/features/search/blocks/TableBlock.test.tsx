@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { api } from "../../../api/client";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { PriorityEditor } from "../../../components/list/priority";
+import { useDialog } from "../../../hooks/useDialog";
 import { issuePriority } from "../../issue/issue-priority";
+import { AnswerBlocks, blockCaption } from "./AnswerBlock";
 import type { BlockOf } from "./block-cells";
 import { TableBlock } from "./TableBlock";
 
@@ -230,6 +233,81 @@ test("Show all calls the conversation's own opener where one is given, and a who
   await chipsRead(10);
 });
 
+test("an answer's table says when its run ended, and Show all opens the whole table over the bar until it is closed", async () => {
+  const user = userEvent.setup();
+  const ended = Date.parse("2026-12-31T16:40:00Z");
+  const caption = blockCaption(issues.title, ended);
+  renderWithQueries(<AnswerBlocks asOf={ended} blocks={[issues]} />);
+  expect(screen.getByTestId("going-block-caption")).toHaveTextContent(caption);
+  expect(cellWords()).toHaveLength(8);
+  await user.click(screen.getByTestId("going-block-show-all"));
+  const whole = screen.getByRole("dialog", { name: caption });
+  expect(within(whole).getAllByRole("row").slice(1)).toHaveLength(10);
+  expect(within(whole).queryByTestId("going-block-show-all")).toBeNull();
+  await chipsRead(18);
+  await user.click(within(whole).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(cellWords()).toHaveLength(8);
+});
+
+function Bar({
+  children,
+  onClose,
+}: {
+  readonly children: ReactNode;
+  readonly onClose: () => void;
+}) {
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <div aria-label="Search" aria-modal="true" ref={dialog.containerRef} role="dialog">
+      {children}
+    </div>
+  );
+}
+
+for (const place of ["the bar", "the side panel"] as const) {
+  test(`in ${place}, Esc closes only the whole table's layer, Tab stays inside it, and the focus goes back to Show all`, async () => {
+    const user = userEvent.setup();
+    let barClosed = 0;
+    const blocks = <AnswerBlocks asOf={undefined} blocks={[issues]} />;
+    const view = renderWithQueries(
+      <KeymapProvider>
+        {place === "the bar" ? <Bar onClose={() => (barClosed += 1)}>{blocks}</Bar> : blocks}
+      </KeymapProvider>
+    );
+    try {
+      const all = screen.getByTestId("going-block-show-all");
+      await user.click(all);
+      expect(screen.getByRole("dialog", { name: issues.title })).toBeTruthy();
+      await chipsRead(18);
+      const whole = screen.getByRole("dialog", { name: issues.title });
+      for (let press = 0; press < 24; press += 1) {
+        await user.tab();
+        expect(whole.contains(document.activeElement)).toBe(true);
+      }
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: issues.title })).toBeNull();
+      expect(barClosed).toBe(0);
+      await waitFor(() => expect(document.activeElement).toBe(all));
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("the whole table lies over the bar on the modal layer and fills a phone's width", async () => {
+  const user = userEvent.setup();
+  renderWithQueries(<AnswerBlocks asOf={undefined} blocks={[issues]} />);
+  await user.click(screen.getByTestId("going-block-show-all"));
+  const whole = screen.getByRole("dialog", { name: issues.title });
+  const classes = whole.className.split(/\s+/u);
+  expect(classes).toEqual(
+    expect.arrayContaining(["fixed", "z-(--layer-modal)", "inset-x-0", "w-full", "xl:max-w-2xl"])
+  );
+  expect(classes.some((one) => /^(sm|md|lg):max-w-/u.test(one))).toBe(false);
+  await chipsRead(18);
+});
+
 test("an issue's focused link keeps its focus when that issue's status changes", async () => {
   const view = renderWithQueries(<TableBlock block={issues} whole />);
   const first = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
@@ -248,4 +326,143 @@ test("an issue's focused link keeps its focus when that issue's status changes",
   expect(cellWords()[0]).toEqual([expect.any(String), "Done"]);
   expect(screen.getAllByTestId("going-block-item")[0]).toHaveFocus();
   await chipsRead(10);
+});
+
+test("in a narrow table the issue keeps to its key beside a title column, short values stay on one line and long words wrap at a readable width", async () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Open sub-issues by status",
+    spec: {
+      source: "run",
+      params: {},
+      table: "the chain's answer",
+      columns: ["issue", "title", "status", "assignee", "priority"],
+    },
+    rows: [
+      {
+        assignee: "ben@example.com",
+        issue: "DEMO-7",
+        priority: 1,
+        status: "in_progress",
+        title: "Board: drag to reorder columns",
+      },
+      {
+        assignee: "",
+        issue: "DEMO-8",
+        priority: 3,
+        status: "backlog",
+        title: "Board: dark mode contrast of column headers",
+      },
+    ],
+  };
+  renderWithQueries(<TableBlock block={block} />);
+  await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+  const table = screen.getByTestId("going-block-table");
+  expect(within(table).queryAllByTestId("item-chip-title")).toEqual([]);
+  const [issue, title, status, assignee, priority] = within(
+    within(table).getAllByRole("row")[1] as HTMLElement
+  ).getAllByRole("cell") as HTMLElement[];
+  expect(issue?.textContent?.startsWith("DEMO-7")).toBe(true);
+  expect(issue?.textContent).not.toContain("The issue DEMO-7");
+  expect(title?.className).toContain("break-words");
+  expect(title?.firstElementChild?.className).toContain("min-w-48");
+  for (const cell of [status, assignee, priority]) {
+    expect(cell?.className).toContain("whitespace-nowrap");
+  }
+});
+
+test("an issue column with no title column beside it shows each title in the chip, cut to the chip's width", async () => {
+  renderWithQueries(<TableBlock block={issues} />);
+  await chipsRead(8);
+  const link = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
+  expect(link.className).toContain("max-w-64");
+});
+
+const subIssues: BlockOf<"table"> = {
+  kind: "table",
+  title: "Open sub-issues by status",
+  spec: {
+    source: "run",
+    params: {},
+    table: "the chain's answer",
+    columns: ["issue", "title", "status", "assignee", "priority"],
+  },
+  rows: [
+    {
+      assignee: "ben@example.com",
+      issue: "DEMO-7",
+      priority: 1,
+      status: "in_progress",
+      title: "Board: drag to reorder columns",
+    },
+    {
+      assignee: "",
+      issue: "DEMO-8",
+      priority: 3,
+      status: "backlog",
+      title: "Board: dark mode contrast of column headers",
+    },
+  ],
+};
+
+function drawnAt(width: number): { restore: () => void } {
+  const measured = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () =>
+      ({
+        bottom: 300,
+        height: 300,
+        left: 0,
+        right: width,
+        toJSON: () => ({}),
+        top: 0,
+        width,
+        x: 0,
+        y: 0,
+      }) as DOMRect
+  );
+  return { restore: () => measured.mockRestore() };
+}
+
+test("a table too narrow for its columns shows each row as a card: the issue with its title, then each other value under its column's name", async () => {
+  const narrow = drawnAt(370);
+  try {
+    renderWithQueries(<TableBlock block={subIssues} />);
+    await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+    expect(screen.queryByRole("table")).toBeNull();
+    const list = screen.getByRole("list", { name: "Open sub-issues by status" });
+    const [first, second] = within(list).getAllByRole("listitem") as HTMLElement[];
+    expect(within(first as HTMLElement).getByTestId("going-block-item")).toHaveAttribute(
+      "href",
+      "/issues/DEMO-7"
+    );
+    expect(within(first as HTMLElement).getByTestId("item-chip-title")).toBeTruthy();
+    const facts = (item: HTMLElement) =>
+      [...item.querySelectorAll("dt")].map((name) => [
+        name.textContent,
+        name.nextElementSibling?.textContent,
+      ]);
+    expect(facts(first as HTMLElement)).toEqual([
+      ["Status", "In progress"],
+      ["Assignee", "ben@example.com"],
+      ["Priority", "P1"],
+    ]);
+    expect(facts(second as HTMLElement)).toEqual([
+      ["Status", "Backlog"],
+      ["Priority", "P3"],
+    ]);
+  } finally {
+    narrow.restore();
+  }
+});
+
+test("a table with room for its columns stays a table", async () => {
+  const wide = drawnAt(900);
+  try {
+    renderWithQueries(<TableBlock block={subIssues} />);
+    await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+    expect(screen.getByRole("table", { name: "Open sub-issues by status" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Open sub-issues by status" })).toBeNull();
+  } finally {
+    wide.restore();
+  }
 });

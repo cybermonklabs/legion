@@ -114,6 +114,7 @@ import {
   myAnswersQuery,
   myInboxCountQuery,
   projectsQuery,
+  whoAmIQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
@@ -127,6 +128,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
+import { WAITING_PLANS_NOT_LOADED } from "../refs/InboxPlansSection";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import {
@@ -723,6 +725,122 @@ test("a credential request alone is listed and counted by the Blocked on you con
   } finally {
     unmount();
     getCredentialCapabilities.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a command-bar plan that waits is listed above the list and counted by the Blocked on you control, and nothing says nothing needs you", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const proposed = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const context = { block: "", issue: "", path: "/projects/DEMO/issues", project: "DEMO" };
+  const conversation = {
+    at: proposed,
+    context,
+    id: "conversation-1",
+    kept_until: new Date(Date.parse(proposed) + 7 * 86_400_000).toISOString(),
+    latest: "run-1",
+    latest_context: context,
+    latest_title: "close the duplicates of DEMO-4",
+    level: "standard",
+    mode: "ask",
+    offers: [],
+    plan: {
+      at: proposed,
+      changes: 3,
+      issues: 2,
+      plan: 1,
+      run: "run-1",
+      state: "waiting",
+      version: "v1",
+      waiting: 3,
+    },
+    state: "waiting",
+    stop_reason: null,
+    title: "close the duplicates of DEMO-4",
+    turn_count: 1,
+  };
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
+    pattern === "/api/v2/going-conversations"
+      ? Promise.resolve({ items: [conversation], limit: 200, offset: 0, total: 1 })
+      : pattern === "/api/v2/going-runs/{id}"
+        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+        : realGet(pattern, ...rest)) as typeof api.get);
+  const { unmount } = renderInbox();
+  try {
+    const item = await screen.findByRole("article", {
+      name: "Plan · 3 changes on 2 issues · from close the duplicates of DEMO-4",
+    });
+    expect(item).toHaveTextContent(
+      "Plan · 3 changes on 2 issues · from close the duplicates of DEMO-4"
+    );
+    expect(screen.getByRole("button", { name: "Blocked on you: 1 item, oldest 2h" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getPlans.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("while the command-bar plans that wait are not read, the Blocked on you control draws no number", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
+    pattern === "/api/v2/going-conversations"
+      ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store did not answer" }))
+      : realGet(pattern, ...rest)) as typeof api.get);
+  const { unmount } = renderInbox();
+  try {
+    await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s });
+    await screen.findByText(WAITING_PLANS_NOT_LOADED);
+    expect(
+      screen.queryByRole("button", { name: /^Blocked on you: / }),
+      "a number that counts the unread plans as none"
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Blocked on you" })).toBeTruthy();
+  } finally {
+    unmount();
+    getPlans.mockRestore();
+    getCredentialCapabilities.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done and an agent's narrowing read no command-bar plans, which neither draws", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  let plansRead = 0;
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) => {
+    if (pattern === "/api/v2/going-conversations") plansRead += 1;
+    return realGet(pattern, ...rest);
+  }) as typeof api.get);
+  try {
+    const inbox = renderInbox("/");
+    try {
+      await waitFor(() => expect(plansRead).toBe(1));
+    } finally {
+      inbox.unmount();
+    }
+    for (const route of ["/?show=done", "/?agent=session-1"]) {
+      const { queryClient, unmount } = renderInbox(route);
+      try {
+        await waitFor(() => expect(queryClient.getQueryData(whoAmIQuery().queryKey)).toBeDefined());
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        expect({ plansRead, route }).toEqual({ plansRead: 1, route });
+      } finally {
+        unmount();
+      }
+    }
+  } finally {
+    getPlans.mockRestore();
     getInbox.mockRestore();
   }
 });

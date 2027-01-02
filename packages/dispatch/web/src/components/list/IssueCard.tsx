@@ -16,10 +16,12 @@ import { PriorityControl } from "./priority";
 import { UnreadDot } from "./UnreadDot";
 
 export function IssueCard({
+  children,
   firstScreen,
   issue,
   unread,
 }: {
+  children: ReactNode;
   firstScreen: boolean;
   issue: IssueSummary;
   unread: boolean;
@@ -81,6 +83,7 @@ export function IssueCard({
           {issue.title}
         </span>
       </Link>
+      {children}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {unread ? <UnreadDot /> : null}
         <PriorityControl

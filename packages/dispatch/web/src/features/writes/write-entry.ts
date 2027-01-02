@@ -70,6 +70,7 @@ export interface Entry {
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   replaces: readonly string[];
   readonly endsWithSession: boolean;
+  readonly signInEnds?: boolean;
   readonly inline: InlineRefusal;
 }
 
@@ -126,7 +127,7 @@ export type NewRow = Omit<
 >;
 
 export function keptOf(
-  { request, write }: Entry,
+  { request, signInEnds, write }: Entry,
   { carried, login, state }: Pick<KeptWrite, "carried" | "login" | "state">
 ): KeptWrite {
   const kind = kindNamed(write.kind);
@@ -150,6 +151,7 @@ export function keptOf(
     pressedAt: write.pressedAt,
     request: request === null ? null : keptRequest(request),
     sent: write.sent,
+    ...(signInEnds === true ? { signInEnds } : {}),
     state,
     ...(write.subject === undefined ? {} : { subject: write.subject }),
     target: write.target ?? null,

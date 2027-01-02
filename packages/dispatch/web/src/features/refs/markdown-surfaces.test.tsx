@@ -1001,6 +1001,12 @@ describe("a Dispatch picture on every surface", () => {
     };
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+    const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+      answer: { configured: false, model: "" },
+      can_answer: false,
+      can_change: false,
+      model_configured: false,
+    });
     const view = render(
       <Providers>
         <KeymapProvider>
@@ -1023,6 +1029,7 @@ describe("a Dispatch picture on every surface", () => {
       view.unmount();
       search.mockRestore();
       listProjects.mockRestore();
+      capability.mockRestore();
     }
   });
 

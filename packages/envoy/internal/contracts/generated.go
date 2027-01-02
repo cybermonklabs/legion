@@ -381,21 +381,14 @@ const GoingModelCallMax = 2
 // apart.
 const GoingWordsMax = 2000
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
-// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
-// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
-// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
-// and the page's account of it cannot drift apart.
-const GoingRunWindow = 1200000 * time.Millisecond
-
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
 // created_at: then the sweep states the run's node gone and removes its rows, and the node, its
 // words and its frames stay in the store. Generated from GOING_REQUEST_TTL_MS in packages/contracts.
 const GoingRequestTTL = 3600000 * time.Millisecond
 
 // GoingRunHeader is the request header a write made for a run names the run in: its uuid. The
-// server holds the run to the caller's whole credential and to its window before the write runs,
-// and the nodes a write it accepts creates or changes each carry a changed_by_run tuple to the
+// server holds the run to the caller's whole credential, and to the run being live (its lease
+// holds, it has no end and nobody stopped it), before the write runs, and the nodes a write it accepts creates or changes each carry a changed_by_run tuple to the
 // run's interaction. A write sent again under the Idempotency-Key of a write already committed is
 // answered that committed answer, even after the run has ended, and nothing runs again. The key's
 // comparison of the two requests includes this header, so the key reused with another run, or

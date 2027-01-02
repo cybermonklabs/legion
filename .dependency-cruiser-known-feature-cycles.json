@@ -1310,12 +1310,6 @@
   {
     "rule": "feature-cycle",
     "from": "search",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "search",
     "to": "conversation-tree",
     "owner": "INFRA-7732"
   },
@@ -1395,12 +1389,6 @@
     "rule": "feature-cycle",
     "from": "settings",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "search",
     "owner": "INFRA-7732"
   },
   {

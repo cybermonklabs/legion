@@ -12,6 +12,7 @@ import {
   replyDraftsSignedOut,
 } from "../inbox/reply-drafts";
 import { createDraftStore } from "../writes/draft-store";
+import { goingDraftsSignedIn, goingDraftsSignedOut } from "../writes/going-drafts";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   type ComposerAnchor,
@@ -192,12 +193,14 @@ export function draftStoresSignedIn(client: QueryClient, login: string | undefin
   unsentDraftsOf(client).signedIn(login);
   answerDraftsSignedIn(login);
   replyDraftsSignedIn(login);
+  goingDraftsSignedIn(login);
 }
 
 export function draftStoresSignedOut(client: QueryClient, login: string): void {
   unsentDraftsOf(client).signedOut(login);
   answerDraftsSignedOut(login);
   replyDraftsSignedOut(login);
+  goingDraftsSignedOut(login);
   keptLinesSignedOut(login);
 }
 

@@ -35,6 +35,7 @@ import {
 } from "../../components/list-pane/ListPane";
 import type { ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
+import { holdsBothPanes, useBoxWidth } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
@@ -90,6 +91,13 @@ import {
   useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
+
+function useShownBoxWidth(box: HTMLElement | null): number | undefined {
+  const width = useBoxWidth(box);
+  const [shown, setShown] = useState(width);
+  if (width !== undefined && width > 0 && width !== shown) setShown(width);
+  return shown;
+}
 
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
@@ -519,8 +527,9 @@ function ThreadsOfIssue({
   );
   const location = useLocation();
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
+  const width = useShownBoxWidth(box);
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const columns = !phone;
+  const columns = !phone && holdsBothPanes(width) !== false;
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);

@@ -1,101 +1,154 @@
-import type { Issue, NewIssueSettings } from "@legion/contracts";
-import { api, type WriteMethod } from "../../api/client";
-import type { Attempt } from "../writes/keyed-write";
-import type { Writes } from "../writes/write-store";
-import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
+import { useSyncExternalStore } from "react";
 
-function firstCriterion(words: string): string {
-  return `:::check{}\n${words}\n:::\n`;
-}
+import { refusedOutright } from "../../api/client";
+import { planSizeWords } from "../../api/waiting-plans";
+import { newSendKey } from "../../lib/send-key";
+import { isKeyOfAnotherRequest } from "../writes/keyed-write";
+import {
+  type FilingBody,
+  type FilingOut,
+  filingOut,
+  filingSending,
+  keepFiling,
+  keepFilingOut,
+  keepFilingSending,
+  subscribeFiling,
+} from "./page/filing-store";
+import type { RunContext } from "./plan-card/run-api";
+import { type ChangeRun, startChangeRun } from "./plan-card/run-api";
+import { type ApprovalMode, MODE_LABELS } from "./RunControls";
 
 export interface NewIssueWrite {
-  readonly firstMessage: boolean;
-  readonly project: string;
-  readonly settings: NewIssueSettings;
+  readonly context: RunContext;
+  readonly key: string;
+  readonly login: string | undefined;
+  readonly mode: ApprovalMode | undefined;
   readonly words: string;
 }
 
-export type RefusedWrite = UnconfirmedWrite & { readonly what: string };
+export const MAY_HAVE_BEEN_MADE =
+  "The issue may have been made: Dispatch did not answer. Try again gives back the filing it made, and files no second one.";
 
-export interface FiledIssue {
-  readonly firstMessage: boolean;
-  readonly issue: Issue;
-  readonly session: string;
-  readonly refused?: RefusedWrite;
+export const LEFT_OUT = "Left out:";
+
+export function fileNewIssue({
+  context,
+  key,
+  login,
+  mode,
+  words,
+}: NewIssueWrite): Promise<{ readonly id: string }> {
+  return startChangeRun(
+    { context, key, kind: "new_issue", level: "fast", line: "file", mode, words },
+    login
+  );
 }
 
-async function writeOnto<T>(
-  writes: Writes,
-  what: string,
-  label: string,
-  method: WriteMethod,
-  write: Attempt<T>
-): Promise<RefusedWrite | undefined> {
-  try {
-    await press(writes, label, method, write);
-    return undefined;
-  } catch (error) {
-    return { ...unconfirmedWrite(error, "the write did not reach Dispatch."), what };
+export type FileNewIssue = typeof fileNewIssue;
+
+export type FilingWrite = FilingBody;
+
+export function modeSentAgain(
+  first: ApprovalMode | undefined,
+  shown: ApprovalMode | undefined
+): ApprovalMode | undefined {
+  return shown === "ask" ? shown : first;
+}
+
+export function modeWords(mode: ApprovalMode | undefined): string {
+  return mode === undefined ? "your saved setting" : MODE_LABELS[mode];
+}
+
+export interface Filing {
+  readonly busy: boolean;
+  readonly lost: FilingWrite | undefined;
+  readonly send: (
+    write: FilingWrite,
+    key?: string,
+    at?: number
+  ) => Promise<{ readonly id: string; readonly write: FilingWrite }> | undefined;
+}
+
+export class FilingHeld extends Error {
+  readonly held: FilingWrite;
+
+  constructor(held: FilingWrite) {
+    super("Dispatch already has this filing and ran nothing new.");
+    this.held = held;
   }
 }
 
-export async function fileNewIssue(
-  writes: Writes,
-  { firstMessage, project, settings, words }: NewIssueWrite
-): Promise<FiledIssue | undefined> {
-  const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
-    api.createIssue(
-      { project, title: words, ...(settings.label === "" ? {} : { labels: [settings.label] }) },
-      bounds
-    )
-  );
-  if (issue === null) {
-    return undefined;
-  }
-  const filed = (refused?: RefusedWrite): FiledIssue => ({
-    firstMessage,
-    issue,
-    refused,
-    session: settings.session,
-  });
-  const criterion = await writeOnto(
-    writes,
-    "its first criterion",
-    `The first criterion of ${issue.key}`,
-    "POST",
-    (bounds) =>
-      api.uploadArtifact(
-        { issue: issue.key },
-        { content: firstCriterion(words), name: "verification.md" },
-        bounds
-      )
-  );
-  if (criterion !== undefined || settings.session === "") {
-    return filed(criterion);
-  }
-  const target = `session:${settings.session}`;
-  const route = await writeOnto(
-    writes,
-    `its route to the session ${settings.session}`,
-    `${issue.key} to ${settings.session}`,
-    "PATCH",
-    (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
-  );
-  if (route !== undefined || !firstMessage) {
-    return filed(route);
-  }
-  return filed(
-    await writeOnto(
-      writes,
-      "its first message",
-      `The first message on ${issue.key}`,
-      "POST",
-      (bounds) =>
-        api.createComment(
-          issue.key,
-          { body: words, delivery: "aside", mentions: [{ target }] },
-          bounds
-        )
-    )
-  );
+export function filingHeldWords(error: FilingHeld): string {
+  return `Dispatch already has this filing, sent with ${modeWords(error.held.mode)}, and ran nothing new.`;
+}
+
+export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
+  const kept = useSyncExternalStore(subscribeFiling, filingOut);
+  const busy = useSyncExternalStore(subscribeFiling, filingSending);
+  const send = (asked: FilingWrite, given?: string, at = Date.now()) => {
+    if (filingSending()) return undefined;
+    const before = filingOut();
+    const replay =
+      given === undefined &&
+      before?.lost === true &&
+      before.first.login === asked.login &&
+      before.first.words === asked.words
+        ? before
+        : undefined;
+    const first = replay?.first ?? asked;
+    const write =
+      replay === undefined ? asked : { ...first, mode: modeSentAgain(first.mode, asked.mode) };
+    const key = given ?? replay?.key ?? newSendKey();
+    const again = replay !== undefined;
+    const other = write.mode === first.mode ? replay?.last : first;
+    const keep = (next: FilingOut | undefined) => {
+      if (given === undefined) keepFilingOut(next);
+    };
+    keepFilingSending(true);
+    const post = (body: FilingWrite) => {
+      keep({ at, first, key, last: body, lost: again });
+      return file({ ...body, key });
+    };
+    const filed = (body: FilingWrite) => (started: { readonly id: string }) => {
+      keep(undefined);
+      keepFilingSending(false);
+      if (given === undefined) keepFiling({ ...body, run: started.id });
+      return { ...started, write: body };
+    };
+    const failed = (body: FilingWrite, error: unknown) => {
+      if (!refusedOutright(error)) keep({ at, first, key, last: body, lost: true });
+      else if (!again) keep(undefined);
+      keepFilingSending(false);
+    };
+    return post(write).then(filed(write), (error: unknown) => {
+      if (other === undefined || other.mode === write.mode || !isKeyOfAnotherRequest(error)) {
+        failed(write, error);
+        throw error;
+      }
+      return post(other).then(filed(other), (lostToo: unknown) => {
+        failed(other, lostToo);
+        throw new FilingHeld(other);
+      });
+    });
+  };
+  return { busy, lost: kept?.lost === true ? kept.first : undefined, send };
+}
+
+export function notFiledYetWords(changes: number): string {
+  return `Nothing is filed yet: a plan of ${planSizeWords({ changes, issues: 0 })} waits for your approval.`;
+}
+
+export function filedIssue(run: ChangeRun | undefined): string {
+  const made = (run?.plan?.rows ?? []).find((row) => row.class === "create_plain")?.created;
+  return made ?? run?.issues?.[0] ?? "";
+}
+
+export function unfiledReason(run: ChangeRun | undefined): string | undefined {
+  const row = (run?.plan?.rows ?? []).find((plan) => plan.class === "create_plain");
+  const said = row?.reason ?? run?.stop_reason ?? undefined;
+  return said === null || said === "" ? undefined : said;
+}
+
+export function leftOut(steps: readonly string[]): readonly string[] {
+  return steps.filter((step) => step.startsWith(LEFT_OUT));
 }

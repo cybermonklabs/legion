@@ -11,6 +11,7 @@
   --layer-rail-overlap: 1;
   --layer-document-line: 14;
   --layer-page-bar: 15;
+  --layer-floating-bar: 40;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
