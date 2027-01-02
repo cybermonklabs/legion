@@ -434,47 +434,49 @@ test("on a phone emptying a search the address brought keeps the search box open
 
 // SLOW(>=2s): two questions and a thread seeded, then one item scrolled twice and walked by key.
 // If this test fails because it is brittle, delete it.
-test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
-  browser,
-}) => {
-  const seed = await seedPhoneInbox(SCROLLING_NOTES, SHORT_NOTE);
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await openPhoneInbox(alice);
-    await selectRow(page, seed.longId);
-    const view = readingView(page);
-    const strip = view.locator("[data-inbox-reading-bar]");
-    const more = moreControl(page);
-    const next = strip.getByRole("button", { exact: true, name: "Next item" });
-    await expect(paneScroller(page)).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
-    await expect(next, "the strip's last control does not come before the item").toBeFocused();
+for (const turn of Array.from({ length: 24 }, (_, n) => n))
+  test(`on a phone an opened item's strip comes first in the focus order and stays while More is open turn=${turn} @phone @phone-only`, async ({
+    browser,
+  }) => {
+    const seed = await seedPhoneInbox(SCROLLING_NOTES, SHORT_NOTE);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await openPhoneInbox(alice);
+      await selectRow(page, seed.longId);
+      const view = readingView(page);
+      const strip = view.locator("[data-inbox-reading-bar]");
+      const more = moreControl(page);
+      const next = strip.getByRole("button", { exact: true, name: "Next item" });
+      await expect(paneScroller(page)).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(next, "the strip's last control does not come before the item").toBeFocused();
 
-    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
-    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
-    await more.focus();
-    await page.keyboard.press("Enter");
-    await expect(more).toHaveAttribute("aria-expanded", "true");
-    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await expect(headMenu(page)).toBeVisible();
-    await expect.poll(async () => (await edges(strip)).top).toBe(0);
+      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+      await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+      await more.focus();
+      await page.keyboard.press("Enter");
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+      await expect(headMenu(page)).toBeVisible();
+      await expect.poll(async () => (await edges(strip)).top).toBe(0);
 
-    await page.keyboard.press("Escape");
-    await expect(headMenu(page)).toBeHidden();
-    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
-    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
-    await expect(more, "More keeps the focus while the reader scrolls it away").toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(headMenu(page)).toBeVisible();
-    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await expect.poll(async () => (await edges(strip)).top).toBe(0);
-    expect((await edges(more)).top, "More stands under the strip, in sight").toBeGreaterThanOrEqual(
-      (await edges(strip)).bottom
-    );
-  } finally {
-    await alice.close();
-  }
-});
+      await page.keyboard.press("Escape");
+      await expect(headMenu(page)).toBeHidden();
+      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+      await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+      await expect(more, "More keeps the focus while the reader scrolls it away").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(headMenu(page)).toBeVisible();
+      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+      await expect.poll(async () => (await edges(strip)).top).toBe(0);
+      expect(
+        (await edges(more)).top,
+        "More stands under the strip, in sight"
+      ).toBeGreaterThanOrEqual((await edges(strip)).bottom);
+    } finally {
+      await alice.close();
+    }
+  });
 
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 // If this test fails because it is brittle, delete it.
@@ -857,3 +859,60 @@ test("on a phone an open question another session withdraws brings the list back
     await alice.close();
   }
 });
+// PROBE
+for (const ms of [0, 1]) {
+  for (const warm of [false, true]) {
+    test(`probe on a phone an opened item's strip comes first in the focus order warm=${warm} gap=${ms} @phone @phone-only`, async ({
+      browser,
+    }, info) => {
+      const seed = await seedPhoneInbox(SCROLLING_NOTES, SHORT_NOTE);
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await openPhoneInbox(alice);
+        await selectRow(page, seed.longId);
+        const strip = readingView(page).locator("[data-inbox-reading-bar]");
+        const more = moreControl(page);
+        await expect(paneScroller(page)).toBeFocused();
+        if (warm) {
+          await more.click();
+          await expect(headMenu(page)).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(headMenu(page)).toBeHidden();
+          await paneScroller(page).evaluate((pane) => pane.focus({ preventScroll: true }));
+        }
+        await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+        await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+        await page.waitForTimeout(300);
+        const lines = await more.evaluate(async (button: HTMLElement, gap) => {
+          const pane = document.querySelector("[data-testid=inbox-pane-scroller]") as HTMLElement;
+          const bar = document.querySelector("[data-inbox-reading-bar]") as HTMLElement;
+          const seen: string[] = [];
+          const start = performance.now();
+          const say = (what: string) =>
+            seen.push(
+              `${Math.round(performance.now() - start)} ${what} top=${Math.round(pane.scrollTop)} hidden=${bar.hasAttribute("data-inbox-strip-hidden")} more=${Math.round(button.getBoundingClientRect().top)} active=${document.activeElement?.getAttribute("role") ?? document.activeElement?.getAttribute("aria-label")?.slice(0, 8)}`
+            );
+          document.addEventListener("scroll", () => say("scroll"), true);
+          document.addEventListener("focusin", () => say("focusin"), true);
+          say("before");
+          button.focus();
+          say("after focus()");
+          if (gap > 0) await new Promise((done) => setTimeout(done, gap));
+          button.click();
+          say("after click()");
+          await new Promise((done) => setTimeout(done, 1500));
+          say("end");
+          const menu = document.querySelector('[role="menu"]');
+          const box = menu?.getBoundingClientRect();
+          seen.push(
+            `menu ${box === undefined ? "none" : `${Math.round(box.top)}..${Math.round(box.bottom)}`}`
+          );
+          return seen;
+        }, ms);
+        console.log(`PROBE ${info.project.name} warm=${warm} gap=${ms}\n  ${lines.join("\n  ")}`);
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+}
