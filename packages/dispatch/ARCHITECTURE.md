@@ -105,6 +105,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   Every kind of write is loaded before the kept writes resume, because the resume forgets a kept write whose kind it does not know: `app.tsx` imports `writes.generated.ts`, which `bun run contributions` renders from each `defineWriteKind` and `watchWriteStores` call of a feature.
+  Every store of words that are not sent yet is a `defineDraftStore` call of its feature, and `app.tsx` tells each store in `drafts.generated.ts` of a sign-in and a sign-out, because a store outside that list keeps a person's words in the browser after the sign-out.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.

@@ -1,12 +1,27 @@
 import { type ContributionKind, importPath } from "../kind";
 
 const MODULE = "web/src/drafts.generated.ts";
+const STORE = "web/src/features/writes/draft-store.ts";
+const KEEPS = /\b(?:createDraftStore|draftStore)(?:<[^(]*>)?\(\s*([^\s,)]*)/g;
 
 export const kind: ContributionKind = {
   name: "draft-store",
   find: { call: "defineDraftStore", roots: ["web/src"] },
   fields: { id: "required", names: "required" },
   unique: ["names"],
+  check: (contributions, sources) =>
+    sources.flatMap(({ file, text }) => {
+      if (file === STORE) return [];
+      const own = contributions
+        .filter((contribution) => contribution.file === file)
+        .flatMap(({ fields }) => fields.names)
+        .map((name) => JSON.stringify(name));
+      return [...text.matchAll(KEEPS)]
+        .filter(([, name = ""]) => !own.includes(name))
+        .map(
+          ([, name]) => `${file}: keeps drafts under ${name}, which no defineDraftStore of it names`
+        );
+    }),
   render: (contributions) => [
     {
       body:

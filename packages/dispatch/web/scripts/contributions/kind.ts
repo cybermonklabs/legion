@@ -49,6 +49,11 @@ export interface ContributionImport {
   readonly typeOnly: boolean;
 }
 
+export interface ContributionSource {
+  readonly file: string;
+  readonly text: string;
+}
+
 export interface ContributionKind {
   /** The kind's name, as the script prints it in an error. */
   readonly name: string;
@@ -65,7 +70,10 @@ export interface ContributionKind {
   /** Why the script refuses an import of a contribution file; undefined lets it through. */
   readonly refuseImport?: (imported: ContributionImport) => string | undefined;
   /** The errors of the kind's own rules, each naming its file. */
-  readonly check?: (contributions: readonly Contribution[]) => readonly string[];
+  readonly check?: (
+    contributions: readonly Contribution[],
+    sources: readonly ContributionSource[]
+  ) => readonly string[];
   /** The parts of the modules the kind writes, from its contributions in index order. */
   readonly render?: (contributions: readonly Contribution[]) => readonly GeneratedPart[];
   /** The lines the kind adds to `--print-sets`. */
