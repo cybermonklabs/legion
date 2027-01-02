@@ -95,8 +95,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_OPERATION_INPUT). Its state follows the rules above, so text, move, settle, unsettle, delete and restore act on it " +
 			"as on a requirement, and a restore brings it back only under an ask or a comment a create could name. A delete of a " +
 			"criterion leaves what stands under it in place; a requirement under a criterion that is gone is restored only " +
-			"once the criterion is. No issue takes a criterion write yet: a create of a criterion, and a create or a move " +
-			"that places a node under one, or moves one, are 400 NODE_OPERATION_INPUT naming the issue. A criterion write adds " +
+			"once the criterion is. Only an issue with no parent issue takes a criterion write: on a child issue, a view of its parent, " +
+			"a create or a restore of a criterion, and a create or a move that places a node under one, or moves one, are 400 " +
+			"NODE_NEEDS_SOURCE naming the issue. A criterion write adds " +
 			"no version to a document of the issue. Every other op on a criterion the store holds acts " +
 			"as above. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +

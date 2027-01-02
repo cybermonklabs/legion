@@ -52,7 +52,7 @@ import (
 // is whether the issue is open and the reader's credential would be admitted by a write of the
 // issue's project; MaySettle is MayWrite and the credential holds approve. Both are absent on
 // every other read. MayWriteCriteria, answered only beside include=criteria, is MayWrite and the
-// issue takes criterion writes, which no issue does yet: a client offers a criterion write only
+// issue takes criterion writes, as one with no parent issue does: a client offers a criterion write only
 // where it is true.
 //
 // IndexOwed names the documents of the page whose newest text the block index does not hold yet: the

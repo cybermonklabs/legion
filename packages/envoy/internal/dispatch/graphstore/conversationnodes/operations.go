@@ -256,6 +256,9 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	case OpDelete:
 		return key, b.writeState(ctx, key, held, graphstore.StateGone)
 	case OpRestore:
+		if err := b.refuseHeldCriterionWrite(ctx, key.kind, nodeKey{}); err != nil {
+			return key, err
+		}
 		if err := b.writeState(ctx, key, held, held.RestoresTo()); err != nil || key.kind != graphstore.KindSupersession {
 			return key, err
 		}

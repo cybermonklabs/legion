@@ -114,12 +114,13 @@ func TestAPostWrittenAfterANodeUnderACriterionStandsRightAfterTheCriterion(t *te
 	}
 }
 
-// A server that holds the criterion writes refuses a create, a move of a requirement and a move of a
-// comment whose after places them under a criterion by the criterion's post, each 400
-// NODE_OPERATION_INPUT naming the hold, and stores nothing.
-func TestAHeldServerPlacesNoNodeUnderACriterionByItsPost(t *testing.T) {
+// A server refuses, on a child issue, a create, a move of a requirement and a move of a comment
+// whose after places them under a criterion by the criterion's post, each 400 NODE_NEEDS_SOURCE
+// naming the child issue, and stores nothing.
+func TestAServerPlacesNoNodeUnderACriterionOfAChildIssueByItsPost(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
+	rig.issue = apitest.CreateIssue(t, rig.handler, map[string]any{"project": "TREE", "title": "A view", "parent": rig.issue}, "alice").Key
 	post := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
 	criterion := rig.criterion("alice", post, "A reload keeps the order.")
 	one := rig.requirement("alice", criterion.Address)
@@ -134,13 +135,13 @@ func TestAHeldServerPlacesNoNodeUnderACriterionByItsPost(t *testing.T) {
 		"a move of a comment":     {"op": "move", "node": comment, "under": post, "after": one.Address},
 	} {
 		response := held.send("alice", op)
-		held.refused(name, response, http.StatusBadRequest, "NODE_OPERATION_INPUT")
-		if !strings.Contains(response.Body.String(), "issue "+rig.issue+" takes no criterion write yet") {
-			t.Errorf("%s: the refusal %s names no hold of the criterion writes", name, response.Body.String())
+		held.refused(name, response, http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+		if !strings.Contains(response.Body.String(), "issue "+rig.issue+" is a child issue") {
+			t.Errorf("%s: the refusal %s does not name the child issue", name, response.Body.String())
 		}
 	}
 	if after := rig.placedRows(); after != before {
-		t.Errorf("the held writes leave %v nodes, tuples, comments, asks and node.changed events, want %v", after, before)
+		t.Errorf("the refused writes leave %v nodes, tuples, comments, asks and node.changed events, want %v", after, before)
 	}
 }
 
