@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -602,5 +603,77 @@ func TestAPlanRefusedToItsReaderListsItsConversationWithoutItsCounts(t *testing.
 		private, "Rename the vault work")
 	if inboxed {
 		t.Error("after alice lost VAULT her Inbox still holds the plan refused to her, with its counts")
+	}
+}
+
+// TestAConversationKeepsAnEarlierTurnWhosePlaceItsPersonLost begins a conversation in the private project and goes on with it
+// in the public one, and then the member leaves the private project. The newest run is still the member's to read, so the two
+// conversation routes show the conversation with the first turn's place withheld, on a server with a request pool and row
+// security on. The same two routes with every statement in the role of requests lose the conversation, because the policy of
+// going_runs hides the first run from a reader who does not see its place. So the routes read runs as the tables' owner, and
+// wait in testdata/owner-pool-routes until their reads of runs take owner rules.
+func TestAConversationKeepsAnEarlierTurnWhosePlaceItsPersonLost(t *testing.T) {
+	t.Parallel()
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	w := newGoingWorld(t, testserver.TestServerOptions{
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+	})
+	w.rig.MakePrivate(t)
+	first := w.start(t, w.member, map[string]string{"project": apitest.PrivateTestProject}, "")
+	w.answer(t, first)
+	w.stop(t, first)
+	second := w.start(t, w.member, map[string]string{"project": apitest.BrokerTestProject}, first)
+	w.answer(t, second)
+	w.stop(t, second)
+	type place struct {
+		Project string `json:"project"`
+	}
+	type conversation struct {
+		ID            string `json:"id"`
+		Context       *place `json:"context"`
+		LatestContext *place `json:"latest_context"`
+		Turns         []struct {
+			Context *place `json:"context"`
+		} `json:"turns"`
+	}
+	projectOf := func(at *place) string {
+		if at == nil {
+			return ""
+		}
+		return at.Project
+	}
+	read := func(handler http.Handler) (*conversation, *httptest.ResponseRecorder) {
+		t.Helper()
+		res := w.member.send(t, handler, http.MethodGet, apitest.GoingConversations, nil)
+		apitest.RequireTaken(t, "the member lists the conversations", res, http.StatusOK)
+		var listed *conversation
+		for _, item := range apitest.DecodeBody[struct{ Items []conversation }](t, res).Items {
+			if item.ID == first {
+				listed = &item
+			}
+		}
+		return listed, w.member.send(t, handler, http.MethodGet, apitest.GoingConversations+"/"+first, nil)
+	}
+	if listed, _ := read(w.rig.Handler); listed == nil || projectOf(listed.Context) != apitest.PrivateTestProject {
+		t.Fatalf("control: while the member sees the private project the list gives the conversation as %+v, want it with its place in %s", listed, apitest.PrivateTestProject)
+	}
+	w.takeTheMemberOff(t)
+	storetest.TurnRowSecurityOn(t, w.rig.Database)
+
+	listed, one := read(w.rig.Handler)
+	if listed == nil || listed.Context != nil || projectOf(listed.LatestContext) != apitest.BrokerTestProject {
+		t.Errorf("once the member left the private project the list gives the conversation as %+v, want it with the first turn's place withheld and the newest turn's in %s",
+			listed, apitest.BrokerTestProject)
+	}
+	apitest.RequireTaken(t, "the member reads the conversation", one, http.StatusOK)
+	if got := apitest.DecodeBody[conversation](t, one); got.Context != nil || len(got.Turns) != 2 || got.Turns[0].Context != nil || projectOf(got.Turns[1].Context) != apitest.BrokerTestProject {
+		t.Errorf("once the member left the private project the conversation reads %s, want both turns with the first turn's place withheld", one.Body)
+	}
+
+	requests := testserver.RoutesOnRequests(t, w.rig.Database, w.rig.Served, "GET "+apitest.GoingConversations, "GET "+apitest.GoingConversations+"/{id}")
+	if listed, one := read(requests); listed != nil || one.Code != http.StatusNotFound {
+		t.Errorf("the conversation routes with every statement in the role of requests list it as %+v and read it as %d %s, want it lost: "+
+			"the policy of going_runs hides the first run", listed, one.Code, one.Body)
 	}
 }
