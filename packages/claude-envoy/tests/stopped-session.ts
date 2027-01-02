@@ -659,6 +659,7 @@ function terminal(around: Around): Claude {
     return answer
   }
   const endedSessions = new Set<string>()
+  let lastEnded: string | undefined
   const newWriter = () =>
     createMessageWriter({
       claudeVersion: () => around.claudeVersion,
@@ -666,7 +667,8 @@ function terminal(around: Around): Claude {
       send: (event) => session.observe(event),
       sleep: () => new Promise((resolve) => sleeping.push(resolve)),
       sessionId: () => identity.id,
-      isSessionOver: async (sessionId) => endedSessions.has(sessionId),
+      isSessionOver: async (sessionId) =>
+        sessionId === lastEnded || (sessionId !== identity.id && endedSessions.has(sessionId)),
       attribute,
     })
   let writer = newWriter()
@@ -829,6 +831,7 @@ function terminal(around: Around): Claude {
     endSession() {
       writer.sessionEnded()
       endedSessions.add(identity.id)
+      lastEnded = identity.id
     },
     passModTime() {
       for (const wake of sleeping.splice(0)) wake()
