@@ -99,8 +99,8 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
-	if names == routing.KeptJudged && route.JudgesStoredSuccess(held) {
-		_, allowed := route.AuthorizeStoredSuccess(w, r, held.Response)
+	if names == routing.KeptJudged && (state == core.KeyRecovered || held.Kept && held.Succeeded()) {
+		_, allowed := mounted.AuthorizeStoredSuccess(w, r, held.StoredSuccess())
 		return allowed
 	}
 	ofResult := names == routing.KeptCheck || names == routing.KeptDryRun

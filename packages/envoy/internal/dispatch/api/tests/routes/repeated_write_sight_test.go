@@ -810,24 +810,59 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	}
 }
 
-// TestAJudgedWriteThatAnswersFromARecordIsRefused: the answer from a record passes the judge by, so a write has one of
-// the two.
-func TestAJudgedWriteThatAnswersFromARecordIsRefused(t *testing.T) {
+// TestAJudgedRowIsJudgedBeforeARecordAnswersItsRepeat: the keyed route that answers from the record has no judge, so the
+// one of the row has to be asked, also where the row picks that keyed route by the request.
+func TestAJudgedRowIsJudgedBeforeARecordAnswersItsRepeat(t *testing.T) {
 	t.Parallel()
-	judged := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/judged-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
-	judged.KeptAnswer = routing.KeptJudged
-	judged.AuthorizeStoredSuccess = func(_ http.ResponseWriter, _ *http.Request, stored []byte) ([]byte, bool) { return stored, true }
-	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{judged}); len(refused) != 0 {
-		t.Errorf("the start refuses %v, want none: the judge alone answers", refused)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rows := api.ServerRoutesForTest(rig.Served)
+	at := slices.IndexFunc(rows, func(row core.ApiRoute) bool { return row.Method+" "+row.Pattern == "POST /api/v2/definitions" })
+	if at < 0 {
+		t.Fatal("the server has no POST /api/v2/definitions, whose row this test borrows")
 	}
-	replays, resumes, selects := judged, judged, judged
-	replays.Recovery.Keyed.Replay = func(http.ResponseWriter, *http.Request, core.HeldRequestKey, []byte) {}
-	resumes.Resumes = true
-	selects.KeyedFor = func(*http.Request) (core.KeyedRoute, bool) { return core.KeyedRoute{}, true }
-	for what, route := range map[string]core.ApiRouteForTest{"replays": replays, "resumes": resumes, "selects another keyed route": selects} {
-		if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route}); !slices.Equal(refused, []string{"POST /api/v2/judged-inventions"}) {
-			t.Errorf("the start refuses %v, want the judged write that %s", refused, what)
+	var refuses atomic.Bool
+	var answered atomic.Int32
+	answer := func(w http.ResponseWriter, status int, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+	fromTheRecord := core.KeyedRoute{Replay: func(w http.ResponseWriter, _ *http.Request, _ core.HeldRequestKey, _ []byte) {
+		answered.Add(1)
+		answer(w, http.StatusCreated, `{"said":"from the record"}`)
+	}}
+	judged := testserver.RunningInstead(rows[at], func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusCreated, `{"said":"first"}`) })
+	judged.KeptAnswer = routing.KeptJudged
+	judged.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+		if refuses.Load() {
+			core.WriteError(w, r, apicode.NotFound, "the judge refuses")
+			return nil, false
 		}
+		return stored, true
+	}
+	own, picked := judged, judged
+	own.Recovery.Keyed = fromTheRecord
+	picked.KeyedFor = func(*http.Request) (core.KeyedRoute, bool) { return fromTheRecord, true }
+	for name, row := range map[string]core.ApiRoute{"the row's own record": own, "the record of a keyed route that it picks": picked} {
+		t.Run(name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc(row.Method+" "+row.Pattern, api.ServerRouteHandlerForTest(rig.Served, row))
+			key := uuid.NewString()
+			says := func(when string, status int, words string, records int32) {
+				t.Helper()
+				before := answered.Load()
+				got := apitest.KeyedRequest(t, mux, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": uuid.Nil.String(), "words": []string{"node"}}, "alice", key)
+				if got.Code != status || !strings.Contains(got.Body.String(), words) || answered.Load()-before != records {
+					t.Errorf("%s: %d %s, answered %d times from the record, want %d %s and %d", when, got.Code, got.Body.String(), answered.Load()-before, status, words, records)
+				}
+			}
+			says("the write", http.StatusCreated, `{"said":"first"}`, 0)
+			apitest.SeedExec(t, rig.Database, "a recovery point", `update request_keys set recovery = '{}' where idempotency_key = $1`, key)
+			refuses.Store(true)
+			says("the repeat that the judge refuses", http.StatusNotFound, "the judge refuses", 0)
+			refuses.Store(false)
+			says("the repeat that the judge lets through", http.StatusCreated, `{"said":"from the record"}`, 1)
+		})
 	}
 }
 

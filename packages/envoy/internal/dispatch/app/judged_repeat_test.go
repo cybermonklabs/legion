@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -42,6 +43,8 @@ type judgedRemarks struct {
 	server   apptest.Server
 	database *store.Store
 	refuses  error
+	recovers bool
+	replayed atomic.Int32
 }
 
 const judgedKey = "a-judged-remark"
@@ -56,12 +59,15 @@ func (served *judgedRemarks) binding(hooks routing.Hooks) routing.Binding {
 	}), served.add, hooks)
 }
 
-func newJudgedRemarks(t *testing.T) *judgedRemarks {
+func newJudgedRemarks(t *testing.T, recovers bool) *judgedRemarks {
 	t.Helper()
-	served := &judgedRemarks{database: storetest.Open(t)}
+	served := &judgedRemarks{database: storetest.Open(t), recovers: recovers}
 	served.exec(t, `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`)
-	served.server = apptest.New(t, apptest.WithDatabase(served.database),
-		apptest.WithModule(apptest.Serving("scratch", served.binding(routing.Hooks{AuthorizeStoredSuccess: served.judge}))))
+	hooks := routing.Hooks{AuthorizeStoredSuccess: served.judge}
+	if recovers {
+		hooks.Recovery = routing.Recover(served.read, routing.ReplaysEach)
+	}
+	served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", served.binding(hooks))))
 	return served
 }
 
@@ -72,22 +78,41 @@ func (served *judgedRemarks) mayAdd(ctx context.Context, project string) error {
 	return served.refuses
 }
 
-func (served *judgedRemarks) judge(ctx context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
-	var kept judgedRemark
-	if err := json.Unmarshal(stored, &kept); err != nil {
+func (served *judgedRemarks) judge(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
+	var sent newJudgedRemark
+	if err := routing.ReadJSON(request.Raw, &sent); err != nil {
 		return nil, err
 	}
-	return stored, served.mayAdd(ctx, kept.Project)
+	return stored, served.mayAdd(ctx, sent.Project)
+}
+
+func (served *judgedRemarks) read(ctx context.Context, _ *routing.Request, point core.DefinitionRecovery) (*judgedRemarkOutput, error) {
+	served.replayed.Add(1)
+	remark := judgedRemark{ID: point.DefinitionID, Project: "ACME"}
+	err := served.database.Pool.QueryRow(ctx, `select body from comments where id = $1::uuid`, remark.ID).Scan(&remark.Text)
+	return &judgedRemarkOutput{Body: remark}, err
 }
 
 func (served *judgedRemarks) add(ctx context.Context, in *judgedRemarkInput) (*judgedRemarkOutput, error) {
 	if err := served.mayAdd(ctx, in.Body.Project); err != nil {
 		return nil, err
 	}
+	tx, err := served.database.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
 	remark := judgedRemark{Project: in.Body.Project, Text: in.Body.Text}
-	err := served.database.Pool.QueryRow(ctx, `insert into comments (author, body, direct_session_id)
-		values ('{"kind":"user","id":"alice"}', $1, 's-alpha') returning id::text`, remark.Text).Scan(&remark.ID)
-	return &judgedRemarkOutput{Body: remark}, err
+	if err := tx.QueryRow(ctx, `insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', $1, 's-alpha') returning id::text`, remark.Text).Scan(&remark.ID); err != nil {
+		return nil, err
+	}
+	if served.recovers {
+		if err := (core.RecoveryHandle[core.DefinitionRecovery]{}).Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: remark.ID}); err != nil {
+			return nil, err
+		}
+	}
+	return &judgedRemarkOutput{Body: remark}, tx.Commit(ctx)
 }
 
 func (served *judgedRemarks) exec(t *testing.T, statement string) {
@@ -122,8 +147,8 @@ func (served *judgedRemarks) wroteOnce(t *testing.T) {
 	}
 }
 
-// TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge: nor with one that has a Recovery beside its judge, since
-// the Recovery would answer a repeat that nobody judged. Without one, the repeat of a lost answer is refused.
+// TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge: a Recovery beside the judge is no fault, since the judge is
+// asked before it, and it is not required, since without one the repeat of a lost answer is refused.
 func TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge(t *testing.T) {
 	t.Parallel()
 	served := &judgedRemarks{}
@@ -133,20 +158,21 @@ func TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge(t *testing.T) {
 	if refusal := start(routing.Hooks{}); !strings.Contains(refusal, "has no AuthorizeStoredSuccess: POST /api/v2/judged-remarks") {
 		t.Errorf("the start without the judge is refused with %q, want the write that has none", refusal)
 	}
-	unjudged := routing.Recover(func(context.Context, *routing.Request, core.DefinitionRecovery) (*judgedRemarkOutput, error) {
-		return nil, nil
-	}, routing.ReplaysEach)
-	if refusal := start(routing.Hooks{AuthorizeStoredSuccess: served.judge, Recovery: unjudged}); !strings.Contains(refusal, "answers from a record too: POST /api/v2/judged-remarks") {
-		t.Errorf("the start with a Recovery beside the judge is refused with %q, want the write that answers from it", refusal)
-	}
-	if refusal := start(routing.Hooks{AuthorizeStoredSuccess: served.judge}); refusal != "" {
-		t.Errorf("the start with the judge is refused with %q, want none", refusal)
+	for _, hooks := range []routing.Hooks{
+		{AuthorizeStoredSuccess: served.judge},
+		{AuthorizeStoredSuccess: served.judge, Recovery: routing.Recover(served.read, routing.ReplaysEach)},
+	} {
+		if refusal := start(hooks); refusal != "" {
+			t.Errorf("the start with the judge is refused with %q, want none", refusal)
+		}
 	}
 }
 
 // TestAJudgedRepeatIsAnsweredToWhoMaySendItNow takes the right to write from the caller by its project and by its
 // actor. No row is hidden from a caller whose actor is refused, so its sight alone would let it through. An answer
-// that a delete ended is refused to a caller who keeps the right, in words that one without it does not get.
+// that a delete ended is refused to a caller who keeps the right, in words that one without it does not get. A
+// Recovery reads the remark as it stands, so its answer shows the edit, and it reads nothing for a caller without
+// the right.
 func TestAJudgedRepeatIsAnsweredToWhoMaySendItNow(t *testing.T) {
 	t.Parallel()
 	for _, right := range []struct {
@@ -166,39 +192,52 @@ func TestAJudgedRepeatIsAnsweredToWhoMaySendItNow(t *testing.T) {
 			},
 			func(_ *testing.T, served *judgedRemarks) { served.refuses = nil }},
 	} {
-		for _, ended := range []bool{false, true} {
-			name := right.name
-			if ended {
-				name += ", its answer ended by a delete"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, answer := range []struct {
+			name                  string
+			ended, recovers, lost bool
+		}{
+			{name: "kept"}, {name: "ended by a delete", ended: true},
+			{name: "kept beside a Recovery", recovers: true}, {name: "lost beside a Recovery", recovers: true, lost: true},
+		} {
+			t.Run(right.name+", its answer "+answer.name, func(t *testing.T) {
 				t.Parallel()
-				served := newJudgedRemarks(t)
+				served := newJudgedRemarks(t, answer.recovers)
 				remark := served.written(t)
-				if ended {
+				if answer.ended {
 					served.exec(t, `update comments set deleted_at = now(), deleted_by = author`)
+				}
+				if answer.recovers {
+					served.exec(t, `update comments set body = 'edited'`)
+					remark.Text = "edited"
+				}
+				if answer.lost {
+					apitest.LoseAnswer(t, served.database, judgedKey)
 				}
 				answered := func(when string) {
 					repeat := served.send(t, judgedKey)
-					var kept judgedRemark
-					if err := json.Unmarshal(repeat.Body.Bytes(), &kept); err != nil {
+					var got judgedRemark
+					if err := json.Unmarshal(repeat.Body.Bytes(), &got); err != nil {
 						t.Fatalf("%s: read %s: %v", when, repeat.Body, err)
 					}
 					switch {
-					case ended:
+					case answer.ended:
 						if !strings.Contains(repeat.Body.String(), codeOf(contracts.IdempotencyAnswerNotKept)) {
 							t.Errorf("%s: the repeat answers %d %s, want %s", when, repeat.Code, repeat.Body, contracts.IdempotencyAnswerNotKept)
 						}
-					case repeat.Code != http.StatusCreated, !apitest.Replayed(repeat), kept != remark:
-						t.Errorf("%s: the repeat answers %d %s, want the kept %+v", when, repeat.Code, repeat.Body, remark)
+					case repeat.Code != http.StatusCreated, !apitest.Replayed(repeat), got != remark:
+						t.Errorf("%s: the repeat answers %d %s, want %+v as a replay", when, repeat.Code, repeat.Body, remark)
 					}
 				}
 				answered("with the right")
+				read := served.replayed.Load()
 				right.take(t, served)
 				repeat, fresh := served.send(t, judgedKey), served.send(t, "another-remark")
 				if fresh.Code < http.StatusBadRequest || repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() || apitest.Replayed(repeat) {
 					t.Errorf("without the right the repeat answers %d %s, replayed %t, want what a new request gets: %d %s",
 						repeat.Code, repeat.Body, apitest.Replayed(repeat), fresh.Code, fresh.Body)
+				}
+				if again := served.replayed.Load(); again != read {
+					t.Errorf("without the right the Recovery ran %d times, want none", again-read)
 				}
 				right.giveBack(t, served)
 				answered("with the right again")
@@ -211,7 +250,7 @@ func TestAJudgedRepeatIsAnsweredToWhoMaySendItNow(t *testing.T) {
 // TestAJudgedRepeatOfALostAnswerLearnsOnlyThatTheWriteStands has no Recovery, which alone could say what was written.
 func TestAJudgedRepeatOfALostAnswerLearnsOnlyThatTheWriteStands(t *testing.T) {
 	t.Parallel()
-	served := newJudgedRemarks(t)
+	served := newJudgedRemarks(t, false)
 	remark := served.written(t)
 	apitest.LoseAnswer(t, served.database, judgedKey)
 	served.exec(t, `update request_keys set committed_at = now()`)
@@ -231,4 +270,33 @@ func TestAJudgedRepeatOfALostAnswerLearnsOnlyThatTheWriteStands(t *testing.T) {
 	served.exec(t, `update projects set visibility = 'private', owner = 'bob'`)
 	learnsNothing("once its caller does not see the project")
 	served.wroteOnce(t)
+}
+
+// TestAJudgedRefusalGoesBackToItsWriterAlone: the judge decides on a success. A refusal can name what its writer saw, so
+// another agent of the same person reads only that it is not kept for it, while a project is hidden from the person.
+func TestAJudgedRefusalGoesBackToItsWriterAlone(t *testing.T) {
+	t.Parallel()
+	served := newJudgedRemarks(t, false)
+	served.exec(t, `insert into projects (key, name, default_assignee, visibility, owner) values ('HIDE', 'Hidden', 'bob', 'private', 'bob')`)
+	served.refuses = apicode.Refuse(apicode.InvalidInput, "the remark names the lantern")
+	send := func(token string) *httptest.ResponseRecorder {
+		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/judged-remarks", map[string]any{"project": "ACME", "text": "plainly said"}, "Bearer "+token, "")
+		request.Header.Set(contracts.IdempotencyKeyHeader, judgedKey)
+		response := httptest.NewRecorder()
+		served.server.Mux.ServeHTTP(response, request)
+		return response
+	}
+	writer := apitest.MintPersonalToken(t, served.server.Mux, "alice", "the writer", nil).Token
+	another := apitest.MintPersonalToken(t, served.server.Mux, "alice", "another agent", nil).Token
+	first := send(writer)
+	if first.Code != http.StatusBadRequest || apitest.Replayed(first) || !strings.Contains(first.Body.String(), "the lantern") {
+		t.Fatalf("the write answered %d %s, want 400 that names the lantern", first.Code, first.Body)
+	}
+	served.refuses = nil
+	if again := send(writer); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+		t.Errorf("the writer's repeat answers %d %s, want the kept refusal %s", again.Code, again.Body, first.Body)
+	}
+	if again := send(another); strings.Contains(again.Body.String(), "the lantern") || !strings.Contains(again.Body.String(), codeOf(contracts.IdempotencyAnswerNotKept)) {
+		t.Errorf("the repeat of another agent answers %d %s, want %s without the refusal's words", again.Code, again.Body, contracts.IdempotencyAnswerNotKept)
+	}
 }
