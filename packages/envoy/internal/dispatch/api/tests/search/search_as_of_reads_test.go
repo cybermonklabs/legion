@@ -613,7 +613,7 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 }
 
 func statementRead(text string) string {
-	nearest, words := strings.Contains(text, "select held from nearest"), strings.Contains(text, wordsStatement)
+	nearest, words := strings.Contains(text, "nearest as materialized ("), strings.Contains(text, wordsStatement)
 	switch {
 	case nearest && strings.Contains(text, "from meaning_message found("):
 		return "the nearest messages"
