@@ -151,12 +151,17 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
+	grant.Publish = append(grant.Publish, RolesTogether)
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
 
 const migrationNames = bus.StreamConsumerNamesSubject
+
+// RolesTogether reads the newest records of several keys of the holders' bucket in one request. It names no key, so
+// its caller can read the holder of every role: no edge listener holds it, and reads each key by itself.
+const RolesTogether = jsAPI + "DIRECT.GET." + kvStream + bus.RoleClaimBucket
 
 func successorsRead(machineID string) []string {
 	return roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))
@@ -385,7 +390,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, RolesTogether)
 	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {

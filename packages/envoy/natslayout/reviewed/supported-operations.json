@@ -290,6 +290,12 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
     "crosses": true
   },
@@ -1704,6 +1710,12 @@
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.k1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles",
     "crosses": true
   },
   {
