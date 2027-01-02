@@ -250,6 +250,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "outbox_answer_take_backs",
+  "outbox_kept_answer_forwards",
   "search_coverage_issues",
   "embedding_issue_sources",
   "agent_activity",

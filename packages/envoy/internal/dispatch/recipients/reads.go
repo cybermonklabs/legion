@@ -370,7 +370,7 @@ func timeOf(text string) string {
 // negative place, a copy that a mention decided, says nothing of those three, and neither does a
 // row that the catch-up pass wrote (published); both are left out.
 //
-// A role's row of the route or of an answer party adds the recorded session its copy reached,
+// A role's row of the route or of an answer party adds each recorded session its copy reached,
 // with the role's reason and place. The fifth column identifies these role holders so the
 // outbox can add one that the take-back's commit could not yet see.
 func AnswerReached(answered string) string {
@@ -379,7 +379,8 @@ func AnswerReached(answered string) string {
 		where event_id = ` + answered + ` and reason in ('route', 'claimant', 'follower') and place > 0
 		union all
 		select 'session', holder, reason, place, true from event_recipients
-		where event_id = ` + answered + ` and addressee_kind = 'role' and holder is not null
+		cross join lateral unnest(holders) as reached(holder)
+		where event_id = ` + answered + ` and addressee_kind = 'role'
 		  and reason in ('route', 'answer-party') and place > 0
 	`
 }

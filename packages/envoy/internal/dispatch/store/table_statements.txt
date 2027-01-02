@@ -321,7 +321,9 @@ messages text | the messages to sessions and on issues, written before they beco
 moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
-outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
+outbox_answer_take_backs delivery | the published take-backs still owed to sessions that received a kept answer | nearest event_delivery_state: each late recipient has its own retry after the event has published
+outbox_kept_answer_forwards delivery | the kept-answer forward notices whose storage still needs verification | nearest outbox_role_copy_expiries: an intended forward can await confirmation well before a keep expires
+outbox_kept_expiry_cursor duty | how far Dispatch has read Envoy's expiry notices and kept-answer forward notices
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership

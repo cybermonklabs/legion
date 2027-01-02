@@ -92,17 +92,25 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 	return rows
 }
 
-// reachedHolder is the session that a role's send reached: the role service's answer names it where the send went
-// through the service, and otherwise it is the holder the forward was sent to. It is empty for a send that did not
-// reach its role, a keep, which reaches no session, a skip, which sends nothing, and a service's answer that names no
-// session. A take-back of an answer reaches this session whoever holds the role by then (recipients.AnswerReached).
+// reachedHolder is the session named by the role service or reached by a direct forward, including
+// a forward the outbox made when a session claimed the role during a keep. A keep with no handover
+// and a skipped or unconfirmed send name no session.
 func (s *chainSend) reachedHolder() string {
-	forward := s.dest.forward
-	if s.state != reached || forward == nil || forward.keptFor != "" || forward.skip != "" {
+	if s.state != reached {
 		return ""
 	}
+	return s.dest.forward.reachedHolder()
+}
+
+func (forward *roleForward) reachedHolder() string {
+	if forward == nil || forward.skip != "" {
+		return ""
+	}
+	if forward.keptFor != "" {
+		return forward.handoverHolder
+	}
 	if forward.service != nil {
-		if answered := forward.service.answered.Load(); answered != nil {
+		if answered := forward.service.answered.Load(); answered != nil && answered.Outcome == rolesend.Delivered {
 			return answered.Holder
 		}
 		return ""

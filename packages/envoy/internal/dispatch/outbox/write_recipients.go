@@ -24,7 +24,8 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
 		       `+eventRecipientsSQL+`,
-		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
+		       `+access.AnyPrivateProjectSQL+`, `+access.PrivateProjectSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
+		       `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
 		       `+access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`,
 		       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`
 		from events e
@@ -44,7 +45,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
 			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
-			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses,
+			&item.marked, &recorded, &item.anyPrivate, &item.private, &item.somebodyMisses,
 			&item.protected.Keys, &item.protected.Undecided, &item.protected.Login, &item.protected.Own); err != nil {
 			return nil, err
 		}

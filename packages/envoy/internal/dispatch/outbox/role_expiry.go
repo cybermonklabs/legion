@@ -43,7 +43,15 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
+	answerFull, answerErr := o.passKeptAnswerForwards(ctx, hold)
+	takeBackFull, takeBackErr := o.sendLateTakeBacks(ctx, hold)
+	err := errors.Join(answerErr, takeBackErr)
+	failed = err != nil && !errors.Is(err, errNotTheHolder) && !lostToContextEnd(ctx, err)
+	if failed {
+		slog.Error("dispatch outbox: settle kept answer forwards and take-backs", "error", err)
+	}
+	return readFull || endsFull || keepFull || postFull || answerFull || takeBackFull,
+		readFailed || endsFailed || keepFailed || postFailed || pruneFailed || failed
 }
 
 const recordedKeptEndsQuery = `
@@ -285,6 +293,7 @@ type expiryRecord struct {
 	outcome string
 	failed  bool
 	delay   time.Duration
+	holder  string
 	try     *roleTry
 	// ends is that recordCannotKeep settles the row: the record then only closes its try.
 	ends bool
@@ -346,11 +355,12 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		records = append(records, expiryRecord{held: held, failed: true, try: try})
 	}
 	type sentKeep struct {
-		held    expiredCopy
-		item    contracts.Envelope
-		forward *roleForward
-		answer  <-chan error
-		standIn bool
+		held        expiredCopy
+		item        contracts.Envelope
+		forward     *roleForward
+		answer      <-chan error
+		standIn     bool
+		answerEvent bool
 	}
 	attrsOf := func(held expiredCopy) []any {
 		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
@@ -411,11 +421,11 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held, forward.failedTry(forward.err))
 		case forward.service != nil:
-			keep := sentKeep{held: held, item: event.item, forward: forward}
+			keep := sentKeep{held: held, item: event.item, forward: forward, answerEvent: event.event.Type == model.AskAnswered.Type()}
 			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, held, keep.item, turns[held.role], attrsOf(held))
 			sent = append(sent, keep)
 		default:
-			keep := sentKeep{held: held, item: event.item, forward: forward}
+			keep := sentKeep{held: held, item: event.item, forward: forward, answerEvent: event.event.Type == model.AskAnswered.Type()}
 			var refusal error
 			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
 				judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
@@ -448,11 +458,14 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		switch verdict.outcome {
 		case sendReached:
+			record := expiryRecord{held: item.held, outcome: expiryForwarded}
 			if item.forward.keptFor != "" || item.forward.storedByRoleService() {
-				records = append(records, expiryRecord{held: item.held, outcome: expiryKept})
-			} else {
-				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded})
+				record.outcome = expiryKept
 			}
+			if item.answerEvent {
+				record.holder = item.forward.reachedHolder()
+			}
+			records = append(records, record)
 		case sendRefused:
 			if item.held.controllerFeed {
 				fail(item.held, item.forward.failedTry(err))
@@ -570,16 +583,18 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 	})
 }
 
-// Each row's claim names the try that it opened, so only the record of that try closes it. A process that lost the
-// publisher hold schedules nothing, and still closes a try that certainly gave the role nothing.
+// Each row's claim names the try that it opened, so only the record of that try closes it. Lock the
+// publisher hold through recording any recipients of a settled send. A process that lost the hold
+// schedules nothing and still closes a try that certainly gave the role nothing.
 const expiryRecordQuery = `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $9 and holder = $8 and expires_at > now()
+				for share
 			) as mine
 		), outcome as (
-			select * from unnest($1::bigint[], $2::text[], $3::int[], $4::timestamptz[], $5::text[], $6::interval[], $7::bool[], $10::text[], $11::bool[], $12::bool[])
-				as o(event_id, role, keep_attempt, claim, outcome, retry_after, counted, try_reason, missed, ends)
+			select * from unnest($1::bigint[], $2::text[], $3::int[], $4::timestamptz[], $5::text[], $6::interval[], $7::bool[], $10::text[], $11::bool[], $12::bool[], $13::text[])
+				as o(event_id, role, keep_attempt, claim, outcome, retry_after, counted, try_reason, missed, ends, holder)
 		), recorded as (
 			update outbox_role_copy_expiries x set
 				settled_at = case when o.outcome is not null then now() end,
@@ -595,6 +610,7 @@ const expiryRecordQuery = `
 			cross join hold h
 			where x.event_id = o.event_id and x.role = o.role and x.keep_attempt = o.keep_attempt
 				and x.settled_at is null and x.next_attempt_at = o.claim and h.mine and not o.ends
+			returning o.event_id, o.role, o.holder
 		), closed as (
 			update outbox_role_copy_expiries x set open_try_at = null
 			from outcome o
@@ -602,7 +618,9 @@ const expiryRecordQuery = `
 			where x.event_id = o.event_id and x.role = o.role and x.keep_attempt = o.keep_attempt
 				and x.settled_at is null and x.next_attempt_at = o.claim and o.missed and (o.ends or not h.mine)
 		)
-		select mine from hold
+		select h.mine, coalesce(r.event_id, 0), coalesce(r.role, ''), coalesce(r.holder, '')
+		from hold h left join (select distinct event_id, role, holder from recorded where holder <> '') r on true
+		order by r.event_id, r.role, r.holder
 	`
 
 func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, records []expiryRecord) (bool, error) {
@@ -619,6 +637,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 	tryReasons := make([]*string, 0, len(records))
 	missed := make([]bool, 0, len(records))
 	ends := make([]bool, 0, len(records))
+	holders := make([]string, 0, len(records))
 	for _, record := range records {
 		eventIDs = append(eventIDs, record.held.eventID)
 		roles = append(roles, record.held.role)
@@ -627,6 +646,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 		counted = append(counted, record.failed)
 		missed = append(missed, record.missed())
 		ends = append(ends, record.ends)
+		holders = append(holders, record.holder)
 		var tried *string
 		if record.try != nil {
 			tried = &record.try.reason
@@ -647,11 +667,34 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 		}
 	}
 	var holds bool
-	if err := deps.Store.Pool.QueryRow(ctx, expiryRecordQuery,
-		eventIDs, roles, attempts, claims, outcomes, retryAfter, counted, instance, publisherHold, tryReasons, missed, ends).Scan(&holds); err != nil {
-		return false, err
-	}
-	return holds, nil
+	err := pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, expiryRecordQuery,
+			eventIDs, roles, attempts, claims, outcomes, retryAfter, counted, instance, publisherHold, tryReasons, missed, ends, holders)
+		if err != nil {
+			return err
+		}
+		type recipient struct {
+			eventID      int64
+			role, holder string
+		}
+		recipients, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (recipient, error) {
+			var reached recipient
+			err := row.Scan(&holds, &reached.eventID, &reached.role, &reached.holder)
+			return reached, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, reached := range recipients {
+			if reached.holder != "" {
+				if err := recordKeptAnswerHolder(ctx, tx, reached.eventID, reached.role, reached.holder); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return holds, err
 }
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {

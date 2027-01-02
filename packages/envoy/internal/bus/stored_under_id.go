@@ -33,8 +33,12 @@ const jsErrCodeStreamRollupFailed nats.ErrorCode = 10111
 // message can be read, and from any subject the stream captures, since the stream keeps one record
 // of ids.
 func (c *Client) StoredUnderID(ctx context.Context, subject, msgID string) (seq uint64, found bool, err error) {
+	return c.storedUnderID(ctx, subject, c.storageID(messageStorageKind, msgID))
+}
+
+func (c *Client) storedUnderID(ctx context.Context, subject string, msgID physicalMessageID) (seq uint64, found bool, err error) {
 	ack, err := c.publishStoredRaw(ctx, subject, nil, nats.Header{
-		nats.MsgIdHdr:  []string{string(c.storageID(messageStorageKind, msgID))},
+		nats.MsgIdHdr:  []string{string(msgID)},
 		nats.MsgRollup: []string{storedUnderIDRollup},
 	})
 	var refused *nats.APIError

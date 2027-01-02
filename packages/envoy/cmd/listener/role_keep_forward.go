@@ -236,9 +236,16 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	byCallersKey := keptUnderCallersKey(stored, handed.item)
 	first := keptFirstMsgID(stored, handed, forward)
 	sent, keep, msgID, recovered, duplicate := forward, kept, handed.storedAs(stored.Keep, forward, first), false, false
+	notice := bus.KeptAnswerNotice(stored, handed.item, role, handed.sessionID)
 	for {
 		if !recovered {
 			keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
+		}
+		if notice != nil {
+			notice.ForwardKey = sent.DedupeKey
+			if err := cfg.client.PublishKeptAnswerForward(ctx, *notice, msgID); err != nil {
+				return contracts.Envelope{}, 0, duplicate, fmt.Errorf("record the intended forward of %s to %s: %w", sent.EventID, handed.sessionID, err)
+			}
 		}
 		ack, err := cfg.forwardAndWait(ctx, subject, sent, msgID, roleForwardBound(), keep)
 		if byCallersKey && errors.Is(err, bus.ErrTooLarge) {

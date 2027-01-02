@@ -197,40 +197,42 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, kept *r
 	reads, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	began := time.Now()
-	handover, seq, searched, err := leadingKeptCopy(reads, deps, kept.project, role, item, handed, searched)
+	handover, stored, searched, err := leadingKeptCopy(reads, deps, kept.project, role, item, handed, searched)
 	handed.read(role, time.Since(began), searched)
 	if err != nil || handover == nil {
 		return nil, err
 	}
+	handover.handoverNotice = bus.KeptAnswerNotice(stored, item, role, handover.holder)
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {
 		return nil, fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
-	handed.handed(role, handover.holder, seq)
+	kept.handoverHolder = handover.holder
+	handed.handed(role, handover.holder, stored.Sequence)
 	return handover.busAnswer, nil
 }
 
-func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {
+func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, bus.StoredMessage, bus.KeptSearch, error) {
 	for {
 		resolution, err := resolveRole(ctx, deps, role)
 		if err != nil {
-			return nil, 0, searched, fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
+			return nil, bus.StoredMessage{}, searched, fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 		}
 		handover := forwardOf(project, role, item, resolution, nil, time.Now())
 		if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
-			return nil, 0, searched, nil
+			return nil, bus.StoredMessage{}, searched, nil
 		}
-		leads, seq, crossed, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), searched)
+		leads, stored, crossed, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), searched)
 		further := crossed.Through != searched.Through
 		searched = crossed
 		switch {
 		case err != nil && further && ctx.Err() == nil:
 			continue
 		case err != nil || !leads:
-			return nil, 0, searched, err
+			return nil, bus.StoredMessage{}, searched, err
 		}
-		return handover, seq, searched, nil
+		return handover, stored, searched, nil
 	}
 }
 
@@ -412,8 +414,7 @@ func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, s
 }
 
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
-// a drain of that lane would hand over next, and the stream sequence it was found at, which the
-// caller records once that copy has reached the holder (handOverKept, keptHandovers.handed).
+// a drain of that lane would hand over next, and returns that stored message for the handover.
 //
 // The lane is read from past both the role's drain cursor and handed, the last copy of this role
 // the batch handed to the holder this handover resolved (keptHandovers.handedTo): a handover
@@ -439,25 +440,25 @@ func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, s
 // after them, leaves the handover forwarding a copy that walk is forwarding too, which the
 // stream's duplicate window and the holder's dedupe key collapse as they collapse the two writers'
 // copies.
-func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64, searched bus.KeptSearch) (leads bool, seq uint64, crossed bus.KeptSearch, err error) {
+func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64, searched bus.KeptSearch) (leads bool, stored bus.StoredMessage, crossed bus.KeptSearch, err error) {
 	cursor, err := reader.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
-		return false, 0, searched, err
+		return false, stored, searched, err
 	}
 	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) {
-		return false, 0, searched, nil
+		return false, stored, searched, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
 	next, crossed, err := reader.NextKeptMessage(ctx, bus.KeptRoleSubject(role), after, searched)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return false, 0, crossed, nil
+		return false, stored, crossed, nil
 	}
 	if err != nil {
-		return false, 0, crossed, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
+		return false, stored, crossed, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
 	}
 	var head contracts.Envelope
 	if err := json.Unmarshal(next.Data, &head); err != nil {
-		return false, 0, crossed, nil
+		return false, stored, crossed, nil
 	}
-	return bus.MsgIDKey(head) == bus.MsgIDKey(item), next.Sequence, crossed, nil
+	return bus.MsgIDKey(head) == bus.MsgIDKey(item), next, crossed, nil
 }
