@@ -35,6 +35,7 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
+    "TestTheChainsRecordsLeaveOutAPlannerThatNeverRegistered",
     "TestTheLocalRuntimeGivesAStandInNoStopGrace",
     "TestTheLocalRuntimeGivesAnAgentItsStopGrace",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",

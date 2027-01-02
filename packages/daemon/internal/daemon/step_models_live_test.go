@@ -2338,25 +2338,79 @@ func (r *stepModelsLive) readStepsOnce(issue *stepModelsIssue, want int, before 
 		issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
 		return false
 	}
-	printed, err := parseSteps(issue.key, issue.printed)
+	issue.lines, issue.readErr = stepModelsRecords(issue.key, issue.printed, want)
+	return issue.readErr == nil
+}
+
+// stepModelsRecords reads the records of the plan's tasks from one print of `dispatch steps --issue key`,
+// and says why they do not hold: want of them, each ended. The planner's record is not one of them. The
+// architect gives the plan, so the planner that Dispatch starts for the issue registers in some runs and not
+// in others. A planner that never registered leaves a run whose launch has no session, and Dispatch lists
+// that run with no end: the daemon binds its claim's next process to that same launch.
+func stepModelsRecords(key, printed string, want int) ([]stepLine, error) {
+	steps, err := parseSteps(key, printed)
 	if err != nil {
-		issue.readErr = err
-		return false
+		return nil, err
 	}
-	issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
+	lines := slices.DeleteFunc(slices.Clone(steps.lines), func(line stepLine) bool {
 		return line.role == string(claim.RolePlanner)
-	}), nil
-	if len(issue.lines) != want {
-		issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
-		return false
+	})
+	if len(lines) != want {
+		return lines, fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(lines), want)
 	}
-	for _, line := range printed.lines {
+	for _, line := range lines {
 		if line.ended == "running" {
-			issue.readErr = fmt.Errorf("the record %q is still running", line.text)
-			return false
+			return lines, fmt.Errorf("the record %q is still running", line.text)
 		}
 	}
-	return true
+	return lines, nil
+}
+
+// stepModelsPrintedA is what `dispatch steps --issue SM33DABC-1` printed in a run of the chain whose
+// planner never registered: the records of the plan's tasks had ended, and the planner's run had not.
+const stepModelsPrintedA = `SM33DABC-1: 6 steps in 3 tasks
+a 1 step implementer implementation attempt 1 implementer smimplementera/smimplementera-model 2027-01-02T06:11:20.676147Z 2027-01-02T06:11:27.702985Z passed set smimplementera/smimplementera-model answered unknown pr acme/widgets#13738045 at -..7d20fb0069
+a 1 step implementer implementation attempt 2 implementer smimplementera/smimplementera-model 2027-01-02T06:11:31.939997Z 2027-01-02T06:11:33.633892Z passed set smimplementera/smimplementera-model answered unknown pr acme/widgets#13738045 at -..7d20fb0069
+a 1 step implementer implementation attempt 3 implementer smimplementera/smimplementera-model 2027-01-02T06:11:37.744284Z 2027-01-02T06:11:40.435449Z stopped set smimplementera/smimplementera-model answered unknown
+t 1 step tester testing attempt 1 tester anthropic/claude-model 2027-01-02T06:11:28.017036Z 2027-01-02T06:11:31.597368Z failed set claude-model answered unknown at 7d20fb0069..7d20fb0069
+t 1 step tester testing attempt 2 tester anthropic/claude-model 2027-01-02T06:11:33.915825Z 2027-01-02T06:11:37.367484Z failed set claude-model answered unknown at 7d20fb0069..7d20fb0069
+planner 1 step planner planning attempt 1 task-7f569b224f5a3668621f69bf - 2027-01-02T06:11:18.876Z running running set - answered running
+`
+
+func TestTheChainsRecordsLeaveOutAPlannerThatNeverRegistered(t *testing.T) {
+	t.Parallel()
+	const stoppedEnd = "2027-01-02T06:11:40.435449Z stopped"
+	const testerAttempt2 = "t 1 step tester testing attempt 2 "
+	var withoutTester2 []string
+	for _, line := range strings.SplitAfter(stepModelsPrintedA, "\n") {
+		if !strings.HasPrefix(line, testerAttempt2) {
+			withoutTester2 = append(withoutTester2, line)
+		}
+	}
+	for _, tc := range []struct {
+		name, printed, fault string
+	}{
+		{"the print of a run whose planner never registered holds", stepModelsPrintedA, ""},
+		{"a record of the plan's tasks that is still running fails",
+			strings.Replace(stepModelsPrintedA, stoppedEnd, "running running", 1), "is still running"},
+		{"a record of the plan's tasks that is missing fails",
+			strings.Replace(strings.Join(withoutTester2, ""), "6 steps", "5 steps", 1), "it holds 4 records of the plan's tasks, want 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.printed == stepModelsPrintedA && tc.fault != "" {
+				t.Fatal("the case changes nothing of the print it starts from")
+			}
+			lines, err := stepModelsRecords("SM33DABC-1", tc.printed, stepModelsRuns["A"])
+			switch {
+			case tc.fault == "" && err != nil:
+				t.Fatalf("the records do not hold: %v", err)
+			case tc.fault == "" && len(lines) != stepModelsRuns["A"]:
+				t.Fatalf("the read gives %d records, want %d", len(lines), stepModelsRuns["A"])
+			case tc.fault != "" && (err == nil || !strings.Contains(err.Error(), tc.fault)):
+				t.Fatalf("the read answers %v, want an error that says %q", err, tc.fault)
+			}
+		})
+	}
 }
 
 func (r *stepModelsLive) keepEvidence() {
