@@ -1842,7 +1842,7 @@ It would then join by reading the rows of all documents again for each one.
   With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
 
 - The table is closed to requests, because a row does not say whose document it belongs to.
-  A search at a past time reads it as the tables' owner, and joins each row to a document that its reader may see before a word leaves the statement.
+  A search at a past time reads it as the tables' owner, and reads only the rows of documents that its reader may see.
 
 - The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
   A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
