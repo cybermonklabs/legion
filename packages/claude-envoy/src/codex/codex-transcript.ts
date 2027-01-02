@@ -232,6 +232,9 @@ function pictures(parts: unknown, type: "image" | "input_image"): { images?: Cod
 
 const SCRIPT_FAILED = /^Script failed\nWall time [^\n]+\nOutput:\n$/
 
+export const PROCESS_RUNNING =
+  /^(?:Chunk ID: [^\n]*\n)?Wall time: [^\n]*\nProcess running with session ID \d+\n(?:Original token count: \d+\n)?Output:\n/
+
 const FAILED_ITEM_STATUSES: ReadonlyMap<string, readonly string[]> = new Map([
   ["CommandExecution", ["failed", "declined"]],
   ["McpToolCall", ["failed"]],

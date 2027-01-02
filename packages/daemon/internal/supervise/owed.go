@@ -273,6 +273,7 @@ const (
 	RuleWorkRevision  = "work-revision"
 	RulePauseStop     = "pause-stop"
 	RuleOtherDelivery = "other-delivery"
+	RuleStaleWriter   = "stale-writer"
 )
 
 var errWritesWait = errors.New("supervise: the claim's writes wait out the probe interval after a refused write")
