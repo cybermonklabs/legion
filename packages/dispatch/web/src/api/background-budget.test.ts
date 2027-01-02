@@ -84,7 +84,7 @@ beforeEach(() => {
   ) => {
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
     sent.push({ at: Date.now(), path: path.split("?")[0] ?? "", read });
-    return Response.json({});
+    return Response.json({ items: [], total: 0 });
   }) as typeof fetch);
 });
 

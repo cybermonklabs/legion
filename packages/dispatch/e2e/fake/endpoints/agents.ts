@@ -1,5 +1,5 @@
 import type { AgentStateRow } from "@legion/contracts";
-import { type Endpoint, getEndpoint, UnmodelledQuery } from "../endpoint";
+import { type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import type { AgentSession } from "../world";
 
 const PAGE_LIMIT = 100;
@@ -16,11 +16,22 @@ function pageOf<Row>(items: readonly Row[]) {
 }
 
 export const agentEndpoints: readonly Endpoint[] = [
-  getEndpoint("/api/v1/agents", (world) =>
-    [...world.agentSessions].sort(
-      (left, right) =>
-        right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id)
-    )
+  getEndpoint(
+    "/api/v2/agents",
+    (world, ask) => {
+      if (
+        singleQuery(ask, "limit") !== "200" ||
+        singleQuery(ask, "offset") !== "0" ||
+        singleQuery(ask, "sort") !== "session_id"
+      ) {
+        throw new UnmodelledQuery("expected the first page of 200 by session_id");
+      }
+      const items = [...world.agentSessions].sort((left, right) =>
+        left.session_id.localeCompare(right.session_id)
+      );
+      return { items, limit: 200, offset: 0, total: items.length };
+    },
+    ["limit", "offset", "sort"]
   ),
   getEndpoint("/api/v2/me/asks/by-session", (world) => ({ sessions: [...world.asksBySession] })),
   getEndpoint(
