@@ -179,14 +179,14 @@ class RunnerTest(unittest.TestCase):
         self.proof(subtests="fault")
         base = "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n    --- PASS: TestProof/fault (0.00s)\n"
         other = "=== RUN   TestProof/other\n    graph_test.go:23: unrelated failure\n"
-        self.output("base", "PASSED", base)
-        self.output("fault", "FAILED", base.replace("--- PASS", "--- FAIL") + other, 3)
+        self.output("base", "PASSED", base + "PASS\n")
+        self.output("fault", "FAILED", base.replace("--- PASS", "--- FAIL") + other + "FAIL\n", 3)
         self.verify("CONTROL_CRASH")
 
     def test_bun_uses_junit_and_matches_full_case_name(self):
         self.proof(test="review > completes")
-        base = '<testsuite><testcase classname="review" name="completes"/></testsuite>'
-        fault = '<testsuite><testcase classname="review" name="completes"><failure message="AssertionError: expected both"/></testcase></testsuite>'
+        base = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes"/></testsuite>'
+        fault = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes"><failure message="AssertionError: expected both"/></testcase></testsuite>'
         self.output("base", "PASSED", "", xml=base)
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
@@ -202,10 +202,22 @@ class RunnerTest(unittest.TestCase):
         main = self.invoke("plan", "--event", "push")
         self.assertEqual(main.returncode, 0, main.stderr)
         self.assertEqual(json.loads(main.stdout)["include"],
-                         [{"check": "example", "probe": ""}, {"check": "", "probe": "unfinished", "part": 1}])
+                         [{"check": "example", "probe": ""}, {"check": "", "probe": "unfinished", "part": 1, "parts": 1}])
         self.assertIn("no-runner", main.stderr)
         excluded = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/unlisted")
         self.assertEqual(json.loads(excluded.stdout)["include"], [])
+
+    def test_packed_jobs_group_exact_cases_of_one_target_across_maps(self):
+        self.map(self.row(subtests="-"), check="example")
+        self.map(self.row(test="TestSecond", subtests="-"), check="another")
+        self.output("base", "PASSED", PASS + PASS.replace("TestProof", "TestSecond"))
+        out = self.root / "out"
+        run = self.invoke("probe", "--checks", "example,another", "--part", "1", "--parts", "1", "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "unfinished-1.json").read_text())
+        self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0})
+        self.assertEqual(len(receipt["commands"]), 1)
+        self.assertIn("--test_arg=-test.run=^TestProof$|^TestSecond$", receipt["commands"][0]["argv"])
 
 
 if __name__ == "__main__":
