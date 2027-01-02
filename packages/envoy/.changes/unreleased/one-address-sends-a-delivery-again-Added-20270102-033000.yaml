@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `POST /api/v2/deliveries/{id}/attempts` sends a comment to one of its receivers again, in the
+  mode that `delivery` names: `btw`, `aside` or `steer`.
+  The id is the id of the comment, a colon and the target, for example
+  `<comment id>:role:reviewer`. It is the `id` of each item of a comment's `deliveries`, and it
+  takes a comment, a message on an issue and a text sent straight to an agent alike.
+  It answers `201` with the delivery and each of its attempts, the new one last.
+  A deleted comment is `410 COMMENT_DELETED`. An id that names no comment, no receiver of it, or a
+  comment that the caller may not read is `404 DELIVERY_NOT_FOUND`.
+  `POST /api/v2/comments/{id}/deliveries`, `POST /api/v2/messages/{id}/deliveries` and the routes of
+  `/api/v1` are as they were.
+time: 2027-01-02T03:30:00Z
+custom:
+    Issue: INFRA-10465

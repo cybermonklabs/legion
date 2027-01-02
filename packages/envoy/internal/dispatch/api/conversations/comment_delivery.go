@@ -213,37 +213,39 @@ func mentionTargets(ctx context.Context, q core.Queryer, comment string) ([]stri
 }
 
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !listenerwire.IsDeliveryMode(input.Delivery) {
-		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
+	attempt, err := s.sendMentionAgain(r.Context(), r.PathValue("id"), actor, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment, err := conversationkit.Of(s.Server).LoadComment(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	routing.WriteJSON(w, http.StatusCreated, attempt)
+}
+
+func (s *Server) sendMentionAgain(ctx context.Context, id string, actor model.Actor, input createCommentDeliveryInput) (model.CommentDelivery, error) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
+		return model.CommentDelivery{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+	}
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
 		if core.Unaddressed(err) {
-			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
-			return
+			return model.CommentDelivery{}, core.Errorf(apicode.CommentNotFound, "comment not found")
 		}
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
-		return
+		return model.CommentDelivery{}, core.DeletedPostError(refs.ItemComment)
 	}
-	targets, err := mentionTargets(r.Context(), s.Deps.Store.Pool, comment.ID)
+	targets, err := mentionTargets(ctx, s.Deps.Store.Pool, comment.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	if len(targets) == 0 {
-		core.WriteError(w, r, apicode.CommentNotFound, "comment has no mentions")
-		return
+		return model.CommentDelivery{}, core.Errorf(apicode.CommentNotFound, "comment has no mentions")
 	}
 	target := ""
 	if input.Target == nil {
 		if len(targets) != 1 {
-			core.WriteError(w, r, apicode.MentionInput, "target is required when a comment has multiple mentions")
-			return
+			return model.CommentDelivery{}, core.Errorf(apicode.MentionInput, "target is required when a comment has multiple mentions")
 		}
 		target = targets[0]
 	} else {
@@ -256,29 +258,26 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			}
 		}
 		if !found {
-			core.WriteError(w, r, apicode.MentionInput, "target must name one of the comment mentions")
-			return
+			return model.CommentDelivery{}, core.Errorf(apicode.MentionInput, "target must name one of the comment mentions")
 		}
 	}
-	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.Deps.Store.Pool, comment, target)
+	eventID, eventSeq, err := s.loadMentionRetryEvent(ctx, s.Deps.Store.Pool, comment, target)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
 	var committed retriedIntent
-	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+	if _, err := s.claimCommentDeliveryAttempt(ctx, comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
 			return err
 		},
 	); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
-	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+	conversationkit.Of(s.Server).AwaitRelayOutcome(ctx, committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
 		settled, err := loadCommentDelivery(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -286,7 +285,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	routing.WriteJSON(w, http.StatusCreated, attempt)
+	return attempt, nil
 }
 
 func intentsOfRetry(committed retriedIntent) []string {

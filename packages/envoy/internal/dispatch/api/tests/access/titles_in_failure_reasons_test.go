@@ -129,7 +129,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	}}}
 	server := httptest.NewServer(w.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer, Register: apptest.RegisterModules})
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.restricted = reasonReader{name: "a restricted member", login: apitest.SightRestricted}
@@ -334,6 +334,15 @@ func reasonsIn(t *testing.T, body []byte) []string {
 				walk(item)
 			}
 		case map[string]any:
+			if tries, grouped := value["attempts"].([]any); grouped {
+				for _, each := range tries {
+					if try, held := each.(map[string]any); held {
+						if agent, names := try["agent"]; names {
+							try["target"], try["session_id"] = value["target"], agent
+						}
+					}
+				}
+			}
 			_, attempt := value["attempt"]
 			_, envelope := value["envelope_id"]
 			if attempt && envelope && (value["state"] != "pending" || value["error"] != nil) {
@@ -456,8 +465,9 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			"body": "Where do you go next?", "delivery": "btw",
 		}))
 		retriedComment, retriedMessage, retriedRole = w.mentioned(t, apitest.SightHiddenSession), w.addressed(t, apitest.SightHiddenSession), w.failedRoleMessage(t)
-		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedComment)
-		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update message_deliveries set state = 'failed' where message_id = $1::uuid`, retriedMessage)
+		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed', session_id = $2, error = $3 where comment_id = $1::uuid`,
+			retriedComment, apitest.SightHiddenSession, reasonText)
+		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update message_deliveries set state = 'failed', error = $2 where message_id = $1::uuid`, retriedMessage, reasonText)
 	})
 	r := &reasonRows{reasonWorld: w}
 	people, everyone := []reasonReader{w.member, w.outsider}, []reasonReader{w.member, w.outsider, w.agent}
@@ -490,6 +500,11 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
+	if version == "v2" {
+		for _, post := range []string{retriedComment, retriedMessage} {
+			r.retry("POST /api/v2/deliveries/{id}/attempts", post+":session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
+		}
+	}
 
 	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
 	itself := func(target any) reasonsOf {

@@ -108,7 +108,7 @@ var (
 )
 
 var (
-	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound, "The message has no delivery attempt of the number the path names.")
+	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound, "No delivery has the id that the path names, or it has no attempt of the number that the request names. A delivery that the caller may not read is answered alike.")
 	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden, "Only the credential-proven daemon of the issue's project can post a notice.")
 	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest, "The notice's artifact_refusal metadata is invalid: it must hold only a valid status and code.")
 	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError, "The notice's rendered source still holds a decision block or a delivering party, so the notice is not written.")

@@ -124,6 +124,9 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 			{"POST /api/v2/comments/{id}/deliveries", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.mentioned(t)+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
 			}},
+			{"POST /api/v2/deliveries/{id}/attempts", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/deliveries/"+f.mentioned(t)+":session:"+apitest.TourRecipient+"/attempts", map[string]any{"delivery": "btw"}, "alice")
+			}},
 			{"POST /api/v2/comments/{id}/replies", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.BearerRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.mentioned(t)+"/replies", f.reply)
 			}},

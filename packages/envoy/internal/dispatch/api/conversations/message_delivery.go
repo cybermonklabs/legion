@@ -64,50 +64,52 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !listenerwire.IsDeliveryMode(delivery) {
-		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
-		return
-	}
-	message, err := conversationkit.Of(s.Server).LoadMessage(r.Context(), s.Deps.Store.Pool, "", r.PathValue("id"))
-	if err != nil && !core.Unaddressed(err) {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err != nil || message.Target == nil {
-		core.WriteError(w, r, apicode.MessageNotFound, "message not found")
-		return
-	}
-	if message.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
-		return
-	}
-	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
+	attempt, err := s.sendMessageAgain(r.Context(), r.PathValue("id"), actor, delivery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusCreated, attempt)
+}
+
+func (s *Server) sendMessageAgain(ctx context.Context, id string, actor model.Actor, delivery string) (model.MessageDelivery, error) {
+	if !listenerwire.IsDeliveryMode(delivery) {
+		return model.MessageDelivery{}, core.Errorf(apicode.MessageInput, "delivery must be one of btw, aside, steer")
+	}
+	message, err := conversationkit.Of(s.Server).LoadMessage(ctx, s.Deps.Store.Pool, "", id)
+	if err != nil && !core.Unaddressed(err) {
+		return model.MessageDelivery{}, err
+	}
+	if err != nil || message.Target == nil {
+		return model.MessageDelivery{}, conversationkit.ErrMessageMissing
+	}
+	if message.DeletedAt != nil {
+		return model.MessageDelivery{}, core.DeletedPostError(refs.ItemMessage)
+	}
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, message.ID)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
-	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
+	if err := s.recordPendingMessageDelivery(ctx, message, actor, delivery,
 		func(ctx context.Context, tx pgx.Tx, pending PendingMessageDelivery, superseded *model.MessageDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
 			return err
 		},
 	); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.MessageDelivery{}, err
 	}
 	awaited := intentsOfRetry(committed)
 	if withheld {
-		core.WithholdWriteRecipients(r.Context())
+		core.WithholdWriteRecipients(ctx)
 		awaited = nil
-		if attempt, err = conversationkit.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, message.ID, 1); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if attempt, err = conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, 1); err != nil {
+			return model.MessageDelivery{}, err
 		}
 	}
-	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
+	conversationkit.Of(s.Server).AwaitRelayOutcome(ctx, committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -115,7 +117,7 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	routing.WriteJSON(w, http.StatusCreated, attempt)
+	return attempt, nil
 }
 
 func (s *Server) commitMessageRetryIntent(

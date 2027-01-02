@@ -51,6 +51,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
 	"POST /api/v2/comments/{id}/deliveries": {postCall: noObject},
+	"POST /api/v2/deliveries/{id}/attempts": {postCall: noObject},
 	"POST /api/v2/messages/{id}/deliveries": {postCall: noObject},
 })
 
