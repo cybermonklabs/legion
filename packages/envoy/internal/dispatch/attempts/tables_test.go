@@ -18,7 +18,6 @@ var (
 
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
-		"internal/dispatch/store/kept_delivery_expiries.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
 	}
@@ -34,7 +33,6 @@ var (
 		"internal/dispatch/releaseonepin/guard_skips.go",
 		"internal/dispatch/sessionanswers/answer_sources.go",
 		"internal/dispatch/sessionanswers/changes.go",
-		"internal/dispatch/store/kept_delivery_expiries.go",
 		"internal/dispatch/workflowstore/people_notices.go",
 		// Row security keeps the rules of a table for as long as the table exists, and its generated lists follow them.
 		"internal/dispatch/store/row_security_classes.go",

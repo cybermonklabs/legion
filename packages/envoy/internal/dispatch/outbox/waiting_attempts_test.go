@@ -130,8 +130,8 @@ func TestTheWaitingAttemptsCountAsTheRowsOfTheOldQueue(t *testing.T) {
 	written := messagesOn(t, database, "T-1", 2)
 	seedExec(t, database, "every event as published", `update event_delivery_state set published_at = now()`)
 	for _, row := range []struct {
-		event  *int64
-		target string
+		event            *int64
+		target           string
 		attempt, sending string
 		hours            int
 	}{
