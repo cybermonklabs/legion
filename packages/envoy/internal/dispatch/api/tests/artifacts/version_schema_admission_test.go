@@ -162,9 +162,9 @@ func declaredStoredReads(t *testing.T) {
 			target := testserver.WithAsOf(t, "/api/v2/artifacts/"+d.plain.ID+"?include="+include, cut)
 			requireDeclaredOutcome(t, "GET "+target, v, read(target), http.StatusOK)
 		}
-		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
-		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
-		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
+		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut)), http.StatusOK)
+		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut)), http.StatusOK)
+		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut))
 		var text documentkit.ArtifactTextForTest
 		if err := json.Unmarshal(bare.Body.Bytes(), &text); bare.Code != http.StatusOK || err != nil || text.Markdown != d.plainText {
 			t.Errorf("GET %s/text at a cut over %s answers %d %s, want 200 and the stored markdown %q, which it serves unparsed", plain, v.Name, bare.Code, apitest.AbbreviateAnswer(bare.Body.Bytes()), d.plainText)
@@ -563,7 +563,7 @@ func declaredStoredText(t *testing.T) {
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
 			for _, target := range []string{"/api/v2/artifacts/" + document.ID + "?include=text", "/api/v1/issues/" + issueKey + "/artifacts/" + document.Slug + "/text"} {
 				broken.FailNextLoad(document.ID)
-				response := apitest.TextRead(t, handler, target, true)
+				response := apitest.TextRead(t, handler, target)
 				requireDeclaredOutcome(t, "GET "+target+" over a history that does not load (storedAskedText)", v, response, http.StatusOK)
 				if !v.Newer && !strings.Contains(response.Body.String(), "Which count goes first?") {
 					t.Errorf("GET %s (storedAskedText) over %s answers %s, want the stored version's ask", target, v.Name, apitest.AbbreviateAnswer(response.Body.Bytes()))
@@ -580,7 +580,7 @@ func declaredBatchStoredText(t *testing.T) {
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
 			target := "/api/v2/issues/" + issueKey + "/artifacts?include=text"
 			broken.FailNextLoad(document.ID)
-			response := apitest.TextRead(t, handler, target, true)
+			response := apitest.TextRead(t, handler, target)
 			requireDeclaredOutcome(t, "GET "+target+" over a history that does not load (documentTexts, askedTexts, storedAskedText)", v, response, http.StatusOK)
 			if v.Newer || response.Code != http.StatusOK {
 				return

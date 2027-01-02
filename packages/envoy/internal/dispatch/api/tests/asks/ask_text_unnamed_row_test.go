@@ -88,7 +88,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		path := "/api/v1/artifacts/" + document.id + "/text"
 		var forms [2]servedText
 		for index, readsAsks := range []bool{true, false} {
-			response := apitest.TextRead(t, handler, path, readsAsks)
+			response := apitest.TextRead(t, handler, path)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the text of %s (Dispatch-Asks %t): status=%d body=%s", document.name, readsAsks, response.Code, response.Body.String())
 			}
@@ -127,7 +127,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 
 	served := func(path string, readsAsks bool) servedText {
 		t.Helper()
-		response := apitest.TextRead(t, handler, path, readsAsks)
+		response := apitest.TextRead(t, handler, path)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
 		}

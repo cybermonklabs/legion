@@ -49,29 +49,27 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 
 	for index, version := range versions {
 		for _, query := range []string{"", "?blocks=true"} {
-			for _, readsAsks := range []bool{false, true} {
-				target := testserver.WithAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
-				response := apitest.TextRead(t, handler, target, readsAsks)
-				what := fmt.Sprintf("GET %s (the %s version, Dispatch-Asks %t)", target, version.name, readsAsks)
-				if version.holdsAsk || query != "" {
-					var refusal apitest.RefusalAnswer
-					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-					if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
-						t.Errorf("%s answers %d %s, want 409 DOC_NEWER_CONTENT", what, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()))
-					}
-					if strings.Contains(response.Body.String(), answerWord) {
-						t.Errorf("%s shows %q, a word of the answer the stored version holds: %s", what, answerWord, response.Body.String())
-					}
-					continue
+			target := testserver.WithAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
+			response := apitest.TextRead(t, handler, target)
+			what := fmt.Sprintf("GET %s (the %s version)", target, version.name)
+			if version.holdsAsk || query != "" {
+				var refusal apitest.RefusalAnswer
+				_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+				if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
+					t.Errorf("%s answers %d %s, want 409 DOC_NEWER_CONTENT", what, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()))
 				}
-				var text documentkit.ArtifactTextForTest
-				if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
-					t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), err)
-					continue
+				if strings.Contains(response.Body.String(), answerWord) {
+					t.Errorf("%s shows %q, a word of the answer the stored version holds: %s", what, answerWord, response.Body.String())
 				}
-				if text.Markdown != version.markdown {
-					t.Errorf("%s serves the markdown %q, want the stored %q", what, text.Markdown, version.markdown)
-				}
+				continue
+			}
+			var text documentkit.ArtifactTextForTest
+			if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
+				t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), err)
+				continue
+			}
+			if text.Markdown != version.markdown {
+				t.Errorf("%s serves the markdown %q, want the stored %q", what, text.Markdown, version.markdown)
 			}
 		}
 	}

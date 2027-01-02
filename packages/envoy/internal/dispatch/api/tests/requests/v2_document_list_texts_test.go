@@ -67,18 +67,16 @@ func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 		t.Run(server.name, func(t *testing.T) {
 			if server.eachFirst {
 				for _, id := range documents {
-					if alone := apitest.TextRead(t, server.handler, "/api/v2/artifacts/"+id+"?include=text,blocks", false); alone.Code != http.StatusOK {
+					if alone := apitest.TextRead(t, server.handler, "/api/v2/artifacts/"+id+"?include=text,blocks"); alone.Code != http.StatusOK {
 						t.Fatalf("read document %s alone: status=%d body=%s", id, alone.Code, alone.Body.String())
 					}
 				}
 			}
 			for _, list := range []string{"/api/v2/projects/LIST/artifacts", "/api/v2/issues/" + issue.Key + "/artifacts"} {
 				for _, include := range []listedInclude{{include: "text,blocks", blocks: true}, {include: "text"}} {
-					for _, readsAsks := range []bool{false, true} {
-						rows := listedAsAlone(t, server.handler, list, include, readsAsks)
-						if include.blocks && !readsAsks && list == "/api/v2/projects/LIST/artifacts" {
-							requireWhatTheRowsRead(t, rows)
-						}
+					rows := listedAsAlone(t, server.handler, list, include)
+					if include.blocks && list == "/api/v2/projects/LIST/artifacts" {
+						requireWhatTheRowsRead(t, rows)
 					}
 				}
 			}
@@ -86,12 +84,12 @@ func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	}
 }
 
-func listedAsAlone(t *testing.T, handler http.Handler, list string, include listedInclude, readsAsks bool) []map[string]json.RawMessage {
+func listedAsAlone(t *testing.T, handler http.Handler, list string, include listedInclude) []map[string]json.RawMessage {
 	t.Helper()
 	target := list + "?include=" + include.include + "&limit=20"
-	listed := apitest.TextRead(t, handler, target, readsAsks)
+	listed := apitest.TextRead(t, handler, target)
 	if listed.Code != http.StatusOK {
-		t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", target, readsAsks, listed.Code, listed.Body.String())
+		t.Fatalf("GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
 	}
 	items := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, listed).Items
 	if len(items) < 2 {
@@ -108,28 +106,28 @@ func listedAsAlone(t *testing.T, handler http.Handler, list string, include list
 			t.Fatalf("GET %s: decode a row's id: %v", target, err)
 		}
 		aloneTarget := "/api/v2/artifacts/" + id + "?include=" + include.include
-		alone := apitest.TextRead(t, handler, aloneTarget, readsAsks)
+		alone := apitest.TextRead(t, handler, aloneTarget)
 		if alone.Code != http.StatusOK {
-			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", aloneTarget, readsAsks, alone.Code, alone.Body.String())
+			t.Fatalf("GET %s: status=%d body=%s", aloneTarget, alone.Code, alone.Body.String())
 		}
 		if answered := bytes.TrimSpace(alone.Body.Bytes()); !bytes.Equal(item, answered) {
-			t.Errorf("GET %s (Dispatch-Asks %t) answers document %s as\n%s\nwhere GET %s answers\n%s", target, readsAsks, id, item, aloneTarget, answered)
+			t.Errorf("GET %s answers document %s as\n%s\nwhere GET %s answers\n%s", target, id, item, aloneTarget, answered)
 		}
 		textTarget := "/api/v1/artifacts/" + id + "/text"
 		if include.blocks {
 			textTarget += "?blocks=true"
 		}
-		textResponse := apitest.TextRead(t, handler, textTarget, readsAsks)
+		textResponse := apitest.TextRead(t, handler, textTarget)
 		if textResponse.Code != http.StatusOK {
-			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", textTarget, readsAsks, textResponse.Code, textResponse.Body.String())
+			t.Fatalf("GET %s: status=%d body=%s", textTarget, textResponse.Code, textResponse.Body.String())
 		}
 		text := apitest.DecodeBody[map[string]json.RawMessage](t, textResponse)
 		for _, member := range []string{"asks", "markdown", "token", "unsettled", "version", "blocks"} {
 			listedMember, inRow := row[member]
 			textMember, inText := text[member]
 			if inRow != inText || !bytes.Equal(listedMember, textMember) {
-				t.Errorf("GET %s (Dispatch-Asks %t) answers document %s's %s as %s (present %t), where GET %s answers %s (present %t)",
-					target, readsAsks, id, member, listedMember, inRow, textTarget, textMember, inText)
+				t.Errorf("GET %s answers document %s's %s as %s (present %t), where GET %s answers %s (present %t)",
+					target, id, member, listedMember, inRow, textTarget, textMember, inText)
 			}
 		}
 		rows = append(rows, row)

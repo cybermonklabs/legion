@@ -317,18 +317,18 @@ func TestTheServerRefusesAModuleDefaultThatOnlyAnOperationStates(t *testing.T) {
 	refusal := apptest.StartRefusal(t, with(routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Scope: routing.ScopeProject, CallerIntrospection: true,
 		ResultsScope: true, ApproveOnly: true, Judge: &routing.JudgeAdmission{}, DeploysScope: true, Delegation: routing.DelegationResolve,
-		DelegationRead: true, VariesOnAsks: true,
+		DelegationRead: true, Freshness: 1,
 	}), core.Deps{})
 	for _, field := range []string{"Caller", "Sight", "Scope", "CallerIntrospection", "ResultsScope", "ApproveOnly", "Judge", "DeploysScope", "Delegation", "DelegationRead"} {
 		if want := "module scratch: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("the server's start refused %q, want it to hold %q", refusal, want)
 		}
 	}
-	if strings.Contains(refusal, "sets VariesOnAsks") {
-		t.Errorf("the server's start refused VariesOnAsks, which a set may give: %q", refusal)
+	if strings.Contains(refusal, "sets Freshness") {
+		t.Errorf("the server's start refused Freshness, which a set may give: %q", refusal)
 	}
-	if refusal := apptest.StartRefusal(t, with(routing.Policy{VariesOnAsks: true}), core.Deps{}); refusal != "" {
-		t.Errorf("a server with a set that gives only VariesOnAsks refused to start: %q", refusal)
+	if refusal := apptest.StartRefusal(t, with(routing.Policy{Freshness: 1}), core.Deps{}); refusal != "" {
+		t.Errorf("a server with a set that gives only Freshness refused to start: %q", refusal)
 	}
 }
 

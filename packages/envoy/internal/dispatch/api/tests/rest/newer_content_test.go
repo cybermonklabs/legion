@@ -118,7 +118,7 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 			"version blocks":            apitest.DispatchRequest(t, handler, http.MethodGet, base+"/versions/2?blocks=true", nil, "alice"),
 			"v2 version blocks":         apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/versions/2?include=blocks", nil, "alice"),
 			"blocks at a cut":           apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, owner+"/artifacts/"+document.Slug+"/blocks", cut), nil, "alice"),
-			"text with blocks at a cut": apitest.TextRead(t, handler, testserver.WithAsOf(t, base+"/text?blocks=true", cut), false),
+			"text with blocks at a cut": apitest.TextRead(t, handler, testserver.WithAsOf(t, base+"/text?blocks=true", cut)),
 		} {
 			answer := apitest.DecodeBody[struct {
 				Code  string `json:"code"`

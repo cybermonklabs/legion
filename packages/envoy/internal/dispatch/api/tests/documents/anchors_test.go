@@ -490,7 +490,7 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 			apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-accept")
 			text := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.TextRead(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", true))
+			}](t, apitest.TextRead(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text"))
 			if text.Markdown != test.want {
 				t.Fatalf("document after the accept = %q, want %q", text.Markdown, test.want)
 			}

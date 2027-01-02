@@ -362,7 +362,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	apitest.WriteBrowserDocument(t, documentService, artifactID, "Intro.\n\n"+askAfterOptions)
 	clientText := func() string {
 		t.Helper()
-		read := apitest.TextRead(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text", true)
+		read := apitest.TextRead(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read document text: status=%d body=%s", read.Code, read.Body.String())
 		}

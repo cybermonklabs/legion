@@ -480,7 +480,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
 		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
-			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut))
 			asks := apitest.AskLines(apitest.DecodeBody[struct {
 				Asks []model.TextAsk `json:"asks"`
 			}](t, then).Asks)
@@ -515,7 +515,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	}
 	shows := func(document, want string) {
 		t.Helper()
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut))
 		asks := apitest.AskLines(apitest.DecodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)

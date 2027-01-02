@@ -25,7 +25,7 @@ import (
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
-		"Method": true, "Pattern": true, "Caller": true, "VariesOnAsks": true, "Versions": true,
+		"Method": true, "Pattern": true, "Caller": true, "Versions": true,
 		"Undecoded": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
 		"List": true, "Orders": true, "OwnPage": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "FullMembersOnly": true, "OnRequestPool": true, "Authorities": true, "CreatesCredential": true,
@@ -142,7 +142,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 
 func routeFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody, out reflect.Type) core.ApiRoute {
 	row := core.RouteRow{
-		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules,
 		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List, Orders: p.Orders, OwnPage: p.OwnPage,

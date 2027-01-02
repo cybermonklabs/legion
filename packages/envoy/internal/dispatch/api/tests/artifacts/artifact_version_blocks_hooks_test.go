@@ -1057,14 +1057,14 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 	bulk := "/api/v2/issues/" + consumer + "/artifacts"
 	reads := []struct {
 		name, target                                      string
-		markdown, blocks, asks, list, standaloneBlockList bool
+		markdown, blocks, list, standaloneBlockList bool
 	}{
 		{name: "single-text", target: v1 + "/text", markdown: true},
-		{name: "single-text-with-blocks", target: v1 + "/text?blocks=true", markdown: true, blocks: true, asks: true},
+		{name: "single-text-with-blocks", target: v1 + "/text?blocks=true", markdown: true, blocks: true},
 		{name: "single-blocks", target: v1 + "/blocks", blocks: true, standaloneBlockList: true},
 		{name: "single-v2-text-with-blocks", target: v2 + "?include=text,blocks", markdown: true, blocks: true},
 		{name: "bulk-text", target: bulk + "?include=text", markdown: true, list: true},
-		{name: "bulk-text-with-blocks", target: bulk + "?include=text,blocks", markdown: true, blocks: true, asks: true, list: true},
+		{name: "bulk-text-with-blocks", target: bulk + "?include=text,blocks", markdown: true, blocks: true, list: true},
 		{name: "bulk-blocks", target: bulk + "?include=blocks", blocks: true, list: true},
 	}
 	var documentToken, taskToken string
@@ -1073,9 +1073,6 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 		for _, read := range reads {
 			t.Run(read.name, func(t *testing.T) {
 				request := rig.Caller.Presenting(t, http.MethodGet, read.target, token, nil)
-				if read.asks {
-					request.Header.Set(contracts.DispatchAsksHeader, "1")
-				}
 				if read.markdown {
 					request.Header.Set("Dispatch-Trees", "1")
 				}

@@ -33,7 +33,7 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{
-		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, Freshness: 1,
 		Delegation: core.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
 	}))
 	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
@@ -41,13 +41,11 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}
 	}
-	for _, field := range []string{"VariesOnAsks", "Freshness"} {
-		if strings.Contains(refusal, "sets "+field) {
-			t.Errorf("Register refused %s, a fact a default may fill: %q", field, refusal)
-		}
+	if strings.Contains(refusal, "sets Freshness") {
+		t.Errorf("Register refused Freshness, a fact a default may fill: %q", refusal)
 	}
-	if refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
-		t.Errorf("Register refused a default setting only VariesOnAsks and Freshness: %q", refusal)
+	if refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{Freshness: 1})); refusal != "" {
+		t.Errorf("Register refused a default setting only Freshness: %q", refusal)
 	}
 }
 

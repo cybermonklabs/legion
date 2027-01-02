@@ -73,7 +73,6 @@ type documentTextRead struct {
 	path   string
 	v2     bool
 	blocks bool
-	asks   bool
 }
 
 var documentTextReads = []documentTextRead{
@@ -81,8 +80,6 @@ var documentTextReads = []documentTextRead{
 	{name: "v1_text", path: "/api/v1/artifacts/%s/text"},
 	{name: "v2_include_text_and_blocks", path: "/api/v2/artifacts/%s?include=text,blocks", v2: true, blocks: true},
 	{name: "v2_include_text", path: "/api/v2/artifacts/%s?include=text", v2: true},
-	{name: "v1_text_reading_asks", path: "/api/v1/artifacts/%s/text", asks: true},
-	{name: "v2_include_text_reading_asks", path: "/api/v2/artifacts/%s?include=text", v2: true, asks: true},
 }
 
 type documentTextAnswer struct {
@@ -239,27 +236,23 @@ func (f *oneVersionReadFixture) editBetweenTheReads(t *testing.T, artifactID str
 	}
 }
 
-func (f *oneVersionReadFixture) answerBetweenTheReads(t *testing.T, document textReadDocument) func() {
-	next := f.newestVersion(t, document.artifactID) + 1
-	return func() {
-		f.settleAfter(t, document.artifactID, next, func() {
-			answered := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
-				"selected": []string{"REST"}, "expected_edited_at": nil,
-			}, "bob")
-			t.Logf("write between the reads: answer status=%d", answered.Code)
-			if answered.Code != http.StatusOK {
-				t.Fatalf("bob's answer between the reads: status=%d body=%s", answered.Code, answered.Body.String())
-			}
-		})
-		t.Logf("write between the reads: version %d settled", next)
+func (f *oneVersionReadFixture) answerAndSettle(t *testing.T, document textReadDocument) {
+	t.Helper()
+	answered := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
+		"selected": []string{"REST"}, "expected_edited_at": nil,
+	}, "bob")
+	if answered.Code != http.StatusOK {
+		t.Fatalf("bob's answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
+	f.documents.SettleNow(document.artifactID)
+	testserver.AwaitSettled(t, f.database, document.artifactID)
 }
 
 func (f *oneVersionReadFixture) Read(t *testing.T, read documentTextRead, artifactID string) documentTextAnswer {
 	t.Helper()
-	response := apitest.TextRead(t, f.handler, fmt.Sprintf(read.path, artifactID), read.asks)
+	response := apitest.TextRead(t, f.handler, fmt.Sprintf(read.path, artifactID))
 	if response.Code != http.StatusOK {
-		t.Fatalf("read the document's text (Dispatch-Asks %t): status=%d body=%s", read.asks, response.Code, response.Body.String())
+		t.Fatalf("read the document's text: status=%d body=%s", response.Code, response.Body.String())
 	}
 	answer := apitest.DecodeBody[documentTextAnswer](t, response)
 	if read.blocks != (answer.Blocks != nil) {
@@ -309,15 +302,11 @@ func (f *oneVersionReadFixture) newestVersion(t *testing.T, artifactID string) i
 func (f *oneVersionReadFixture) newestVersionHolding(t *testing.T, artifactID, markdown string) *int {
 	t.Helper()
 	for number := f.newestVersion(t, artifactID); number > 0; number-- {
-		if sameWords(f.storedMarkdown(t, artifactID, number), markdown) {
+		if f.storedMarkdown(t, artifactID, number) == markdown {
 			return &number
 		}
 	}
 	return nil
-}
-
-func sameWords(stored, read string) bool {
-	return pmdoc.WithoutAskState(stored) == pmdoc.WithoutAskState(read)
 }
 
 func (f *oneVersionReadFixture) currentToken(t *testing.T, artifactID string) string {
@@ -355,7 +344,7 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 			t.Fatalf("the unsettled answer names version %d, want the newest, %d", number, newest)
 		}
 	} else {
-		if !sameWords(stored, answer.Markdown) {
+		if stored != answer.Markdown {
 			t.Errorf("SPLIT: the answer labels markdown %q as version %d, whose stored markdown is %q", answer.Markdown, number, stored)
 		}
 		switch {
@@ -409,7 +398,7 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 	switch {
 	case review.Code == http.StatusCreated:
 		recorded := apitest.DecodeBody[model.ArtifactReview](t, review).Version
-		if text := f.storedMarkdown(t, artifactID, recorded); !sameWords(text, answer.Markdown) {
+		if text := f.storedMarkdown(t, artifactID, recorded); text != answer.Markdown {
 			t.Fatalf("the approval records version %d, whose text is %q; the text this read gave the reviewer is %q", recorded, text, answer.Markdown)
 		}
 	case !want.taken && review.Code == http.StatusConflict && refusal.Code == "REVIEW_VERSION_MOVED":
@@ -455,38 +444,18 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 					}
 					t.Run("an_ask_answered_between_the_reads", func(t *testing.T) {
 						document := f.Document(t, readDocumentSpec{inItsRoom: place.inItsRoom, ask: true})
-						answer := f.readWithAWriteBetween(t, read, document.artifactID, f.answerBetweenTheReads(t, document))
+						answer := f.readWithAWriteBetween(t, read, document.artifactID, func() { f.answerAndSettle(t, document) })
 						f.requireTheVersionOfItsText(t, read, document.artifactID, answer, readWant{})
 					})
 					t.Run("an_ask_answered_before_the_read", func(t *testing.T) {
 						document := f.Document(t, readDocumentSpec{inItsRoom: place.inItsRoom, ask: true})
-						answered := f.newestVersion(t, document.artifactID) + 1
-						f.settleAfter(t, document.artifactID, answered, func() {
-							if response := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
-								"selected": []string{"REST"},
-							}, "bob"); response.Code != http.StatusOK {
-								t.Fatalf("bob's answer: status=%d body=%s", response.Code, response.Body.String())
-							}
-						})
-						kept := read
-						kept.asks = false
-						plain := f.Read(t, kept, document.artifactID)
-						answer := plain
-						if read.asks {
-							answer = f.Read(t, read, document.artifactID)
-							if answer.Markdown == plain.Markdown {
-								t.Fatalf("the read answers the same markdown with Dispatch-Asks: 1 and without it, so the version it names proves nothing: %q", answer.Markdown)
-							}
+						version := f.newestVersion(t, document.artifactID)
+						f.answerAndSettle(t, document)
+						answer := f.Read(t, read, document.artifactID)
+						if *answer.Version != version {
+							t.Errorf("the read after the answer names version %d, want version %d, since an answer saves none", *answer.Version, version)
 						}
-						said := "absent"
-						if answer.Unsettled != nil {
-							said = strconv.FormatBool(*answer.Unsettled)
-						}
-						if answer.Unsettled == nil || *answer.Unsettled || *answer.Version != *plain.Version || *answer.Version != answered {
-							t.Errorf("(Dispatch-Asks %t) the read names version %d, unsettled %s, and without Dispatch-Asks version %d; want both version %d, the version the answer wrote, settled",
-								read.asks, *answer.Version, said, *plain.Version, answered)
-						}
-						f.requireTheVersionOfItsText(t, kept, document.artifactID, plain, readWant{taken: true})
+						f.requireTheVersionOfItsText(t, read, document.artifactID, answer, readWant{taken: true})
 					})
 					t.Run("a_comment_anchored_after_the_version", func(t *testing.T) {
 						document := f.Document(t, readDocumentSpec{inItsRoom: place.inItsRoom})

@@ -92,7 +92,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	}
 	references := "/api/v2/reference-reads?read=/api/v2/asks/" + askID
 	for _, readsAsks := range []bool{true, false} {
-		response := apitest.TextRead(t, handler, references, readsAsks)
+		response := apitest.TextRead(t, handler, references)
 		if vary := response.Header().Values("Vary"); response.Code != http.StatusOK || !slices.Contains(vary, contracts.DispatchAsksHeader) {
 			t.Errorf("GET %s (Dispatch-Asks %t): %d with Vary = %v, want 200 with %s named in it", references, readsAsks, response.Code, vary, contracts.DispatchAsksHeader)
 		}
@@ -108,7 +108,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	} {
 		var forms [2]servedText
 		for index, readsAsks := range []bool{true, false} {
-			response := apitest.TextRead(t, handler, path, readsAsks)
+			response := apitest.TextRead(t, handler, path)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
 			}

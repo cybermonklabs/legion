@@ -1070,7 +1070,7 @@ func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackU
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	apitest.SettleIssue(t, documents, issue.Key)
 	artifactID := apitest.ReadDecisionDocument(t, database, issue.Key, "asks-md").Id
-	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
+	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the text of asks.md: status=%d body=%s", response.Code, response.Body.String())
 	}
