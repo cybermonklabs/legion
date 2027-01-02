@@ -259,7 +259,7 @@ export const piKeepsItsOrderAtASilentDispatch = (path: "native" | "relay") => as
   );
 };
 /** Well over the limit together with what the program itself always sends, and well under it without. */
-const COMPACTS_AT_TOKENS = 80_000;
+const COMPACTS_AT_TOKENS = 40_000;
 const FILLS_THE_CONVERSATION = "An earlier turn says this. ".repeat(9_000);
 const COMPACTS_BY_ITSELF = `compaction:\n  methodOrder:\n    - soft\n  keepRecentTokens: 1\n  thresholdTokens: ${COMPACTS_AT_TOKENS}\n`;
 const SUMMARY_REQUEST = "<conversation>";

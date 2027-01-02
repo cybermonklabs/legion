@@ -55,6 +55,11 @@ export async function keepsItsOrderAtASilentDispatch(session: NativeSession, oth
   await Bun.sleep(5_000);
   const manager = await relay.manager();
   const from = (await steady("the end of the log", () => manager.streams.info(LOG))).state.last_seq + 1;
+  /** A person's command stands in the log under Dispatch's own form of the subject, and a message of a session under the session's. */
+  const inTheLogOnce = async (words: RegExp): Promise<Awaited<ReturnType<typeof entriesOf>>> => {
+    const all = await entriesOf(manager, LOG, from, words, "notifications.");
+    return all.filter((entry, place) => all.findIndex((each) => each.words === entry.words) === place);
+  };
   const firstShown = new Map<string, number>();
   let isWatching = true;
   const watches = async (of: NativeSession, all: () => readonly string[]): Promise<void> => {
@@ -91,12 +96,12 @@ export async function keepsItsOrderAtASilentDispatch(session: NativeSession, oth
   try {
     sent = await relay.person(id, command.text(waits), "steer");
     sentAt.set(waits, Date.now());
-    await until("the log to hold the command", async () => ((await entriesOf(manager, LOG, from, new RegExp(waits), `notifications.agent.${id}`)).length > 0 ? true : undefined), MAIL_MS).catch((error: unknown) => {
+    await until("the log to hold the command", async () => ((await inTheLogOnce(new RegExp(waits))).length > 0 ? true : undefined), MAIL_MS).catch((error: unknown) => {
       throw new Refusal(`Dispatch did not give Envoy the command: ${String(error).slice(0, 600)}`);
     });
     await Promise.all([sends(id, "behind-the-command", later, LATER, LATER_EVERY_MS), sends(other.id(), "for-another-session", ofTheOther, OF_THE_OTHER, OTHER_EVERY_MS)]);
     await until("each message to show", () => ([waits, ...later, ...ofTheOther].every((words) => firstShown.has(words)) ? true : undefined), WATCHED_MS).catch(() => undefined);
-    places = await entriesOf(manager, LOG, from, pattern(), `notifications.agent.${id}`);
+    places = await inTheLogOnce(pattern());
     whileSilent = { ran: command.ran(waits), askedFor: dispatch.askedFor(String(sent.id)).map((at) => at - sentAt.get(waits)!), notShown: [waits, ...later].filter((words) => !firstShown.has(words)).map(nameOf) };
   } catch (error) {
     isWatching = false;
