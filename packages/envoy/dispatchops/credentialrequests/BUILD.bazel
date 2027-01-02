@@ -10,10 +10,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/dispatchops/credentialrequests",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/brokercall",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],

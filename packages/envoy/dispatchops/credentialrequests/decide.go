@@ -6,9 +6,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -38,7 +38,7 @@ var Decide = routing.Declare(Operations, routing.Operation[DecideInput, DecideAn
 		IDs:    &routing.IDRoute{Reason: "a credential request id"},
 		Authorities: append(routing.AnyoneChanges("code", "scopes"),
 			settles(Approved), settles(Denied),
-			routing.AuthorityRule{Where: state, Value: Dismissed, Scopes: routing.Scopes{model.ScopePerson}},
+			routing.AuthorityRule{Where: state, Value: Dismissed, Scopes: routing.Scopes{cipheroauth.ScopePerson}},
 		),
 		CreatesCredentialStates: []string{Approved, Denied},
 		ApproveOnly:             true,
@@ -73,7 +73,7 @@ func Relayed(call brokercall.Call) brokercall.Call {
 var state = routing.AuthorityWhere{In: routing.PartBody, Name: "state"}
 
 func settles(decision string) routing.AuthorityRule {
-	return routing.AuthorityRule{Where: state, Value: decision, Scopes: routing.Scopes{model.ScopePerson, model.ScopeApprove}}
+	return routing.AuthorityRule{Where: state, Value: decision, Scopes: routing.Scopes{cipheroauth.ScopePerson, cipheroauth.ScopeApprove}}
 }
 
 type DecideInput struct {
