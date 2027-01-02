@@ -42,10 +42,10 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { issueFootReferences } from "./issue-details";
 import { pickFromList } from "./filters";
 import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { issueFootReferences } from "./issue-details";
 import {
   closeDetails,
   detailsControl,
