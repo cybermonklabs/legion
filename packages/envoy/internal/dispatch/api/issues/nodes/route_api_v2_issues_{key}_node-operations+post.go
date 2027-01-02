@@ -85,9 +85,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settle, unsettle, delete and restore follow the rules above; text, set and move of one are 400 NODE_OPERATION_INPUT. A " +
 			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
 			"or restore is 409 SUPERSESSION_EXISTS. create {kind: criterion, text, under, after} writes a criterion, " +
-			"dispatch://criterion/<uuid>: the writer's own words, kept as sent, under an ask or a comment of the issue that every " +
+			"dispatch://criterion/<uuid>: the writer's own words under an ask or a comment of the issue that every " +
 			"reader sees, a message by its dispatch://{key}/message/<uuid> address included, else 400 NODE_NEEDS_SOURCE, also " +
-			"under a requirement, a check, a constraint or another criterion. It takes no serves, informed_by or fields (400 " +
+			"under a requirement, a check, a constraint or another criterion. Its text, as a requirement's or a check's on a " +
+			"create and on a text op, is stored with each CRLF and each lone CR as LF, and text that is blank is 400 " +
+			"NODE_OPERATION_INPUT. It takes no serves, informed_by or fields (400 " +
 			"NODE_OPERATION_INPUT). Its state follows the rules above, so text, move, settle, unsettle, delete and restore act on it " +
 			"as on a requirement, and a restore brings it back only under an ask or a comment a create could name. A delete of a " +
 			"criterion leaves what stands under it in place; a requirement under a criterion that is gone is restored only " +
