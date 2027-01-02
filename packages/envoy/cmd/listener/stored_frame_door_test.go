@@ -121,7 +121,7 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 						}
 						assertDrop(verdict)
 					case "taken_message":
-						_, kind := takenMessage(bus.StoredMessage{Subject: msg.Subject, Data: msg.Data}, bus.TakeoverRecord{Role: "INFRA.reviewer", Previous: reader}, true, time.Now())
+						_, kind := takenMessage(bus.StoredMessage{Subject: msg.Subject, Data: msg.Data}, bus.TakeoverRecord{Role: "INFRA.reviewer", Previous: reader}, true)
 						if kind != takenForged {
 							t.Fatalf("taken-message stored-frame door: kind %d, want forged refusal", kind)
 						}

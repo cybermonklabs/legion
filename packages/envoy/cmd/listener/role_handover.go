@@ -390,19 +390,19 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 }
 
 func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) (bool, error) {
-	next, _, err := floorStart(ctx, cfg, record.Previous)
+	next, known, err := floorStart(ctx, cfg, record.Previous)
 	if err != nil {
 		return false, err
 	}
-	return scanHoldsUnread(ctx, cfg, newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList), record, next, true)
+	mail := takenMail{cfg: cfg, record: record, handover: true, floorKnown: known}
+	return mail.holdsUnread(ctx, newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList), next)
 }
 
-func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, next uint64, handover bool) (bool, error) {
-	base := messagesEndFrom(cfg, record)
-	stall := cfg.takeoverFaults.faults().mailCheckRead
+func (m takenMail) holdsUnread(ctx context.Context, scan *takenSubjectScan, next uint64) (bool, error) {
+	stall := m.cfg.takeoverFaults.faults().mailCheckRead
 	for {
 		if stall != nil {
-			if err := stall(ctx, record.Previous); err != nil {
+			if err := stall(ctx, m.record.Previous); err != nil {
 				return false, err
 			}
 		}
@@ -411,11 +411,11 @@ func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, sca
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil
 		case err != nil:
-			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
+			return false, fmt.Errorf("read %s's own subjects after %d: %w", m.record.Previous, next, err)
 		}
-		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
+		judged := judgeSource(m.cfg, message.Subject, message.Keep.Origin, message.Data)
 		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" && judged.reason == "" {
-			if _, kind := takenMessage(message, record, handover, base); kind == takenRoleCopy || kind == takenDirectCopy {
+			if _, kind := m.read(ctx, message); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}

@@ -670,10 +670,10 @@ func TestATakeoverLeavesARolesCopyWithItsHolder(t *testing.T) {
 	require.NoError(t, err)
 	stored := bus.StoredMessage{Subject: contracts.LegacyAgentSubject(mailHolder), Data: body, Time: time.Now()}
 	record := bus.TakeoverRecord{Role: mailRole, Previous: mailHolder}
-	_, kind := takenMessage(stored, record, true, time.Now())
+	_, kind := takenMessage(stored, record, true)
 	require.NotEqual(t, takenNone, kind, "control: the same message of the listener is taken over")
 	stored.Keep.RoleCopy = "copy-a"
-	_, kind = takenMessage(stored, record, true, time.Now())
+	_, kind = takenMessage(stored, record, true)
 	require.Equal(t, takenNone, kind)
 }
 

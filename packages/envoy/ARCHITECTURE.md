@@ -4756,6 +4756,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A later walk sends a notice that is missing under the same id.
   It waits with that in a stop, and it sends none for a message that is done by the place.
 
+- A pass over the own subject of a role's former holder hands the messages that it did not read to the next one (`takenMail` in `cmd/listener/role_takeover.go`), and two rules of a move hold there too.
+  It leaves out a message that is done by the place, and none because of the side that serves: what the listener last read of that can be ten seconds old.
+  So where the role service serves and the place does not have the message, the pass stops there and goes on later.
+  It leaves out a message for its age only once it has read the cutoff and the group is in no move.
+  Where nobody knows how far the former holder had read, the age counts in a move too: the next holder would otherwise get up to 72 hours of messages that were read long ago.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
