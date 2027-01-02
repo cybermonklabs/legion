@@ -262,10 +262,12 @@ type Item = Record<string, unknown> & { type: string };
 function codex(
   server: Bun.Server<undefined>,
   instructions: string,
-  tools: object[] = [exec, envoy]
+  tools: object[] = [exec, envoy],
+  inInput = false
 ) {
   const input: Record<string, unknown>[] = [
     { type: "message", role: "developer", content: [{ type: "input_text", text: "sandbox" }] },
+    ...(inInput ? [{ type: "additional_tools", role: "developer", tools }] : []),
   ];
   const ask = async (
     items: Record<string, unknown>[],
@@ -274,7 +276,10 @@ function codex(
     input.push(...items);
     const response = await fetch(`${server.url}${path}`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt", instructions, input, tools, stream: true }),
+      body: JSON.stringify({
+        ...{ model: "gpt", instructions, input, stream: true },
+        ...(inInput ? {} : { tools }),
+      }),
     });
     if (!response.ok) return { status: response.status, text: await response.text() };
     if (path.endsWith("/compact")) {
@@ -297,6 +302,8 @@ function codex(
       ask([{ type: "message", role: "user", content: [{ type: "input_text", text }] }]),
     result: (id: string | undefined, output: string) =>
       ask([{ type: "function_call_output", call_id: id, output }]),
+    said: (id: string | undefined, output: unknown) =>
+      ask([{ type: "custom_tool_call_output", call_id: id, output }]),
     compact: () => ask([], "v1/responses/compact"),
   };
 }
@@ -359,6 +366,36 @@ test("Codex's compaction keeps the place in the list, and a call that fails gets
   const failed = await codex(server, roleText("implementer")).prompt("Go.");
   expect(failed.status).toBe(503);
   expect(JSON.parse(failed.text ?? "")).toMatchObject({ error: { type: "server_error" } });
+});
+
+test("Codex in code mode runs a step in exec, and waits on a cell that runs on", async () => {
+  world({
+    implementer: [
+      { bash: "make test", save: { CODE: "exit (\\d+)" }, timeout: 5 },
+      { tool: "view_image", input: { path: "a.png" } },
+      { say: `ended with \${CODE}` },
+    ],
+  });
+  const wait = { type: "function", name: "wait", parameters: { properties: { cell_id: {} } } };
+  const functions = [{ type: "custom", name: "exec" }, wait];
+  const mode = [{ type: "namespace", name: "functions", tools: functions }];
+  const one = codex(servers.at(-1) as Bun.Server<undefined>, roleText("implementer"), mode, true);
+  const first = await one.prompt("Go.");
+  expect(first.item).toMatchObject({ type: "custom_tool_call", name: "exec" });
+  const script = String(first.item?.input).split("\n");
+  expect(script[0]).toBe('// @exec: {"yield_time_ms":5000}');
+  const command = { cmd: "make test", yield_time_ms: 30000 };
+  expect(script).toContain(`let r = await tools.exec_command(${JSON.stringify(command)});`);
+  const running = [{ type: "input_text", text: "Script running with cell ID 3:1" }];
+  const waits = await one.said(first.id, running);
+  expect(waits.item).toMatchObject({ type: "function_call", name: "wait" });
+  expect(waits.item).not.toHaveProperty("namespace");
+  expect(waits.input).toEqual({ cell_id: "3:1", yield_time_ms: 30000 });
+  expect(waits.id).toMatch(/^cell_1_/);
+  const image = await one.result(waits.id, "Script completed\nexit 2");
+  expect(String(image.item?.input)).toContain('await tools.view_image({"path":"a.png"});');
+  expect(image.id).toMatch(/^step_2_/);
+  expect((await one.said(image.id, "Script completed")).text).toBe("ended with 2\n[step 3]");
 });
 
 test("Codex's own request for a summary takes no step", async () => {
