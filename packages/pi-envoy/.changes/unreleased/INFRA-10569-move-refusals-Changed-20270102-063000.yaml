@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Where `dispatch api` refuses a request about a session move, the refusal names both requests that it sends: `PUT /api/internal/session-moves/<session id>` and `POST /api/v2/session-moves`.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10569

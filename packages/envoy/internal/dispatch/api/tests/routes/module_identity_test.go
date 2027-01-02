@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -20,9 +21,11 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 })
 
 var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
-	"POST /api/v2/session-moves":         callerNoBoxSession,
-	"POST /api/v2/session-moves/consume": callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":  "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"PATCH /api/internal/session-moves/{session_id}": callerNoBoxSession,
+	"PUT /api/internal/session-moves/{session_id}":   callerNoBoxSession,
+	"POST /api/v2/session-moves":                     callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":             callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":              "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -60,12 +63,25 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
+	"PATCH /api/internal/session-moves/{session_id}": {
+		{Name: "a generation that is no time", Change: refusalBody("generation", "yesterday"), Code: apicode.InvalidInput},
+		{Name: "a Sandbox that no session reserved", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.Body = map[string]any{"state": sessionmoves.Consumed, "sandbox_uid": callerNoSandbox, "person": "alice"}
+			return request
+		}, Code: apicode.SessionMoveNotFound},
+	},
+	"PUT /api/internal/session-moves/{session_id}": {
+		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidInput},
+		{Name: "a body past its byte bound", Change: refusalBody("registration_proof", strings.Repeat("a", contracts.JSONRequestMaxBytes)), Code: apicode.RequestTooLarge},
+	},
 	"POST /api/v2/session-moves": {
 		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
 		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidJSON},
 		{Name: "a body past its byte bound", Change: refusalBody("registration_proof", strings.Repeat("a", contracts.JSONRequestMaxBytes)), Code: apicode.RequestTooLarge},
 	},
 })
+
+const callerNoSandbox = "019a0000-1234-7000-8000-00000000000f"
 
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 

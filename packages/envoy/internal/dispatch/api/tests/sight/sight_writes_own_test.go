@@ -129,15 +129,21 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	judged("an own run that cites a hidden issue", sightMadeID(cites))
 	judged("an own run about a hidden issue", past.run)
 
-	box := testserver.NewBrokerCaller(w.t)
-	boxSession, boxToken := uuid.NewString(), "a-box-token-of-"+writer.who
-	answer := apitest.PersonScopedTokenAnswer(box.Jkt)
-	answer.Person, answer.Session, answer.Machine, answer.Projects = person, boxSession, "box@project.iam.gserviceaccount.com", []string{apitest.SightSeen}
-	w.tour.BrokerSays(boxToken, answer)
 	const proof = "the registration proof of the walk"
-	w.tour.MoveRegistrations.Store(boxSession, map[string]string{"session_id": boxSession, "registration_principal": "person:" + person, "key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof)})
-	boxed := writer
-	boxed.agent = &testserver.TourCaller{Token: boxToken, Broker: box}
+	onBox := func(token string) (sightCaller, string) {
+		box, session := testserver.NewBrokerCaller(w.t), uuid.NewString()
+		answer := apitest.PersonScopedTokenAnswer(box.Jkt)
+		answer.Person, answer.Session, answer.Machine, answer.Projects = person, session, "box@project.iam.gserviceaccount.com", []string{apitest.SightSeen}
+		w.tour.BrokerSays(token, answer)
+		w.tour.MoveRegistrations.Store(session, map[string]string{"session_id": session, "registration_principal": "person:" + person, "key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof)})
+		boxed := writer
+		boxed.agent = &testserver.TourCaller{Token: token, Broker: box}
+		return boxed, session
+	}
+	moving, movingSession := onBox("a-moving-box-token-of-" + writer.who)
+	const moves = "/api/internal/session-moves/"
+	send(moving, "a move of the own box session, at the session's address", put, moves+"{session_id}", moves+movingSession, map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof}, false)
+	boxed, boxSession := onBox("a-box-token-of-" + writer.who)
 	send(boxed, "a move of the own box session", post, "/api/v2/session-moves", "/api/v2/session-moves", map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof}, false)
 	user, topic := model.Actor{Kind: "user", ID: "alice"}, contracts.LegacyDispatchIssueSubject(above, ">")
 	noteSight(w.judge.own, writer.who, sightOwnTopic+topic)

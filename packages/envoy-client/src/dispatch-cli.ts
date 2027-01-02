@@ -612,8 +612,7 @@ export async function runDispatchCli(
   const privateReservation =
     parsed.tool === "dispatch_api" &&
     typeof parsed.args["path"] === "string" &&
-    parsed.args["method"] !== undefined &&
-    parsed.args["method"] === sessionMoveReservationMethod(parsed.args["path"]);
+    (parsed.args["method"] ?? "GET") === sessionMoveReservationMethod(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({

@@ -466,6 +466,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchops/sessionmoves",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",

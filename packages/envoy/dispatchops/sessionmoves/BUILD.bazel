@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "sessionmoves",
+    srcs = ["sessionmoves.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/sessionmoves",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

@@ -1618,8 +1618,8 @@ Pick an audience no other workload of the cluster asks the kubelet for, and leav
 unset where no caller needs it, which is the default: neither variable renders and no token is
 verified.
 
-`sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
-and `POST /api/v2/session-moves/assign`. Each entry has the form
+`sessionMoveConsumers` lists the service accounts that may call `PATCH /api/internal/session-moves/{session_id}`,
+`POST /api/v2/session-moves/consume` and `POST /api/v2/session-moves/assign`. Each entry has the form
 `system:serviceaccount:<namespace>:<name>=<issuer name>`. Set `oidcAudience` and name each issuer in
 `oidcIssuer`; do not repeat a subject and issuer pair. The component passes the entries to Dispatch
 in `DISPATCH_SESSION_MOVE_CONSUMERS`.

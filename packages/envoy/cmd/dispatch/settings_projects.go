@@ -39,14 +39,14 @@ var _ = declareSettingGroup(settingGroup{
 				"service accounts of the same name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
-				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
-				"and `POST /api/v2/session-moves/assign`: the session watch, which records the session id on its current Sandbox. " +
+				"verified service-account tokens that may consume or record a session move at `PATCH /api/internal/session-moves/{session_id}`, " +
+				"`POST /api/v2/session-moves/consume` and `POST /api/v2/session-moves/assign`: the session watch, which records the session id on its current Sandbox. " +
 				"Other authenticated callers are refused `403 SESSION_MOVE_CONSUMER_REQUIRED` on those routes. With an empty " +
 				"list, Dispatch refuses reservations, consumes and assignments. Before or with enabling this list, set the destination " +
 				"namespace's `BROKER_PERSON_POD_ATTESTED_AFTER` cutoff after verifying the admission rules that restrict Sandbox owner " +
 				"references to the controller. Without attestation, Dispatch refuses the moved pod's token with `401 BROKER_TOKEN_NOT_A_SESSION`. " +
 				"Keep the list empty until every Envoy listener that writes known-session records runs this build. The source must register " +
-				"through an upgraded listener before reserving a move. A listed token is admitted on these two routes and on no other route " +
+				"through an upgraded listener before reserving a move. A listed token is admitted on these routes and on no other route " +
 				"unless another list also names it."},
 		{Name: sessionMoveLegacyWatchSetting, Required: "when `DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` is set",
 			Description: "One `<subject>=<issuer name>` entry from `DISPATCH_SESSION_MOVE_CONSUMERS`. Only its token can " +

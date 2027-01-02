@@ -92,17 +92,19 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 		deps.Identity = apitest.HeaderIdentity(deps.Store)
 		return route(http.MethodGet, "/api/v2/issues?claim=takeable", nil)(t, deps, held)
 	}
-	move := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
-		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-			EnvoyURL: held, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
-		})
-		box := testserver.NewBrokerCaller(t)
-		answer := apitest.PersonScopedTokenAnswer(box.Jkt)
-		answer.Machine = "box@project.iam.gserviceaccount.com"
-		rig.Broker.Says("box-token", answer)
-		return rig.Handler, box.Presenting(t, http.MethodPost, "/api/v2/session-moves", "box-token", map[string]string{
-			"sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "the-sessions-proof",
-		})
+	move := func(method, path string) serving {
+		return func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+				EnvoyURL: held, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
+			})
+			box := testserver.NewBrokerCaller(t)
+			answer := apitest.PersonScopedTokenAnswer(box.Jkt)
+			answer.Machine = "box@project.iam.gserviceaccount.com"
+			rig.Broker.Says("box-token", answer)
+			return rig.Handler, box.Presenting(t, method, path, "box-token", map[string]string{
+				"sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "the-sessions-proof",
+			})
+		}
 	}
 	direct := func(answer func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request)) serving {
 		return func(_ *testing.T, deps core.Deps, _ string) (http.Handler, *http.Request) {
@@ -157,7 +159,8 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 			_, err := api.ServerDepsForTest(s).AgentSecrets.Pending(r.Context(), "alice")
 			api.ServerWriteBrokerUnansweredForTest(s, w, r, err)
 		})},
-		{"the registration of a session that moves", "ENVOY_UNAVAILABLE", 0, move},
+		{"the registration of a session that moves", "ENVOY_UNAVAILABLE", 0, move(http.MethodPost, "/api/v2/session-moves")},
+		{"the registration of a session that moves, at the session's address", "ENVOY_UNAVAILABLE", 1, move(http.MethodPut, "/api/internal/session-moves/"+apitest.BrokerTestSession)},
 		{"the issuer of a service token", "OIDC_ISSUER_UNAVAILABLE", 0, presenting(func(s *api.ServerForTest, r *http.Request, token string) error {
 			_, _, err := s.ServiceTokenActor(r, token)
 			return err

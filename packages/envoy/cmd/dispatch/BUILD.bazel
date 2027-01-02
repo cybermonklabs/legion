@@ -1295,6 +1295,7 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/dispatchops/sessionmoves",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/envoybus",

@@ -182,6 +182,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		}},
 		{"a key that is given with no value", "/api/v2/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
 		{"a list given twice where its commas split it", "/api/v2/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
+		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
@@ -219,10 +221,20 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		Include []string `query:"include" enum:"body,links"`
 		Body    readBody
 	}
+	type pointedInput struct {
+		Body *readBody `required:"true"`
+	}
+	pointed := Operation[pointedInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pointed"}, Policy: Policy{Versions: OnlyV2}}
+	if pointed.Facts().Body.Optional {
+		t.Error("the document says that the body of /pointed may be left out")
+	}
 	handler := serveRead(t, false, Bind(readOperation, func(context.Context, *readInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}), Bind(Operation[neededInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/needed"}, Policy: Policy{Versions: OnlyV2}}, func(context.Context, *neededInput) (*struct{}, error) {
+		handled++
+		return &struct{}{}, nil
+	}, Hooks{}), Bind(pointed, func(context.Context, *pointedInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}))
@@ -264,6 +276,7 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		{"no key that it needs", needed, `{"title":"t"}`, invalid, "issue"},
 		{"a list with a value that its enum does not list", needed + "?issue=A&include=body,text", `{"title":"t"}`, invalid, "include"},
 		{"no body where it needs one", needed + "?issue=A", "", invalid, ""},
+		{"no body where a pointer says that it needs one", "/api/v2/pointed", "", invalid, ""},
 		{"two faults, of which the query's is the first", at + "?limit=x", `{}`, invalid, "limit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -360,6 +373,24 @@ func TestARefusalBeforeTheHandlerFreesItsKey(t *testing.T) {
 		answer := sendRead(handler, refused.target, refused.body, nil)
 		if answer.Code != refused.status || !strings.Contains(answer.Body.String(), refused.want) || answer.Header().Get(keyFreed) == "" {
 			t.Errorf("%s: answered %d %s, its key freed %t, want %d %s with the key freed", refused.why, answer.Code, answer.Body, answer.Header().Get(keyFreed) != "", refused.status, refused.want)
+		}
+	}
+}
+
+// TestAHandlerChecksTheBodyThatItsOperationLeavesToIt: a program that reads the code of a refusal gets the
+// handler's, where Huma's check would answer first with its own.
+func TestAHandlerChecksTheBodyThatItsOperationLeavesToIt(t *testing.T) {
+	for left, want := range map[bool]string{false: apicode.InvalidInput.Name(), true: apicode.InvalidKind.Name()} {
+		operation := readOperation
+		operation.Huma.SkipValidateBody = left
+		handler := serveRead(t, false, Bind(operation, func(_ context.Context, in *readInput) (*struct{}, error) {
+			if in.Body.Depth != nil && *in.Body.Depth < 0 {
+				return nil, apicode.Refuse(apicode.InvalidKind, "the handler refuses it")
+			}
+			return &struct{}{}, nil
+		}, Hooks{}))
+		if answer := sendRead(handler, "/api/v2/read/r1", `{"title":"a","depth":-1}`, nil); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"`+want+`"`) {
+			t.Errorf("SkipValidateBody %t: a body whose depth is below its minimum answered %d %s, want 400 %s", left, answer.Code, answer.Body, want)
 		}
 	}
 }
@@ -464,6 +495,15 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		"a path value that can be absent": {refusal(declares[struct {
 			ID Optional[string] `path:"id"`
 		}]("/a/{id}")), "no routing.Optional"},
+		"a header with a default": {refusal(declares[struct {
+			Depth string `header:"Depth" default:"1"`
+		}]("/a")), "a key of the query alone"},
+		"a default of a key that can have no value": {refusal(declares[struct {
+			A string `query:"a" default:"b" allowEmptyValue:"true"`
+		}]("/a")), "allowEmptyValue"},
+		"a default of the body": {refusal(declares[struct {
+			Body *boundBody `default:"{}"`
+		}]("/a")), "is a pointer"},
 		"a member of the body with a default": {refusal(declares[struct {
 			Body *struct {
 				Rows []struct {
@@ -565,6 +605,46 @@ func TestABodyThatCannotBeReadIsRefusedByItsMember(t *testing.T) {
 		if !ok || refused.Code != apicode.InvalidInput || refused.Input != want[0] || !strings.Contains(refused.Message, want[1]) {
 			t.Errorf("%s is refused as %+v, want INVALID_INPUT for %q that says %q", sent, refused, want[0], want[1])
 		}
+	}
+}
+
+func TestTheRefusalOfASensitiveBodySaysNothingOfIt(t *testing.T) {
+	type secret struct {
+		ID    string `json:"id" required:"true" format:"uuid"`
+		Proof string `json:"proof" required:"true" format:"uri"`
+	}
+	type input struct {
+		Kept string `query:"kept" enum:"yes,no"`
+		Body secret
+	}
+	const words = "the-secret%zz"
+	serve := func(form BodyForm) http.Handler {
+		return serveRead(t, false, Bind(Operation[input, struct{}]{
+			Huma: huma.Operation{Method: http.MethodPost, Path: "/secret"}, Policy: Policy{Versions: OnlyV2}, Body: form,
+		}, func(context.Context, *input) (*struct{}, error) { return &struct{}{}, nil }, Hooks{}))
+	}
+	hidden, shown := serve(BodyForm{Sensitive: true}), serve(BodyForm{})
+	const valid = `{"id":"019a0000-1234-7000-8000-000000000001","proof":"urn:a"}`
+	if answer := sendRead(hidden, "/api/v2/secret", valid, nil); answer.Code != http.StatusNoContent {
+		t.Errorf("a body that fits answered %d %s, want 204", answer.Code, answer.Body)
+	}
+	for _, body := range []string{
+		`{"id":"019a0000-1234-7000-8000-000000000001","proof":"` + words + `"}`,
+		`{"` + words + `":1,"` + words + `":2}`,
+		`{"proof":` + words + `}`,
+		`{"` + words + `":"\u0000"}`,
+	} {
+		answer := sendRead(hidden, "/api/v2/secret", body, nil)
+		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"INVALID_INPUT"`) ||
+			strings.Contains(answer.Body.String(), words) {
+			t.Errorf("the sensitive body %s answered %d %s, want 400 INVALID_INPUT that quotes nothing of it", body, answer.Code, answer.Body)
+		}
+	}
+	if answer := sendRead(shown, "/api/v2/secret", `{"`+words+`":1,"`+words+`":2}`, nil); !strings.Contains(answer.Body.String(), words) {
+		t.Errorf("a body that is not sensitive answered %s, want the member named", answer.Body)
+	}
+	if answer := sendRead(hidden, "/api/v2/secret?kept=maybe", valid, nil); !strings.Contains(answer.Body.String(), "query.kept") {
+		t.Errorf("a query key that does not fit answered %s, want it named", answer.Body)
 	}
 }
 

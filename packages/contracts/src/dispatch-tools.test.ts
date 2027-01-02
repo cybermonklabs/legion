@@ -940,6 +940,7 @@ describe("dispatchToolSpecs", () => {
       "/api/internal/session-moves/..",
       "/api/internal/session-moves/%2e%2e",
       "/api/internal/session-moves/a%2F..%2F..%2Fopenapi",
+      `https://dispatch.example${path}`,
     ]) {
       for (const method of [undefined, "POST", "PUT", "PATCH", "DELETE"]) {
         expect(
@@ -958,6 +959,25 @@ describe("dispatchToolSpecs", () => {
       }
     }
     expect(sent).toEqual([]);
+  });
+
+  test("dispatch_api names both calls that reserve a session's move where it refuses one beside them", () => {
+    const schema = schemaFor("dispatch_api");
+    for (const path of [
+      "/api/internal/session-moves",
+      "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2/",
+      "/api/v2/session-moves/assign",
+    ]) {
+      const refused = schema.safeParse({ path, method: "POST" }).error?.issues;
+      expect(
+        refused?.map((issue) => issue.message),
+        path
+      ).toEqual([
+        expect.stringMatching(
+          /PUT \/api\/internal\/session-moves\/<session id> and POST \/api\/v2\/session-moves/
+        ),
+      ]);
+    }
   });
 
   test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {

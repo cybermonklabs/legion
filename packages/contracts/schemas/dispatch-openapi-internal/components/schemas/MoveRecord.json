@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "generation": {
+      "description": "With assigned alone, which requires it: an RFC 3339 time in UTC, with up to nine fractional digits.",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|\\+00:00)$",
+      "type": "string"
+    },
+    "legacy_source_sandbox_uid": {
+      "description": "With assigned alone: the stopped source Sandbox of a legacy move.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "person": {
+      "description": "The session's owner, as a label or a full login. A legacy move needs the canonical full login.",
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The uid of the Sandbox that the session moved onto, in lower case.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "assigned",
+        "consumed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "sandbox_uid",
+    "person"
+  ],
+  "type": "object"
+}

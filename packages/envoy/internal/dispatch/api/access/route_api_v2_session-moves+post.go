@@ -3,18 +3,18 @@ package access
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/session-moves", Caller: routing.Caller{Kind: routing.CallerBoxSession}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOwn,
-		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		OwnerRules: []ownerrule.Rule{sessionmoves.OwnerManagesSessionMoves},
 		Description: "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch " +
 			"records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +
 			"Only the session's own box sign-in token, which the secrets broker minted from its box's Google identity, may " +

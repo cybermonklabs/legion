@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,6 +51,17 @@ func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
 			answered := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return f.Tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut, Target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
 				Body: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answered.ID, Disposition: "received"}}, f.Architect)
+		},
+		"PUT /api/internal/session-moves/{session_id}": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
+			move := newSessionMoveRig(t)
+			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/internal/session-moves/" + apitest.BrokerTestSession,
+				Body: map[string]string{"sandbox_uid": movedSandbox, "registration_proof": movedRegistrationProof}}, move.box)
+		},
+		"PATCH /api/internal/session-moves/{session_id}": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
+			move := newSessionMoveRig(t)
+			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPatch, Target: "/api/internal/session-moves/" + apitest.BrokerTestSession,
+				Body: map[string]string{"state": sessionmoves.Assigned, "sandbox_uid": movedSandbox, "person": apitest.BrokerTestPerson,
+					"generation": "2026-12-21T14:25:00.123456789Z"}}, move.watch)
 		},
 		"POST /api/v2/session-moves": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			move := newSessionMoveRig(t)

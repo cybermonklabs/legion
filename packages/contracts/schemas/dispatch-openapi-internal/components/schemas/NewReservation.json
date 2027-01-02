@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "registration_proof": {
+      "description": "The proof that its current Envoy registration returned to this session. Send it in the body only.",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The uid of the Sandbox that the move staged for this session, in lower case.",
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sandbox_uid",
+    "registration_proof"
+  ],
+  "type": "object"
+}

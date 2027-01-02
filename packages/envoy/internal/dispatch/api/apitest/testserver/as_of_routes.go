@@ -56,6 +56,10 @@ func asOfProbe(route core.ApiRouteForTest, method, target, query, body, reader s
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))
 	case core.CallerExclusionRosterReaderForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, exclusionRosterReader))
+	case core.CallerBoxSessionForTest:
+		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, movingBoxSession))
+	case core.CallerSessionMoveConsumerForTest:
+		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, sessionMoveWatch))
 	default:
 		request.Header.Set(asTheRuleAdmits(route))
 	}
@@ -68,3 +72,9 @@ var coveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCall
 var exclusionRosterReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.ExclusionRosterService), Credential: &model.Credential{
 	ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: apitest.ExclusionRosterService,
 }}})
+
+var movingBoxSession = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-moving", Owner: new("alice@example.com"), Proven: true, Credential: &model.Credential{
+	Session: "s-moving", Scopes: []string{model.ScopePerson}, BoxMachine: "box-1",
+}}})
+
+var sessionMoveWatch = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.SessionMoveWatch), Credential: core.ServiceAccountCredentialForTest}})

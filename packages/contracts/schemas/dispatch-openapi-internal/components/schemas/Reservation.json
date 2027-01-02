@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expires_at": {
+      "description": "When the reservation can no longer be consumed.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The Sandbox that the reservation names.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session whose id the Sandbox is to run under.",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "session_id",
+    "sandbox_uid",
+    "expires_at"
+  ],
+  "type": "object"
+}
