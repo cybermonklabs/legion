@@ -32,6 +32,15 @@ func (s *server) activityReaders() activity.ReaderTable {
 
 const activitySupported = "by=issue with state=stuck"
 
+// activityServed says which requests this server reads: the readers by issue it holds, and
+// by=experiment where the deployment's setting registered that reader.
+func activityServed(readers activity.ReaderTable) string {
+	if _, ok := readers[activity.Key{By: activity.ByExperiment}]; ok {
+		return activitySupported + ", and by=experiment"
+	}
+	return activitySupported + " alone"
+}
+
 func activityRequestOf(query activityQuery) (activity.Request, error) {
 	switch {
 	case query.Project == "":
@@ -70,10 +79,10 @@ func activityRequestOf(query activityQuery) (activity.Request, error) {
 // knows and that together select no reader this server holds, such as by=experiment, which waits
 // for the store's access proof. The reader is the thing the request names, and it is not here, so
 // the answer is 404 and the server reads nothing.
-func activityNoReader(request activity.Request) error {
+func activityNoReader(request activity.Request, served string) error {
 	return core.Errorf(apicode.NotFound,
-		"no reader of by=%s with state=%q and view=%q: this server reads %s alone",
-		request.By, request.State, request.View, activitySupported)
+		"no reader of by=%s with state=%q and view=%q: this server reads %s",
+		request.By, request.State, request.View, served)
 }
 
 func activityRefusal(err error, request activity.Request) error {
@@ -92,9 +101,10 @@ func (s *server) readActivity(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, ok := s.activityReaders()[activity.KeyOf(request)]
+	readers := s.activityReaders()
+	reader, ok := readers[activity.KeyOf(request)]
 	if !ok {
-		s.WriteHandlerError(w, r, activityNoReader(request))
+		s.WriteHandlerError(w, r, activityNoReader(request, activityServed(readers)))
 		return
 	}
 	caller, _, ok := core.AdmittedCallerOf(r)
