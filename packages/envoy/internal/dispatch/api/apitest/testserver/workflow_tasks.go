@@ -43,6 +43,14 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
+// NewTaskWorkflowRigTracing is NewTaskWorkflowRig with queryTracer on each statement of its server.
+func NewTaskWorkflowRigTracing(t *testing.T, queryTracer pgx.QueryTracer) TaskWorkflowRig {
+	t.Helper()
+	tour := NewRouteTourTracing(t, queryTracer)
+	issue := tour.Issue(t)
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
 // NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.
 func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflowRig {
 	t.Helper()
