@@ -49,17 +49,22 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	if err != nil {
 		return nil, err
 	}
+	readSight := ReadNoticeSight(ctx, tx, workflow)
 	notices := workflow.DependentNotices(before)
 	messages := make([]TaskNoticeMessage, 0, len(notices))
 	for _, notice := range notices {
-		messages = append(messages, TaskNoticeMessage{Session: notice.Session, Body: taskDependentNoticeBody(notice)})
+		sight, err := readSight()
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, TaskNoticeMessage{Session: notice.Session, Body: taskDependentNoticeBody(notice, sight)})
 	}
-	defects, err := TaskDefectNotices(ctx, tx, issue, workflow, before)
+	defects, err := TaskDefectNotices(ctx, tx, issue, workflow, before, readSight)
 	if err != nil {
 		return nil, err
 	}
 	messages = append(messages, defects...)
-	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow)
+	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow, readSight)
 	if err != nil {
 		return nil, err
 	}
@@ -80,10 +85,14 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		}
 	}
 	for _, finding := range findings {
+		sight, err := readSight()
+		if err != nil {
+			return nil, err
+		}
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
-			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s` at revision `%s`. %s",
-				fix.Task, fix.ID, receipt.ID, receipt.Commit, receipt.Summary)
+			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s`%s. %s",
+				fix.Task, fix.ID, receipt.ID, sight.Revision(receipt.Commit), receipt.Summary)
 			if receipt.Body != "" {
 				body += "\n\n" + receipt.Body
 			}
@@ -104,12 +113,15 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			continue
 		}
 		for _, failure := range failures {
-			body := fmt.Sprintf("The CI fix reported no change. Check `%s` still fails at revision `%s`. Fix report `%s`.",
-				failure.Check, failure.Head, receipt.ID)
-			if failure.JobName != nil {
+			knows, check := sight.Knows(failure.Head), "A check"
+			if knows {
+				check = "Check `" + failure.Check + "`"
+			}
+			body := fmt.Sprintf("The CI fix reported no change. %s still fails%s. Fix report `%s`.", check, sight.Revision(failure.Head), receipt.ID)
+			if knows && failure.JobName != nil {
 				body += " Job: " + *failure.JobName + "."
 			}
-			if failure.LogURL != nil {
+			if knows && failure.LogURL != nil {
 				body += " " + *failure.LogURL
 			}
 			messages = append(messages, TaskNoticeMessage{
@@ -120,13 +132,17 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	return AppendTaskNotices(ctx, tx, broker, issue, actor, messages)
 }
 
-func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
+func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis, readSight func() (NoticeSight, error)) ([]TaskNoticeMessage, error) {
 	defects := workflow.NewDefects(before)
 	if len(defects) == 0 {
 		return nil, nil
 	}
 	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
 	if err != nil || architect == "" {
+		return nil, err
+	}
+	sight, err := readSight()
+	if err != nil {
 		return nil, err
 	}
 	messages := make([]TaskNoticeMessage, 0, len(defects))
@@ -136,7 +152,7 @@ func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *w
 			task, merge = attempt.Task, workflow.AttemptDeliveryMerge(attempt)
 		}
 		body := fmt.Sprintf("Dispatch recorded a defect in delivered task `%s` (attempt `%s`", task, defect.Attempt)
-		if merge != "" {
+		if merge != "" && sight.Knows(merge) {
 			body += fmt.Sprintf(", merged at `%s`", merge)
 		}
 		body += fmt.Sprintf(") from report `%s`. Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
@@ -149,7 +165,7 @@ func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *w
 // TaskUntracedTestNotices tells the issue's architect once per report about each current tester
 // report whose failure returns no task (workflowstore.UntracedTestFailures): its checks failed
 // where no attested input owns the failure, and it names no failed task.
-func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow) ([]TaskNoticeMessage, error) {
+func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, readSight func() (NoticeSight, error)) ([]TaskNoticeMessage, error) {
 	failures := workflow.UntracedTestFailures()
 	if len(failures) == 0 {
 		return nil, nil
@@ -169,15 +185,19 @@ func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workf
 	if err != nil || architect == "" {
 		return nil, err
 	}
+	sight, err := readSight()
+	if err != nil {
+		return nil, err
+	}
 	messages := make([]TaskNoticeMessage, 0, len(failures))
 	for i, failure := range failures {
 		if slices.Contains(sent, keys[i]) {
 			continue
 		}
 		a := failure.Attempt
-		body := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) failed at revision `%s`, and no attested task's pull request holds the failure.",
-			a.Report.ID, a.Task, a.ID, failure.Head)
-		if len(failure.Checks) > 0 {
+		body := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) failed%s, and no attested task's pull request holds the failure.",
+			a.Report.ID, a.Task, a.ID, sight.Revision(failure.Head))
+		if len(failure.Checks) > 0 && sight.Knows(failure.Head) {
 			body += fmt.Sprintf(" Checks that did not pass: `%s`.", strings.Join(failure.Checks, "`, `"))
 		}
 		body += " The report names no failed task, so no task returns. The task stays in testing until its checks change or a new report names the tasks it failed."
@@ -311,12 +331,12 @@ func taskNoticeIntent(comment model.Comment, notice TaskNoticeMessage) conversat
 	}
 }
 
-func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice) string {
+func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice, sight NoticeSight) string {
 	input := fmt.Sprintf("Input task `%s` (attempt `%s`) %s", notice.InputTask, notice.InputAttempt, notice.Change)
 	if notice.Revision != "" {
-		input += fmt.Sprintf(" at revision `%s`", notice.Revision)
+		input += sight.Revision(notice.Revision)
 	}
-	if notice.Check != "" {
+	if notice.Check != "" && sight.Knows(notice.Revision) {
 		input += fmt.Sprintf(" on check `%s`", notice.Check)
 	}
 	input += fmt.Sprintf(". Report `%s`.", notice.Receipt)

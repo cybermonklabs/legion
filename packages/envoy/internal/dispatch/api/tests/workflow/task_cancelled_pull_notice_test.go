@@ -34,12 +34,14 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 		verified           bool
 		bound              bool
 		cancelBeforeReport bool
+		hidden             bool
 		state              string
 		want               int
 	}{
 		{name: "report-only-verified", verified: true, state: "open", want: 1},
 		{name: "report-only-unverified", state: "open"},
 		{name: "plan-and-report", verified: true, bound: true, state: "open", want: 1},
+		{name: "plan-and-report-hidden", verified: true, bound: true, hidden: true, state: "open", want: 1},
 		{name: "plan-before-first-report", verified: true, bound: true, cancelBeforeReport: true, state: "open", want: 1},
 		{name: "renamed-plan-and-report", renamed: "acme/renamed-widgets", verified: true, bound: true, state: "open", want: 1},
 		{name: "renamed-report-only", renamed: "acme/renamed-widgets", verified: true, state: "open", want: 1},
@@ -61,6 +63,11 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			currentRepo := cmp.Or(tc.renamed, apitest.DispositionRepo)
 			repositoryID, pullID := apitest.TestPullIDs(apitest.DispositionRepo, pull)
 			pullURL := fmt.Sprintf("https://github.com/%s/pull/%d", currentRepo, pull)
+			told := "pull request " + pullURL + " is still open"
+			if tc.hidden {
+				told = "Task `obsolete` was cancelled. Its pull request is still open on GitHub for its owner to close. " +
+					"Dispatch does not name it here, because not everyone who can read this issue may see it. Reason: " + reason
+			}
 			doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", prior+keep, keep)
 			plan := "/plans/" + uuid.NewString()
 			obsolete := map[string]any{"id": "obsolete", "role": "implementer", "repository": apitest.DispositionRepo, "merges": false}
@@ -183,8 +190,8 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 					        where i.post_kind = 'comment' and i.target = $2
 					          and d.author->>'id' = 'dispatch-task-workflow' and strpos(d.body, $4) > 0)
 					from comments c where c.issue_key = $1 and c.author->>'id' = 'dispatch-task-workflow'
-					  and strpos(c.body, $3) > 0 and strpos(c.body, 'is still open for its owner') > 0`,
-					rig.Issue.Key, target, reason, pullURL).Scan(&comments, &addressed, &issueEvents, &intents)
+					  and strpos(c.body, $3) > 0 and strpos(c.body, 'is still open ') > 0`,
+					rig.Issue.Key, target, reason, told).Scan(&comments, &addressed, &issueEvents, &intents)
 				if err != nil || comments != want || addressed != want || issueEvents != want || intents != want {
 					t.Fatalf("%s: obsolete pull notices total=%d, to %s=%d, on the issue feed=%d, queued for delivery=%d; want %d each (%v)",
 						label, comments, target, addressed, issueEvents, intents, want, err)
@@ -196,6 +203,9 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 				fmt.Fprintf(w, `{"number":%d,"state":"closed"}`, pull)
 			})
 			assertNotices("before cancellation", 0)
+			if tc.hidden {
+				linkPull(t, rig, concealedIssue(t, rig), pullURL)
+			}
 			const tag = "cancelled-pull-notice-archive"
 			serveTaskArchiveTagForID(t, rig, currentRepo, tag, apitest.TaskWorkflowHead, repositoryID)
 			if tc.bound {

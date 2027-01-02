@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type reportNoticeKey struct {
@@ -78,7 +81,10 @@ func (s *Server) settleReportNotice(ctx context.Context, key reportNoticeKey, no
 	if err != nil || architect == "" {
 		return err
 	}
-	body := fmt.Sprintf("Dispatch refused the saved report for %s, attempt %s, launch %d (%s). %s", key.Issue, key.Attempt, key.Launch, code, reason)
+	body, err := reportNoticeBody(ctx, tx, key, code, reason)
+	if err != nil {
+		return err
+	}
 	events, err := AppendTaskNotices(ctx, tx, s.Deps.Events, key.RecipientIssue, TaskWorkflowActor, []TaskNoticeMessage{{Session: architect, Body: body}})
 	if err != nil {
 		return err
@@ -92,4 +98,39 @@ func (s *Server) settleReportNotice(ctx context.Context, key reportNoticeKey, no
 	}
 	s.Publish(ctx, events...)
 	return nil
+}
+
+func reportNoticeBody(ctx context.Context, tx pgx.Tx, key reportNoticeKey, code, reason string) (string, error) {
+	project, _, err := core.IssueProject(ctx, tx, key.RecipientIssue)
+	if err != nil {
+		return "", err
+	}
+	reader, misses, err := everyReader(ctx, tx, project)
+	if err != nil {
+		return "", err
+	}
+	subject := "for " + key.Issue + ", attempt"
+	if misses {
+		source, _, err := core.IssueProject(ctx, tx, key.Issue)
+		if err != nil {
+			return "", err
+		}
+		if !reader.Reads(source) {
+			subject, reason = "of attempt", ""
+		} else {
+			workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key.Issue)
+			if err != nil {
+				return "", err
+			}
+			named := pullsNamedIn(reason)
+			sight, err := noticeSightOf(ctx, tx, reader, workflow, named...)
+			if err != nil {
+				return "", err
+			}
+			if sight.cut.FindsHidden() || slices.ContainsFunc(named, func(pull workflowstore.PullReference) bool { return !sight.Names(pull) }) {
+				reason = ""
+			}
+		}
+	}
+	return strings.TrimSpace(fmt.Sprintf("Dispatch refused the saved report %s %s, launch %d (%s). %s", subject, key.Attempt, key.Launch, code, reason)), nil
 }
