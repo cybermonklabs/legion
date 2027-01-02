@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -395,7 +395,7 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 	if err := json.Unmarshal(settlement, &held); err != nil {
 		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
 	}
-	var named []cistore.CheckRunRef
+	var named []cirecord.CheckRunRef
 	for _, run := range held.evidence() {
 		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
 			return g.Name == run.Name && uint64(g.Run) == run.ID
@@ -416,7 +416,7 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 	return recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named)
 }
 
-func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {
+func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cirecord.CheckRunRef) (uint64, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
@@ -466,8 +466,8 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	return true
 }
 
-func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
-	var runs []cistore.CheckRunRef
+func readinessRecordRuns(settlement, view []byte) ([]cirecord.CheckRunRef, error) {
+	var runs []cirecord.CheckRunRef
 	if len(settlement) != 0 {
 		held, err := windowSettlementAppRuns(settlement)
 		if err != nil {
@@ -481,7 +481,7 @@ func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error)
 			return nil, err
 		}
 		for _, run := range held.AppRuns {
-			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
+			ref := cirecord.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
 			if run.Status == string(cievidence.RunCompleted) {
 				ref.Conclusion = run.Conclusion
 			}
