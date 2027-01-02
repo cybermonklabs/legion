@@ -16,10 +16,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Answer is one scripted HTTP response. Drop closes the connection after reading the request. Hold
-// reads the request and never answers: the handler returns when the client closes the connection.
-// Stall sends Status, the headers and the first half of Body, and then sends nothing more until the
-// client closes the connection.
+// Answer is one scripted HTTP response. Drop closes the connection after reading the request (on
+// HTTP/2, it resets the request's stream). Hold reads the request and never answers: the handler
+// returns when the client closes the connection. Stall sends Status, the headers and the first half
+// of Body, and then sends nothing more until the client closes the connection. Cut sends Status, the
+// headers with the Content-Length of the whole Body and the first half of Body, and then breaks the
+// connection (on HTTP/2, the stream), so the answer's body is cut short. Reached, when not nil, gets
+// a value, without waiting for a reader, once the request was read and the handler drops, holds,
+// stalls or cuts.
 // EchoCredentials answers Status with an APIError whose error text holds the request's
 // Authorization and DPoP headers, as a careless server might. Receipt answers a send (POST
 // /v1/messages/send) as the listener does: the stored message's receipt, whose event_id is the
@@ -35,10 +39,14 @@ type Answer struct {
 	Receipt         bool
 	Hold            bool
 	Stall           bool
+	Cut             bool
+	Reached         chan<- struct{}
 }
 
-// Request records what the listener received.
+// Request records what the listener received. Proto is the request's HTTP major version (2 for
+// HTTP/2).
 type Request struct {
+	Proto  int
 	Method string
 	Path   string
 	Query  url.Values
@@ -129,7 +137,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Method + " " + r.URL.Path
-	request := Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body}
+	request := Request{Proto: r.ProtoMajor, Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body}
 	var message listenerwire.SendRequest
 	readable := json.Unmarshal(body, &message) == nil
 	s.mu.Lock()
@@ -176,18 +184,38 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		})
 		answer.Body = string(receipt)
 	}
-	if answer.Hold {
+	switch {
+	case answer.Hold:
+		reached(answer)
 		<-r.Context().Done()
-		return
-	}
-	if answer.Stall {
+	case answer.Stall:
 		answer.Body = answer.Body[:len(answer.Body)/2]
 		reply(w, answer)
 		_ = http.NewResponseController(w).Flush()
+		reached(answer)
 		<-r.Context().Done()
-		return
+	case answer.Cut:
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer.Body)))
+		answer.Body = answer.Body[:len(answer.Body)/2]
+		reply(w, answer)
+		_ = http.NewResponseController(w).Flush()
+		reached(answer)
+		panic(http.ErrAbortHandler)
+	case answer.Drop:
+		reached(answer)
+		reply(w, answer)
+	default:
+		reply(w, answer)
 	}
-	reply(w, answer)
+}
+
+func reached(answer Answer) {
+	if answer.Reached != nil {
+		select {
+		case answer.Reached <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Server) store(request Request, key string) (eventID string, duplicate bool) {
@@ -208,9 +236,10 @@ func (s *Server) store(request Request, key string) (eventID string, duplicate b
 func reply(w http.ResponseWriter, answer Answer) {
 	if answer.Drop {
 		c, _, err := http.NewResponseController(w).Hijack()
-		if err == nil {
-			_ = c.Close()
+		if err != nil {
+			panic(http.ErrAbortHandler)
 		}
+		_ = c.Close()
 		return
 	}
 	for k, v := range answer.Header {

@@ -41,8 +41,9 @@ envoy-exit 75 topic publish notifications.team.example --message hello --idempot
 stderr '"applied":"unknown"'
 stderr '"idempotency_key":"key-4"'
 
-# A 2xx answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
+# A 200 answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
 # read does: the listener may hold the message and its answer was lost, and the key is named.
+# A 202 answer means the listener stored the message, whatever its body.
 fake-route listener POST /v1/messages/publish empty-sent.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-5 --json
 ! stdout .
@@ -53,9 +54,10 @@ stderr '"idempotency_key":"key-5"'
 fake-route listener POST /v1/messages/publish empty-kept.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-6 --json
 ! stdout .
-stderr '"code":"INVALID_ANSWER"'
-stderr '"applied":"answer_lost"'
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
 stderr '"idempotency_key":"key-6"'
+stderr '"status":202'
 
 fake-route listener POST /v1/messages/publish null-sent.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-7 --json
@@ -67,16 +69,18 @@ stderr '"idempotency_key":"key-7"'
 fake-route listener POST /v1/messages/publish null-kept.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-8 --json
 ! stdout .
-stderr '"code":"INVALID_ANSWER"'
-stderr '"applied":"answer_lost"'
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
 stderr '"idempotency_key":"key-8"'
+stderr '"status":202'
 
 fake-route listener POST /v1/messages/publish unkeyed-kept.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-9 --json
 ! stdout .
-stderr '"code":"INVALID_ANSWER"'
-stderr '"applied":"answer_lost"'
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
 stderr '"idempotency_key":"key-9"'
+stderr '"status":202'
 
 envoy-exit 2 topic publish notifications.team.example --message hello --payload-json '{bad'
 stderr 'payload-json must contain valid JSON'

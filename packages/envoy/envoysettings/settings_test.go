@@ -82,12 +82,20 @@ func TestEnvoyJSONFixtures(t *testing.T) {
 				}
 				return
 			}
-			var invalid *envoysettings.FileError
-			if !errors.As(err, &invalid) {
-				t.Fatalf("error = %v; want problems %q", err, c.Issues)
+			found := got.Ignored
+			if !slices.ContainsFunc(c.Issues, func(issue string) bool { return !strings.HasSuffix(issue, ": Unrecognized key") }) {
+				if err != nil || !slices.Equal(got.NatsURLs, c.NatsURLs) {
+					t.Fatalf("settings = %v, %v; want the unknown members %q ignored and NATS URLs %q", got, err, c.Issues, c.NatsURLs)
+				}
+			} else {
+				var invalid *envoysettings.FileError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("error = %v; want problems %q", err, c.Issues)
+				}
+				found = invalid.Problems
 			}
 			var problems []string
-			for _, p := range invalid.Problems {
+			for _, p := range found {
 				problems = append(problems, p.String())
 			}
 			if !slices.Equal(problems, c.Issues) {
@@ -118,11 +126,11 @@ func TestListenerURLs(t *testing.T) {
 			})
 		}
 	}
-	for _, addr := range []string{"http://127.1:9020", "http://[::1]:9020"} {
+	for addr, want := range map[string]string{"http://127.1:9020": "http://127.0.0.1:9020", "http://[::1]:9020": "http://[::1]:9020"} {
 		path := config(t, map[string]any{"enabled": true, "url": "\u00a0" + addr + "/\ufeff", "natsAuth": "arbitrary", "inbound": ""})
 		s, err := envoysettings.Load(lookup(nil), path)
-		if err != nil || s.URL != addr {
-			t.Fatalf("listener = %q, %v; want %q", s.URL, err, addr)
+		if err != nil || s.URL != want {
+			t.Fatalf("listener = %q, %v; want %q", s.URL, err, want)
 		}
 	}
 }

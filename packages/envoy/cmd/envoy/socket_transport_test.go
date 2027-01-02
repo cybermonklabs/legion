@@ -158,7 +158,7 @@ func TestCommandRefusalWithACutBody(t *testing.T) {
 		status any
 	}{
 		{"a 429 from the socket", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_limited","error":"slow down"}`, Cut: true}, 1, "rate_limited", float64(http.StatusTooManyRequests)},
-		{"the control, a 2xx from the socket", agentsockettest.Answer{Body: `{"added":["` + topic + `"]}`, Cut: true}, outcomeUnknown, "OUTCOME_UNKNOWN", nil},
+		{"the control, a 2xx from the socket", agentsockettest.Answer{Body: `{"added":["` + topic + `"]}`, Cut: true}, outcomeUnknown, "OUTCOME_UNKNOWN", float64(http.StatusOK)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))

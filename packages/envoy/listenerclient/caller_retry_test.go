@@ -150,7 +150,7 @@ func idempotencyKey(t *testing.T, body []byte) string {
 
 func TestAfterARequestWasSentOnlyAKeyedWriteOrAReadIsTriedAgain(t *testing.T) {
 	t.Parallel()
-	notSent := `{"error":"` + contracts.MessageNotSentPrefix + `: the bus refused it"}`
+	notSent := `{"code":"not_sent","error":"` + contracts.MessageNotSentPrefix + `: the bus refused it"}`
 	for _, answer := range []struct {
 		name    string
 		answer  listenerclienttest.Answer

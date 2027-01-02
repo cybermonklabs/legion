@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/internal/writeoutcome"
 )
 
 // Options selects the socket, harness policy, the maximum time for one call and the User-Agent of
@@ -26,14 +27,17 @@ type Options struct {
 }
 
 // Client binds one command or tool server to the first valid owner it observes. A GET /session
-// answer whose session is not a UUID binds nothing, and the call fails with an error that wraps
-// agentsession.ErrInvalidSocketSession and is no *Error. A call whose connection fails before any
-// byte of its write went out dials the socket again every 50 ms until Options.Timeout ends, and
-// then fails not_connected with nothing written. A write whose bytes went out and whose answer was
-// lost is never sent again: it fails OUTCOME_UNKNOWN. A refusal, a status outside 2xx, ends the
-// call with that refusal also when its body is cut. A call whose own context ends first stops at
-// once and fails CANCELLED: applied no, or unknown when its write's bytes went out; Unwrap gives
-// the context's error.
+// answer whose session is not a UUID, or is not a string, binds nothing, and the call fails with an
+// error that wraps agentsession.ErrInvalidSocketSession and is no *Error. While the socket does not
+// answer GET /session the call dials it again every 50 ms until Options.Timeout ends, and then fails
+// not_connected with nothing written. After a session read, a request whose connection fails before
+// any byte of it went out is made once more, and a second such failure ends the call not_connected
+// with nothing written. A write whose bytes went out and whose answer was lost, a 2xx whose body was
+// lost among them, is never sent again: it fails OUTCOME_UNKNOWN, applied unknown, with the answer's
+// status when one came. A refusal, a status outside 2xx, ends the call with that refusal and its
+// status also when its body is cut or stalls. A call whose own context ends first stops at once: it
+// fails CANCELLED, applied no, when nothing of its write went out, and Unwrap gives the context's
+// error.
 type Client struct {
 	options Options
 	shared  *binding
@@ -144,13 +148,16 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 			return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "cannot encode the socket request"}
 		}
 	}
+	attempts := 0
 	for {
 		session, err := c.try(ctx, method, path, payload, output)
-		var unknown *Error
-		if errors.As(err, &unknown) && unknown.Applied == "unknown" && parent.Err() != nil {
-			return Session{}, cancelled(parent.Err(), "unknown")
-		}
-		if !errors.Is(err, errConnectionLost) {
+		var again *againError
+		switch {
+		case errors.As(err, &again):
+			if attempts++; attempts >= requestAttempts && ctx.Err() == nil {
+				return Session{}, again.last
+			}
+		case !errors.Is(err, errConnectionLost):
 			return session, err
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
@@ -179,6 +186,12 @@ func cancelled(cause error, applied string) *Error {
 }
 
 var errConnectionLost = errors.New("socket connection interrupted")
+
+const requestAttempts = 2
+
+type againError struct{ last *Error }
+
+func (e *againError) Error() string { return e.last.Error() }
 
 func notConnected() *Error {
 	return &Error{Code: "not_connected", Applied: "no", Retryable: true, Detail: "the configured Envoy socket did not answer"}
@@ -317,44 +330,72 @@ func exchange(ctx context.Context, conn *countedConn, reader *bufio.Reader, user
 		req.Header.Set("Content-Type", "application/json")
 	}
 	before := conn.written
-	lost := func() error {
-		if method == http.MethodPost && conn.written != before {
-			return &Error{Code: "OUTCOME_UNKNOWN", Applied: "unknown", Detail: "the local write was sent and its answer was lost"}
-		}
-		return errConnectionLost
-	}
-	if err := req.Write(conn); err != nil {
-		return lost()
-	}
-	resp, err := http.ReadResponse(reader, req)
+	attempt := writeoutcome.Attempt{Write: method == http.MethodPost, Local: true}
+	resp, err := roundTrip(req, conn, reader)
 	if err != nil {
-		return lost()
+		attempt.Bytes, attempt.Cancelled = writeoutcome.BytesNone, ctx.Err() != nil
+		if conn.written != before {
+			attempt.Bytes = writeoutcome.BytesSome
+		}
+		return outcomeOf(path, attempt, nil)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	refused := resp.StatusCode < 200 || resp.StatusCode >= 300
-	if err != nil && (!refused || ctx.Err() != nil) {
-		return lost()
+	attempt.Bytes, attempt.Status, attempt.Complete, attempt.Cancelled = writeoutcome.BytesSome, resp.StatusCode, err == nil, ctx.Err() != nil
+	if attempt.Status/100 == 2 && attempt.Complete {
+		attempt.Unreadable = decode(data, output) != nil
 	}
-	if refused {
-		var refusal struct {
-			Code   string `json:"code"`
-			Detail string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &refusal)
-		if refusal.Code == "" {
-			refusal.Code = "failed"
-		}
-		if refusal.Detail == "" {
-			refusal.Detail = "the socket refused the request"
-		}
-		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no", Retryable: refusal.Code == "not_connected"}
-	}
-	if err := json.Unmarshal(data, output); err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		if method == http.MethodPost {
-			return lost()
-		}
-		return &Error{Code: "invalid", Applied: "no", Detail: "the socket returned an unreadable answer"}
-	}
-	return nil
+	return outcomeOf(path, attempt, data)
 }
+
+func roundTrip(req *http.Request, conn *countedConn, reader *bufio.Reader) (*http.Response, error) {
+	if err := req.Write(conn); err != nil {
+		return nil, err
+	}
+	return http.ReadResponse(reader, req)
+}
+
+func outcomeOf(path string, attempt writeoutcome.Attempt, data []byte) error {
+	verdict := writeoutcome.Judge(attempt)
+	switch {
+	case verdict.Outcome == writeoutcome.Done:
+		return nil
+	case verdict.Outcome == writeoutcome.Unknown:
+		e := &Error{Code: "OUTCOME_UNKNOWN", Applied: "unknown", Status: attempt.Status, Detail: "the local write was sent and its answer was lost"}
+		switch {
+		case attempt.Cancelled:
+			e.Detail = "the call ended after the local write was sent, before its answer was read"
+		case attempt.Status != 0:
+			e.Detail = fmt.Sprintf("the socket answered %d to the local write, and its answer was lost", attempt.Status)
+		}
+		return e
+	case attempt.Status == 0 || verdict.Retryable:
+		if path == "/session" {
+			return errConnectionLost
+		}
+		return &againError{last: &Error{Code: "not_connected", Applied: "no", Retryable: true, Detail: "the Envoy socket closed the connection before the request was answered, twice; nothing was written"}}
+	case attempt.Status/100 == 2:
+		return &Error{Code: "invalid", Applied: "no", Status: attempt.Status, Detail: "the socket returned an unreadable answer"}
+	}
+	var refusal struct {
+		Code   string `json:"code"`
+		Detail string `json:"error"`
+	}
+	_ = json.Unmarshal(data, &refusal)
+	if refusal.Code == "" {
+		refusal.Code = "failed"
+	}
+	if refusal.Detail == "" {
+		refusal.Detail = "the socket refused the request"
+	}
+	return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: attempt.Status, Applied: verdict.Applied(), Retryable: refusal.Code == "not_connected"}
+}
+
+func decode(data []byte, output any) error {
+	if json.Unmarshal(data, output) == nil && !bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	return errUnreadable
+}
+
+var errUnreadable = errors.New("the socket's answer cannot be read")

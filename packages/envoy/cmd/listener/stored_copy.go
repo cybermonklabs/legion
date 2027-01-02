@@ -74,7 +74,7 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
-	own := s.sent(held) && (!s.passedSession || sameSend(asked, held)) || s.repeats != nil && s.repeats(held)
+	own := s.sent(held) && (!s.passedSession || sameSend(asked, held)) && sameMessage(held, asked) || s.repeats != nil && s.repeats(held)
 	switch {
 	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
 		return s.authorization.envelope(held)
@@ -92,7 +92,7 @@ func storedAs(item, held contracts.Envelope) contracts.Envelope {
 }
 
 func (s requestSender) sent(held contracts.Envelope) bool {
-	return !s.daemon && held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
+	return !s.daemon && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
