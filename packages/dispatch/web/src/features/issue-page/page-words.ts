@@ -367,6 +367,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   pin_event_loading: "Loading this event…",
   pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
+  loading_review: "Loading review…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),

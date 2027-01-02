@@ -5558,8 +5558,10 @@ test("with no parent, no blocker and no blocked issue, Review draws its approval
 
 function approvalHeld(): { held: boolean; reachable: number } {
   const steps = screen.queryByTestId("issue-details-approval-steps");
+  const group = document.getElementById("issue-property-group-review");
+  const line = group === null ? null : within(group).queryByText(ANSWER_LINES.loading_review);
   return {
-    held: steps !== null && steps.closest('[inert][aria-hidden="true"]') !== null,
+    held: steps === null && line?.getAttribute("role") === "status",
     reachable: screen.queryAllByRole("button", { name: /^(Approve|Request changes)\b/ }).length,
   };
 }

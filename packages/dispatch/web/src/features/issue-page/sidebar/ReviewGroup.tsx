@@ -1,7 +1,8 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../../issue/ApprovalSteps";
@@ -9,10 +10,16 @@ import { gatedStepEntries, STEP_LABELS } from "../../issue/gated-steps";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
 
 const REVIEW_FOCUS_FALLBACKS = [chipOfLostAction];
+
+export function hasReview(documentArtifact: Artifact | undefined, issue: IssueDetails): boolean {
+  return documentArtifact !== undefined || gatedStepEntries(issue).length > 0;
+}
 
 export function ReviewGroup({
   documentArtifact,
@@ -28,6 +35,9 @@ export function ReviewGroup({
   settled: boolean;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
+  const [drawnFor, setDrawnFor] = useState<string | null>(null);
+  const shown = settled || drawnFor === issue.key;
+  if (reading && shown && drawnFor !== issue.key) setDrawnFor(issue.key);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
   useKeymap("issue", [
     {
@@ -60,15 +70,15 @@ export function ReviewGroup({
           data-testid="issue-review"
           ref={review}
         >
-          {reading ? (
-            <div
-              aria-hidden={settled ? undefined : true}
-              className={`w-full min-w-0 ${settled ? "" : "invisible"}`}
-              inert={!settled}
-            >
+          {!reading ? null : shown ? (
+            <div className="w-full min-w-0">
               <ReviewRows documentArtifact={documentArtifact} issue={issue} />
             </div>
-          ) : null}
+          ) : (
+            <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
+              {ANSWER_LINES.loading_review}
+            </LoadingLine>
+          )}
         </div>
       </Property>
     </PropertyGroup>
