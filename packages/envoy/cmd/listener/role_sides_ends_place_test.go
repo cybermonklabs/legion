@@ -166,12 +166,16 @@ func TestTheRelayPassesOverWhatThePlaceSaysIsDoneAndKeepsEachOtherMessage(t *tes
 func (r *sidesRig) passesOnce(t *testing.T) (bus.TakeoverRecord, error) {
 	t.Helper()
 	ctx, cfg := testwait.Context(t), *r.deps.delivery
-	records, err := cfg.client.TakeoverRecords(ctx, sidesRole)
-	if err != nil || len(records) != 1 {
-		t.Fatalf("UNKNOWN: the takeover records of %s are %+v: %v", sidesRole, records, err)
+	stored := func() bus.StoredTakeoverRecord {
+		t.Helper()
+		records, err := cfg.client.TakeoverRecords(ctx, sidesRole)
+		if err != nil || len(records) != 1 {
+			t.Fatalf("UNKNOWN: the takeover records of %s are %+v: %v", sidesRole, records, err)
+		}
+		return records[0]
 	}
-	result, err := runTakeoverPass(ctx, cfg, records[0])
-	return result.record.Record, err
+	_, err := runTakeoverPass(ctx, cfg, stored())
+	return stored().Record, err
 }
 
 func TestATakeoverGivesOutAnOldMessageOnlyInAMoveAndOnlyWhereItKnowsThatNobodyReadIt(t *testing.T) {
@@ -191,10 +195,12 @@ func TestATakeoverGivesOutAnOldMessageOnlyInAMoveAndOnlyWhereItKnowsThatNobodyRe
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSidesRig(t, onListener(sidesSmall), row.group)
-			if row.known {
-				rig.register(t, sidesHolder, "epoch-1", "INFRA")
-			}
 			ctx, cfg := testwait.Context(t), *rig.deps.delivery
+			if row.known {
+				if _, err := rig.deps.consumers.consumers.Ensure(ctx, sidesHolder, sessionConsumerFilter(sidesHolder, nil), 1); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if floor, known, err := cfg.client.SessionReadFloor(ctx, sidesHolder); err != nil || known != row.known || floor != 0 {
 				t.Fatalf("UNKNOWN: the former holder has read up to %d, known %t (%v), want 0, known %t", floor, known, err, row.known)
 			}
