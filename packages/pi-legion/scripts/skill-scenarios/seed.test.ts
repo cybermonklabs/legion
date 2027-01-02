@@ -401,19 +401,28 @@ class FakeDispatch {
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
           const include = url.searchParams.get("include")?.split(",") ?? [];
+          const version = artifact?.versions.length ?? 0;
+          const row = {
+            id,
+            latest_version: version === 0 ? null : version,
+            version_count: version,
+          };
           if (!include.includes("text"))
             return json({
-              id,
+              ...row,
               blocks: [
                 { id: "p-1", type: "paragraph" },
                 ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
               ],
             });
-          const parsed = storedText(artifact?.markdown ?? "");
+          const markdown = artifact?.markdown ?? "";
+          const text = { ...row, version, token: `sha256:${"a".repeat(64)}`, unsettled: false };
+          if (!include.includes("blocks")) return json({ ...text, markdown });
+          const parsed = storedText(markdown);
           return json({
-            id,
+            ...text,
             markdown: parsed.markdown,
-            ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
+            ...(this.omitBlocks ? {} : { blocks: parsed.blocks }),
           });
         },
       ],
@@ -450,24 +459,17 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)\/versions$/,
         (id) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
+          const items = this.artifacts.find((a) => a.id === id)?.versions.map(strip) ?? [];
+          return json({ items, total: items.length, limit: 200, offset: 0 });
         },
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/,
         (id, number) => {
           const artifact = this.artifacts.find((a) => a.id === id);
           return json(artifact?.versions.find((v) => v.number === Number(number)));
-        },
-      ],
-      [
-        /^GET \/api\/v1\/artifacts\/([^/]+)$/,
-        (id) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json({ ...artifact, versions: artifact?.versions.map(strip) });
         },
       ],
       [
