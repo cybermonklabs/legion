@@ -83,6 +83,7 @@
             "/api/v1/search",
             "/api/v1/search/results",
             "/api/v2/search-results",
+            "/api/v2/search",
             "answerer"
           ],
           "type": "string"

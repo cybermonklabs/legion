@@ -110,11 +110,20 @@ func (s *Server) RenewRequestKey(renewing context.Context, claim core.RequestKey
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer context.AfterFunc(renewing, func() { stop(store.ErrStopped) })()
-	tag, err := s.Deps.Store.Pool.Exec(ctx, `
-		update request_keys set leased_at = now()
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-		  and status is null and leased_at is not null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	var renewed int64
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			update request_keys set leased_at = now()
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+			  and status is null and leased_at is not null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		renewed = rows.CommandTag().RowsAffected()
+		return rows.Err()
+	})
 	if renewing.Err() != nil {
 		return false
 	}
@@ -122,7 +131,7 @@ func (s *Server) RenewRequestKey(renewing context.Context, claim core.RequestKey
 		slog.Warn("dispatch: renew a keyed request's lease", "error", err)
 		return true
 	}
-	return tag.RowsAffected() == 1
+	return renewed == 1
 }
 
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
@@ -533,11 +542,13 @@ func TakeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresen
 
 func (s *Server) requestKeyInFlight(ctx context.Context, login, key string) (bool, error) {
 	var inFlight bool
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
+			from request_keys
+			where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -549,12 +560,14 @@ func (s *Server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 
 func (s *Server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		       or committed_at is not null or `+recoveryPointStored+`
-		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
+			       or committed_at is not null or `+recoveryPointStored+`
+			from request_keys
+			where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -866,13 +879,20 @@ func (s *Server) SettleRequestKey(
 			}
 		}
 	}
-	_, err := s.Deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
-		       charged_session = nullif($7, ''), answered_before_read_check = $8,
-		       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
-		           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand)
+	err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		rows, err := q.Query(bookkeeping, `
+			update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
+			       charged_session = nullif($7, ''), answered_before_read_check = $8,
+			       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
+			           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 	if _, refused := connwait.Refused(err); refused {
 		return false
 	}
@@ -902,16 +922,23 @@ func (s *Server) ReleaseRequestKeyLater(ctx context.Context, claim core.RequestK
 }
 
 func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) (freed bool) {
-	_, err := s.Deps.Store.Pool.Exec(ctx, `
-		with released as (
-			update request_keys set leased_at = null
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			with released as (
+				update request_keys set leased_at = null
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+				  and (`+recoveryPointStored+` or committed_at is not null)
+			)
+			delete from request_keys
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-			  and (`+recoveryPointStored+` or committed_at is not null)
-		)
-		delete from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		  and `+core.RecoveryPointAbsent+` and committed_at is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+			  and `+core.RecoveryPointAbsent+` and committed_at is null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 	if _, refused := connwait.Refused(err); refused {
 		return false
 	}
@@ -927,16 +954,18 @@ func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 			return nil
 		}
 		var wrote, marked bool
-		if err := tx.QueryRow(ctx, `
-			with wrote as (
-				select txid_current_if_assigned() is not null as yes
-			), marked as (
-				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
-				returning 1
-			)
-			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).Scan(&wrote, &marked); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				with wrote as (
+					select txid_current_if_assigned() is not null as yes
+				), marked as (
+					update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
+					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
+					returning 1
+				)
+				select (select yes from wrote), exists (select 1 from marked)
+			`, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).Scan(&wrote, &marked)
+		}); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
