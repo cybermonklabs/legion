@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -20,10 +21,48 @@ import (
 )
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
+	return s.recordSessionUse(ctx, provenSessionUse(caller), nil)
+}
+
+func provenSessionUse(caller ciphertoken.Caller) store.SessionUse {
 	actor := BrokerSessionActor(caller)
 	use := namedSessionUse(actor, caller.Session)
 	use.Project, use.Broker = Deref(actor.Project), true
-	return s.recordSessionUse(ctx, use, nil)
+	return use
+}
+
+// RecordIssuedLogin records the use and the person that the first request under login will, so that the agent's row
+// names the login's projects, and the agent is its person's, before the agent can send or get a word. It tries once,
+// and for no longer than a request waits for such a record: its caller tells Dispatch again.
+//
+// A session that is another person's stays theirs. Only the broker says whether its name went to somebody else,
+// and the first request asks it.
+func (s *Server) RecordIssuedLogin(ctx context.Context, login cipheroauth.IssuedLogin) error {
+	caller := ciphertoken.Caller{
+		Session: login.Session, Person: login.Person, Projects: login.Projects, ProjectScope: login.ProjectScope,
+		ResultsOnly: login.ProjectScope == cipheroauth.ProjectScopeResults,
+	}
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	err := s.recordSessionUseOnce(ctx, provenSessionUse(caller))
+	if err == nil {
+		err = s.recordSessionPerson(caller, func() (bool, error) {
+			newest, err := writeSessionTie(ctx, s.Deps.Store.Pool, sessionUseSettings, caller.Session, caller.Person, access.ProofUnasked)
+			if errors.Is(err, access.ErrSessionHolderUnasked) {
+				return false, nil
+			}
+			return newest, err
+		})
+	}
+	if recordHeldUp(err) {
+		return fmt.Errorf("%w: %w", Errorf(apicode.TransactionTimeout, "the login could not be recorded in time; send it again"), err)
+	}
+	return err
+}
+
+func (s *Server) rememberSessionUse(use store.SessionUse) {
+	s.SessionRecords.Mu.Lock()
+	defer s.SessionRecords.Mu.Unlock()
+	s.SessionRecords.Remember(use.Session).Use = use
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
@@ -81,33 +120,41 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes {
 		return nil
 	}
 	request := ctx
 	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	err := s.recordSessionUseOnce(ctx, use)
+	if err == nil {
+		return nil
+	}
+	if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+		return err
+	}
+	_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+	if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		reason := missedRecordReason(err)
+		s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+			"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
+		return nil
+	}
+	settled, err := s.writeSessionUseBounded(ctx, use)
+	if err == nil && settled {
+		s.rememberSessionUse(use)
+	}
+	return err
+}
+
+func (s *Server) recordSessionUseOnce(ctx context.Context, use store.SessionUse) error {
+	if s.SessionRecords.Recorded(use) {
+		return nil
+	}
 	settled, err := s.writeSessionUseBriefly(ctx, use)
-	if err != nil {
-		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
-			return err
-		}
-		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
-		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
-			reason := missedRecordReason(err)
-			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
-				"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
-			return nil
-		}
-		if settled, err = s.writeSessionUseBounded(ctx, use); err != nil {
-			return err
-		}
+	if err == nil && settled {
+		s.rememberSessionUse(use)
 	}
-	if settled {
-		s.SessionRecords.Mu.Lock()
-		s.SessionRecords.Remember(use.Session).Use = use
-		s.SessionRecords.Mu.Unlock()
-	}
-	return nil
+	return err
 }
 
 func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {

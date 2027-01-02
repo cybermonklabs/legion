@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -156,6 +157,7 @@ type commentThreadOptions struct {
 	v2                 bool
 	includeBlocks      bool
 	suggestionDecision *suggestionDecisionRead
+	movedTo            *string
 }
 
 func commentNotFoundV2(id string) error {
@@ -174,6 +176,15 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
+	if opts.movedTo != nil {
+		reader, err := s.GraphReader(ctx, who)
+		if err != nil {
+			return conversationkit.CommentRead{}, nil, err
+		}
+		if err := refs.QueueItemMovedTo(&first, reader, graphstore.KindComment, id, opts.movedTo); err != nil {
+			return conversationkit.CommentRead{}, nil, err
+		}
+	}
 	var blockRead *queuedItemBlocks
 	var blockReader model.Actor
 	if opts.includeBlocks {

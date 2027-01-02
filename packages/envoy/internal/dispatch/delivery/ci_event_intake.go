@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
@@ -262,7 +263,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	want := bus.DispatchCIDurableConfig()
 	want.Durable = c.durable
 	want.FilterSubjects = nil
-	want.DeliverPolicy = nats.DeliverAllPolicy
+	want.DeliverPolicy = jetstream.DeliverAllPolicy
 	want.FilterSubject = contracts.GithubCIRepairFilter()
 	if state.Exists {
 		return c.bindCIDurableConfig(state, want)
@@ -285,7 +286,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 				return err
 			}
 		}
-		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
+		want.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(start, stream.FirstSeq)
 	}
 	if err := c.tuning.aroundCreate(func() error { return c.nats.CreateCIDurable(ctx, want) })(); err != nil {
@@ -305,7 +306,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	return nil
 }
 
-func requireCIFilter(got nats.ConsumerConfig, want string) error {
+func requireCIFilter(got jetstream.ConsumerConfig, want string) error {
 	if got.FilterSubject == want && len(got.FilterSubjects) == 0 ||
 		got.FilterSubject == "" && len(got.FilterSubjects) == 1 && got.FilterSubjects[0] == want {
 		return nil
@@ -313,7 +314,7 @@ func requireCIFilter(got nats.ConsumerConfig, want string) error {
 	return fmt.Errorf("the CI durable has filters %q and %v, want only %q", got.FilterSubject, got.FilterSubjects, want)
 }
 
-func (c *CIIntake) bindCIDurableConfig(state bus.CIConsumerState, want nats.ConsumerConfig) error {
+func (c *CIIntake) bindCIDurableConfig(state bus.CIConsumerState, want jetstream.ConsumerConfig) error {
 	if err := requireCIFilter(state.Config, want.FilterSubject); err != nil {
 		return err
 	}
@@ -353,6 +354,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	var lastConsumerSeq uint64
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
+		// arch: receives id=listener-dispatch-ci-evidence at="Dispatch server"
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		c.tuning.runAfterFetch(delivering, len(messages), err)
 		if delivering.Err() != nil {

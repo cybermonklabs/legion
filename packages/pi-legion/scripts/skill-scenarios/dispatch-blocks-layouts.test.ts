@@ -228,6 +228,15 @@ test("the parser plan opens api/documents once api/core gave the documents their
   });
 });
 
+test("the parser plan accepts the resource actor input alias in the kits layout", () => {
+  const core = `${CORE_API}/server.go`;
+  const lines = KITS_LAYOUT[core].map((line) =>
+    line === "type ActorInput struct{}" ? "type ActorInput = resource.ActorInput" : line
+  );
+  const module = plantedEnvoyModule({ ...DOCS_LAYOUT, ...KITS_LAYOUT, [core]: lines }, fresh());
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).not.toThrow();
+});
+
 test("the parser plan refuses a document package that lacks a name of its glue", () => {
   const kept = `${CORE_API}/documentkit/artifacts.go`;
   const lines = KITS_LAYOUT[kept].filter((line) => !line.includes("ReplaceFieldsRefusal"));

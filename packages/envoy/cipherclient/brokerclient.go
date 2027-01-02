@@ -15,6 +15,7 @@ type (
 	Token                  = internal.Token
 	Source                 = internal.Source
 	RefusedError           = internal.RefusedError
+	RequestDeniedError     = internal.RequestDeniedError
 	LifetimeBoundError     = internal.LifetimeBoundError
 	GrantNeverEndsError    = internal.GrantNeverEndsError
 	SuccessorNotLaterError = internal.SuccessorNotLaterError
@@ -115,6 +116,10 @@ func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
 // Unanswered reports a failed call in which nobody decided: no answer came, or one with the status
 // of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
 func Unanswered(err error) bool { return internal.Unanswered(err) }
+
+// Denied reports a request the broker's policy refused, which the same request cannot change until
+// the policy does.
+func Denied(err error) bool { return internal.Denied(err) }
 
 func NewProjectedToken(path string) *ProjectedToken { return internal.NewProjectedToken(path) }
 

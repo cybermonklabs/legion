@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "On time for 2 Jan.",
+    "finished": "",
+    "doing": "",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "unknown"
+      }
+    ],
+    "from_you": "",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "r3 in progress"
+      },
+      {
+        "task": "mailer",
+        "line": ""
+      },
+      {
+        "task": "docs",
+        "line": ""
+      }
+    ]
+  },
+  "stray": []
+}

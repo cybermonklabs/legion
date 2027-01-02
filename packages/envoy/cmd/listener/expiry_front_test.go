@@ -1000,3 +1000,135 @@ func TestACycleThatCannotReadTheFrontStillRecordsWhatExpired(t *testing.T) {
 		t.Fatalf("a cycle whose read of the front failed recorded the losses %v, want %d", recorded, lost)
 	}
 }
+
+// TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailFirst: the record names a lost message, and
+// the session has confirmed the front gap that stands for it. The message after it leaves the stream before the walk has
+// passed it, so no record names it. A registration tells no further gap before the session has answered a message, and
+// its record keeps the gap. A relay's start tells it at once. Where the session takes later mail before either, nothing
+// tells it.
+func TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailFirst(t *testing.T) {
+	t.Parallel()
+	type owed struct {
+		*expiryRig
+		standIn  *sessionStandIn
+		back     expiryReturn
+		unwalked uint64
+	}
+	ends := func(t *testing.T, rig *expiryRig) {
+		t.Helper()
+		rig.relays.clearOwned(nil)
+		testwait.Eventually(t, "the session's relay to end", func() bool { return rig.startsJudged(0) })
+	}
+	leaves := func(t *testing.T, s owed) {
+		t.Helper()
+		s.awaitAnswersJudged(t)
+		s.deleteThrough(t, s.unwalked)
+		s.deps.consumers.heldStream.Store(&heldStreamFront{streamID: s.streamID(t), firstSeq: s.unwalked + 1})
+	}
+	startTells := func(t *testing.T, s owed) {
+		t.Helper()
+		s.store(t, s.inbox())
+		s.relays.setOwned(endlessTerm())
+		s.requireFrameNames(t, s.standIn.receive(t, 1)[0], s.frontKey(t, s.unwalked))
+	}
+	takesLater := func(t *testing.T, s owed, first func()) uint64 {
+		t.Helper()
+		release := make(chan struct{})
+		pull := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(pull)
+		s.deps.consumers.consumers.SetPullObserver(heldPulls{release})
+		s.relays.setOwned(endlessTerm())
+		s.awaitStartJudged(t)
+		leaves(t, s)
+		first()
+		later := s.store(t, s.inbox())
+		pull()
+		frame := s.standIn.receive(t, 1)[0]
+		if frame.seq != later {
+			t.Fatalf("UNKNOWN: the session was sent the message at %d, want the one at %d, after the one at %d left", frame.seq, later, s.unwalked)
+		}
+		requireFrameWithoutGap(t, frame)
+		awaitAcked(t, s.consumers, s.sessionID, later)
+		return later
+	}
+	for _, row := range []struct {
+		name string
+		then func(t *testing.T, s owed)
+	}{
+		{"a registration with its resume point, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			s.requireNoLoss(t, "after the message left", s.back)
+			startTells(t, s)
+		}},
+		{"a registration without a resume point, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			s.requireNoLoss(t, "after the message left", expiryReturn{})
+			startTells(t, s)
+		}},
+		{"a registration once the walk has gone on, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			s.pass(t, walkedAge)
+			s.requireNoLoss(t, "after the walk went on", s.back)
+			startTells(t, s)
+		}},
+		{"a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			startTells(t, s)
+		}},
+		{"a registration, later mail, and a registration", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() { s.requireNoLoss(t, "after the message left", s.back) })
+			s.requireFront(t, "after later mail", expiryReturn{resume: &later}, s.unwalked)
+		}},
+		{"later mail first: a registration with its resume point", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
+			s.requireNoLoss(t, "after later mail", expiryReturn{resume: &later})
+		}},
+		{"later mail first: a registration without a resume point", func(t *testing.T, s owed) {
+			takesLater(t, s, func() {})
+			s.requireNoLoss(t, "after later mail", expiryReturn{})
+		}},
+		{"later mail first: a registration once the walk has gone on", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
+			s.pass(t, walkedAge)
+			s.requireNoLoss(t, "after later mail and the walk", expiryReturn{resume: &later})
+		}},
+		{"later mail first: a relay's start", func(t *testing.T, s owed) {
+			takesLater(t, s, func() {})
+			ends(t, s.expiryRig)
+			s.store(t, s.inbox())
+			s.relays.setOwned(endlessTerm())
+			requireFrameWithoutGap(t, s.standIn.receive(t, 1)[0])
+		}},
+		{"later mail first: a stop and a return", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
+			s.leave(t)
+			s.requireNoLoss(t, "after later mail and a stop", expiryReturn{epoch: "epoch-2", resume: &later})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			standIn := rig.attach(t, answerDone)
+			rig.store(t, rig.inbox())
+			read := rig.finish(t, standIn)
+			ends(t, rig)
+			rig.ageOut(t, rig.storeBeside(t))
+			rig.pass(t, 0)
+			noted := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			unwalked := rig.store(t, rig.inbox())
+			rig.storeBeside(t)
+			if place := rig.readPlace(t); place.KnownFrom <= read+1 || place.Through != noted {
+				t.Fatalf("UNKNOWN: the walk stands at %+v, want it known from after %d and through %d", place, read+1, noted)
+			}
+			rig.ageOut(t, noted)
+			back := expiryReturn{resume: &read}
+			told := rig.requireFront(t, "after the first message left", back, noted)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+			if expiry := rig.readExpiry(t, rig.sessionID); len(expiry.Owed)+len(expiry.Open)+len(expiry.Lost) > 0 {
+				t.Fatalf("UNKNOWN: the record still stands for the message at %d: %+v", unwalked, expiry)
+			}
+			row.then(t, owed{rig, standIn, back, unwalked})
+		})
+	}
+}

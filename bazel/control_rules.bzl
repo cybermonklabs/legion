@@ -12,6 +12,7 @@ file, and //bazel:control_run.sh is visible in //bazel.
 load("@rules_itest//:itest.bzl", "ServiceTestLauncherInfo")
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/control:defs.bzl", "apply_control")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS", "command_result")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
@@ -42,7 +43,7 @@ def _go_control_test_impl(ctx):
         is_executable = True,
     )
     runfiles = ctx.runfiles(files = [archive.data.file, ctx.file.patch] + ctx.files.driver + ctx.files.data)
-    return [DefaultInfo(executable = script, runfiles = runfiles), ControlPatchInfo(patch = ctx.file.patch)]
+    return [command_result(ctx, script, runfiles), ControlPatchInfo(patch = ctx.file.patch)]
 
 _go_control_test = go_rule(
     _go_control_test_impl,
@@ -64,7 +65,7 @@ _go_control_test = go_rule(
             doc = "More files the test holds: the repository's pins (//:bazel_pins), as every test does, so a new Bazel runs it again.",
         ),
         "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
     doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",
 )
@@ -79,7 +80,7 @@ def _data_control_test_impl(ctx):
         is_executable = True,
     )
     return [
-        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [patched] + ctx.files._pins)),
+        command_result(ctx, script, ctx.runfiles(files = [patched] + ctx.files._pins)),
         ControlPatchInfo(patch = ctx.file.patch),
     ]
 
@@ -89,7 +90,7 @@ data_control_test = rule(
         "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
         "source": attr.label(mandatory = True, allow_single_file = True),
         "_pins": attr.label(default = "//:bazel_pins"),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
 )
 
@@ -125,7 +126,7 @@ def _control_inventory_test_impl(ctx):
         body = "echo %s\n" % _quote("%d control patches under %s: %d covered by a control test each, %d excluded with a reason" % (len(held), ", ".join(roots), len(covered), len(ctx.attr.excluded)))
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(script, "#!/usr/bin/env bash\n" + body, is_executable = True)
-    return [DefaultInfo(executable = script)]
+    return [command_result(ctx, script)]
 
 def _quote(text):
     return "'" + text.replace("'", "'\\''") + "'"
@@ -137,7 +138,7 @@ control_inventory_test = rule(
         "patches": attr.label_list(allow_files = [".patch"], doc = "Every patch under roots."),
         "roots": attr.string_list(mandatory = True, doc = "The directories, from the repository root and ending in /, that hold control patches."),
         "excluded": attr.string_dict(doc = "Each patch under roots that no control test applies: its path, to the reason."),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
     doc = "Every patch under roots has one control test, or a reason it has none.",
 )
@@ -260,8 +261,9 @@ def _control_run_impl(ctx):
     args = [ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message, exe.short_path] + invocation.args + ctx.attr.test_args
     body += "exec bash %s\n" % " ".join([_quote(arg) for arg in args])
     ctx.actions.write(script, body, is_executable = True)
+    files = ctx.runfiles(files = runfiles).merge(info.default_runfiles)
     return [
-        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = runfiles).merge(info.default_runfiles)),
+        command_result(ctx, script, files) if hasattr(ctx.attr, "_command_result") else DefaultInfo(executable = script, runfiles = files),
         RunEnvironmentInfo(environment = actual_env.environment, inherited_environment = actual_env.inherited_environment),
         ControlPatchInfo(patch = patch),
         _ControlRunInfo(name = control, test = test.label),
@@ -287,7 +289,7 @@ _CONTROL_RUN_ATTRS = {
 
 _go_control_run_test = rule(
     implementation = _control_run_impl,
-    attrs = _CONTROL_RUN_ATTRS,
+    attrs = _CONTROL_RUN_ATTRS | COMMAND_RESULT_ATTRS,
     test = True,
 )
 
@@ -309,18 +311,18 @@ def _control_must_fail_impl(ctx):
 set -euo pipefail
 cd "$TEST_SRCDIR/$TEST_WORKSPACE"
 status=0
-log=$(%s 2>&1) || status=$?
+log=$(unset XML_OUTPUT_FILE; %s 2>&1) || status=$?
 printf '%%s\\n' "$log"
 [[ $status != 0 ]] && grep -Fxq -- %s <<<"$log"
 """ % (_quote(info.files_to_run.executable.short_path), _quote("control %s: the test passed against the mutant" % control)), is_executable = True)
     return [
-        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [info.files_to_run.executable]).merge(info.default_runfiles)),
+        command_result(ctx, script, ctx.runfiles(files = [info.files_to_run.executable]).merge(info.default_runfiles)),
         inner[RunEnvironmentInfo],
     ]
 
 _control_must_fail_test = rule(
     implementation = _control_must_fail_impl,
-    attrs = {"control": attr.label(mandatory = True, providers = [_ControlRunInfo])},
+    attrs = {"control": attr.label(mandatory = True, providers = [_ControlRunInfo])} | COMMAND_RESULT_ATTRS,
     test = True,
 )
 
@@ -351,7 +353,7 @@ def _control_run_inventory_test_impl(ctx):
         )
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(script, "#!/usr/bin/env bash\n" + body, is_executable = True)
-    return [DefaultInfo(executable = script)]
+    return [command_result(ctx, script)]
 
 control_run_inventory_test = rule(
     implementation = _control_run_inventory_test_impl,
@@ -359,7 +361,7 @@ control_run_inventory_test = rule(
         "runs": attr.label_list(mandatory = True, providers = [_ControlRunInfo, ControlPatchInfo], doc = "Each go_control_run_test of the patches."),
         "patches": attr.label_list(mandatory = True, allow_files = [".patch"], doc = "Every control patch under roots."),
         "roots": attr.string_list(mandatory = True, doc = "The directories of the patches, each ending in /."),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
     doc = "Every patch under roots has a go_control_run_test, which runs its mutant, not only an apply or compile test. A planted patch that no test runs must be refused, or the test fails.",
 )

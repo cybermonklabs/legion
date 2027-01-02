@@ -215,3 +215,38 @@ func TestLiveASliceStartsFromTheEntriesDownToItsPlace(t *testing.T) {
 		t.Errorf("with a list in the log alone the slice starts from %v %v, want %v", got, err, want)
 	}
 }
+
+func TestLiveManySessionsNeedNoMoreQuestionsThanOne(t *testing.T) {
+	const of, many = 3, 40
+	r, own := newRig(t), named(of, true)
+	asked := make(chan *nats.Msg, 64*many)
+	if _, err := r.conn.ChanSubscribe("$JS.API.STREAM.INFO.KV_"+topology.SessionRecordsBucket, asked); err != nil {
+		t.Fatal(err)
+	}
+	questions := func(sessions int) int {
+		for range len(asked) {
+			<-asked
+		}
+		lists, err := records.New(r.cfg).Entries(r.ctx, of, r.logID, 1<<40)
+		if err != nil || len(lists) != sessions {
+			t.Fatalf("a slice of %d sessions starts from %d lists (%v), want one of each", sessions, len(lists), err)
+		}
+		if err := r.conn.FlushWithContext(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return len(asked)
+	}
+	lists := func(sessions int) {
+		for range sessions {
+			name := own()
+			r.list(name)
+			r.record(name)
+		}
+	}
+	lists(1)
+	one := questions(1)
+	lists(many - 1)
+	if got := questions(many); got > one {
+		t.Errorf("a takeover of %d sessions asks %d times for the state of the session records, want %d as for one: such questions wait in one line", many, got, one)
+	}
+}

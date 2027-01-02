@@ -289,7 +289,7 @@ func TestASessionTodoCannotClearItsParkOfARootLinkedToAnotherProject(t *testing.
 				}
 			}
 			hint := intake.IssueHint{Issue: xpRoot, Revision: todo.Revision, Reload: true}
-			if err := r.queue.reconcileSnapshot(ctx, hint, snapshot, r.queue.reconcileEventReader()); err != nil {
+			if err := r.queue.reconcileSnapshot(ctx, hint, snapshot, r.queue.reconcileEventReader(), 0); err != nil {
 				t.Fatal(err)
 			}
 			got := r.issue()

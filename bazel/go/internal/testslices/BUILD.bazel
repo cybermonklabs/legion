@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/testslices
+
+go_library(
+    name = "testslices_lib",
+    srcs = [
+        "main.go",
+        "slice.go",
+    ],
+    importpath = "github.com/sjawhar/legion/bazel/go/internal/testslices",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "testslices",
+    embed = [":testslices_lib"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
+go_test(
+    name = "testslices_test",
+    size = "small",
+    srcs = ["slice_test.go"],
+    embed = [":testslices_lib"],
+)

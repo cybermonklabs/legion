@@ -455,7 +455,7 @@ func (r *bootRun) rows(applied []bootApplied) {
 
 func (r *bootRun) refusals() {
 	role := r.loadRoles[0]
-	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v1/whoami", nil)
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/me", nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}

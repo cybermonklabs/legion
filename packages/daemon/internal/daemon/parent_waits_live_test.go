@@ -38,6 +38,9 @@ func TestParentWaitsTemplate(t *testing.T) {
 	args := []string{script}
 	if part := os.Getenv("LEGION_E2E_PARENT_WAITS_PART"); part != "" {
 		args = append(args, part)
+		if name := os.Getenv("LEGION_E2E_PARENT_WAITS_CASE"); name != "" {
+			args = append(args, name)
+		}
 	}
 	cmd := exec.CommandContext(t.Context(), "bash", args...)
 	cmd.Env = append(os.Environ(), "LEGION_E2E_PARENT_WAITS_TEMPLATE="+testpg.PreparedName(t))
