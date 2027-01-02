@@ -840,6 +840,8 @@ func Daemon() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
 			githubRateLane,
+			daemonStateLane,
+			daemonWorkerLane,
 		},
 		Subscribe: []string{
 			listenerwire.GitHubRepositoryCacheSubject,
