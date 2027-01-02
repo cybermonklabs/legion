@@ -34,8 +34,7 @@ const carryBaseQuery = `
 	)
 	select pr.base_ref,
 	       coalesce(` + store.RepositoryDefaultBranch + `, ''),
-	       coalesce(workflow_task_readiness_base_tip(pr.base_ref, tip.sha, tip.observed_at,
-	           r.default_branch, coalesce(r.base_sha, ''), greatest(r.read_at, r.base_moved_at)), ''),
+	       coalesce(r.base_sha, ''),
 	       tip.repo is not null, coalesce(tip.sha, ''),
 	       array(select h.head_sha from pull_request_heads h` + taskPullRepositoryJoins + `
 	             where lower(h.repo) = lower(pr.repo) and h.state = 'open' and h.head_ref = pr.base_ref
