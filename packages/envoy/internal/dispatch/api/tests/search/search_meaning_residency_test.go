@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,11 +34,10 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	t.Parallel()
 	const query = "brontalwick"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	options := residencyServer(residencyOptions{
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Embedder: embedder, MeaningVectorArms: true,
 		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("message").OneProjectDepth),
 	})
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long question", "Body text.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "A long question?")
 	apitest.ProcessAllPending(t, database, embedder)
@@ -86,18 +84,4 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 				search, response.Results, slice.Copies)
 		}
 	}
-}
-
-type residencyOptions struct {
-	Embedder                  *apitest.FakeEmbedder
-	MeaningVectorArms         bool
-	MeaningVectorExactWindows int64
-}
-
-func residencyServer(wanted residencyOptions) testserver.TestServerOptions {
-	options := testserver.TestServerOptions{Embedder: wanted.Embedder, MeaningVectorExactWindows: wanted.MeaningVectorExactWindows}
-	if wanted.MeaningVectorArms {
-		options.MeaningVectorArms = core.MeaningVectorArmsOn
-	}
-	return options
 }

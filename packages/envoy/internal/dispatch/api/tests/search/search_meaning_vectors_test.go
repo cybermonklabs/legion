@@ -43,7 +43,7 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.MeaningVectorArms = core.MeaningVectorArmsAll
+	options.MeaningVectorArms = true
 	return buildVectorArmWorld(t, project, options)
 }
 

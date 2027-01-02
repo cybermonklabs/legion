@@ -19,12 +19,10 @@ import (
 )
 
 const (
-	volumeWalkBudget     = time.Minute
-	volumeWalkInterval   = time.Hour
-	volumeSizeHour       = time.Hour
-	volumeSizeDay        = 24 * time.Hour
-	walkHardLinkMinBytes = 1 << 20
-	walkHardLinkLimit    = 4096
+	volumeWalkBudget   = time.Minute
+	volumeWalkInterval = time.Hour
+	volumeSizeHour     = time.Hour
+	volumeSizeDay      = 24 * time.Hour
 )
 
 type walkResult struct {
@@ -497,40 +495,23 @@ func readBatched(ctx walkTurn, dir *dirHandle) (entries []os.DirEntry, cut bool,
 	}
 }
 
-type walkInode struct {
-	dev uint64
-	ino uint64
-}
-
-type walkStat struct {
-	lstat func(*dirHandle, string) (os.FileInfo, error)
-	info  func(os.DirEntry) (os.FileInfo, error)
-}
-
 func measureTree(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
-	stat := walkStat{lstat: (*dirHandle).Lstat, info: os.DirEntry.Info}
-	return stat.measure(ctx, dir, name, at)
-}
-
-func (stat walkStat) measure(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 	out := measured{}
 	hour, day := at.Add(-volumeSizeHour), at.Add(-volumeSizeDay)
-	info, err := stat.lstat(dir, name)
+	info, err := dir.Lstat(name)
 	if err != nil {
 		out.fail(err, name)
 		return out
 	}
 	if !info.IsDir() {
-		if err := countFile(&out, info, hour, day, nil); err != nil {
-			out.fail(err, name)
-		}
+		countFile(&out, info, hour, day)
 		return out
 	}
-	stat.measureUnder(ctx, dir, name, hour, day, &out, make(map[walkInode]struct{}))
+	measureUnder(ctx, dir, name, hour, day, &out)
 	return out
 }
 
-func (stat walkStat) measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time, out *measured, seen map[walkInode]struct{}) {
+func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time, out *measured) {
 	under, err := dir.open(name)
 	if err != nil {
 		out.fail(err, name)
@@ -559,20 +540,19 @@ func (stat walkStat) measureUnder(ctx walkTurn, dir *dirHandle, name string, hou
 					continue
 				}
 				out.depth++
-				stat.measureUnder(ctx, under, entry.Name(), hour, day, out, seen)
+				measureUnder(ctx, under, entry.Name(), hour, day, out)
 				out.depth--
 				if out.cut {
 					return
 				}
 				continue
 			}
-			info, err := stat.info(entry)
-			if err == nil {
-				err = countFile(out, info, hour, day, seen)
-			}
+			info, err := entry.Info()
 			if err != nil {
 				out.refuse(err, entry.Name(), out.depth+1)
+				continue
 			}
+			countFile(out, info, hour, day)
 		}
 		switch {
 		case errors.Is(read, io.EOF):
@@ -615,29 +595,11 @@ func refusedPath(dir, name string, depth int) string {
 	return dir + "/.../" + name + " (depth " + strconv.Itoa(depth) + ")"
 }
 
-var errMissingAllocationStat = errors.New("file allocation stat unavailable")
-
-func countFile(out *measured, info os.FileInfo, hour, day time.Time, seen map[walkInode]struct{}) error {
+func countFile(out *measured, info os.FileInfo, hour, day time.Time) {
 	if !info.Mode().IsRegular() {
-		return nil
+		return
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat == nil {
-		return errMissingAllocationStat
-	}
-	const statBlockBytes = 512
-	size := stat.Blocks * statBlockBytes
-	if seen != nil && stat.Nlink > 1 && size >= walkHardLinkMinBytes {
-		inode := walkInode{dev: uint64(stat.Dev), ino: stat.Ino}
-		if _, counted := seen[inode]; counted {
-			return nil
-		}
-		if len(seen) >= walkHardLinkLimit {
-			out.size.HardLinkLimitReached = true
-		} else {
-			seen[inode] = struct{}{}
-		}
-	}
+	size := info.Size()
 	out.size.Bytes += size
 	if info.ModTime().Before(hour) {
 		out.size.BytesOverHour += size
@@ -645,5 +607,4 @@ func countFile(out *measured, info os.FileInfo, hour, day time.Time, seen map[wa
 	if info.ModTime().Before(day) {
 		out.size.BytesOverDay += size
 	}
-	return nil
 }

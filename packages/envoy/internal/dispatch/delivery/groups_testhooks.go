@@ -102,8 +102,8 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.TakeOf(&advisorystore.DeliveryChangeLog, advisorystore.Exclusive, advisorystore.Transaction)
 	sql, args := take.SQL()
-	queued := store.QueueExec(batch, "take the delivery change log's lock", sql, args...)
-	locks.Track(queued, take)
+	store.QueueExec(batch, "take the delivery change log's lock", sql, args...)
+	locks.Track(batch.QueuedQueries[len(batch.QueuedQueries)-1], take)
 }
 
 func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {

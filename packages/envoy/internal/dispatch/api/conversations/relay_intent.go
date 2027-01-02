@@ -494,9 +494,6 @@ func (s *Server) settleRelayIntentAttempt(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
 
 	var receipt *settledAttempt
 	var wrote bool
@@ -582,9 +579,6 @@ func (s *Server) endUnreadableIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
 	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -775,9 +769,6 @@ func (s *Server) deferHeldIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set next_attempt_at = $2
@@ -854,9 +845,6 @@ func (s *Server) recordIntentRetry(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
 	if outcome.answerLost() {
 		if err := attempt.nameHolder(ctx, tx); err != nil {
 			return model.IntentOutcome{}, err

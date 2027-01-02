@@ -35,7 +35,7 @@ func (s *Server) RelatedOtherProjects(
 	var tx pgx.Tx
 	err := s.Hooks.BeforeCrossProjectReadForAPI(ctx)
 	if err == nil {
-		fill = s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, core.MeaningVectorArmsOff)
+		fill = s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 		tx, err = s.BeginMeaningScan(ctx)
 	}
 	if err != nil {

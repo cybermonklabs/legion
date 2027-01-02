@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -18,7 +16,7 @@ import (
 // connection through every retry pause. A BM25 build reads it before each statement, so it does
 // not start between two attempts of a run. Its session ends after 60 idle seconds; a live run
 // renews it every 20 seconds. The key ends with the session, not a stored row.
-const MigrationRunLockKey = advisorystore.MigrationRunKey
+const MigrationRunLockKey int64 = 0x4d49475241544553
 
 type migrationRunGuard struct {
 	store *Store
@@ -85,9 +83,9 @@ func (g *migrationRunGuard) ensure(ctx context.Context) {
 		return
 	}
 	g.conn = conn
-	if _, err := advisorystore.LockMigrationRun().Exec(bounded, conn); err != nil {
-		g.conn = nil
-		g.warn(duty.CloseSession(conn, err))
+	if _, err := conn.Exec(bounded, `select pg_advisory_lock_shared($1::bigint)`, MigrationRunLockKey); err != nil {
+		g.closeConn()
+		g.warn(err)
 	}
 }
 
@@ -102,7 +100,6 @@ func (g *migrationRunGuard) closeConn() {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = g.conn.Close(closing)
-	advisorystore.ReportClosed(g.conn)
 	g.conn = nil
 }
 
@@ -113,7 +110,7 @@ func (g *migrationRunGuard) close() {
 	defer g.mu.Unlock()
 	if g.conn != nil && !g.conn.IsClosed() {
 		closing, cancel := context.WithTimeout(context.Background(), time.Second)
-		_, err := advisorystore.LockMigrationRun().Unlock().Try(closing, g.conn)
+		_, err := g.conn.Exec(closing, `select pg_advisory_unlock_shared($1::bigint)`, MigrationRunLockKey)
 		cancel()
 		if err != nil {
 			slog.Warn("dispatch: could not free the migration run's key; no bm25 build starts until its session ends", "error", err)

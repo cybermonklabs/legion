@@ -11,28 +11,25 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func heldSessionLock(t *testing.T, leases duty.Leases, lease string) (*pgxpool.Conn, advisorystore.Take) {
+func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn {
 	t.Helper()
 	conn, err := leases.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire a lease connection: %v", err)
 	}
-	take := advisorystore.LockDutyLease(lease)
-	held, err := take.Try(context.Background(), conn)
-	if err != nil || !held {
+	var held bool
+	if err := conn.QueryRow(context.Background(), `select pg_try_advisory_lock($1)`, key).Scan(&held); err != nil || !held {
 		conn.Release()
-		t.Fatalf("take lease %s: held %t, error %v", lease, held, err)
+		t.Fatalf("take lock %d: held %t, error %v", key, held, err)
 	}
-	return conn, take
+	return conn
 }
 
-func requireLockFree(t *testing.T, pool *store.Pool, lease string) {
+func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 	t.Helper()
 	ctx := context.Background()
 	other, err := pool.Acquire(ctx)
@@ -40,72 +37,71 @@ func requireLockFree(t *testing.T, pool *store.Pool, lease string) {
 		t.Fatalf("acquire a connection of the shared pool: %v", err)
 	}
 	defer other.Release()
-	take := advisorystore.LockDutyLease(lease)
-	testwait.Until(t, fmt.Sprintf("lease %s to be free for another session once the unlock returned", lease), func() (bool, bool) {
-		taken, err := take.Try(ctx, other)
-		if err != nil {
-			t.Fatalf("try lease %s from another session: %v", lease, err)
+	testwait.Until(t, fmt.Sprintf("lock %d to be free for another session once FreeSessionLock returned", key), func() (bool, bool) {
+		var taken bool
+		if err := other.QueryRow(ctx, `select pg_try_advisory_lock($1)`, key).Scan(&taken); err != nil {
+			t.Fatalf("try lock %d from another session: %v", key, err)
 		}
 		return taken, taken
 	})
-	if _, err := take.Unlock().Try(ctx, other); err != nil {
-		t.Fatalf("give back lease %s: %v", lease, err)
+	if _, err := other.Exec(ctx, `select pg_advisory_unlock($1)`, key); err != nil {
+		t.Fatalf("give back lock %d: %v", key, err)
 	}
 }
 
 func requireConnections(t *testing.T, leases *pgxpool.Pool, total, idle int32, why string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the pool after the unlock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the pool after FreeSessionLock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {
 		stat := leases.Stat()
 		return fmt.Sprintf("total %d, idle %d", stat.TotalConns(), stat.IdleConns()), stat.TotalConns() == total && stat.IdleConns() == idle
 	})
 }
 
-func TestFreeSessionUnlockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing.T) {
+func TestFreeSessionLockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	conn, take := heldSessionLock(t, leases, "session-lock-7001")
+	conn := heldSessionLock(t, leases, 7001)
 
-	if err := duty.FreeSessionUnlock(conn, take.Unlock()); err != nil {
-		t.Fatalf("FreeSessionUnlock of a held lock: %v", err)
+	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7001)); err != nil {
+		t.Fatalf("FreeSessionLock of a held lock: %v", err)
 	}
 	requireConnections(t, storetest.OpenedLeases(t, leases), 1, 1, "a confirmed unlock returns the connection")
-	requireLockFree(t, database.Pool, "session-lock-7001")
+	requireLockFree(t, database.Pool, 7001)
 }
 
-func TestFreeSessionUnlockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing.T) {
+func TestFreeSessionLockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	conn, _ := heldSessionLock(t, leases, "session-lock-7002")
+	conn := heldSessionLock(t, leases, 7002)
 
-	err := duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease("session-lock-7099").Unlock())
+	err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7099))
 	if !errors.Is(err, duty.ErrLockNotHeld) {
-		t.Fatalf("FreeSessionUnlock of a lock the session never took answered %v, want errLockNotHeld", err)
+		t.Fatalf("FreeSessionLock of a lock the session never took answered %v, want errLockNotHeld", err)
 	}
 	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a connection whose unlock answered false is closed")
-	requireLockFree(t, database.Pool, "session-lock-7002")
+	requireLockFree(t, database.Pool, 7002)
 }
 
-func TestFreeSessionUnlockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
+func TestFreeSessionLockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	conn, _ := heldSessionLock(t, leases, "session-lock-7003")
+	conn := heldSessionLock(t, leases, 7003)
 	pid := conn.Conn().PgConn().PID()
 
-	const unlock = `select pg_advisory_unlock($1, hashtext($2)) from pg_sleep(60)`
+	const unlock = `select pg_advisory_unlock($1) from pg_sleep(60)`
 
 	fake := clocktest.New(tickDue)
 	answered := make(chan error, 1)
 	go func() {
-		answered <- duty.FreeSessionQueryOn(fake, conn, unlock, duty.LeaseNamespace, "session-lock-7003")
+		answered <- duty.FreeSessionLockOn(fake, conn, unlock, int64(7003))
 	}()
 	fake.AwaitArmedAt(t, "the stalled unlock's deadline", tickDue.Add(duty.LeaseCallTimeout))
 	select {
 	case err := <-answered:
-		t.Fatalf("the unlock returned %v before its deadline", err)
+		t.Fatalf("FreeSessionLockOn returned %v before the unlock's deadline", err)
 	default:
 	}
 	ctx := testwait.Context(t)
@@ -119,52 +115,24 @@ func TestFreeSessionUnlockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	})
 	fake.Advance(duty.LeaseCallTimeout)
 	if err := testwait.Receive(t, "the stalled unlock to return at its deadline", answered); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unlock that never answers answered %v, want its deadline", err)
+		t.Fatalf("FreeSessionLockOn of an unlock that never answers answered %v, want its deadline", err)
 	}
 	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a connection whose unlock reached its bound is closed")
-	requireLockFree(t, database.Pool, "session-lock-7003")
+	requireLockFree(t, database.Pool, 7003)
 }
 
-func TestFreeSessionUnlockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *testing.T) {
+func TestFreeSessionLockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	conn, take := heldSessionLock(t, leases, "session-lock-7004")
+	conn := heldSessionLock(t, leases, 7004)
 	if err := conn.Conn().Close(context.Background()); err != nil {
 		t.Fatalf("close the lock's connection: %v", err)
 	}
 
-	if err := duty.FreeSessionUnlock(conn, take.Unlock()); !errors.Is(err, duty.ErrSessionClosed) {
-		t.Fatalf("FreeSessionUnlock of a closed connection answered %v, want ErrSessionClosed", err)
+	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, int64(7004)); !errors.Is(err, duty.ErrSessionClosed) {
+		t.Fatalf("FreeSessionLock of a closed connection answered %v, want ErrSessionClosed", err)
 	}
 	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a closed connection is destroyed, not returned")
-	requireLockFree(t, database.Pool, "session-lock-7004")
-}
-
-// CloseSession ends the holds that the registry recorded on the session it closes before its
-// caller releases the connection, as a grant recorded before a later statement of the take's batch
-// failed is otherwise never seen to end (advisorystore.ReportClosed).
-//
-//nolint:paralleltest // the lock timers are the process's own, so a parallel lease would count too.
-func TestCloseSessionEndsTheHoldsOfTheSessionItCloses(t *testing.T) {
-	met := metrics.New()
-	advisorystore.Instrument(met)
-	database := storetest.Open(t)
-	leases := leasesOf(t, database)
-	conn, _ := heldSessionLock(t, leases, "session-lock-7005")
-	before := leaseHolds(t, met)
-
-	failed := errors.New("a later statement of the take's batch failed")
-	if err := duty.CloseSession(conn.Conn(), failed); !errors.Is(err, failed) {
-		t.Errorf("CloseSession answered %v, want the take's failure", err)
-	}
-	if got := leaseHolds(t, met) - before; got != 1 {
-		t.Errorf("duty-lease holds ended once CloseSession returned: %d, want 1", got)
-	}
-	conn.Release()
-	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a closed session is destroyed, not returned")
-	if got := leaseHolds(t, met) - before; got != 1 {
-		t.Errorf("duty-lease holds ended after the release: %d, want 1", got)
-	}
-	requireLockFree(t, database.Pool, "session-lock-7005")
+	requireLockFree(t, database.Pool, 7004)
 }

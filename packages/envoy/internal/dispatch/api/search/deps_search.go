@@ -34,7 +34,7 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     core.MeaningVectorArms
+	MeaningVectorArms     bool
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       core.SearchReranking

@@ -209,7 +209,6 @@ type launch struct {
 	gitHubDirs       map[claim.Role][]string
 	gitHubOwners     []string
 	gitHubDefault    string
-	launcherSecrets  map[claim.Role]*corev1.Secret
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
@@ -218,8 +217,6 @@ type launch struct {
 	omp              ompInputs
 	ompRules         bool
 	envoyProgram     bool
-	envoyCommand     bool
-	envoyBeside      bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool

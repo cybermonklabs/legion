@@ -166,15 +166,13 @@ type VolumeNearFull struct {
 	SwitchedOff         bool            `json:"switchedOff,omitempty"`
 }
 
-// VolumeSize carries the hard-link marker into notice formatting. The queued notice stores this detail in Reason.
 type VolumeSize struct {
-	Path                 string `json:"path"`
-	Bytes                int64  `json:"bytes"`
-	BytesOverHour        int64  `json:"bytesOverHour"`
-	BytesOverDay         int64  `json:"bytesOverDay"`
-	Refused              string `json:"refused,omitempty"`
-	Refusals             int    `json:"refusals,omitempty"`
-	HardLinkLimitReached bool   `json:"-"`
+	Path          string `json:"path"`
+	Bytes         int64  `json:"bytes"`
+	BytesOverHour int64  `json:"bytesOverHour"`
+	BytesOverDay  int64  `json:"bytesOverDay"`
+	Refused       string `json:"refused,omitempty"`
+	Refusals      int    `json:"refusals,omitempty"`
 }
 
 type VolumeMissing struct {

@@ -116,9 +116,9 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 	t.Helper()
 	alone, onto := releaseOneTemplates(t, build, current)
 	if !migrated {
-		return openBuiltByProcesses(t, alone)
+		return storetest.OpenBuilt(t, alone)
 	}
-	return openBuiltByProcesses(t, onto)
+	return storetest.OpenBuilt(t, onto)
 }
 
 var makingReleaseOneTemplates bool

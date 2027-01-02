@@ -250,7 +250,7 @@ func beginKeyFills(t *testing.T, database *Store) {
 	t.Helper()
 	tables := []string{"message_deliveries", "comment_deliveries"}
 	for name, class := range RowSecurityClasses {
-		if class.Writer && class.Leaving == "" {
+		if class.Writer {
 			tables = append(tables, name)
 		}
 	}
