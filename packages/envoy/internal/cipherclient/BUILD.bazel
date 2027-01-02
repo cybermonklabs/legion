@@ -29,10 +29,7 @@ go_library(
         "tokentransport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",

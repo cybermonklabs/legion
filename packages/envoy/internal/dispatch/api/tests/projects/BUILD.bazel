@@ -33,7 +33,6 @@ go_test(
         "//dispatch/internal/benchtime",
         "//dispatch/internal/horizontest",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",

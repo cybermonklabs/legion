@@ -16,7 +16,7 @@ func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	missesProject, err := core.MissesProject(r.Context(), s.Deps.Store.Pool, viewer)
+	missesProject, err := core.MissesProject(r.Context(), s.StoreOf(r.Context()).Pool, viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -30,7 +30,7 @@ func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if s.Deps.Embedder != nil {
 		identity = s.Deps.Embedder.Identity()
 	}
-	report, err := embedqueue.Coverage(r.Context(), s.Deps.Store, identity)
+	report, err := embedqueue.Coverage(r.Context(), s.StoreOf(r.Context()), identity)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageTimeout,

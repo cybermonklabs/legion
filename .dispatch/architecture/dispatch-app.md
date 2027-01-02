@@ -25,6 +25,7 @@ depends_on:
   dispatch-hnsw-freeze: build
   dispatch-identity: build
   dispatch-inbox: build
+  dispatch-invocations: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
@@ -67,7 +68,7 @@ paths:
   - dispatch/internal/dashboard
   - dispatch/internal/issuerecords
   - packages/envoy/internal/dispatch/apptest
-  - packages/envoy/internal/dispatch/access/losshttp
+  - packages/envoy/internal/lossdispatchtest
   - dispatch/internal/benchtime
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
   - dispatch/internal/cmd/seed-issue-shape

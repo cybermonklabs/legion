@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 
 import { useDelayedFocus } from "../../components/reader-acts";
-import { placeInView } from "../doc/readers-place";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import { placeInView } from "../../lib/readers-place";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { detailsDialogOpeningFocus } from "./reader-acts";

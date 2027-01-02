@@ -45,7 +45,8 @@ go_test(
     shards = 1,  # keep
     deps = [
         ":apirefusal",
-        "//dispatch/internal/cipher",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/githubapp",

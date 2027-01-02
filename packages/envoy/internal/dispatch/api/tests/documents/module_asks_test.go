@@ -82,7 +82,7 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 		{route: "/api/v2/asks", form: "a short ask source", kinds: []string{"ask"}, status: http.StatusConflict,
 			target: scopedFixed("/api/v2/asks?source=ask:" + scopedReadAskPrefix), texts: scopedCandidates,
 			expect: scopedNames("pa1", "pa2")},
-		{route: "/api/v2/asks", form: "a short message source", kinds: []string{"message"}, status: http.StatusConflict,
+		{route: "/api/v2/asks", form: "a short message source", kinds: []string{"comment"}, status: http.StatusConflict,
 			target: scopedFixed("/api/v2/asks?source=message:" + scopedReadMessagePrefix), texts: scopedCandidates,
 			expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Go package `listenerwire/native` has the form in which a session sends a message itself: to an
+  agent or to a team's topic, which the session stores in the log, and to a role, which it asks the
+  role service to store.
+  No program sends this way yet.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7055

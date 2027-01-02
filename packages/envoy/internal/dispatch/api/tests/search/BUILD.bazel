@@ -31,7 +31,6 @@ go_test(
     deps = [
         "//dispatch/internal/benchtime",
         "//dispatch/internal/itemblocks",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",

@@ -19,6 +19,10 @@ It carries:
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
+- `envoy` and `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin`.
+  The launcher runs `envoy-agent` beside an agent, where the daemon orders it: it brings the agent's Envoy messages and its live view.
+  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages;
+
 - `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
@@ -30,8 +34,9 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
-- `not-dumpable.ts` at `/opt/legion/preload`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
-  Its source is in `packages/pi-legion/preload`, and it needs no plugin;
+- `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
+  Its source is in `packages/pi-legion/preload`, and it needs no plugin.
+  An image that copies Legion's files from this one must hold it too: the daemon's boot probe refuses an image without it (`CheckAgentPreload`, same file);
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
@@ -155,7 +160,8 @@ It carries:
 - the shared check's bytecode pair, which keeps each call from compiling the module:
   the pod's launcher runs the served check, its `--help` and, where that help names `--build-bytecode`, its `--build-bytecode`, only from its own copy of the served bytes, unpacked under its build directory (`ServedInstall.BuildDir`, `verifyServed` and `buildServedBytecode` in `internal/leakguard/install.go`).
   The launcher unpacks that copy under the role homes volume, which role-init covers with the rest of the roles directory in every role's namespace, binding back only each role's own directories.
-  A launcher with a roles directory outside a microVM, an issue pod's or the controller pod's, starts each of those runs again from a fresh child when its start fails with `EPERM`, as gVisor returns while a role's nested PID namespace holds a process group of the child's number, up to three attempts for each run under the install's one deadline, and logs a line for each retry (`ServedInstall.FreshOnGroupRefusal`, `procgroup.StartFresh`).
+  When served a checker, an issue pod, controller pod or Agent Substrate actor launcher with a roles directory outside a microVM uses the fresh-child retry policy.
+  It starts each of those runs again from a fresh child when the start fails with `EPERM`, as gVisor returns while a role's nested PID namespace holds a process group of the child's number, up to three attempts for each run under the install's one deadline, and logs a line for each retry (`ServedInstall.FreshOnGroupRefusal`, `procgroup.StartFresh`).
   A refused `execve` returns the same `EPERM`, and each attempt repeats the same program and settings, so a refusal that persists fails every attempt and the install fails with the wrapped `EPERM` after at most three attempts.
   The single-role launcher and a microVM pod's launcher start each run once.
   The launcher runs nothing from the staging copy under the scratch, which every role can write, and only writes there, so no code a role wrote runs in the launcher's namespace during the install.

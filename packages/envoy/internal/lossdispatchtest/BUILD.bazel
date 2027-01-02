@@ -4,10 +4,7 @@ go_library(
     name = "lossdispatchtest",
     srcs = ["lossdispatchtest.go"],
     importpath = "github.com/sjawhar/envoy/internal/lossdispatchtest",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
