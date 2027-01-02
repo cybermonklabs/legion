@@ -135,6 +135,10 @@ export function oneLineSummary(text: string): string {
     : `${characters.slice(0, SUMMARY_MAX - 1).join("")}…`;
 }
 
+function payloadOf(text: string): string {
+  return text === oneLineSummary(text) ? "" : text;
+}
+
 function refused(reason: SessionSendRefusal, fault: string): never {
   throw new SessionSendRefused(reason, fault);
 }
@@ -201,7 +205,7 @@ function envelopeText(
   dedupeKey: string,
   stamp: string
 ): string {
-  const summary = oneLineSummary(said.text);
+  const payload = payloadOf(said.text);
   const fields: [string, string][] = [
     ["event_id", quoted(names.id)],
     ["source", quoted("agent")],
@@ -214,8 +218,8 @@ function envelopeText(
   if (said.expires_at !== undefined) {
     fields.push(["expires_at", JSON.stringify(said.expires_at)]);
   }
-  fields.push(["payload_summary", wordsOf(summary)]);
-  if (said.text !== summary) fields.push(["payload", wordsOf(said.text)]);
+  fields.push(["payload_summary", wordsOf(oneLineSummary(said.text))]);
+  if (payload !== "") fields.push(["payload", wordsOf(payload)]);
   fields.push(["trace_id", quoted(names.id)], ["sender", stamp]);
   for (const name of ["in_reply_to", "supersedes"] as const) {
     const value = said[name];
@@ -234,16 +238,11 @@ function envelopeText(
   return text;
 }
 
-function checkDeliveryMode(text: string, withSubagent: boolean): void {
-  if (oneLineSummary(text) === text) return;
-  let mode = "";
+function deliveryModeOf(said: SessionSendText): string {
   try {
-    mode = frameDeliveryMode(text);
+    return frameDeliveryMode(payloadOf(said.text));
   } catch {
-    refused("message", "its delivery mode cannot be read");
-  }
-  if (mode !== "" && withSubagent) {
-    refused("message", "a message to or from a subagent asks for no delivery mode");
+    return refused("message", "its delivery mode cannot be read");
   }
 }
 
@@ -294,7 +293,9 @@ export function agentSend(
   ) {
     refused("target", "the target is no address of an agent");
   }
-  checkDeliveryMode(said.text, toSubagent || sender.subagent !== undefined);
+  if (deliveryModeOf(said) !== "" && (toSubagent || sender.subagent !== undefined)) {
+    refused("message", "a message to or from a subagent asks for no delivery mode");
+  }
   const subject = agentSubject(project, target);
   return storedSend(sender, said, names, project, subject, `agent.${target}.${key}`);
 }
@@ -345,6 +346,7 @@ export function roleSend(
   } catch {
     refused("target", "the project and the role name no mailbox of a role");
   }
+  deliveryModeOf(said);
   const topic = roleSubject(to.project, to.role);
   const stamp = objectText([["session_id", quoted(sender.session)]]);
   const request = {

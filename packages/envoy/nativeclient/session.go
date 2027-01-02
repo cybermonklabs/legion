@@ -20,12 +20,13 @@ import (
 
 // Config is what a Session is started with.
 //
-// Session is the session's id, and ClientInstanceID names this process of it: a new one for each start of the
-// program. PreviousSession is the session that this one replaces in the same process, or empty. Roles are the
-// roles that the host wants from the start. Presence is what the session's heartbeat says of it. The session
-// sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
-// out. Clock and Log are clock.Real and slog.Default where they are nil. Mail is what the host has stored of the
-// session's own mail, and Host is a SessionMailHost then. Where it is nil, the session takes no mail of its own.
+// Session is the session's id, and ClientInstanceID names this process of it: one that no other process of the
+// session has at the same time. A program can keep it over a restart. PreviousSession is the session that this one
+// replaces in the same process, or empty. Roles are the roles that the host wants from the start. Presence is what
+// the session's heartbeat says of it. The session sets the two ids. It is called for each heartbeat and returns at
+// once: while it does not, no heartbeat goes out. Clock and Log are clock.Real and slog.Default where they are nil.
+// Mail is what the host has stored of the session's own mail, and Host is a SessionMailHost then. Where it is nil,
+// the session takes no mail of its own.
 //
 // NewerWanted is for a program of which one process at a time does the work under the session: each heartbeat
 // then asks whether a newer process of the session runs, and NewerCopy says it. ClientInstanceID is a UUID of
@@ -66,6 +67,7 @@ type Session struct {
 	said   chan struct{}
 	words  []Word
 	mail   *ownMail
+	sends  sendKeeper
 
 	sending sync.Mutex
 	modes   atomic.Pointer[[]string]
@@ -139,6 +141,7 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s.log = s.log.With("session", cfg.Session)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.sends.starts(s)
 	if cfg.Mail != nil {
 		s.mail = newOwnMail(s, *cfg.Mail, mailHost)
 		s.work.Go(s.mail.run)
@@ -384,7 +387,7 @@ func (s *Session) stayConnected() {
 			}
 		}
 		if !given {
-			s.await(nil, 0)
+			s.await(nil, nil, 0)
 			continue
 		}
 		lost := make(chan error, 1)
@@ -397,7 +400,10 @@ func (s *Session) stayConnected() {
 				default:
 				}
 			},
-			Failed: func(err error) { l.warnOnce("NATS reports an error", err) },
+			Failed: func(err error) {
+				l.warnOnce("NATS reports an error", err)
+				s.sends.refusedAt(l, err)
+			},
 		}
 		if s.mail != nil {
 			events.Live = func(header nats.Header, body []byte) {
@@ -420,11 +426,11 @@ func (s *Session) stayConnected() {
 					told[once] = true
 					s.tell(word)
 				}
-				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				s.await(nil, nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
 				slow++
 				continue
 			}
-			s.await(nil, s.quickWait(tries))
+			s.await(nil, nil, s.quickWait(tries))
 			tries++
 			continue
 		}
@@ -434,7 +440,7 @@ func (s *Session) stayConnected() {
 		began, broken := s.clock.Now(), false
 		s.up(l)
 		for s.ctx.Err() == nil {
-			if err, broken = s.await(lost, 0); broken {
+			if err, broken = s.await(lost, s.sends.moved, s.sends.step()); broken {
 				s.log.Info("the session's connection is lost", "error", err)
 				break
 			}
@@ -448,7 +454,7 @@ func (s *Session) stayConnected() {
 		case lasted:
 			tries = 0
 		case broken:
-			s.await(nil, s.quickWait(tries))
+			s.await(nil, nil, s.quickWait(tries))
 			tries++
 		}
 	}
@@ -470,6 +476,7 @@ func refusedBy(err error) (word Word, once string) {
 
 func (s *Session) leavesThePath() {
 	s.log.Info("the session is on the old path, so it opens no connection any more")
+	s.sends.leavesThePath()
 	for _, h := range s.holders() {
 		h.post(func() { h.given(false) })
 	}
@@ -482,7 +489,7 @@ func (s *Session) leavesThePath() {
 	s.tell(Word{Kind: WordOldPath})
 }
 
-func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken bool) {
+func (s *Session) await(lost <-chan error, moved <-chan struct{}, d time.Duration) (err error, broken bool) {
 	var over <-chan time.Time
 	if d > 0 {
 		timer := s.clock.NewTimer(d)
@@ -493,6 +500,7 @@ func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken b
 	case err = <-lost:
 		return err, true
 	case <-s.turn:
+	case <-moved:
 	case <-over:
 	case <-s.ctx.Done():
 	}
@@ -549,6 +557,7 @@ func (s *Session) connects(l *link) {
 	if s.mail != nil {
 		s.mail.post(func() { s.mail.connected(l) })
 	}
+	s.sends.connected(l)
 }
 
 func (s *Session) down(l *link, lasted bool) {
@@ -563,6 +572,7 @@ func (s *Session) down(l *link, lasted bool) {
 	if s.mail != nil {
 		s.mail.post(s.mail.disconnected)
 	}
+	s.sends.disconnected()
 	l.conn.Close()
 	l.work.Wait()
 }
@@ -778,9 +788,11 @@ func (s *Session) within(ctx context.Context, bound *time.Time, done <-chan stru
 }
 
 // Close ends the session at once, as a crash would. Whatever the host still has comes again to the next
-// holder of its role. It waits for the calls of the host that run, however long they take, so no method of the
-// host may call it.
+// holder of its role. Each message of the session's own that is not stored ends as given up. It waits for the
+// calls of the host that run, however long they take, so no method of the host may call it.
 func (s *Session) Close() {
+	s.sends.closes()
+	s.sends.givesUp()
 	s.mu.Lock()
 	s.cancel()
 	s.mu.Unlock()
@@ -821,7 +833,7 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l.send(subject, newRequestID(), body, func() bool {
+	return l.send(subject, newRequestID(), l.stated(), body, func() bool {
 		return l.s.saidEnd || l.s.ending && verb == native.RoleCallVerbClaim
 	})
 }
@@ -831,10 +843,18 @@ func (l *link) sessionCall(verb, id string, body []byte, isEnd bool) (Pending, e
 	if err != nil {
 		return nil, err
 	}
-	return l.send(subject, id, body, func() bool { return l.s.saidEnd && !isEnd })
+	return l.send(subject, id, l.stated(), body, func() bool { return l.s.saidEnd && !isEnd })
 }
 
-func (l *link) send(subject, id string, body []byte, isLate func() bool) (Pending, error) {
+func (l *link) stores(send native.SessionSend) (Pending, error) {
+	return l.send(send.Subject, newRequestID(), send.Headers.Map(), send.Body, func() bool { return l.s.saidEnd })
+}
+
+func (l *link) stated() nats.Header {
+	return nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}
+}
+
+func (l *link) send(subject, id string, header nats.Header, body []byte, isLate func() bool) (Pending, error) {
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
@@ -843,5 +863,5 @@ func (l *link) send(subject, id string, body []byte, isLate func() bool) (Pendin
 	if over {
 		return nil, errOver
 	}
-	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body, id)
+	return l.conn.Send(subject, header, body, id)
 }

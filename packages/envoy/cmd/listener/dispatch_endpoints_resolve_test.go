@@ -1274,7 +1274,7 @@ func TestTheResolveWakesAtTheRepeatOfAMessageHandledWhileTheSessionRan(t *testin
 				t.Fatalf("control: the copy handled while %s ran raised the wakes %v, want none", sessionID, woken)
 			}
 
-			if err := presence.End(testwait.Context(t), rig.harness.client.Conn, sessionID, process); err != nil {
+			if err := presence.End(testwait.Context(t), rig.harness.client.Conn, sessionID, process, testwait.Now()); err != nil {
 				t.Fatalf("end the presence of %s: %v", sessionID, err)
 			}
 			rig.requireOutcome(t, "its repeat once the session stopped", send, listenerwire.DispatchOutcomeStopped)

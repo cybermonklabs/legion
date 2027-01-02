@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -28,7 +29,7 @@ func TestAnEndedProcessWasLastSeenAtItsEnd(t *testing.T) {
 	}
 	end := func(clientInstanceID string) *natsgo.RawStreamMsg {
 		t.Helper()
-		require.NoError(t, presence.End(testnats.Context(t), r.conn, sid, clientInstanceID))
+		require.NoError(t, presence.End(testnats.Context(t), r.conn, sid, clientInstanceID, testwait.Now()))
 		subject, err := native.PresenceKeySubject(sid, clientInstanceID)
 		require.NoError(t, err)
 		js, err := r.conn.JetStream(testnats.MaxWait(t))

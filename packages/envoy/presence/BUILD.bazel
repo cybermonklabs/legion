@@ -36,6 +36,7 @@ go_test(
     srcs = [
         "absence_known_test.go",
         "api_error_line_test.go",
+        "end_live_test.go",
         "list_test.go",
         "newer_test.go",
         "read_test.go",

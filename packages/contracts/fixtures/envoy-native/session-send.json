@@ -2363,6 +2363,22 @@
         "at": 1767322800000
       },
       "refused": "message"
+    },
+    {
+      "name": "a delivery that is a text",
+      "sender": "of one project",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "{\n \"delivery\": \"friday\",\n \"item\": \"report\"\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
     }
   ],
   "sizes": [

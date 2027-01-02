@@ -179,7 +179,7 @@ func TestTheEndOfAProcessRemovesItsPresenceAlone(t *testing.T) {
 	end := func(t *testing.T, sid, instance string) {
 		t.Helper()
 		require.NoError(t, granted(t, s.errs, "the storage login's end of a process", func(ctx context.Context) error {
-			return presence.End(ctx, s.conn, sid, instance)
+			return presence.End(ctx, s.conn, sid, instance, testwait.Now())
 		}))
 	}
 	end(t, "ses_a", first.record(t).ClientInstanceID)

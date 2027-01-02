@@ -2,8 +2,10 @@ package cipherclient
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 func pathAnswer(n int, extra map[string]any) map[string]any {
@@ -351,4 +354,41 @@ func TestAnAnswerNamesWhatDiffersFromTheListThatTheSessionHolds(t *testing.T) {
 		now = now.Add(PathAskEvery + time.Second)
 	}
 	require.Len(t, broker.Requests(), 1, "the client asked for another token although the one it has is admitted once the list is free")
+}
+
+// Only the word own lets a session store its own messages, and no other value costs it its token.
+func TestOnlyTheWordOwnLetsASessionStoreItsOwnMessages(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		extra map[string]any
+		want  bool
+	}{
+		"own":                     {map[string]any{oauthwire.ExtraSends: oauthwire.SendsOwn}, true},
+		"no such field":           {nil, false},
+		"another word":            {map[string]any{oauthwire.ExtraSends: "listener"}, false},
+		"the word in capitals":    {map[string]any{oauthwire.ExtraSends: "OWN"}, false},
+		"an empty text":           {map[string]any{oauthwire.ExtraSends: ""}, false},
+		"nothing":                 {map[string]any{oauthwire.ExtraSends: nil}, false},
+		"a truth":                 {map[string]any{oauthwire.ExtraSends: true}, false},
+		"a list with the word":    {map[string]any{oauthwire.ExtraSends: []string{oauthwire.SendsOwn}}, false},
+		"an object with the word": {map[string]any{oauthwire.ExtraSends: map[string]any{"to": oauthwire.SendsOwn}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) { return 200, pathAnswer(n, row.extra) })
+			answered, err := pathClient(t, broker, func(*Config) {}).Token(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, row.want, answered.OwnSends, "as the broker answers it")
+
+			env := tokenFileEnv(t)
+			file := map[string]any{"access_token": "file-token", "token_type": "DPoP", "session": "session-one", "expires_at": time.Now().Add(time.Hour)}
+			maps.Copy(file, row.extra)
+			data, err := json.Marshal(file)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(env[TokenFileVar], data, 0o600))
+			stored, err := tokenFileClient(t, env, false, "").Token(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, row.want, stored.OwnSends, "as the token's file has it")
+		})
+	}
 }

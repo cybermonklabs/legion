@@ -15,11 +15,19 @@ import (
 // ErrNoAnswer is the error of a request that nobody answered in time, or that nobody listened for.
 var ErrNoAnswer = errors.New("nativeclient: no answer")
 
+// ServiceError is the error that the role service answers instead of a body, with its code.
+type ServiceError struct{ Code string }
+
+func (e *ServiceError) Error() string {
+	return fmt.Sprintf("nativeclient: the role service answers the error %q", e.Code)
+}
+
 // Connection is one connection of the session under one set of rights. It ends for good when it breaks. It
 // knows nothing of roles.
 //
 // Send puts one request on its way, behind every request that was sent before it, and does not wait for the
-// network. id, 32 lowercase hexadecimal characters and new for each request, is the last word of the address at
+// network. A message of the session's own to an agent or a team is a request too: the log answers that it has stored
+// it. id, 32 lowercase hexadecimal characters and new for each request, is the last word of the address at
 // which its answer comes. Close ends the connection and every open request, and does not call Events.Lost.
 type Connection interface {
 	Send(subject string, header nats.Header, body []byte, id string) (Pending, error)
@@ -27,7 +35,9 @@ type Connection interface {
 }
 
 // Pending is a request that has no answer yet. Answer waits for its one answer and returns the body. The error
-// is ErrNoAnswer once ctx ends. The request is given up when Answer returns.
+// is ErrNoAnswer once ctx ends, a *ServiceError where the role service fails at the session's own message to a role,
+// and one that is nats.ErrMaxPayload where the request is too large to go out. The request is given up when Answer
+// returns.
 type Pending interface {
 	Answer(ctx context.Context) ([]byte, error)
 }
@@ -66,6 +76,10 @@ type Dial func(ctx context.Context, rights Rights, events Events) (Connection, e
 // PathChange is the number of the session's newest move between the two paths, as the answer to the token's request
 // names it, and nil where it names none. The host sets it, and never sets 0 for a number that it does not know. Another
 // number alone makes no other rights.
+//
+// OwnSends says that the session may store the messages that it sends by itself, as the answer to the token's request
+// has it (envoy_sends, "own"). The host sets it. Another value alone makes no other rights: it holds for the messages
+// that come after it, and those that the session keeps already stay kept.
 type Rights struct {
 	Context       string
 	Authority     string
@@ -73,6 +87,7 @@ type Rights struct {
 	NamesProjects bool
 	NATS          []nats.Option
 	PathChange    *uint64
+	OwnSends      bool
 }
 
 // ErrOldPath is what a host's own Dial returns where the answer to its token's request names the old path, or neither

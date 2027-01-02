@@ -46,6 +46,8 @@ go_library(
         "otherboxes.go",
         "reactions.go",
         "replaced.go",
+        "sendkeeper.go",
+        "sends.go",
         "session.go",
         "sessionmail.go",
         "status.go",
@@ -69,6 +71,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/natsdial",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 
@@ -210,6 +213,11 @@ go_test(
         "rights_test.go",
         "role_mail_runs_test.go",
         "searches_test.go",
+        "sends_cases_test.go",
+        "sends_closing_test.go",
+        "sends_live_test.go",
+        "sends_rights_test.go",
+        "sends_test.go",
         "service_test.go",
         "session_mail_cases_test.go",
         "session_mail_ci_test.go",
@@ -247,6 +255,7 @@ go_test(
         "testdata/mailbox-stream.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-mail-runs.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-send.json",  # keep
         "//packages/contracts:fixtures/native-session-grant.json",  # keep
     ],
     deadline = 60,
@@ -291,6 +300,7 @@ go_test(
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

@@ -3,12 +3,12 @@
 # must fail: TestATokenFileHandsOnThePathAndItsProblem
 --- a/packages/envoy/internal/cipherclient/tokenfile.go
 +++ b/packages/envoy/internal/cipherclient/tokenfile.go
-@@ -84,7 +84,7 @@
+@@ -86,7 +86,7 @@
  	}
  	return &Token{
  		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,
 -		Path: file.Path, PathPlace: file.PathPlace, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
 +		Path: file.Path, PathPlace: file.PathPlace, ListDiffers: file.ListDiffers,
+ 		OwnSends: file.Sends == oauthwire.SendsOwn,
  	}, nil
  }
- 

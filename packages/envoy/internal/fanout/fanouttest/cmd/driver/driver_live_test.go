@@ -266,26 +266,42 @@ type comebacks struct {
 
 func (d *drivers) returned(since time.Time) (c comebacks) {
 	d.t.Helper()
+	began := map[string]int64{}
 	for _, line := range d.table(driver.ReturnsFile) {
 		asked := d.number(line[1])
-		if asked < since.UnixNano() {
+		switch {
+		case asked < since.UnixNano():
 			continue
-		}
-		if line[2] == "" {
+		case line[2] == "":
 			c.withoutMail = append(c.withoutMail, line[0])
 			continue
-		}
-		had := d.number(line[2])
-		c.mail = append(c.mail, time.Duration(had-asked))
-		if line[3] == "" {
+		case line[3] == "":
 			c.withoutReceipt = append(c.withoutReceipt, line[0])
-			continue
-		}
-		answered := d.number(line[3])
-		if had < asked || answered < had {
+		case d.number(line[2]) < asked || d.number(line[3]) < d.number(line[2]):
 			d.t.Fatalf("the return of %s goes back in time: %q", line[0], line)
 		}
-		c.receipts = append(c.receipts, time.Duration(answered-asked))
+		began[line[0]] = asked
+	}
+	waited := map[mail]bool{}
+	for _, line := range d.table(driver.SentFile) {
+		waited[mail{line[0], d.number(line[1])}] = d.number(line[2]) < began[line[0]]
+	}
+	lastMail, lastReceipt := map[string]int64{}, map[string]int64{}
+	for _, line := range d.table(driver.MessagesFile) {
+		session, got := line[0], d.number(line[2])
+		if !waited[mail{session, d.number(line[1])}] || got < began[session] {
+			continue
+		}
+		lastMail[session] = max(lastMail[session], got)
+		if line[3] != "" {
+			lastReceipt[session] = max(lastReceipt[session], d.number(line[3]))
+		}
+	}
+	for session, asked := range began {
+		c.mail = append(c.mail, time.Duration(lastMail[session]-asked))
+		if !slices.Contains(c.withoutReceipt, session) {
+			c.receipts = append(c.receipts, time.Duration(lastReceipt[session]-asked))
+		}
 	}
 	slices.Sort(c.mail)
 	slices.Sort(c.receipts)

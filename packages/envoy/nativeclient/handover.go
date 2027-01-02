@@ -95,7 +95,7 @@ func (s *Session) isBeforeTheEnd() bool {
 }
 
 func (m *ownMail) lingers() {
-	m.post(func() { m.core.list.lingers = true })
+	m.post(func() { m.core.list.lingers, m.core.list.call.tries = true, 0 })
 }
 
 func (m *ownMail) lateLists() (made int, isOver bool) {

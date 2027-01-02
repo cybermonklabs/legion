@@ -7,8 +7,8 @@
  	if request.Presence == nil {
  		answer.Presence = native.HeartbeatPresenceEnded
  	}
--	if err := s.write(p, sid, request); err != nil {
-+	if err := s.write(p, sid, request); err != nil && p.store.IsConnected() {
+-	if err := s.write(p, sid, request, heard); err != nil {
++	if err := s.write(p, sid, request, heard); err != nil && p.store.IsConnected() {
  		s.failed(err)
  		return s.sendAway(p, msg, reply, request.RequestID), nil
  	}
