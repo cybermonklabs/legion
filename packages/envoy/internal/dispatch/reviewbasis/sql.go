@@ -52,7 +52,8 @@ const ReviewWithdrawnAtSQL = `coalesce(
 )`
 
 const reviewAnswerWithdrawalRows = `from events withdrawal
-		where withdrawal.type = 'ask.opened' and withdrawal.payload->>'id' = artifact_reviews.ask_id::text
+		where withdrawal.id = any(array(select id from public.dispatch_ask_event_keys(array[artifact_reviews.ask_id::text])))
+			and withdrawal.type = 'ask.opened'
 			and (withdrawal.payload->'withdrawn_answer'->>'at')::timestamptz = artifact_reviews.created_at`
 
 const carriedAnswerWithdrawalRows = `from (
@@ -67,5 +68,6 @@ const carriedAnswerWithdrawalRows = `from (
 			order by carried.event_seq desc nulls last, carried.created_at desc, carried.id desc
 			limit 1
 		) origin
-		join events withdrawal on withdrawal.type = 'ask.opened' and withdrawal.payload->>'id' = origin.ask_id::text
+		join events withdrawal on withdrawal.id = any(array(select id from public.dispatch_ask_event_keys(array[origin.ask_id::text])))
+			and withdrawal.type = 'ask.opened'
 			and (withdrawal.payload->'withdrawn_answer'->>'at')::timestamptz = origin.created_at`
