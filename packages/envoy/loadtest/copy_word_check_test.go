@@ -297,3 +297,24 @@ func TestTheFillRefusesARowOfAProjectThatIsNotPublic(t *testing.T) {
 		t.Errorf("the refused fill left a copy-fills.json: %v", err)
 	}
 }
+
+func TestTryTheIndexesSQL(t *testing.T) {
+	db := openWordCheckFixture(t)
+	read := func(when string) {
+		var got string
+		err := db.Pool.QueryRow(t.Context(), `select json_build_object('count', count(*), 'valid', count(*) filter (where usable), 'bytes', coalesce(sum(bytes), 0),
+  'names', coalesce(json_agg(name order by name), '[]'), 'invalid', coalesce(json_agg(name order by name) filter (where not usable), '[]'))
+  from (select n.nspname || '.' || c.relname as name, i.indisvalid and i.indisready and i.indislive as usable, pg_relation_size(c.oid) as bytes
+    from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname !~ '^pg_') x`).Scan(&got)
+		if len(got) > 700 {
+			got = got[:350] + " ... " + got[len(got)-350:]
+		}
+		t.Errorf("TRY %s: %v: %s", when, err, got)
+	}
+	read("as made")
+	fillFixtureExec(t, db, "create table public.try_a (id int primary key, b int)")
+	fillFixtureExec(t, db, "create index try_a_b on public.try_a (b)")
+	read("two more")
+	fillFixtureExec(t, db, "update pg_index set indisvalid = false where indexrelid = 'public.try_a_b'::regclass")
+	read("one not valid")
+}
