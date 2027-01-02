@@ -215,3 +215,50 @@ func TestProgramWritten(t *testing.T) {
 		})
 	}
 }
+
+func TestProgramRegistersOutputFlags(t *testing.T) {
+	group := func(r Registrar) {
+		cmd := &cobra.Command{Use: "read", Short: "Read a fixture"}
+		r.Add(r.Root(), cmd, Command{
+			Declaration: clikit.Declaration{Kind: clikit.Resource, Right: clikit.NoRight, Fields: []string{"key"}},
+			Run: func(_ context.Context, x Exec, _ []string) error {
+				return x.Print(clikit.Resource, []byte("{\"key\":\"DSP-7\"}\n"), "Read DSP-7\n")
+			},
+		})
+	}
+	var stdout, stderr bytes.Buffer
+	code := Main([]string{"read", "--json", "--fields", "key"}, func(string) string { return "" },
+		Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+	if code != 0 || stdout.String() != "{\"key\":\"DSP-7\"}\n" || stderr.Len() != 0 {
+		t.Errorf("Read exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestProgramVariadicOperand(t *testing.T) {
+	group := func(r Registrar) {
+		cmd := &cobra.Command{Use: "search WORDS...", Short: "Search fixture text", Args: cobra.ArbitraryArgs}
+		cmd.Flags().String("query", "", "Search query")
+		r.Add(r.Root(), cmd, Command{
+			Declaration: clikit.Declaration{Right: clikit.NoRight, Arguments: []clikit.Argument{{Name: "WORDS...", Selector: "query"}}},
+			Run: func(_ context.Context, x Exec, words []string) error {
+				return x.Print(clikit.Bytes, nil, strings.Join(words, " "))
+			},
+		})
+	}
+	for _, test := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"search", "cache", "miss"}, 0, "cache miss"},
+		{[]string{"search", "--query", "cache miss"}, 0, ""},
+		{[]string{"search", "cache", "miss", "--query", "other"}, 2, ""},
+		{[]string{"search"}, 2, ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := Main(test.args, func(string) string { return "" }, Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+		if code != test.code || stdout.String() != test.want || (code == 0) != (stderr.Len() == 0) {
+			t.Errorf("dispatch %v exit %d, stdout %q, stderr %q", test.args, code, stdout.String(), stderr.String())
+		}
+	}
+}
