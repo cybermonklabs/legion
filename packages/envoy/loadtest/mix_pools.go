@@ -65,6 +65,9 @@ type mixPools struct {
 	edits         *mixEditPlan
 	itemRows      map[string]map[string]string
 	referenced    map[string][]mixReferencedNode
+	eventPages    map[mixEventWant]mixEventPage
+	eventPolls    map[string]mixEventPolls
+	newestEvent   int64
 	answered      map[string]bool
 	dry           bool
 	read          bool
@@ -184,6 +187,14 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			return nil, loadMixReferenced(ctx, conn, &p, s)
 		}})
 	}
+	if s.opt.items != nil {
+		reads = append(reads, mixListRead{"the bytes of the issues' events", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			return nil, loadMixEventPages(ctx, conn, &p, s)
+		}})
+	}
+	reads = append(reads, mixListRead{"the newest events of the log", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+		return nil, loadMixEventPolls(ctx, conn, &p, s)
+	}})
 	reads = slices.Concat(reads, mixTargetReads(&p, s), weights.reads(&p, s), mixItemReadsOf(&p, s))
 	if err := readMixLists(ctx, pgURL, reads); err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)

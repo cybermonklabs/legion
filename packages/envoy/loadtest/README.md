@@ -680,6 +680,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      *summary.json*'s `mix.item_draws` gives, for each route, its items and requests, how many of each went to another item, and why a route fell back.
      The answers polls name sessions of the run, which the file does not hold: the file's `answered_polls` gives the share of the hour's polls with an answer over 200 bytes.
      That share of the polls goes round the sessions that people wrote to in the 72 hours that a poll reads, and the others go round the rest. *summary.json*'s `mix.item_polls` gives the share and both groups' sizes, and so does `mix-targets` before the load.
+     A read of one issue's events asks for the page of the copy's events whose size is nearest to the item's median answer, and a read of the whole log goes on from the newest event that its session has read. *summary.json*'s `mix.event_reads` gives how each place was chosen and what the copy could not give.
      `run-job` gives the file a Secret of its own.
 
    - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.

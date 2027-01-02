@@ -34,3 +34,11 @@ func answerText(resp *http.Response) (text io.Reader, wire *countedReader, err e
 	text, err = gzip.NewReader(wire)
 	return text, wire, err
 }
+
+const answerSizeFactor = 2
+
+type comparedSize struct{ Run, Production int64 }
+
+func (s comparedSize) outside() bool {
+	return answerSizeFactor*s.Run < s.Production || s.Run > answerSizeFactor*s.Production
+}
