@@ -146,8 +146,10 @@ func validateRoute(where string, route Route) []error {
 		prefix = "/api/v2/"
 	case Internal:
 		prefix = "/api/internal/"
+	case Unlisted:
+		prefix = "/api/v1/"
 	default:
-		return append(errs, fmt.Errorf("%s: the route names the document %q, which is neither %s nor %s", where, route.Document, Public, Internal))
+		return append(errs, fmt.Errorf("%s: the route names the document %q, which is none of %s, %s and %s", where, route.Document, Public, Internal, Unlisted))
 	}
 	if !strings.HasPrefix(route.Path, prefix) {
 		errs = append(errs, fmt.Errorf("%s: the route %s is not listed by the document %s", where, route.Path, route.Document))
