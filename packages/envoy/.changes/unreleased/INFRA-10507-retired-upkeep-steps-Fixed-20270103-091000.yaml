@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a data-only restore that opens the steps of the key fill again, the fill no longer stops at a table of the older search upkeep that the server has dropped since. It ends the steps of `embedding_issue_sources` and `search_coverage_issues` where the tables are gone.
+time: 2027-01-03T09:10:00Z
+custom:
+  Issue: INFRA-10507
