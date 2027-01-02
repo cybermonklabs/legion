@@ -253,7 +253,10 @@ function versionAnswer(route: string, recorded: (route: string) => Exchange): Ex
   if (version === undefined) throw regenerationError(`${route} names no captured version`);
   if (version.sha256 === undefined)
     return underTheNewCode(recorded(`/api/v1/artifacts/${id}/versions/${number}${at}`));
-  const body = JSON.stringify({ ...row, ...versionRead(version) });
+  const body = JSON.stringify({
+    ...row,
+    ...versionRead(version, undefined, versions.at(-1)?.number),
+  });
   return { ...artifact, body_base64: Buffer.from(body).toString("base64") };
 }
 

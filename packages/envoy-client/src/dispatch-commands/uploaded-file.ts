@@ -1,6 +1,10 @@
 import type { Artifact } from "@legion/contracts";
-import type { Version } from "@legion/contracts/dispatch-api-v2";
-import type { AsOfRead, DispatchClient, DocumentArtifact } from "../dispatch-http";
+import type {
+  ArtifactVersionRead,
+  AsOfRead,
+  DispatchClient,
+  DocumentArtifact,
+} from "../dispatch-http";
 import { shownPictureLine } from "../dispatch-picture-tools";
 import {
   oversizePictureText,
@@ -20,7 +24,7 @@ export function newestVersion<T extends { readonly number: number }>(
   return newest;
 }
 
-export function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | undefined {
+function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | undefined {
   return "versions" in artifact ? artifact.versions : undefined;
 }
 
@@ -41,16 +45,19 @@ export async function readUploadedFile(
   shown: Set<string> | undefined,
   read: AsOfRead = {},
   notes: readonly string[] = [],
-  selected?: Version
+  found?: ArtifactVersionRead
 ): Promise<DispatchToolResult> {
-  const latest = latestVersionOf(artifact) ?? 0;
-  const number = requested ?? latest;
+  const number = requested ?? latestVersionOf(artifact) ?? 0;
+  const listed =
+    found === undefined
+      ? versionsOf(artifact)?.find((version) => version.number === number)
+      : undefined;
+  const { selected_version: stated, latest_version: latest } =
+    listed === undefined
+      ? (found ?? (await client.artifactVersion(artifact.id, number, read)))
+      : { selected_version: listed, latest_version: latestVersionOf(artifact) };
   const of = number === latest ? "" : ` of ${latest}`;
   const bytesRoute = `GET /api/v2/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
-  const stated =
-    selected ??
-    versionsOf(artifact)?.find((version) => version.number === number) ??
-    (await client.artifactVersion(artifact.id, number, read)).selected_version;
   const hashLine =
     (requested === undefined
       ? stated.token === undefined

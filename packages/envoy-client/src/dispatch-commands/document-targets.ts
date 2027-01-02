@@ -19,6 +19,7 @@ import {
   type ResolvedArtifact,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
+import { LINE_BREAK } from "./line-break";
 import { normalizeUUID } from "./refs";
 import { latestVersionOf } from "./uploaded-file";
 
@@ -610,7 +611,6 @@ export function approvalLine(
 }
 
 const LISTED_VERSIONS = 5;
-const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/;
 
 function versionLine({ number, created_at, authors, summary }: Version): string {
   const writers = (authors ?? []).map(actorText).join(" and ");
@@ -625,13 +625,17 @@ export async function versionLines(
   ref: string
 ): Promise<string[]> {
   const { versions, total } = await client.newestArtifactVersions(artifact.id, LISTED_VERSIONS);
-  if (versions.length === 0) return [`Versions: ${total}`];
-  const rest =
-    total > versions.length ? `; GET /api/v2/artifacts/${artifact.id}/versions lists the rest` : "";
+  const count = `Versions: ${total}`;
+  if (versions.length === 0) return [count];
+  const older =
+    total > versions.length
+      ? `; GET /api/v2/artifacts/${artifact.id}/versions?sort=-number&offset=${versions.length} lists the older ones`
+      : "";
   return [
+    count,
     "Newest versions:",
     ...versions.map(versionLine),
-    `Versions: ${total}. Read another with ${commandLine("dispatch_doc_read", { ref })} --version <n>${rest}.`,
+    `Read another with ${commandLine("dispatch_doc_read", { ref })} --version <n>${older}.`,
   ];
 }
 

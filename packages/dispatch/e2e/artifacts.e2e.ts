@@ -654,8 +654,8 @@ test("stored file versions are not document text, and empty Markdown remains tex
   );
   expect(file.stdout.split("\n\n").slice(1).join("\n\n")).toBe(`${planSavedAsJson}\n`);
   const hashlessFile = await docRead(hashless.key, 1);
-  expect(hashlessFile.code, printed(hashlessFile)).toBe(1);
-  expect(printed(hashlessFile)).toContain("Content-Disposition: attachment");
+  expect(hashlessFile.code, printed(hashlessFile)).toBe(0);
+  expect(hashlessFile.stdout.split("\n\n").slice(1).join("\n\n")).toBe(`${planSavedAsJson}\n`);
   const emptyText = await docRead(hashless.key, 2);
   expect(emptyText.code, printed(emptyText)).toBe(0);
   expect(emptyText.stdout.split("\n")[0], printed(emptyText)).toBe("");

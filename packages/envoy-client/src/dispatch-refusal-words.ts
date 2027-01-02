@@ -52,6 +52,13 @@ export const LIVE_TEXT_REFUSALS: readonly RefusalWording[] = [
   },
 ];
 
+export const SPEC_FORM_REFUSALS: readonly RefusalWording[] = [
+  {
+    answered: { code: "INVALID_INPUT", error: "only a document holds texts of The Spec" },
+    printed: { code: "NOT_DOCUMENT" },
+  },
+];
+
 export const UPLOAD_REFUSALS: readonly RefusalWording[] = [
   ...PLAN_DOCUMENT_REFUSALS,
   ...ROUND_TRIP_REFUSALS,
