@@ -10,6 +10,13 @@ const UnconfirmedCause = "Envoy did not confirm that it took the message for the
 // confirmed the message in time.
 const UnreadCause = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
 
+// PossiblyDeliveredWords stand in each text that Dispatch writes of an attempt whose session may have the post, but
+// for the failure of a kept copy whose forward was not confirmed, which ends with contracts.KeptForwardUnconfirmedCause
+// (model.KeptDeliveryFailure): that of an attempt that a Retry took the place of, that of one whose time ran out
+// before a try was answered, and each of PossiblyDeliveredCauses but that one. SaysPossiblyDelivered reads both, and
+// the dashboard words its retry on both.
+const PossiblyDeliveredWords = "may already have been delivered"
+
 // PossiblyDeliveredCauses are the causes whose send may already have reached the recipient. The
 // dashboard words its retry on the same list.
 var PossiblyDeliveredCauses = []string{

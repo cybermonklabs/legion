@@ -886,6 +886,8 @@ export const ROLE_SEND_UNREAD_CAUSE =
  * `contracts.HiddenDeliveryCause`. */
 export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
 
+export const POSSIBLY_DELIVERED_WORDS = "may already have been delivered";
+
 /**
  * The causes whose send may already have reached the recipient, so that re-sending it in another
  * mode delivers it a second time. The dashboard gives that warning for these (by exact match or by

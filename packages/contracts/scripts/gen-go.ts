@@ -135,6 +135,7 @@ import {
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POSSIBLY_DELIVERED_CAUSES,
+  POSSIBLY_DELIVERED_WORDS,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
@@ -2511,6 +2512,13 @@ const UnconfirmedCause = ${JSON.stringify(ROLE_SEND_UNCONFIRMED_CAUSE)}
 // UnreadCause is what a send to a role records when Envoy's role service ended it because no session
 // confirmed the message in time.
 const UnreadCause = ${JSON.stringify(ROLE_SEND_UNREAD_CAUSE)}
+
+// PossiblyDeliveredWords stand in each text that Dispatch writes of an attempt whose session may have the post, but
+// for the failure of a kept copy whose forward was not confirmed, which ends with contracts.KeptForwardUnconfirmedCause
+// (model.KeptDeliveryFailure): that of an attempt that a Retry took the place of, that of one whose time ran out
+// before a try was answered, and each of PossiblyDeliveredCauses but that one. SaysPossiblyDelivered reads both, and
+// the dashboard words its retry on both.
+const PossiblyDeliveredWords = ${JSON.stringify(POSSIBLY_DELIVERED_WORDS)}
 
 // PossiblyDeliveredCauses are the causes whose send may already have reached the recipient. The
 // dashboard words its retry on the same list.
