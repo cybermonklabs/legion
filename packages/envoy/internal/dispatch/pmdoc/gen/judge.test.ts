@@ -522,6 +522,18 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["HELD spacing, which was: server's text"],
   },
   {
+    change: "the head reads a text that the base misread, and its writers lose a part of it",
+    base: side(other, { stored: read }),
+    head: side(read, { textStored: other }),
+    found: ["HELD server's text, which was: reading"],
+  },
+  {
+    change: "the head reads a text otherwise than the base, which read it right, and loses it",
+    base: side(other),
+    head: side(read, { textStored: other }),
+    found: ["NEW server's text"],
+  },
+  {
     change: "another reader is wrong at the head than at the base",
     base: side(read, { version: other }),
     head: side(read, { stored: other }),

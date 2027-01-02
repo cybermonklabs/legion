@@ -182,6 +182,10 @@ const missingAnswers = new Set(Object.values(missing));
 const refusedByParse = "refused by Parse";
 const refusesDefinitions = /unsupported markdown block LinkReferenceDefinition$/;
 
+function documentToWrite(side: Side): DocumentNode | null {
+  return readingOf(side.editor, side.md) ?? side.stored;
+}
+
 export function judge(side: Side): string[] {
   const kinds: string[] = [];
   const read = readingOf(side.editor, side.md);
@@ -219,7 +223,7 @@ function judgeStored(side: Side, stored: DocumentNode, read: DocumentNode | unde
   if (side.text === null) return [...kinds, "no text from the server"];
   if (!answered(side.textEditor)) kinds.push(missing.editorOnText);
   const back = readingOf(side.textEditor, side.text);
-  const written = withoutComments(side.editorRefused ? stored : (read ?? stored));
+  const written = withoutComments(side.editorRefused ? stored : (documentToWrite(side) ?? stored));
   const alike = (spacing: boolean) =>
     [side.textStored, back].every(
       (document) => document && same(written, document, side.md, spacing)
@@ -233,25 +237,33 @@ function serverAnswered({ stored, refusal, parsed, parseRefusal, unprinted }: Si
   return Boolean((stored || refusal) && (parsed || parseRefusal) && unprinted.length === 0);
 }
 
-const answersToOneQuestion: readonly (readonly string[])[] = [
+const answersOnReading: readonly (readonly string[])[] = [
   ["reading", "no reading from the editor"],
   ["display", "no display from the editor"],
   ["Parse's reading", refusedByParse],
+];
+const answersOnWriting: readonly (readonly string[])[] = [
   ["server's text", "no text from the server"],
 ];
 
-function faultBefore(kind: string, before: readonly string[]): string | undefined {
+function faultBefore(kind: string, head: Side, base: Side): string | undefined {
+  const before = judge(base);
   if (before.includes(kind)) return kind;
   const question = kind === "spacing" ? "server's text" : kind;
-  const others = answersToOneQuestion.find((kinds) => kinds.includes(question)) ?? [];
-  return before.find((other) => others.includes(other));
+  const others = (answers: typeof answersOnReading) =>
+    answers.find((kinds) => kinds.includes(question));
+  const writing = others(answersOnWriting);
+  const kinds = writing ?? others(answersOnReading) ?? [];
+  const was = before.find((other) => kinds.includes(other));
+  if (was || !writing || !before.includes("reading")) return was;
+  const [one, other] = [head, base].map(documentToWrite);
+  return one && other && same(one, other, head.md) ? undefined : "reading";
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
-  const before = base?.editor ? judge(base) : undefined;
   const found = judge(head).map((kind): Verdict => {
-    if (!before || missingAnswers.has(kind)) return { state: "FOUND", kind };
-    const was = faultBefore(kind, before);
+    if (!base?.editor || missingAnswers.has(kind)) return { state: "FOUND", kind };
+    const was = faultBefore(kind, head, base);
     if (!was) return { state: "NEW", kind };
     return was === kind ? { state: "HELD", kind } : { state: "HELD", kind, before: was };
   });

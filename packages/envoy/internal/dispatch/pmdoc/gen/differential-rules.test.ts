@@ -55,7 +55,7 @@ writeFileSync(out, read.replaceAll('"blockId":"ask-1"', '"blockId":"ask-2"'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function compare(name: string, headEditor: string, ...args: string[]) {
-  const { exitCode, stdout } = Bun.spawnSync(
+  const { exitCode, stdout, stderr } = Bun.spawnSync(
     [
       "bash",
       join(import.meta.dir, "differential.sh"),
@@ -72,9 +72,10 @@ function compare(name: string, headEditor: string, ...args: string[]) {
       join(scratch, name),
       ...args,
     ],
-    { stderr: "inherit" }
+    { stderr: "pipe" }
   );
-  return { exitCode, out: stdout.toString() };
+  process.stderr.write(stderr);
+  return { exitCode, out: stdout.toString(), said: stderr.toString() };
 }
 
 const against = (editor: string) => ["--base-build", base, "--base-editor", editor];
@@ -108,6 +109,20 @@ test(
     expect(passes.out).toMatch(/^FOUND reading: /m);
     expect(passes.exitCode).toBe(0);
     expect(compare("main-fails", wrong, "--no-base", "--fail-on-main").exitCode).toBe(1);
+  },
+  limit
+);
+
+test(
+  "a reader that crashes fails, with the first and the last lines that it printed",
+  () => {
+    const crashes = join(scratch, "crashes");
+    writeFileSync(crashes, "#!/usr/bin/env bash\nprintf 'line %d\\n' {1..50}\nexit 2\n");
+    chmodSync(crashes, 0o755);
+    const { exitCode, said } = compare("crash", right, "--no-base", "--head-test", crashes);
+    const lines = said.match(/^line \d+$/gm) ?? [];
+    expect([lines[0], lines.at(-1), lines.length]).toEqual(["line 1", "line 50", 32]);
+    expect(exitCode).toBe(1);
   },
   limit
 );

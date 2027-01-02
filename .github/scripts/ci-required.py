@@ -308,8 +308,11 @@ COMPARED_COPIES = (
     'plugins/claude-code-cipher/package.json', 'plugins/codex-cipher/package.json', 'plugins/host-abi/package.json',
     'plugins/pi-cipher/package.json', 'plugins/pi-dispatch/package.json', 'scripts/package.json',
 )
+# What makes the new texts that the comparison gives both copies, outside the package of the comparison itself.
+COMPARED_TEXTS = ('packages/proof-editor/scripts/markdown-forms.ts', 'packages/proof-editor/scripts/markdown-texts.ts')
 COPY_READERS = {DISPATCH + '/pmdoc/gen': {'differential_against_base'}}
-PATH_READERS[re.compile('|'.join(re.escape(path) + '.+' * path.endswith('/') for path in COMPARED_COPIES))] = COPY_READERS
+PATH_READERS[re.compile('|'.join(re.escape(path) + '.+' * path.endswith('/')
+                                 for path in COMPARED_COPIES + COMPARED_TEXTS))] = COPY_READERS
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
