@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "matches": {
+      "items": {
+        "$ref": "#/components/schemas/Match"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "refused",
+        "not_made"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "time",
+        "unread",
+        "search",
+        "model",
+        "private",
+        "off",
+        "unrecorded"
+      ],
+      "type": "string"
+    },
+    "would_go_to": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "outcome"
+  ],
+  "type": "object"
+}
