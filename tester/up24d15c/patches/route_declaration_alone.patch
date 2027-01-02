@@ -1,0 +1,13 @@
+diff --git a/packages/contracts/src/dispatch-route-tools/writes-fields.ts b/packages/contracts/src/dispatch-route-tools/writes-fields.ts
+index 8cd90a2b1d..784f43063e 100644
+--- a/packages/contracts/src/dispatch-route-tools/writes-fields.ts
++++ b/packages/contracts/src/dispatch-route-tools/writes-fields.ts
+@@ -487,7 +487,7 @@ export const askFollowerWrites = ({
+       order: 1300,
+       example: { comment: "01234567-0000-4000-8000-000000000001" },
+       description:
+-        `Unfollow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
++        `Sign this machine in to the secrets broker, or request a scoped Dispatch sign-in. ${FOLLOW_TARGET_RULE} ` +
+         "This stops updates you receive as a follower. " +
+         "For a comment thread, it also stops updates you receive as a document or spec writer. " +
+         "Mentions of this session still reach it. Posting in the thread rejoins it. " +

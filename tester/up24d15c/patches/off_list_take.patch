@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/__tests__/dispatch-command.test.ts b/packages/envoy-client/src/__tests__/dispatch-command.test.ts
+index 76f0328663..5a2bff432a 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-command.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-command.test.ts
+@@ -434,7 +434,6 @@ describe("the dispatch command surface", () => {
+       "declare-wait",
+       "report",
+       "plan register",
+-      "task take",
+       "issue close",
+     ];
+     const neverGrows =

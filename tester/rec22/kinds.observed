@@ -1,0 +1,21 @@
+Run at this head, 293517314b, on the cluster with `bazel test`, in three groups: 20270102T090915Z-293517314b5c-fc8a (declared commands), 20270102T090915Z-293517314b5c-3dbe (kinds), 20270102T091850Z-293517314b5c-3281 (mostly commands without a declaration). All 48 planted cases end as they should.
+
+- The unchanged tree: each of the 14 test targets that the cases use passes, in at least two of the three groups. Two were red once by a limit of time, beside other builds, and by nothing that this change does:
+  - storetest_test_shard_1: 210 tests passed, and one of them took 62.8 s of its 60 s (TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyApprovedReasons). It is on main since #17190, and was over the limit in 2 of my 37 runs. In the same run whole tests that make a database took 0.24 s with the new read of the kinds in it. Its repair comes in the small pull request named below.
+  - bun_test_dispatch: its 60 s for all tests together ran out. Alone it takes about 20 s, and in ci at 3c61641d it took 31.3 s.
+- A new node kind, link kind or command with no statement is refused by name: node_none ("node/courier has no line in ..."), link_none and graph_link_none (the same for link/escorted_by), command_none ("dispatch_mute does not say which job it does").
+- With the statement of an existing one, too: node_copy ("node/comment and node/courier say the same thing"), link_copy (link/escorted_by and link/followed_by), command_copy (dispatch_mute and dispatch_unfollow).
+- A command with a statement of its own that names no nearest one is refused: command_alone ("dispatch_mute is a new command").
+- The required ci selects a test that refuses each of these. For a changed declaration of a command it also selects bun_test_dispatch, after the move of that entry in ci-required.py.
+- Commands without a declaration: a new one that names no nearest one is refused (outside_eighth, launcher_eighth, architect_new), and so is one that gives no reason, names a command that does not exist, or replaces one that has no end. One with the sentence of another command is refused by name: eighth_copy ("hush and issues do the same job: without a project, list all projects' issues by board rank"), launcher_copy, outside_copy, third_copy, copy_of_register, copy_of_take, copy_of_close, and eighth_copy_parent for `parent-approve`. I read each refusal: it names the planted line, and none is a limit of time.
+
+Why these cases ran: since 3c61641d, where this check passed last, the head renames one test file, moves one entry in ci-required.py, and gives `dispatch_issues` and `dispatch_parent_approve` the description of main back.
+- An independent reader found that five older cases copy the former sentence of `issues`, and that my list of 63 cases had none of a refused command without a declaration. Those had last run at 44751639. So the third group runs them here, and the copies use the sentence that `issues` has now.
+
+Open on purpose, and not a pass of R1: these two commands do not say their job in their first sentence. `issues` begins "Without a project, list all projects' issues by board rank." and `parent-approve` begins "Use this command when you lead a parent issue ...". The tests cannot see that: they refuse a missing or a second sentence, not one that says something else than the job. The architect decided on 2 January at 09:08Z that a small pull request of this issue gives both sentences back once group 4 of the merge train is on main, and that the issue does not close before it.
+
+Carried from ddf8d497 at 3c61641d, and from the results behind it (64bfd15e, 1dd33a9e), which name the commit at which each case ran: the other 40 of the 63 cases. None of their patches touches a file that changed since, and the independent reader found no carried case that the change reaches.
+
+Programs: branch legion/INFRA-10502.tester-scratch.
+
+Rests on: packages/envoy/internal/dispatch/statements/, graphstore/, blockwire/, toolspec/, store/type_statements_test.go, store/store_test.go, store/storetest/, store/table_statements.txt, packages/envoy/checks/graph-kinds, packages/contracts/src/dispatch-tools, packages/envoy-client/src/dispatch-command.ts with its help and test, dispatch-launcher-commands.ts, dispatch-login-command.ts, and .github/scripts/ci-required.py.

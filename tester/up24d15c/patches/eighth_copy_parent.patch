@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/dispatch-command.ts b/packages/envoy-client/src/dispatch-command.ts
+index 6d2ac892be..f414ce9b4c 100644
+--- a/packages/envoy-client/src/dispatch-command.ts
++++ b/packages/envoy-client/src/dispatch-command.ts
+@@ -56,6 +56,7 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
+   },
+   ...LAUNCHER_COMMANDS,
+   ...ARCHITECT_COMMANDS,
++  { name: "hush", sentence: "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.", help: () => "dispatch hush\n\nUse this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n", nearest: { name: "unfollow", why: "it ends one thread, and hush keeps them all" } },
+ ];
+ 
+ const PREFIXED_FLAGS = [

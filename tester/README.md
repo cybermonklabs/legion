@@ -8,3 +8,5 @@ Not for a merge. Each patch plants one change that the guard must refuse, or mus
 - `faults/`: programs that merge two tables by `packages/envoy/internal/dispatch/store/README.md`, section Merging two tables. `final.sh` runs them all, with one repair taken out at a time.
 - `up24d15a/` and `up24d15b/`: the 23 cases for the last head of #20832, each group with its own `run_cases.py`. That program also asks whether `ci` selects `bun_test_dispatch` for a changed declaration of a command.
 - `reader22/`: the list of the 63 cases, which of them ran at that head and which were carried, and the change that the list was judged by.
+- `up24d15c/`: 25 more cases of commands, most of them without a declaration, for the same head. The copies use the sentence that `issues` and `parent-approve` have there; when those sentences change again, change these patches too.
+- `rec22/`: the text of the record of `c-kinds`.
