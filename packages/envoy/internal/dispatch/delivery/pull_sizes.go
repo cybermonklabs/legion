@@ -133,8 +133,6 @@ func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL, restriction string) s
 	return query
 }
 
-// The repository scan seeks to the next unread repository key. Each repository's fill
-// uses the merged_at index range before applying the size history limit.
 var unreadPullSizes = `
 	with recursive unread as not materialized (
 		select lower(p.repo) as repo from pull_request_heads p

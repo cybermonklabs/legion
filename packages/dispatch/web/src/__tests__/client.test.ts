@@ -28,6 +28,7 @@ import {
   notOfferedYetError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  requestTimeoutMessage,
   UnreadableAnswerError,
   type UploadImplementation,
   type UploadProgress,
@@ -749,12 +750,16 @@ function questionsAnswered(answer: () => Response) {
   const questions = {
     fetch: ((_path, init) => {
       const { promise, reject, resolve } = Promise.withResolvers<Response>();
-      const waits = questions.from - performance.now();
-      if (Number.isFinite(waits)) setTimeout(() => resolve(answer()), Math.max(0, waits));
+      const now = performance.now();
+      const waits = Math.max(0, questions.from - now);
+      if (Number.isFinite(waits) && now <= questions.until) {
+        setTimeout(() => resolve(answer()), waits);
+      }
       init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
       return promise;
     }) as FetchImplementation,
     from: Number.POSITIVE_INFINITY,
+    until: Number.POSITIVE_INFINITY,
   };
   return questions;
 }
@@ -881,8 +886,132 @@ test("a second event of the whole file leaves an upload its 15 s after the first
 
     const given = await Promise.race([upload.ended, settle().then(() => undefined)]);
     expect(given?.result).toBeInstanceOf(RequestTimeoutError);
-    expect(given?.ms).toBeGreaterThanOrEqual(37_000);
+    expect(given?.ms).toBeGreaterThanOrEqual(36_000);
+    expect(given?.ms).toBeLessThanOrEqual(36_500);
   });
+});
+
+test("a second event of the whole file leaves an upload its wait while no question is answered", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const api = createApiClient(heldFetch().fetch, transport.upload);
+    const upload = await handedOver(700 * KIB, {
+      api,
+      key: "slow-1",
+      kibPerSecond: 32,
+      transport,
+    });
+    await pass(10_000);
+    transport.progress({ loaded: 700 * KIB, total: 700 * KIB });
+    await pass(13_000);
+
+    const given = await Promise.race([upload.ended, settle().then(() => undefined)]);
+    expect(given?.result).toMatchObject({ message: "Dispatch did not answer within 22 seconds" });
+    expect(given?.ms).toBeLessThanOrEqual(22_500);
+  });
+});
+
+test("an upload hears Dispatch as soon as its line is free, at each moment of its wait", async () => {
+  for (const freeAt of [8_000, 12_000, 16_000, 19_500, 21_000]) {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const questions = questionsAnswered(notReceiving);
+      const api = createApiClient(questions.fetch, transport.upload);
+      const uploaded = outcome(
+        api.uploadArtifact(
+          { issue: "CORE-1" },
+          { file: new File(["x"], "big.bin"), name: "big.bin" },
+          { ...keyed("slow-1"), deadlineMs: 15_000 }
+        )
+      );
+      await pass(500);
+      transport.progress({ loaded: 700 * KIB, total: 700 * KIB });
+      questions.from = performance.now() + freeAt;
+      questions.until = questions.from + 250;
+      await pass(freeAt + 14_000);
+      transport.answer(stored());
+
+      expect(await uploaded, `free after ${freeAt} ms`).toMatchObject({ artifact: { id: "a" } });
+    });
+  }
+});
+
+test("an upload whose count still grows lands though its first question is never answered", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const held = heldFetch();
+    let asked = 0;
+    const api = createApiClient((input, init) => {
+      asked += 1;
+      if (asked === 1) return held.fetch(input, init);
+      return Promise.resolve(Response.json({ length: 700 * KIB, received: asked * 50 * KIB }));
+    }, transport.upload);
+    const upload = await handedOver(700 * KIB, { api, key: "slow-1", kibPerSecond: 32, transport });
+
+    await pass(40_000);
+    transport.answer(stored());
+
+    expect(await upload.uploaded).toMatchObject({ artifact: { id: "a" } });
+  });
+});
+
+test("the question under way ends with its upload", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const questions: (AbortSignal | null | undefined)[] = [];
+    const api = createApiClient((_input, init) => {
+      questions.push(init?.signal);
+      return new Promise<Response>(() => undefined);
+    }, transport.upload);
+    const upload = await handedOver(700 * KIB, { api, key: "slow-1", kibPerSecond: 32, transport });
+    await pass(4_000);
+    expect(questions.map((signal) => signal?.aborted)).toEqual([false]);
+
+    transport.answer(stored());
+    await upload.uploaded;
+
+    expect(questions.map((signal) => signal?.aborted)).toEqual([true]);
+  });
+});
+
+for (const [how, answer] of [
+  [
+    "a refused connection",
+    () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ],
+  ["a 503", () => Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 })],
+] as const) {
+  test(`an upload whose question ends at once with ${how} asks again only after 3.75 s`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const askedAt: number[] = [];
+      const api = createApiClient(
+        stubFetch(() => {
+          askedAt.push(performance.now());
+          return answer();
+        }).fetch,
+        transport.upload
+      );
+      const from = performance.now();
+      const upload = await handedOver(700 * KIB, {
+        api,
+        key: "slow-1",
+        kibPerSecond: 32,
+        transport,
+      });
+      await pass(15_000);
+
+      expect(askedAt.map((at) => at - from)).toEqual([3_750, 7_500, 11_250, 15_000]);
+      await pass(10_000);
+      expect(await upload.uploaded).toBeInstanceOf(RequestTimeoutError);
+    });
+  });
+}
+
+test("a deadline below a second keeps its fraction in the words of the page", () => {
+  expect(requestTimeoutMessage(400)).toBe("Dispatch did not answer within 0.4 seconds");
 });
 
 test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
@@ -898,6 +1027,8 @@ test("a second try can help after a lost answer, a busy server, a sign-in that e
   ]);
   expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
   expect(canReadAgain(notOfferedYetError())).toBe(true);
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  expect(canReadAgain(noAnswer)).toBe(true);
 });
 
 test("of several failed reads, one that a second try can help decides", () => {
