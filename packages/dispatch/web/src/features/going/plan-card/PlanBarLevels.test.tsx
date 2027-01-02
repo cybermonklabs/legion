@@ -266,6 +266,37 @@ test("a run stopped at its level's step limit says so, and Continue carries on a
   }
 });
 
+test("a Continue that Dispatch refuses because a newer run carries the conversation on is not sent again as a fresh request", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "stopped", stop_reason: STEP_STOP });
+    await give(bar, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+      if (Reflect.get(body as object, "continues") === "run-1") {
+        throw new ApiError(409, {
+          code: "GOING_RUN_NOT_LATEST",
+          error: "continue the conversation from its newest run",
+        });
+      }
+      return starts(body);
+    });
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
+    await flush();
+    await tick(300, 50);
+    expect(started(bar)).toHaveLength(2);
+    expect(runView().querySelector("[data-plan-end]")?.textContent).toContain(
+      "A newer run already carries this conversation on. Open it from History."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a run no server took up after its server stopped says so and offers Continue", async () => {
   const bar = openBar();
   try {

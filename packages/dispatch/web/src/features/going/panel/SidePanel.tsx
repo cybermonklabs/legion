@@ -29,6 +29,7 @@ import {
   askInPanel,
   closePanel,
   dockPanel,
+  keepPanelAsk,
   newConversation,
   type PanelState,
   type PanelTakeOver,
@@ -106,6 +107,7 @@ function PanelBody({
     dropChip: scope.drop,
     followsPage: true,
     inputRef,
+    keepAsk: keepPanelAsk,
     keyOrTitle: false,
     line: "search",
     login,
@@ -164,6 +166,9 @@ function PanelBody({
     setLevel?.(taking.level);
     setMode?.(taking.mode);
     askInBar({
+      again: taking.again,
+      continues: taking.continues,
+      earlier: taking.earlier,
       key: taking.key,
       level: taking.level,
       line: taking.line,
