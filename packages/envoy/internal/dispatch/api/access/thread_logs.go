@@ -55,3 +55,18 @@ func QueueSeen(ctx context.Context, b *pgx.Batch, of core.ProjectPath, path core
 		return core.Errorf(code, "%s", message)
 	})
 }
+
+// SeenDocumentV2 is SeenIssueV2 for the document that a path names. To a caller who sees every row it
+// leaves the refusal of a document that is not there to the read of that document.
+func SeenDocumentV2(ctx context.Context, q store.Queryer, path core.PathValues) (context.Context, error) {
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return ctx, err
+	}
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathArtifact, path, viewer)
+	if err != nil || found && sees {
+		return ctx, err
+	}
+	code, message := SightNotFound(routing.ProjectPathArtifact, nil)
+	return ctx, core.Errorf(code, "%s", message)
+}

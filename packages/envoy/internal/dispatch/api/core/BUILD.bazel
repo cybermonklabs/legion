@@ -101,6 +101,7 @@ go_library(
         "deps_search.go",
         "document_socket.go",
         "document_socket_caller.go",
+        "event_list.go",
         "event_log_sight.go",
         "event_names.go",
         "event_trees.go",

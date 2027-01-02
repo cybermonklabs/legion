@@ -12,11 +12,13 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -362,9 +364,32 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	}
 }
 
+// TestEachListOfEventsIsReadWholeByItsNextPages reads GET /api/v2/events page by page over next, in both
+// directions, while events join the log and leave it: the whole log, the events of an issue and those of
+// a document.
+func TestEachListOfEventsIsReadWholeByItsNextPages(t *testing.T) {
+	t.Parallel()
+	for name, ownedBy := range map[string]func(*routedrives.SightFixture) (issue, document string){
+		"the whole log": func(*routedrives.SightFixture) (string, string) { return "", "" },
+		"an issue":      func(f *routedrives.SightFixture) (string, string) { return f.Seen.Issue, "" },
+		"a document":    func(f *routedrives.SightFixture) (string, string) { return "", f.Seen.Document },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			list := pagedEvents(t, ownedBy)
+			for _, sort := range []string{"id", "-id"} {
+				for _, fault := range pageFaults(list, sort, true) {
+					t.Errorf("sort=%s: %s", sort, fault)
+				}
+			}
+		})
+	}
+}
+
 // TestThePageCheckFindsAListThatRepeatsOrLosesARow is the control of
 // TestEachDeclaredListIsReadWholeByItsNextPages: its check fails a list whose next page is counted by
-// offset, an order that changes and is called fixed, and an order that nothing changes and is called moving.
+// offset, an order that changes and is called fixed, an order that nothing changes and is called moving, and
+// items without the member that names them.
 func TestThePageCheckFindsAListThatRepeatsOrLosesARow(t *testing.T) {
 	t.Parallel()
 	if faults := pageFaults(offsetList(t), "place", true); len(faults) == 0 {
@@ -376,6 +401,11 @@ func TestThePageCheckFindsAListThatRepeatsOrLosesARow(t *testing.T) {
 	}
 	if faults := pageFaults(issues, "created", false); len(faults) == 0 {
 		t.Error("the check finds no fault in the order by creation time where it is called moving")
+	}
+	unnamed := offsetList(t)
+	unnamed.id = "key"
+	if faults := pageFaults(unnamed, "place", true); len(faults) != 1 || !strings.Contains(faults[0], "item 0 holds no key") {
+		t.Errorf("the check of a list whose items lack the member that names them says %q, want that item 0 holds no key", faults)
 	}
 }
 
@@ -468,8 +498,9 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	}
 	ids := make([]string, len(answer.Items))
 	for index, item := range answer.Items {
-		if err := json.Unmarshal(item[list.id], &ids[index]); err != nil {
-			return nil, answer, fmt.Errorf("GET %s: the %s of item %d: %w", target, list.id, index, err)
+		ids[index] = strings.Trim(string(item[list.id]), `"`)
+		if ids[index] == "" || ids[index] == "null" {
+			return nil, answer, fmt.Errorf("GET %s: item %d holds no %s", target, index, list.id)
 		}
 	}
 	return ids, answer, nil
@@ -582,6 +613,73 @@ func pagedIssues(t *testing.T) pagedList {
 			},
 		},
 	}
+}
+
+// pagedEvents is a log of the events that ownedBy places: those of an issue, of a document, or of the
+// whole log where it names neither. Their ids leave room, so that an event can join before the others.
+func pagedEvents(t *testing.T, ownedBy func(*routedrives.SightFixture) (issue, document string)) pagedList {
+	t.Helper()
+	f := routedrives.NewSightFixture(t)
+	issue, document := ownedBy(f)
+	before := apitest.EventHead(t, f.Rig.Database) + 1000
+	put := func(place int64, issue, document string) {
+		t.Helper()
+		kind, seq := model.PriorityUpdatedEventType, int64(0)
+		switch {
+		case issue != "":
+			kind, seq = "comment.created", 1000+place
+		case document != "":
+			kind, seq = "artifact.renamed", 1000+place
+		}
+		apitest.SeedExec(t, f.Rig.Database, fmt.Sprintf("event %d", before+place), `
+			insert into events (id, issue_key, artifact_id, seq, type, actor, payload, notify)
+			values ($1, nullif($2, ''), nullif($3, '')::uuid, $4, $5, '{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false)
+			on conflict (id) do nothing`, before+place, issue, document, seq, kind)
+	}
+	leave := func(id string) {
+		t.Helper()
+		apitest.SeedExec(t, f.Rig.Database, "event "+id+" leaves", `delete from events where id = $1::text::bigint`, id)
+	}
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+		}
+	}
+	const first, last = 5, 90
+	list := pagedList{
+		target: fmt.Sprintf("/api/v2/events?after=%d", before), id: "id",
+		send: as(apitest.SightOutsider), sendAll: as(apitest.SightControl), leave: leave,
+		noHidden: "a reader sees every event of one issue or document or none, and one that names a hidden issue keeps its place",
+		join: func(atStart bool) {
+			if atStart {
+				put(first, issue, document)
+			} else {
+				put(last, issue, document)
+			}
+		},
+	}
+	hidden := int64(0)
+	switch {
+	case issue != "":
+		list.target += "&issue=" + issue
+	case document != "":
+		list.target += "&artifact=" + document
+	default:
+		hidden = 35
+		list.hidden, list.noHidden = strconv.FormatInt(before+hidden, 10), ""
+	}
+	list.seed = func() {
+		for _, place := range []int64{10, 20, 30, 40, 50, 60} {
+			put(place, issue, document)
+		}
+		if hidden != 0 {
+			put(hidden, f.Hidden.Issue, "")
+		}
+		for _, place := range []int64{first, last} {
+			leave(strconv.FormatInt(before+place, 10))
+		}
+	}
+	return list
 }
 
 func offsetList(t *testing.T) pagedList {

@@ -198,6 +198,7 @@ go_library(
         "module_checks.go",
         "module_documents.go",
         "module_issues.go",
+        "module_platform.go",
         "module_posts.go",
         "named_person_restricted.go",
         "no_reach.go",

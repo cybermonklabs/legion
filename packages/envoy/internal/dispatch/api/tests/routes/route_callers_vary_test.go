@@ -508,6 +508,21 @@ var callerHandlerChecks = []callerHandlerCheck{
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
+	{code: apicode.RestrictedMember, check: "the event list's hold of the whole log to full members (wholeLogRefusal)",
+		why:     "the sight gate admits a restricted member, who may read the events of one issue or one document at this address, and only the handler reads whether the request names one",
+		mounts:  []string{"GET /api/v2/events"},
+		witness: callerMounted{mount: "GET /api/v2/events"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			created := apitest.DispatchRequest(t, v.w.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": callerfixture.CallerOtherProject, "title": "An issue of the restricted member's project", "spec": "# Spec", "force": true,
+			}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create an issue of %s: status=%d body=%s", callerfixture.CallerOtherProject, created.Code, apitest.CutBody(created.Body.String()))
+			}
+			send := v.built.Send
+			send.Target = "/api/v2/events?issue=" + apitest.DecodeBody[apitest.TourIssue](t, created).Key
+			return v.Send(t, send, v.built.Target)
+		}},
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {

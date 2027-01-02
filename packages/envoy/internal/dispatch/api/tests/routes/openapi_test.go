@@ -937,7 +937,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		}
 		return found
 	}
-	rows, members := 0, 0
+	rows, members, open := 0, 0, 0
 	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
@@ -951,6 +951,10 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			for _, segment := range segments[:len(segments)-1] {
 				var below []map[string]any
 				for _, holder := range holders {
+					if holder != nil && len(holder) == 0 {
+						below = append(below, holder)
+						continue
+					}
 					next, held := holder["items"].(map[string]any)
 					if segment != "*" {
 						properties, _ := holder["properties"].(map[string]any)
@@ -964,6 +968,11 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			}
 			member, declared := segments[len(segments)-1], false
 			for _, holder := range holders {
+				if holder != nil && len(holder) == 0 {
+					declared = true
+					open++
+					continue
+				}
 				if properties, _ := holder["properties"].(map[string]any); properties[member] == nil {
 					continue
 				}
@@ -979,8 +988,8 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			members++
 		}
 	}
-	if rows == 0 || members == 0 {
-		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, so this test proves nothing", members, rows)
+	if rows == 0 || members == open || open == 0 {
+		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, %d of them below an open schema, so this test proves nothing", members, rows, open)
 	}
 }
 

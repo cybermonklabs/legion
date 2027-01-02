@@ -25,6 +25,7 @@ go_library(
         "delegation_policy.go",
         "document_project.go",
         "document_socket.go",
+        "events.go",
         "invocation_refusals.go",
         "issue_ask_repair.go",
         "list_page.go",
@@ -58,6 +59,7 @@ go_library(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/events",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -66,6 +68,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/checks",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
