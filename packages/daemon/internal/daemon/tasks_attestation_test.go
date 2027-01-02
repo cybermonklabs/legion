@@ -1583,10 +1583,19 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		}
 		_, _ = fmt.Fprint(w, out)
 	})
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, req *http.Request) {
 		if observe != nil {
 			observe(req)
 		}
+		w := &doneByChecksStatus{ResponseWriter: rw, status: http.StatusOK}
+		defer func() {
+			app.mu.Lock()
+			exact := app.exactMints
+			app.mu.Unlock()
+			if exact {
+				t.Logf("DIAG github %s %s %s -> %d", standInCaller(req), req.Method, req.URL.RequestURI(), w.status)
+			}
+		}()
 		if req.Method == http.MethodGet {
 			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {
 				r.pullAnswers(w, req)

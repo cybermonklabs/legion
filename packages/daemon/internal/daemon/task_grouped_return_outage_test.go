@@ -742,7 +742,10 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 	}) {
 		var closing, checks any
 		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &closing)
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks?at="+merged, nil, http.StatusOK, &checks)
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks", nil, http.StatusOK, &checks)
+		var raw json.RawMessage
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks", nil, http.StatusOK, &raw)
+		t.Logf("DIAG checks %s", raw)
 		var lines []string
 		for _, line := range strings.Split(r.dispatch.output.String(), "\n") {
 			if strings.Contains(line, "WARN") || strings.Contains(line, "clos") || strings.Contains(line, "gate") {
