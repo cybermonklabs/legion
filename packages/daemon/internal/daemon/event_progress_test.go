@@ -43,7 +43,6 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	})
 	worker := r.worker(claim.RoleArchitect)
 	original := r.d.claim(worker.token).Generation
-	const model = "fixture/original"
 	worker.count("fixture", "original")
 	worker.count("fixture", "original")
 	worker.holdReads.Store(true)
@@ -129,30 +128,7 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	}
 	releaseResult()
 	testwait.Receive(t, "the original launch's reply to leave the observer", held.finished)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the original launch's retained model counts", func() bool {
-		launches := eventProgressLaunches(r, worker.token, original)
-		for _, generation := range []uint64{original, replacement} {
-			launch := launches.At(generation)
-			if launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read {
-				return true
-			}
-		}
-		return false
-	})
-	launches := eventProgressLaunches(r, worker.token, original)
-	if next := launches.At(replacement); next == nil || next.Newest != nil {
-		t.Fatalf("generation %d after the original reply = %+v, want its launch with an unknown count", replacement, next)
-	}
-	previous := launches.At(original)
-	if previous == nil || previous.Newest == nil {
-		t.Fatalf("original generation %d remained unknown after its reply %s", original, reply.ID)
-	}
-	totals := previous.Newest.Totals
-	want := []shimwire.ModelCount{{Model: model, Calls: 2}}
-	if totals.Unavailable || totals.Overflowed || totals.OutsideForm != 0 || !slices.Equal(totals.Counts, want) {
-		t.Fatalf("original generation %d counted %+v, want exactly %+v", original, totals, want)
-	}
-	t.Logf("retained %d calls to %s on generation %d while generation %d was active", 2, model, original, replacement)
+	requireEventProgressOriginalCount(r, worker, original, replacement, reply)
 
 	_, applied := eventProgressTitle(r, r.key, "Title that requests a count the replacement will refuse")
 	failedRead := testwait.Receive(t, "the daemon to request totals from the replacement", failed.started)
@@ -277,6 +253,35 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	})
 	t.Logf("the runtime released process generation %d incarnation %s for %s",
 		recoveredClaim.Generation, recoveredClaim.Locator.Incarnation, worker.token)
+}
+
+func requireEventProgressOriginalCount(r *ownerStepsRig, worker *stepClaimant, original, replacement uint64, reply shimwire.ModelTotalsResult) {
+	t := r.t
+	t.Helper()
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the original launch's retained model counts", func() bool {
+		launches := eventProgressLaunches(r, worker.token, original)
+		for _, generation := range []uint64{original, replacement} {
+			launch := launches.At(generation)
+			if launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read {
+				return true
+			}
+		}
+		return false
+	})
+	launches := eventProgressLaunches(r, worker.token, original)
+	if next := launches.At(replacement); next == nil || next.Newest != nil {
+		t.Fatalf("generation %d after the original reply = %+v, want its launch with an unknown count", replacement, next)
+	}
+	previous := launches.At(original)
+	if previous == nil || previous.Newest == nil {
+		t.Fatalf("original generation %d remained unknown after its reply %s", original, reply.ID)
+	}
+	totals := previous.Newest.Totals
+	want := []shimwire.ModelCount{{Model: "fixture/original", Calls: 2}}
+	if totals.Unavailable || totals.Overflowed || totals.OutsideForm != 0 || !slices.Equal(totals.Counts, want) {
+		t.Fatalf("original generation %d counted %+v, want exactly %+v", original, totals, want)
+	}
+	t.Logf("retained %v on generation %d while generation %d was active", want, original, replacement)
 }
 
 func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
@@ -425,9 +430,15 @@ func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event
 
 func newEventProgressRig(t *testing.T, watch *atomic.Pointer[eventProgressRequest], tune func(*overrides)) *ownerStepsRig {
 	t.Helper()
-	natsURL := workflowNATS(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	return newOwnerStepsRig(t, newLiveProofOn(t, natsURL), board, 2, config.Project{}, func(r *ownerStepsRig) {
+	return newEventProgressRigOn(t, startScratchDispatchOn(t, scratchDispatchOptions{}), "", watch, tune)
+}
+
+func newEventProgressRigOn(t *testing.T, board *scratchDispatch, dispatchURL string, watch *atomic.Pointer[eventProgressRequest], tune func(*overrides)) *ownerStepsRig {
+	t.Helper()
+	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 2, config.Project{}, func(r *ownerStepsRig) {
+		if dispatchURL != "" {
+			r.cfg.DispatchURL = dispatchURL
+		}
 		r.tune = func(o *overrides) {
 			if tune != nil {
 				tune(o)
@@ -667,8 +678,8 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 		return recordedSeq, fmt.Errorf("before committing %q for %s at revision %d: %w", event.title, event.Key, event.LastSeq, err)
 	}
 	if !applied {
-		return recordedSeq, fmt.Errorf("%s revision %d did not commit %s and title %q while the daemon's statistics read was pending: title %q revision %d, receipt %t, read error %v",
-			event.Key, event.LastSeq, event.id, event.title, recordedTitle, recordedSeq, processed, observed)
+		return recordedSeq, fmt.Errorf("%s revision %d did not commit %s and title %q while the daemon's statistics read was pending: title %q revision %d, status committed %t, receipt %t, read error %v",
+			event.Key, event.LastSeq, event.id, event.title, recordedTitle, recordedSeq, statusCommitted, processed, observed)
 	}
 	return recordedSeq, nil
 }
