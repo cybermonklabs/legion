@@ -1867,7 +1867,7 @@ await runCase("native-role", async () => {
   );
 });
 
-async function moveRolesToTheService(): Promise<void> {
+async function moveRolesTo(side: "listener" | "service"): Promise<void> {
   const subjects = ["envoy_role_groups", "envoy_role_groups_copy"];
   for (const bucket of subjects) {
     const subject = `$KV.${bucket}.group.rest`;
@@ -1878,15 +1878,15 @@ async function moveRolesToTheService(): Promise<void> {
     header.set("Nats-Expected-Last-Subject-Sequence", String(last.seq));
     const written = await nats.request(
       subject,
-      JSON.stringify({ ...record, number: Number(record.number) + 1, side: "service" }),
+      JSON.stringify({ ...record, number: Number(record.number) + 1, side }),
       { headers: header, timeout: requestTimeoutMs }
     );
     note(`${subject}: ${written.string()}`);
   }
   await awaitPage(
     new URL("/metrics", listenerUrl).href,
-    "the listener did not read that the role service serves the roles",
-    (text) => /^envoy_listener_role_group_number\{group="group.rest",side="service"\} /m.test(text)
+    `the listener did not read that the ${side} serves the roles`,
+    (text) => text.includes(`envoy_listener_role_group_number{group="group.rest",side="${side}"} `)
   );
 }
 
@@ -1925,7 +1925,7 @@ async function onceWithClaim(key: string, marker: string): Promise<string | unde
 }
 
 const claimedCase = async (name: string, atService: boolean): Promise<string | undefined> => {
-  if (atService) await moveRolesToTheService();
+  if (atService) await moveRolesTo("service");
   await startRoleService();
   await claimRole(sessionA, claimedRole);
   const key = await newIssue("An issue that the holder of a role claims");
@@ -1958,6 +1958,48 @@ for (const [name, atService] of [
 ] as const) {
   await runCase(name, () => claimedCase(name, atService));
 }
+
+await runCase("back-at-listener", async () => {
+  const oldClaim = "dintents-old-claim";
+  const noClaim = "dintents-no-claim";
+  await claimRole(sessionA, oldClaim);
+  await moveRolesTo("service");
+  await startRoleService();
+  for (const claimed of [oldClaim, noClaim]) await claimRole(sessionA, claimed);
+  const from = await lastStored();
+  const begun = readFileSync(dispatchLogFile).length;
+  const sent: [string, unknown, string][] = [];
+  for (const claimed of [oldClaim, noClaim]) {
+    const marker = markerFor(`back-${claimed}`);
+    sent.push([marker, await comment(issueKey, `role:${claimed}`, marker), claimed]);
+    await issueEvent(await newIssue(`An issue for ${claimed}`).then(async (key) => {
+      await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${claimed}` });
+      return key;
+    }), `${marker}-event`);
+  }
+  await Bun.sleep(20_000);
+  const tell = async (when: string) => {
+    for (const [marker, created] of sent) {
+      const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
+      note(`${when} ${marker}: ${JSON.stringify(firstAttempt(((await asPerson("GET", path)) as Json).comment))}`);
+      note(`${when} ${marker}: ${rowsOf(marker)}`);
+      note(`${when} ${marker}: ${countsLine(marker)}; event: ${countsLine(`${marker}-event`)}`);
+      for (const message of (await copiesStoredSince(from)).filter((one) => one.text.includes(marker))) {
+        note(`${when} ${marker}: ${message.at} ${message.subject}`);
+      }
+    }
+  };
+  await tell("roles at the service:");
+  for (const line of readFileSync(dispatchLogFile).subarray(begun).toString("utf8").split("\n")) {
+    if (/holder|role/.test(line) && !line.includes('"msg":"dispatch: request"')) note(`log: ${line.slice(0, 700)}`);
+  }
+  await stopRoleService();
+  await moveRolesTo("listener");
+  for (const claimed of [oldClaim, noClaim]) await claimRole(sessionA, claimed);
+  await Bun.sleep(40_000);
+  await tell("roles back at the listener:");
+  return undefined;
+});
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 if (onlyCase !== "" && results.length === 0) {

@@ -556,6 +556,7 @@ DELIVERY_INTENTS_CASES = [
     "claimed-listener-at-service",
     "claimed-envoy-at-listener",
     "claimed-envoy-at-service",
+    "back-at-listener",
 ]
 
 # keep
