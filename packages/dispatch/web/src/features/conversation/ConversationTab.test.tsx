@@ -4575,6 +4575,49 @@ test.each([
   }
 );
 
+test("a queued mention reads sent once its agent or its role's agent answered it, and one nobody answered still waits", async () => {
+  const to = (target: string) => mentionAttempt({ session_id: null, state: "queued", target });
+  const stub = stubLists({
+    agents: [
+      agent("worker-session", "Worker", ["aside", "btw", "steer"]),
+      agent("reviewer-session", "Reviewer", ["aside", "btw", "steer"]),
+      { ...agent("tester-session", "Tester", ["aside", "btw", "steer"]), roles: ["tester"] },
+    ],
+    comments: [
+      comment("comment-1", {
+        deliveries: [
+          to("session:worker-session"),
+          to("role:tester"),
+          to("session:reviewer-session"),
+          to("role:planner"),
+        ],
+      }),
+      comment("comment-2", {
+        author: { id: "worker-session", kind: "session" },
+        reply_to: "comment-1",
+      }),
+      comment("comment-3", {
+        author: { id: "tester-session", kind: "session" },
+        reply_to: "comment-1",
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(list).toHaveTextContent("Reviewer · Queued: Reviewer is stopped; it gets the message")
+    );
+    const [worker, tester, , planner] = mentionRows(list).map(({ text }) => text);
+    expect(worker).toBe("Worker · sent");
+    expect(tester).toBe("role:tester · sent");
+    expect(planner).toContain("role:planner · Kept for role:planner: ");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a mention's Retry write keeps the stored recipient title when no session is listed", async () => {
   const user = userEvent.setup();

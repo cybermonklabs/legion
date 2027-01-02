@@ -32,7 +32,9 @@ export function MentionFailures({
         deleted={null}
         deliveries={failed}
         fit={fit}
-        hasPost={(attempt) => targetHasPost({ id: attempt.comment_id }, attempt, thread)}
+        hasPost={(attempt, known) =>
+          targetHasPost({ id: attempt.comment_id }, attempt, thread, known)
+        }
         onRetry={retry.press}
         retrying={retry.retrying}
       />

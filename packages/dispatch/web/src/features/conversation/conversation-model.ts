@@ -4,11 +4,13 @@ import type {
   HandoffSummary,
   IssueAskThreadRow,
 } from "@legion/contracts";
+import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import type { ListedReplies, ListedReply } from "./composer-model";
+import { agentOfTarget, type TargetAgents } from "./delivery";
 
 export type ConversationFilter = "all" | "closed" | "open";
 
@@ -48,21 +50,31 @@ export function latestAttempts(
 
 export type ThreadAnswer = Pick<CommentWithTrees, "answers" | "author" | "reply_to">;
 
+/** Whether the agent of an attempt has the post: it took it, or wrote an answer to it. A role's agent is the one of `agents` that holds the role now. */
 export function targetHasPost(
   post: Pick<CommentWithTrees, "id">,
   attempt: Pick<CommentDelivery, "accepted_as" | "reply_id" | "session_id" | "target">,
-  thread: readonly ThreadAnswer[]
+  thread: readonly ThreadAnswer[],
+  agents: TargetAgents
 ): boolean {
+  const holder = agentOfTarget(attempt.target, agents)?.session_id;
   return (
     attempt.accepted_as === "user_turn" ||
     attempt.reply_id !== null ||
     thread.some(
       ({ answers, author, reply_to }) =>
         author.kind === "session" &&
-        (author.id === attempt.session_id || attempt.target === `session:${author.id}`) &&
+        (author.id === attempt.session_id ||
+          author.id === holder ||
+          attempt.target === `session:${author.id}`) &&
         (answers === post.id || reply_to === post.id)
     )
   );
+}
+
+/** What a reader is told of an attempt: one that waited for a stopped agent waits no more once that agent has the post. */
+export function shownState(state: DeliveryAttemptState, hasPost: boolean): DeliveryAttemptState {
+  return state === "queued" && hasPost ? "sent" : state;
 }
 
 export function isClosedComment(comment: CommentWithTrees): boolean {

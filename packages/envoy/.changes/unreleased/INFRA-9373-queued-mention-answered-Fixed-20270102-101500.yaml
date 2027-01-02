@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A mention that waited for a stopped agent, or for a role that nobody held, no longer reads as waiting
+  once that agent has answered it. The delivery line under the comment says "sent" then, on the issue
+  page and on a document's comment. For a role, this holds while the agent that answered holds the role.
+time: 2027-01-02T10:15:00Z
+custom:
+  Issue: INFRA-9373

@@ -29,7 +29,7 @@ import { recipient } from "../activity/activity-model";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
-import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
+import { latestAttempts, shownState, targetHasPost } from "../conversation/conversation-model";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   capabilitiesForTarget,
@@ -345,25 +345,25 @@ function ItemControls({
   const { agents, current } = useAgentStates(addressNames(latest.keys()), latest.size > 0);
   const listed = current ? agents : undefined;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
-    answeredWithError: rowAnsweredWithError(row),
-    capabilities: capabilitiesForTarget(row.target, listed),
-    duplicate: row.duplicate,
-    failure: row.error === null ? null : failedSendWords(row.error, row),
-    key: `${row.target}:${row.attempt}`,
-    keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-    mode: deliveryMode(row.delivery) ?? "steer",
-    neverTried: sendNeverTried(row),
-    offered:
-      !deleted &&
-      latest.get(row.target) === row.attempt &&
-      !targetHasPost({ id: row.comment_id }, row, comments.data ?? []),
-    reached: row.session_id,
-    recipient: deliveryRecipient(row),
-    retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
-    state: deliveryOutcomeState(row.state),
-    withdrawn: row.withdrawn_at != null,
-  }));
+  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => {
+    const taken = targetHasPost({ id: row.comment_id }, row, comments.data ?? [], listed);
+    return {
+      answeredWithError: rowAnsweredWithError(row),
+      capabilities: capabilitiesForTarget(row.target, listed),
+      duplicate: row.duplicate,
+      failure: row.error === null ? null : failedSendWords(row.error, row),
+      key: `${row.target}:${row.attempt}`,
+      keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+      mode: deliveryMode(row.delivery) ?? "steer",
+      neverTried: sendNeverTried(row),
+      offered: !deleted && latest.get(row.target) === row.attempt && !taken,
+      reached: row.session_id,
+      recipient: deliveryRecipient(row),
+      retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
+      state: shownState(deliveryOutcomeState(row.state), taken),
+      withdrawn: row.withdrawn_at != null,
+    };
+  });
 
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
