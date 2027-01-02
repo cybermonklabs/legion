@@ -1,4 +1,10 @@
 import { type ExpectsReply, NO_LIVE_SESSION, type TmuxPlace } from "@legion/contracts";
+import {
+  ENVOY_PRESENCE_PROTOCOL,
+  encodeEnvoyPresence,
+  isNativeSessionId,
+  oneLineSummary,
+} from "@legion/contracts/envoy-native";
 
 const LIVE_WINDOW_MS = 5 * 60_000;
 
@@ -81,19 +87,28 @@ function lastSeen({ session, state }: SessionRow, now: number): number {
   return state === "unresponsive" ? Math.min(seen, now - LIVE_WINDOW_MS - 60_000) : seen;
 }
 
+function hasRecord({ present, session }: SessionRow): boolean {
+  return present && isNativeSessionId(session.session_id);
+}
+
 function presence(row: SessionRow, now: number): object {
   const { session } = row;
+  const record = encodeEnvoyPresence({
+    capabilities: session.capabilities ?? [],
+    client_instance_id: `the-process-of-${session.session_id}`,
+    dir: session.dir ?? "",
+    host: session.host ?? session.machine_id ?? "",
+    instance_missing: false,
+    machine_id: session.machine_id ?? "",
+    plugin: "",
+    plugin_version: "",
+    protocol: ENVOY_PRESENCE_PROTOCOL,
+    session_id: session.session_id,
+    title: session.title,
+    ...(session.tmux_place === undefined ? {} : { tmux_place: session.tmux_place }),
+  });
   return {
-    record: {
-      capabilities: session.capabilities ?? [],
-      client_instance_id: `the-process-of-${session.session_id}`,
-      dir: session.dir ?? "",
-      host: session.host ?? session.machine_id ?? "",
-      machine_id: session.machine_id ?? "",
-      session_id: session.session_id,
-      title: session.title,
-      ...(session.tmux_place === undefined ? {} : { tmux_place: session.tmux_place }),
-    },
+    record: JSON.parse(record),
     session_id: session.session_id,
     stored_at: lastSeen(row, now),
   };
@@ -117,8 +132,9 @@ function resolved(sessionID: string, row: SessionRow | undefined, now: number): 
 function messageOf({ payload, payload_summary }: ResolveQuestion["envelope"]): string {
   const frame = JSON.parse(payload || "{}") as EventFrame & { readonly event?: EventFrame };
   const body = (frame.event ?? frame).payload?.body;
-  const start = payload_summary.replace(/…$/, "");
-  return typeof body === "string" && body.trimStart().startsWith(start) ? body : payload_summary;
+  return typeof body === "string" && oneLineSummary(body) === payload_summary
+    ? body
+    : payload_summary;
 }
 
 async function resolve(question: ResolveQuestion, facts: SessionFacts): Promise<Response> {
@@ -153,7 +169,7 @@ export async function answerDispatch(
       return Response.json(
         facts
           .rows()
-          .filter((row) => row.present)
+          .filter(hasRecord)
           .map((row) => presence(row, now))
       );
     case "present": {
@@ -161,7 +177,7 @@ export async function answerDispatch(
       return Response.json(
         facts
           .rows()
-          .filter((row) => row.present && !row.unreadable)
+          .filter((row) => hasRecord(row) && !row.unreadable)
           .filter((row) => session_ids.includes(row.session.session_id))
           .map((row) => presence(row, now))
       );

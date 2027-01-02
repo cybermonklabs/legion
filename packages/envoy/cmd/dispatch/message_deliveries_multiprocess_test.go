@@ -156,7 +156,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair := newPair(t)
 		listener := startFakeListener(t, pair.nats, resumeSession)
 		sends := listener.hold(envoytest.AskResolve)
-		pair.start(t, listener.quickSweepEnv())
+		pair.start(t, listener.untilGiveUp(listener.quickSweepEnv()))
 		holder, _ := waitForPublisher(t, pair)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
@@ -169,7 +169,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.ID))
 		mention := sends.next(t, "the mention's send")
 		if mention == direct {
-			t.Fatalf("the send after the direct message's is that message's again, %s, want the mention's", mention)
+			t.Fatalf("the send after the direct message's is that message's again, %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention)
 		}
 		var broadcast struct {
 			Recipients []struct {
@@ -201,7 +201,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair := newPair(t)
 		listener := startFakeListener(t, pair.nats, resumeSession)
 		lookups := listener.hold(envoytest.AskRead)
-		pair.start(t, listener.quickSweepEnv())
+		pair.start(t, listener.untilGiveUp(listener.quickSweepEnv()))
 		holder, _ := waitForPublisher(t, pair)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.ID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
@@ -276,7 +276,7 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	listener := startFakeListener(t, pair.nats, resumeSession)
-	env := listener.env()
+	env := listener.untilGiveUp(listener.env())
 	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sweepPastGiveUp(t).String()
 	pair.start(t, env)
 	project := uniqueProjectKey(t, "CNL")

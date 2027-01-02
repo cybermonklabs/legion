@@ -120,6 +120,9 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 			if !strings.HasPrefix(full, titled) || sentence != want {
 				t.Errorf("%s, whose holder is %s: %q, want %q", what, state, sentence, want)
 			}
+			if silent := strings.Contains(full, " and is unresponsive since "); silent != (state == envoy.StateUnresponsive) {
+				t.Errorf("%s, whose holder is %s, by who may see it: %q", what, state, full)
+			}
 		})
 	}
 	daemon := contracts.LegionDaemonSessionPrefix + apitest.SightHidden

@@ -260,6 +260,50 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
   }
 });
 
+test("a running holder that the agent list then calls unresponsive, with no newer last-seen time, turns unresponsive on the open page", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
+  const lastSeen = Date.now() - 6 * 60_000;
+  let state: "live" | "unresponsive" = "live";
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf(() => [
+      runningAgent({
+        session_id: "session-one",
+        title: "Implementer",
+        last_seen: lastSeen,
+        state,
+      }),
+    ])
+  );
+  const view = header(
+    { ...base, claim },
+    { holder_state: "live", last_seen: new Date(lastSeen).toISOString() }
+  );
+  const shown = () =>
+    screen
+      .getByTestId("issue-claim")
+      .querySelector('[data-agent-name="session-one"]')
+      ?.getAttribute("data-agent-state");
+  try {
+    await screen.findByText("Implementer");
+    await waitFor(() => expect(shown()).toBe("running"));
+    expect(screen.queryByTestId("issue-claim-unresponsive")).not.toBeInTheDocument();
+    state = "unresponsive";
+    await act(() => view.client.refetchQueries());
+    const stalled = await screen.findByTestId("issue-claim-unresponsive");
+    expect(shown()).toBe("unresponsive");
+    expect(
+      within(stalled)
+        .getByTestId("issue-claim-unresponsive-since")
+        .querySelector("time")
+        ?.getAttribute("datetime")
+    ).toBe(new Date(lastSeen).toISOString());
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);

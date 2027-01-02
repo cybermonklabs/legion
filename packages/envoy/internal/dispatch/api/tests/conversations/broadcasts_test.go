@@ -326,12 +326,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	listener.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask == envoytest.AskEverySession {
-			return envoytest.Refilling(time.Second)
-		}
-		return nil
-	})
+	listener.EachList(func(context.Context, int) ([]envoytest.Session, error) { return nil, nil })
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{

@@ -128,8 +128,10 @@ const (
 	// AskResolve is the question what the session of a send is, and AskStore the storing of that send.
 	AskResolve = "resolve"
 	AskStore   = "store"
-	// AskRole is the question who holds a role, and AskRoleSend a send for one. Both go to the listener.
+	// AskRole is the question who holds a role, AskHolder the read of a holder that the listener called
+	// unresponsive, and AskRoleSend a send for a role. All three go to the listener.
 	AskRole     = "role"
+	AskHolder   = "holder"
 	AskRoleSend = "send for a role"
 )
 
@@ -150,7 +152,7 @@ func (c Call) About(session string) bool { return slices.Contains(c.Sessions, se
 
 // LooksUp says whether the call asks what session is, or what any session is for "".
 func (c Call) LooksUp(session string) bool {
-	return (c.Ask == AskPresent || c.Ask == AskRead) && (session == "" || c.About(session))
+	return (c.Ask == AskPresent || c.Ask == AskRead || c.Ask == AskHolder) && (session == "" || c.About(session))
 }
 
 // Sends says whether the call is the first step of a send.
@@ -177,8 +179,10 @@ type Follow struct {
 }
 
 // Envoy is the stand-in. Its URL answers what Dispatch still asks the listener: who holds a role, and the
-// sends and publishes for one. A server whose EnvoyURL it is reaches sessions through the Envoy itself
-// (Directory), and a session route of the listener's that is asked at the URL fails the test.
+// sends and publishes for one. For a holder that is away it refuses as the listener does, and each refusal that
+// calls the holder unresponsive allows one read of that session in the registry. A server whose EnvoyURL it is
+// reaches sessions through the Envoy itself (Directory), and any other session route of the listener's that is
+// asked at the URL fails the test.
 type Envoy struct {
 	URL string
 
@@ -190,6 +194,7 @@ type Envoy struct {
 	successors map[string]listenerwire.SessionSuccessors
 	pending    bool
 	roles      map[string]string
+	owed       map[string]int
 	answers    map[string]http.HandlerFunc
 	publish    http.HandlerFunc
 	roleSend   http.HandlerFunc
@@ -212,7 +217,7 @@ func New(t testing.TB, sessions ...Session) *Envoy {
 	t.Helper()
 	e := &Envoy{
 		t: t, sessions: map[string]Session{}, follows: map[string]Follow{}, successors: map[string]listenerwire.SessionSuccessors{},
-		roles: map[string]string{}, answers: map[string]http.HandlerFunc{}, stored: map[string]bool{}, held: map[string]bool{}, resolved: map[string]Send{},
+		roles: map[string]string{}, owed: map[string]int{}, answers: map[string]http.HandlerFunc{}, stored: map[string]bool{}, held: map[string]bool{}, resolved: map[string]Send{},
 	}
 	e.Set(sessions...)
 	server := httptest.NewServer(http.HandlerFunc(e.serveListener))

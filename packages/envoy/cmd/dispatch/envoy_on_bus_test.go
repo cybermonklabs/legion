@@ -14,12 +14,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -109,6 +111,15 @@ func (b *busEnvoy) keepRecords() {
 			_, _ = presence.Write(b.lifetime, b.conn, id, record)
 		}
 	}
+}
+
+func (b *busEnvoy) untilGiveUp(env map[string]string) map[string]string {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.endpoints = b.Envoy.Sessions(clocktest.TimeoutsAtGiveUp(b.t, clock.Real()))
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(b.t)).String()
+	return env
 }
 
 func (b *busEnvoy) env() map[string]string {

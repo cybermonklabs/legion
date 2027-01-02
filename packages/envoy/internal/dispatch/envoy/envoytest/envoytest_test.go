@@ -122,6 +122,26 @@ func TestASessionRouteOfTheListenerFailsTheTest(t *testing.T) {
 	if _, err := client.Role(t.Context(), "nobody"); !errors.Is(err, envoy.ErrNoRoleHolder) {
 		t.Fatalf("a role that nobody holds: %v, want ErrNoRoleHolder", err)
 	}
+	stand.Set(
+		envoytest.Away("s2", "asleep", time.Now().Add(-10*time.Minute), "btw"),
+		envoytest.Stopped("s3", "over", time.Now().Add(-time.Minute)),
+	)
+	stand.Hold("tester", "s2")
+	stand.Hold("writer", "s3")
+	if holder, err := client.Role(t.Context(), "tester"); err != nil || holder.SessionID != "s2" || holder.State != envoy.StateUnresponsive ||
+		holder.Title != "asleep" || !slices.Equal(holder.Capabilities, []string{"btw"}) || len(seen.errors) != 0 {
+		t.Fatalf("the holder that is away = %+v, %v, with failures %v, want it unresponsive", holder, err, seen.errors)
+	}
+	if _, err := client.Role(t.Context(), "writer"); !errors.Is(err, envoy.ErrNoRoleHolder) || !strings.Contains(err.Error(), "role writer holder s3 lapsed; claim retained") || len(seen.errors) != 0 {
+		t.Fatalf("a role whose holder stopped: %v, with failures %v, want ErrNoRoleHolder in the listener's words", err, seen.errors)
+	}
+	if asked := stand.Asked(); !slices.Equal(asked, []string{"role reviewer", "role nobody", "role tester", "holder s2", "role writer"}) {
+		t.Errorf("asked %v", asked)
+	}
+	if _, err := client.Session(t.Context(), "s2"); err == nil || len(seen.errors) != 1 || !strings.Contains(seen.errors[0], "a session route") {
+		t.Errorf("a second read of the holder that is away: %v, with failures %v", err, seen.errors)
+	}
+	seen.errors = nil
 	if _, err := client.Session(t.Context(), "s1"); err == nil || len(seen.errors) != 1 || !strings.Contains(seen.errors[0], "a session route") {
 		t.Errorf("a read of a session at the listener: %v, with failures %v", err, seen.errors)
 	}

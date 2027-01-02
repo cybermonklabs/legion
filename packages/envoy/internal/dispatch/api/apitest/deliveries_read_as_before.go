@@ -254,6 +254,10 @@ func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSessi
 		}
 		if call.Ask == envoytest.AskResolve {
 			switch sessions[call.Send.Session].Answer {
+			case ReadAsBeforeSilent:
+				defer listener.Calls.Holding()()
+				<-ctx.Done()
+				return ctx.Err()
 			case ReadAsBeforeNoReceiver:
 				return envoytest.Outcome(listenerwire.DispatchOutcomeNoReceiver, "")
 			case ReadAsBeforeAnswersStopped, ReadAsBeforeDuplicateStopped:
@@ -264,14 +268,9 @@ func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSessi
 		}
 		return listener.refusal(call.Send.Session)
 	})
-	listener.Landed(func(ctx context.Context, send envoytest.Send) error {
-		switch sessions[send.Session].Answer {
-		case ReadAsBeforeMaybeStored:
+	listener.Landed(func(_ context.Context, send envoytest.Send) error {
+		if sessions[send.Session].Answer == ReadAsBeforeMaybeStored {
 			return envoytest.Unacknowledged()
-		case ReadAsBeforeSilent:
-			defer listener.Calls.Holding()()
-			<-ctx.Done()
-			return ctx.Err()
 		}
 		return nil
 	})

@@ -82,10 +82,14 @@ func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
 	reads := &holderReads{Envoy: envoytest.New(t), answer: nobodyHolds}
 	reads.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskStore {
+		if call.Sends() || call.Ask == envoytest.AskStore {
 			t.Errorf("Envoy was asked %s, want no message to a role sent past the role service", call)
 		}
 		return nil
+	})
+	reads.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the listener was asked %s %s, want no message to a role sent past the role service", r.Method, r.URL)
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 	reads.AnswerEachRole(func(w http.ResponseWriter, r *http.Request) {
 		reads.mu.Lock()

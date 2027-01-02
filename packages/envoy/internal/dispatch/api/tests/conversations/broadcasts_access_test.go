@@ -254,10 +254,9 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 	}
 }
 
-// The listener probes a session that has no registration and whose record it holds, which can take a
-// second or answer 503, and answers 404 at once for an id it knows nothing of. So a send that reads a
-// session its sender does not see tells that person, by the wait or by the refusal, that the session
-// exists. Here each read of VAULT's session fails: a person who does not see
+// Envoy probes a session that it holds no more than a record of, which can take a second or end with no
+// answer, and says at once that it knows nothing of any other id. So a send that reads a session its sender
+// does not see tells that person, by the wait or by the refusal, that the session exists. Here each read of VAULT's session fails: a person who does not see
 // VAULT gets the same refusal for that session as for a missing one, and for both before any session is
 // read. A send that also names a session she sees reads that one alone. The control is a person who
 // sees VAULT: that send reads the session and is refused for the failed probe.

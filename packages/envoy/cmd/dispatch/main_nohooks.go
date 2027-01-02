@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -25,6 +26,8 @@ func testHookAgentStream() agentstream.Source { return nil }
 func testHookAgentPublisher() core.AgentPublisher { return nil }
 
 func testHookSessions(*startupState) {}
+
+func testHookSessionCalls(bootConfig, *envoybus.DispatchSessions) {}
 
 func applyStagedSetting(bootConfig) {}
 

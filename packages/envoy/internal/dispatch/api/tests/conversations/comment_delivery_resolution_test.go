@@ -256,8 +256,8 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	calls.On(clock)
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 	listener.Around(calls.Took)
-	listener.Before(func(context.Context, envoytest.Call) error {
-		if registryUnavailable.Load() {
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if registryUnavailable.Load() && call.LooksUp("s1") {
 			return envoytest.Unavailable("no Envoy answers")
 		}
 		return nil

@@ -108,12 +108,11 @@ func (w *takeOverTries) Answer(t *testing.T, answered <-chan *httptest.ResponseR
 // the mention's delivery intent is the first destination of the comment's event on s1's key, and
 // the route's copy is decided behind it once the mention has settled (D4, decidePostIntentCopy
 // in internal/dispatch/outbox) - skipped where the mention reached s1, and sent under the failed
-// mention's own key where it did not. The listener being replaced when the comment is written -
-// its registry read answered 503 once - changes nothing here: the comment's request resolves no
-// mention at all, and the relay resolves it when it sends it, taking the listener take-over's
-// retries there (dispatch://INFRA-7343). The server runs on a fake clock at the production
-// take-over window, moved through the backoff between two of the relay's lookups and never
-// through a lookup's bound (takeOverTries, settledCommentDeliveriesOn).
+// mention's own key where it did not. Envoy being replaced when the comment is written - the first
+// read of s1 gets no answer - changes nothing here: the comment's request resolves no mention at
+// all, and the relay resolves it when it sends it, taking the take-over's retries there. The server
+// runs on a fake clock at the production take-over window, moved through the backoff between two of
+// the relay's lookups and never through a lookup's bound (takeOverTries, settledCommentDeliveriesOn).
 func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)

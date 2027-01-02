@@ -808,9 +808,7 @@ func TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent(t *testing.T) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.NewMentionListener(t)
-			lookups := func() int {
-				return listener.Calls(envoytest.AskPresent, "") + listener.Calls(envoytest.AskRead, "")
-			}
+			lookups := func() int { return len(listener.Asked()) }
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
 			})

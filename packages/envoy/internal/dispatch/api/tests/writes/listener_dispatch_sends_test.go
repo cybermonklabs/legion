@@ -116,42 +116,31 @@ func (s *sendWatch) Answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
-type storedSends struct {
-	*envoybus.Publisher
+type countedSends struct {
+	dispatchenvoy.SessionsClient
 	count atomic.Int32
 }
 
-func newStoredSends(t *testing.T, natsURL string) *storedSends {
+func (s *countedSends) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
+	s.count.Add(1)
+	return s.SessionsClient.Resolve(ctx, request, limitPassed)
+}
+
+func newSendsPublisher(t *testing.T, natsURL string) *envoybus.Publisher {
 	t.Helper()
 	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{natsURL}, testnats.SeedOnly(""), natsgrant.DispatchPublisherReplyPrefix("test-dispatch"), envoybus.PublisherClocks{})
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher of sends: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	return &storedSends{Publisher: publisher}
-}
-
-func (s *storedSends) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
-	ack, err := s.Publisher.PublishStoredAck(ctx, subject, item, id)
-	if err == nil {
-		s.count.Add(1)
-	}
-	return ack, err
-}
-
-func (s *storedSends) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, send listenerwire.DirectSend, epoch string) (envoybus.StoredAck, error) {
-	ack, err := s.Publisher.PublishDirectSend(ctx, subject, item, id, send, epoch)
-	if err == nil {
-		s.count.Add(1)
-	}
-	return ack, err
+	return publisher
 }
 
 type dispatchSendRig struct {
 	server   *listenerservertest.Server
 	sends    *sendWatch
-	stored   *storedSends
-	sessions dispatchenvoy.SessionsClient
+	stored   *envoybus.Publisher
+	sessions *countedSends
 	url      string
 	database *store.Store
 	dispatch http.Handler
@@ -164,7 +153,7 @@ func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ..
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
 	rig := &dispatchSendRig{
-		server: server, sends: sends, stored: newStoredSends(t, server.NATSURL()), sessions: server.DispatchSessions(t),
+		server: server, sends: sends, stored: newSendsPublisher(t, server.NATSURL()), sessions: &countedSends{SessionsClient: server.DispatchSessions(t)},
 		url: front.URL, database: migratedDispatchDatabase(t),
 	}
 	tokenFile := server.AccountTokenFile(t)
@@ -437,7 +426,7 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	if frames := planner.Heard(t, []string{"Please take this one."})["Please take this one."]; len(frames) == 0 {
 		t.Fatalf("no frame %s received carries the comment's body", planner.ID)
 	}
-	if sent := rig.stored.count.Load(); sent != 1 {
+	if sent := rig.sessions.count.Load(); sent != 1 {
 		t.Fatalf("Dispatch made %d sends for one mention, want one", sent)
 	}
 }
@@ -471,7 +460,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 		}
 	}
 	rig.awaitBroadcastDeliveries(t, created.ID)
-	if sent := rig.stored.count.Load(); sent != 2 {
+	if sent := rig.sessions.count.Load(); sent != 2 {
 		t.Fatalf("Dispatch made %d sends for a broadcast to two sessions, want one to each", sent)
 	}
 }
@@ -1213,7 +1202,7 @@ func (r directReceiver) Resolve(ctx context.Context, request listenerwire.SendsR
 }
 
 type enrolledSends struct {
-	*storedSends
+	*envoybus.Publisher
 	streamID, session, epoch string
 	recorded                 func(ctx context.Context, eventID string)
 	mu                       sync.Mutex
@@ -1256,7 +1245,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	var settledOnce sync.Once
 	unhold := func() { settledOnce.Do(func() { close(settle) }) }
 	listener := envoytest.New(t, envoytest.Live(sessionID, "Receiver", rigCapabilities...))
-	enrolled := &enrolledSends{storedSends: newStoredSends(t, testnats.URL(t)), streamID: sends.StreamID(), session: sessionID, epoch: epoch}
+	enrolled := &enrolledSends{Publisher: newSendsPublisher(t, testnats.URL(t)), streamID: sends.StreamID(), session: sessionID, epoch: epoch}
 	if row.holdSettlement {
 		enrolled.recorded = func(ctx context.Context, eventID string) {
 			publication <- eventID

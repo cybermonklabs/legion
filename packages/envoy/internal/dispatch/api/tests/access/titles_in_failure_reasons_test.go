@@ -79,7 +79,10 @@ func (l *reasonListener) set(change func(*reasonListener)) {
 	l.Forget(slices.Collect(maps.Keys(l.titles))...)
 	change(l)
 	for id, title := range l.titles {
-		session := envoytest.Live(id, title, "btw").SeenAt(l.seen[id])
+		session := envoytest.Live(id, title, "btw")
+		if seen := l.seen[id]; !seen.IsZero() {
+			session = envoytest.Away(id, title, seen, "btw")
+		}
 		if id == l.steers {
 			session.Capabilities = append(session.Capabilities, "steer")
 		}

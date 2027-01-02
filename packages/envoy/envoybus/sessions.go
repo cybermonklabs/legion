@@ -55,6 +55,7 @@ type DispatchSessions struct {
 	presenceState     ReplyState
 	presenceWords     string
 	presenceConfirmed bool
+	callDeadline      clock.Deadline
 }
 
 // ConnectDispatchSessions connects in the background, as Dispatch's identity. It refuses an empty
@@ -134,7 +135,7 @@ func dispatchAnswerError(id, echoed, outcome, reason, words string, retry int64)
 }
 
 func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, limitPassed func() bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
+	ctx, cancel := s.callDeadline.WithTimeout(clock.Real(), ctx, dispatchCallWindow)
 	defer cancel()
 	answer, err := askDispatch(ctx, s, endpoint, request, acts, limitPassed, decode, verdict)
 	var unavailable *ErrUnavailable

@@ -166,6 +166,17 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
+- A Dispatch test that needs Envoy to answer, and not the real listener, takes `packages/envoy/internal/dispatch/envoy/envoytest`.
+  `New(t, sessions...)` is an Envoy that answers what an `envoy.Direct` asks from rows that the test sets: the presence records, the roles, the follows, the successors, and what each send resolves to.
+  `Directory` gives a server that directory, and `Direct` gives it to a test that builds its own dependencies.
+  A row holds what Envoy's own stores hold, so a session that is away is an old presence record (`Away`), and the code under test reads the state from its age.
+  A hook (`Before`, `Landed`) sees each call before its answer, and may hold it, or fail it with an error in Envoy's own shape (`Unavailable`, `Refused`, `Unacknowledged`).
+  `Sends`, `Asked` and `Each` are what it took and what it was asked, in order.
+  Its `URL` answers only what Dispatch still asks the listener: who holds a role, a send for a role, and a publish where the test answers one (`AnswerPublish`).
+  For a role whose holder is not live it refuses as the listener does, and each refusal that calls the holder unresponsive allows one read of that session in the registry.
+  Any other session route asked at the `URL` fails the test.
+  It opens no NATS connection and stores nothing, so a test of a built Dispatch process puts it behind a NATS server (`busEnvoy` in `cmd/dispatch`), and a test whose subject is the listener's own rule runs the real listener.
+
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another process can bind it and accept a dial the test expects refused, and can answer a dial meant for the closed server, HTTP included.
   A test that needs the port part splits the held address with `net.SplitHostPort` rather than releasing a listener after reading its port.

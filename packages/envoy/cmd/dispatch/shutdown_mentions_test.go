@@ -106,7 +106,7 @@ func TestAMentionRelayObservesItsSendOnceTheStreamAcknowledges(t *testing.T) {
 	listener := newHandoverListener(t)
 	defer listener.letAnswer()
 	database := storetest.Open(t)
-	env := listener.env()
+	env := listener.untilGiveUp(listener.env())
 	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = testwait.PastTheRun.String()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: listener.natsURL, Env: env})
 	process.waitHealthy(t)
@@ -157,7 +157,7 @@ func TestAMentionRelayObservesItsSendOnceTheStreamAcknowledges(t *testing.T) {
 		}
 		return state == "sent"
 	})
-	if got := listener.handedComments(); !maps.Equal(got, map[receipt]int{{comment, "s1"}: 1}) {
+	if got := listener.handedComments(); !maps.Equal(got, map[receipt]int{firstMention(comment, "s1"): 1}) {
 		t.Fatalf("the stream took %v, want the mention for s1 once", got)
 	}
 	var observed string
@@ -291,14 +291,17 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 	}
 }
 
-type receipt struct{ comment, session string }
+type receipt struct{ key, session string }
+
+func firstMention(comment, session string) receipt {
+	return receipt{model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1), session}
+}
 
 func (l *handoverListener) handedComments() map[receipt]int {
 	got := map[receipt]int{}
 	for _, send := range l.Sends() {
 		if !send.Duplicate {
-			comment, _, _ := strings.Cut(send.Key, ":")
-			got[receipt{comment, send.Session}]++
+			got[receipt{send.Key, send.Session}]++
 		}
 	}
 	return got
@@ -307,8 +310,7 @@ func (l *handoverListener) handedComments() map[receipt]int {
 func (l *handoverListener) sendCounts() map[receipt]int {
 	got := map[receipt]int{}
 	for _, asked := range l.Questions() {
-		comment, _, _ := strings.Cut(asked.key, ":")
-		got[receipt{comment, asked.session}]++
+		got[receipt{asked.key, asked.session}]++
 	}
 	return got
 }
@@ -364,8 +366,8 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 		default:
 		}
 		counts := listener.sendCounts()
-		return readWith(counts, killed.Output), counts[receipt{inFlight, "s1"}] > 0 &&
-			counts[receipt{inFlight, "s2"}] > 0 && counts[receipt{inFlight, "s3"}] > 0
+		return readWith(counts, killed.Output), counts[firstMention(inFlight, "s1")] > 0 &&
+			counts[firstMention(inFlight, "s2")] > 0 && counts[firstMention(inFlight, "s3")] > 0
 	})
 	queued := killed.mention(t, key, "Queued behind it.", "session:s1")
 
@@ -387,13 +389,15 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 
 	want := map[receipt]int{
-		{inFlight, "s1"}: 1, {inFlight, "s2"}: 1, {inFlight, "s3"}: 1, {queued, "s1"}: 1,
+		firstMention(inFlight, "s1"): 1, firstMention(inFlight, "s2"): 1, firstMention(inFlight, "s3"): 1, firstMention(queued, "s1"): 1,
 	}
 	if got := listener.handedComments(); !maps.Equal(got, want) {
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 	for send, count := range listener.sendCounts() {
-		if send.comment == inFlight && count-atKill[send] != 1 {
+		if _, wanted := want[send]; !wanted {
+			t.Errorf("Envoy was asked about %d sends of %v, want sends of %v alone", count, send, want)
+		} else if send != firstMention(queued, "s1") && count-atKill[send] != 1 {
 			t.Errorf("the next process made %d sends of %v, want the one resend under its key (Envoy was asked %d times by the kill)",
 				count-atKill[send], send, atKill[send])
 		}
@@ -509,7 +513,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Errorf("the last send reached Envoy %v after the old process exited, want within %v", lastSend, bound)
 	}
 
-	want := map[receipt]int{{inFlight, "s1"}: 1, {queued, "s1"}: 1, {drained, "s2"}: 1}
+	want := map[receipt]int{firstMention(inFlight, "s1"): 1, firstMention(queued, "s1"): 1, firstMention(drained, "s2"): 1}
 	if got := listener.handedComments(); !maps.Equal(got, want) {
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
@@ -518,7 +522,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	t.Logf("the sends that Envoy was asked about: %v", sends)
 	for send, count := range sends {
 		bound := 1
-		if send.comment == inFlight {
+		if send == firstMention(inFlight, "s1") {
 			bound = 2
 		}
 		if _, wanted := want[send]; !wanted || count > bound {

@@ -174,4 +174,9 @@ func TestAPrivateSideQuestionEndsForASessionWithoutTheProject(t *testing.T) {
 	if tries := rig.tries.Load(); tries != 1 {
 		t.Errorf("the refused question was tried %d times, want once", tries)
 	}
+	for _, call := range rig.Listener.Each(envoytest.AskResolve) {
+		if call.Send.PrivateTo != "RWD" {
+			t.Errorf("the question to %s names the project %q, want RWD", call.Send.Session, call.Send.PrivateTo)
+		}
+	}
 }

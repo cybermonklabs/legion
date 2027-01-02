@@ -5,9 +5,11 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -56,6 +58,7 @@ func (e *Envoy) serveListener(w http.ResponseWriter, r *http.Request) {
 	publish := e.publish
 	e.mu.Unlock()
 	role, aboutRole := strings.CutPrefix(r.URL.Path, "/v1/roles/")
+	holder, aboutSession := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 	var send listenerwire.SendRequest
 	sends := r.URL.Path == "/v1/messages/send"
 	if sends {
@@ -64,7 +67,9 @@ func (e *Envoy) serveListener(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
-	case sends && send.Role == "", strings.HasPrefix(r.URL.Path, "/v1/sessions"), strings.HasPrefix(r.URL.Path, "/v1/registry/"), strings.HasPrefix(r.URL.Path, "/v1/interests/"):
+	case aboutSession && e.owesHolder(r, holder):
+		e.answerHolder(w, r, holder)
+	case sends && send.Role == "", strings.HasPrefix(r.URL.Path, "/v1/sessions"), aboutSession, strings.HasPrefix(r.URL.Path, "/v1/interests/"):
 		e.t.Errorf("Dispatch asked the listener %s %s, a session route: at DISPATCH_SESSION_DELIVERY=envoy it asks Envoy's public interfaces alone", r.Method, r.URL)
 		http.NotFound(w, r)
 	case sends:
@@ -93,15 +98,73 @@ func (e *Envoy) answerRole(w http.ResponseWriter, r *http.Request, role string) 
 		answer(w, r)
 		return
 	}
-	session, known := e.session(holder)
-	if holder == "" || !known {
+	if holder == "" {
 		WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + role, Reason: roleholder.Unclaimed})
 		return
 	}
-	WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
-		Role: role, Holder: holder, HolderState: listenerwire.SessionState(session.Probe), Title: session.Title, Dir: session.Dir,
-		MachineID: session.MachineID, Host: session.Host, Capabilities: session.Capabilities,
-	})
+	session, known := e.session(holder)
+	if known && session.Probe == listenerwire.ResolvedLive {
+		WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
+			Role: role, Holder: holder, HolderState: listenerwire.SessionLive, Title: session.Title, Dir: session.Dir,
+			MachineID: session.MachineID, Host: session.Host, Capabilities: session.Capabilities,
+		})
+		return
+	}
+	refusal := listenerwire.RoleRefusal{
+		Reason: roleholder.HolderLapsed, Holder: holder, HolderState: listenerwire.SessionGone, ClaimReleased: new(false),
+	}
+	lastSeen := "last seen unavailable"
+	if known {
+		seen := session.lastSeen(time.Now())
+		refusal.LastSeen, lastSeen = &seen, fmt.Sprintf("last seen %d", seen)
+	}
+	refusal.Error = fmt.Sprintf("role %s holder %s lapsed; claim retained (%s)", role, holder, lastSeen)
+	if known && !session.Unrecorded && session.resolved(time.Now()) == listenerwire.ResolvedUnresponsive {
+		refusal.HolderState = listenerwire.SessionUnresponsive
+		e.mu.Lock()
+		e.owed[holder]++
+		e.mu.Unlock()
+	}
+	WriteJSON(w, http.StatusNotFound, refusal)
+}
+
+func (e *Envoy) owesHolder(r *http.Request, holder string) bool {
+	if r.Method != http.MethodGet || r.URL.RawQuery != "include="+listenerwire.SessionUnresponsive {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.owed[holder] == 0 {
+		return false
+	}
+	e.owed[holder]--
+	return true
+}
+
+func (e *Envoy) answerHolder(w http.ResponseWriter, r *http.Request, holder string) {
+	if err := e.begin(r.Context(), Call{Ask: AskHolder, Sessions: []string{holder}}); err != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: err.Error()})
+		return
+	}
+	session, known := e.session(holder)
+	if !known {
+		WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Error: contracts.NoLiveSession + " " + holder})
+		return
+	}
+	info := listenerwire.SessionInfo{
+		SessionID: holder, State: listenerwire.SessionState(session.resolved(time.Now())), Title: session.Title, Dir: session.Dir,
+		MachineID: session.MachineID, Host: session.Host, MachineLabel: session.MachineLabel,
+		Capabilities: listed(session.Capabilities), Roles: listed(session.Roles), Topics: []string{},
+		LastSeen: session.lastSeen(time.Now()), Plugin: session.Plugin, PluginVersion: session.PluginVersion,
+	}
+	if place := session.TmuxPlace; place != nil {
+		info.TmuxPlace = &listenerwire.TmuxPlace{
+			Socket: place.Socket, ServerPID: place.ServerPID, SessionName: place.SessionName,
+			WindowID: place.WindowID, WindowIndex: int(place.WindowIndex), WindowName: place.WindowName,
+			PaneID: place.PaneID, PaneIndex: int(place.PaneIndex), Layout: place.Layout, Zoomed: place.Zoomed,
+		}
+	}
+	WriteJSON(w, http.StatusOK, info)
 }
 
 func (e *Envoy) takeRoleSend(w http.ResponseWriter, r *http.Request, request listenerwire.SendRequest) {
@@ -132,11 +195,9 @@ func (e *Envoy) takeRoleSend(w http.ResponseWriter, r *http.Request, request lis
 		return
 	}
 	id := contracts.AgentSendDedupeKey(send.Session, send.Key)
-	e.mu.Lock()
-	send.Duplicate = e.stored[id]
-	e.stored[id] = true
 	send.EventID = cmp.Or(send.EventID, "event-of-"+send.Key)
-	e.sends = append(e.sends, send)
+	e.mu.Lock()
+	send = e.keepLocked(send, id)
 	landed, answer := e.landed, e.roleSend
 	e.mu.Unlock()
 	if answer != nil {

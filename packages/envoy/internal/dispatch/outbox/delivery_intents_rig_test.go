@@ -98,7 +98,11 @@ func relayAPI(
 	for _, option := range options {
 		option(&input)
 	}
-	if stand, found := envoytest.At(listener); found && input.EnvoyDirectory == nil {
+	if input.EnvoyDirectory == nil {
+		stand, found := envoytest.At(listener)
+		if !found {
+			t.Fatalf("no stand-in of Envoy answers at %q, and the test gives the server no directory of sessions", listener)
+		}
 		input.EnvoyDirectory = stand.Directory(input.Clock)
 	}
 	input.RolesAtService = input.RoleSender != nil
@@ -735,6 +739,7 @@ const standInKeptUntil = 1762000000000
 
 type standInListener struct {
 	*envoytest.Envoy
+	t     *testing.T
 	lanes *agentLanes
 
 	mu          sync.Mutex
@@ -808,7 +813,7 @@ func (s standInSend) String() string {
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
 	l := &standInListener{
-		Envoy: envoytest.New(t),
+		Envoy: envoytest.New(t), t: t,
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{}, moves: map[string]uint64{},
 		roleOutages: map[string]bool{}, held: map[string]chan struct{}{}, arrived: map[string]int{},
 	}
@@ -890,8 +895,11 @@ func (l *standInListener) landed(_ context.Context, send envoytest.Send) error {
 		return nil
 	}
 	taken := standInSend{session: send.Session, key: send.Key, attempt: attemptOfFrame(send.Payload), frame: send.Payload, answered: sendStored}
-	if l.lanes.store(send.Session, contracts.AgentSendDedupeKey(send.Session, send.Key), sendOf(send.Key), "") {
+	if send.Duplicate {
 		taken.answered = sendDuplicate
+	}
+	if held := l.lanes.store(send.Session, contracts.AgentSendDedupeKey(send.Session, send.Key), sendOf(send.Key), ""); held != send.Duplicate {
+		l.t.Errorf("the answer that Dispatch gets is %v, and the subject held the message before: %t", taken, held)
 	}
 	l.settle(send.EventID, taken)
 	return nil

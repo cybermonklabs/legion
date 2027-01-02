@@ -16,9 +16,6 @@ type listenerHold struct {
 	arrived chan string
 	release chan struct{}
 	once    sync.Once
-
-	mu   sync.Mutex
-	seen map[string]bool
 }
 
 func (h *listenerHold) Release() { h.once.Do(func() { close(h.release) }) }
@@ -34,13 +31,7 @@ func (h *listenerHold) await(ctx context.Context, subject string) error {
 		return nil
 	default:
 	}
-	h.mu.Lock()
-	first := !h.seen[subject]
-	h.seen[subject] = true
-	h.mu.Unlock()
-	if first {
-		h.arrived <- subject
-	}
+	h.arrived <- subject
 	select {
 	case <-h.release:
 		return nil
@@ -95,7 +86,7 @@ func (f *fakeListener) setSessions(sessions ...envoytest.Session) {
 func (f *fakeListener) sessionListings() int { return f.Calls(envoytest.AskRoles, "") }
 
 func (f *fakeListener) hold(ask string) *listenerHold {
-	hold := &listenerHold{arrived: make(chan string, 4096), release: make(chan struct{}), seen: map[string]bool{}}
+	hold := &listenerHold{arrived: make(chan string, 4096), release: make(chan struct{})}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if previous := f.holds[ask]; previous != nil {

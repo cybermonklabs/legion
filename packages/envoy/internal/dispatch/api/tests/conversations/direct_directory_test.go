@@ -87,6 +87,11 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 	if want := map[string]string{"session:s1": "sent", "session:s2": "failed"}; !maps.Equal(ended, want) || refused != 1 {
 		t.Errorf("the mentions ended %v after %d questions of the session without the project, want %v after one", ended, refused, want)
 	}
+	for _, call := range listener.Envoy.Each(envoytest.AskResolve) {
+		if call.Send.PrivateTo != "TEST" {
+			t.Errorf("the mention of %s names the project %q, want TEST", call.Send.Session, call.Send.PrivateTo)
+		}
+	}
 	if stored := listener.Sends(); len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
 		t.Errorf("the stream stored %+v, want the comment for the session with the project alone", stored)
 	}

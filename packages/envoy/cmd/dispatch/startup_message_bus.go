@@ -137,6 +137,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)
 			state.exitBoot()
 		}
+		testHookSessionCalls(boot, sessions)
 		clients = append(clients, natsExitClient{"sessions", sessions.Close}, natsExitClient{"session-sends", sends.Close})
 		state.natsAccess = append(state.natsAccess,
 			natsAccess{name: sessionEndpointReplies, right: sessions},

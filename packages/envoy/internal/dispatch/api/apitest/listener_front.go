@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -93,27 +94,38 @@ func (f *SessionsFront) answer(r *http.Request) (any, error) {
 		return f.Read(r.Context(), request)
 	case "present":
 		held, err := f.Present(r.Context(), asked.SessionIDs)
-		return presenceRows(maps.Values(held)), err
+		if err != nil {
+			return nil, err
+		}
+		return presenceRows(maps.Values(held))
 	case "every-session":
 		held, err := f.EverySession(r.Context())
-		return presenceRows(slices.Values(held)), err
+		if err != nil {
+			return nil, err
+		}
+		return presenceRows(slices.Values(held))
 	default:
 		return nil, fmt.Errorf("the front answers no question %q", question)
 	}
 }
 
-func presenceRows(held iter.Seq[presence.SessionPresence]) []map[string]any {
+func presenceRows(held iter.Seq[presence.SessionPresence]) ([]map[string]any, error) {
 	rows := []map[string]any{}
 	for session := range held {
 		for _, entry := range session.Entries {
-			if entry.Record != nil {
-				rows = append(rows, map[string]any{
-					"session_id": session.SessionID, "stored_at": entry.StoredAt.UnixMilli(), "record": entry.Record,
-				})
+			if entry.Record == nil {
+				continue
 			}
+			record, err := native.EncodePresence(*entry.Record)
+			if err != nil {
+				return nil, fmt.Errorf("encode the presence record of session %s: %w", session.SessionID, err)
+			}
+			rows = append(rows, map[string]any{
+				"session_id": session.SessionID, "stored_at": entry.StoredAt.UnixMilli(), "record": json.RawMessage(record),
+			})
 		}
 	}
-	return rows
+	return rows, nil
 }
 
 // Refuse answers each change of session's record with an error, and the listener gets none.
