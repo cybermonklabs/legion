@@ -293,6 +293,9 @@ The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new chec
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
 It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+It waits for that one table and does not ask with `nowait`: a table such as `artifacts` is so seldom free that a release that never waits for it does not get through.
+Only `20261229071433_document_block_texts_kept_text` is exempt, by the mark `nowait` in that list, because its table is free in about 71% of the samples.
+`lock table` on a view also locks the tables under it, so a migration that replaces a view waits for it with no such statement.
 One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
@@ -324,6 +327,15 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+
+- To rename a table or a column with no second column and no double write, first ship a plain view over the table that already has the new names (`20261229010500_document_block_text_store`).
+  Send every write through that view, and every read through a name that also stands after the rename: that view or another view of the table.
+  A later release renames the table's column while keeping the view (`20261229071433_document_block_texts_kept_text`), and a server of the release before still reads and saves.
+  Set `security_invoker = on`, or the view judges the table's rights and row policies for its owner and not for the caller.
+  PostgreSQL refuses `COPY … FROM`, and so Go's `CopyFrom`, on a plain view: such a writer keeps the table's name and changes with the rename.
+  Rename in a migration that locks the table alone: a view follows a renamed column by itself, and a rename that also waited for a view could deadlock with a reader that holds the view and waits for the table.
+  Replace a view in a later migration of its own.
+  In the release that ships the view, add a test that applies the rename by hand and then runs each write and read of that build, since a text search misses SQL that a program puts together from parts.
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.

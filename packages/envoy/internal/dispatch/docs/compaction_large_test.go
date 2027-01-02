@@ -58,7 +58,7 @@ func TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs(t *testing.T)
 	room := createDocument(t, database, "Earlier.")
 	p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base, f.predecessor)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, lettersBehindAMissingOne(73, maxUpdateItems-1), nil); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: lettersBehindAMissingOne(73, maxUpdateItems-1)}); err != nil {
 		t.Fatalf("store the part that waits: %v", err)
 	}
 	stored := storedRows(t, database, room)
@@ -230,7 +230,7 @@ func landWaitingEdits(t *testing.T, compacted bool, letters ...int) {
 		page := copyPageDocument(t, base, client)
 		text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "paragraph"))
 		missing = append(missing, docspeer.Transact(page, func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "y", nil) }))
-		if _, _, err := p.AppendGuardedUpdate(ctx, room, lettersWithGaps(client, count, count), nil); err != nil {
+		if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: lettersWithGaps(client, count, count)}); err != nil {
 			t.Fatalf("store the letters of client %d that wait: %v", client, err)
 		}
 		waiting += count

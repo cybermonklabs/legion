@@ -1639,6 +1639,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts.
   Where a person made such a "change", the next version names the people who then had the document open for writing in that process: where the update puts in text or a block, or changed the text of that process's own document.
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
+  Such an update is judged whole, though it is stored in two parts, what it puts in and what it takes out, and a removal that already waits counts for nobody when a page sends it again.
   An update that only sets attributes, as a page does by itself for a heading's id, names nobody.
 
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
@@ -2649,6 +2650,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The version pass of the `worker` role later turns older versions into deltas, each against a later version, and leaves some of them whole, so that no version is more than 15 steps from a whole text.
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+  The view `document_block_history` is the one exception: its function `public.document_block_history_text` follows one block's text through the stored deltas itself, checks the length and the SHA-256 of that text, and calls `artifact_version_text` where it cannot follow or that check fails.
+  A change of how a delta is stored changes both functions.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
@@ -4775,7 +4778,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A drain that meets such a lane reads it again later with the role's lock free, so one damaged message holds up no other lane of the role.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
+  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the block text compaction pass, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A late delete in NATS can remove an intake's durable, so the intake's hold records the position from which the next holder creates it again.
   A NATS server that sees no leader answers from its own copy, so an end of the stream before a message that an intake was handed moves no position until a stored message shows that the stream lost messages.
@@ -5905,12 +5908,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
-- A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
-  That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
-  The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
-  A server that asks the view reads each text right on both sides of that migration; one that asks the table takes a block with such a text for removed.
-  That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
+- A document block's text at a version is read only through the view `document_block_history`; the block index (`internal/dispatch/refs/blocks.go`) writes whole texts, and the pass (`internal/dispatch/refs/block_text_compaction.go`) replaces eligible past texts with ranges in `document_block_texts`.
+  Saves name the plain view `document_block_text_store`, with the text in `kept_text`, so the release before the column rename keeps saving and reading.
+  The table keeps its name and the column `kept_text` holds only whole texts.
+  A long past untyped text or plan task stands only in its version: its row holds the byte range, SHA-256, opening and version number instead.
+  The view cuts that range without building the version and refuses a read whose SHA-256 differs; damage elsewhere in the version does not stop it.
+  Every write of `kept_text`, a removal included, clears the mark in the same transaction, so a save or second indexing can replace a shortened text.
+  The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old, so a copy that takes one table after another within twelve hours holds each text whole.
+  Every six hours it reads only the documents with a block text written after the last such pass began, less those twelve hours and one more for a write that was still open: a text becomes past when a later version arrives, when its own version turns old enough, or when an indexing writes a text at a version that is old already, and each of the three follows a write.
+  Each indexing that writes a text, and each new version, records the time in `document_block_versions.texts_written_at`, so a new writer of block texts goes through `BlockIndexing.Queue` or records it too.
+  Every seven days it reads the whole table, which finds the texts of a writer that records no such time and tries again what it skipped.
+  A save waits only for the update of a batch, which stays under a second and checks the key to `artifact_versions` itself, since no statement limit bounds a commit that waits for it; a batch of one version has five seconds to rebuild that version, since no smaller batch could shorten its texts.
+  The pass goes past a version that it cannot rebuild, for want of time or because its stored form is damaged, and past a single text whose row another transaction holds; each stays whole, and every other error stops the pass at its place until the next try.
+  The whole-table pass gives way to a due short pass between two batches, so its length does not delay a text that just became past.
+  After a short pass ends, the next waits an hour at least, so the whole-table pass goes on where each short pass takes six hours or longer.
+  `document_block_text_compaction` holds the pause, when each kind of pass is due and the place of each unfinished pass, which each batch writes in its own fenced transaction, so another process goes on where one stopped.
+  The place of the six-hourly pass is a document.
+  The next such pass counts from the time when this one first began, so it reads again each document that changed behind that place.
+  A read takes `text` only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
+  For a shortened text it also reads the text's document version, and any later versions that this one is stored against, with the caller's rights, and raises an error where a row policy hides one of them.
+  So all versions of a document need the same project, owner and parties.
+  The server alone keeps that true, and no constraint does: an agent's conversation, where each version of a file follows its own writer, holds files and images and no document (`agentOwnsFilesOnly`).
 
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).

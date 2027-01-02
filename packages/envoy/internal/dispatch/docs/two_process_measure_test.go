@@ -60,6 +60,12 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		commented      = "a comment's mark on First."
 		awaitedBold    = "bold on the agent's words"
 		awaitedRemoval = "the agent's words taken out"
+		writerLeft     = "the page's process stores the edit before it takes in the agent's, and the edit's writer leaves between the two"
+		refusedFirst   = "the page's process stores the edit before it takes in the agent's, after another process refused the text that waits"
+		idAndReplaced  = "the plan's id and another text in place of the agent's"
+		question       = "Should we ship?"
+		ontoOpenCopy   = "the page's process makes an agent's edit on a copy of its open document, which it took before the other's edit"
+		ontoStoredCopy = "the page's process makes an agent's edit on a copy of the stored document, which it took before the other's edit"
 		idAndAwaited   = "the plan's id and a text inside the agent's"
 	)
 	for _, c := range []struct {
@@ -98,11 +104,17 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: behind, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
 		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: measuredBefore, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
 		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: waitingFirst, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: writerLeft, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: refusedFirst, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true},
+		{name: "the page sets a heading's id in one update with a text that waits in place of the agent's", order: refusedFirst, agentReplaces: "Second.", pageRetypes: idAndReplaced, changed: true, version: true, named: true},
 		{name: "a text is typed again and the page sets a heading's id in one update", order: behind, agentReplaces: "Second.", pageRetypes: retypedWithID, changed: true, version: true, named: true},
 		{name: "the text that another page replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
 		{name: "the text that another page replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
 		{name: "a text beside another page's is typed again", order: measuredAfter, agentReplaces: "First.", pageRetypes: retyped, relayed: true},
 		{name: "the page sets only a heading's id and list labels beside another page's edit", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, relayed: true, changed: true},
+		{name: "the question that another page rewords is typed again", order: settled, agentReplaces: "we ship", pageRetypes: question, relayed: true, changed: true, version: true, named: true},
+		{name: "an agent and a person change one text", order: ontoOpenCopy, agentReplaces: "Second.", changed: true},
+		{name: "an agent and a person change one text", order: ontoStoredCopy, agentReplaces: "Second.", changed: true},
 	} {
 		arrives := ""
 		if c.relayed {
@@ -114,30 +126,36 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			database := storetest.Open(t)
 			document := createDocument(t, database, "# First")
 			page, gated := newGatedServiceInstance(t, database)
+			page.hooks = newTestHooks()
 			agent := newTestServiceOn(t, storetest.SecondProcess(t, database))
 			agent.settle = time.Hour
 			tap := relayTap{Transport: signalWireOf(database), relays: make(chan roombus.Relay, 64)}
 			agent.persistence.pgVersioned().roomBus = roombus.New(tap, agent.processID, roombus.Options{})
-			seedServiceText(t, page, document, "## Plan\n\nFirst.\n\nSecond.\n\n1. One\n2. Two\n")
+			text := "## Plan\n\nFirst.\n\nSecond.\n\n1. One\n2. Two\n"
+			if c.pageRetypes == question {
+				text += "\n" + aboveBoundAsk
+			}
+			seedServiceText(t, page, document, text)
 			settleCurrentGeneration(t, page, document)
-			bob := model.Actor{Kind: "user", ID: "bob"}
+			bob, carol := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "carol"}
 			page.addConnection(document, 1, bob)
 			room := page.srv.GetDoc(document)
 			parking := make(chan struct{})
-			parked := make(chan struct{}, 1)
+			parked := make(chan struct{}, 3)
 			page.beforeParkedAppend = func(string) {
 				parked <- struct{}{}
 				<-parking
 			}
 
-			var update []byte
+			var update, awaits []byte
 			var stored int64
 			agentsText := strings.TrimSuffix(c.agentReplaces, ".") + ", agent."
 			if c.agentDeletes {
 				agentsText = ""
 			}
 			parks := slices.Contains([]string{awaited, awaitedBold, awaitedRemoval}, c.pageRetypes)
-			waits := parks || c.pageRetypes == idAndAwaited
+			waits := parks || c.pageRetypes == idAndAwaited || c.pageRetypes == idAndReplaced
+			ontoCopy := c.order == ontoOpenCopy || c.order == ontoStoredCopy
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
 			storedHead := func() (head int64) {
 				t.Helper()
@@ -148,9 +166,12 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			agentWrites := func() {
 				t.Helper()
-				if c.relayed {
+				if c.relayed || ontoCopy {
 					if err := agent.warmLiveDocument(ctx, document); err != nil {
 						t.Fatalf("open the other page's room: %v", err)
+					}
+					if ontoCopy {
+						agent.addConnection(document, 1, carol)
 					}
 					otherRoom := agent.srv.GetDoc(document)
 					if err := crdt.ApplyUpdateV1(otherRoom, transactedEdit(t, otherRoom, replaceRun(c.agentReplaces, agentsText)), "peer"); err != nil {
@@ -222,10 +243,14 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			switch c.pageRetypes {
 			case awaited:
 				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
-			case idAndAwaited:
+			case idAndAwaited, idAndReplaced:
 				id := transactedEdit(t, room, setHeadingID("plan"))
-				text := transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
-				merged, err := crdt.MergeUpdatesV1(id, text)
+				edit := replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob.")
+				if c.pageRetypes == idAndReplaced {
+					edit = replaceRun(agentsText, "Second, bob.")
+				}
+				awaits = transactedEdit(t, agent.srv.GetDoc(document), edit)
+				merged, err := crdt.MergeUpdatesV1(id, awaits)
 				if err != nil {
 					t.Fatalf("join the page's two edits: %v", err)
 				}
@@ -238,8 +263,8 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				update = transactedEdit(t, room, commentOn("First."))
 			case derived:
 				update = transactedEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
-			case retyped:
-				update = retypeRunAsPeer(t, room, retyped)
+			case retyped, question:
+				update = retypeRunAsPeer(t, room, c.pageRetypes)
 			case retypedWithID:
 				id := transactedEdit(t, room, setHeadingID("plan"))
 				merged, err := crdt.MergeUpdatesV1(retypeRunAsPeer(t, room, retyped), id)
@@ -250,12 +275,29 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			gated.hold()
 			switch c.order {
-			case behind:
+			case behind, writerLeft, refusedFirst:
 				if !waits {
 					agentWrites()
 				}
 				pageTypes()
+				if c.order == refusedFirst {
+					ranges, err := insertedRanges(awaits)
+					if err != nil || len(ranges) != 1 {
+						t.Fatalf("the text that waits has the ranges %v (%v), want one", ranges, err)
+					}
+					elsewhere := NewPgVersioned(storetest.SecondProcess(t, database))
+					if _, _, err := elsewhere.RefuseGuarded(ctx, document, []crdt.ID{{Client: ranges[0].client, Clock: ranges[0].clock}}, errors.New("membership")); err != nil {
+						t.Fatalf("refuse the text that waits: %v", err)
+					}
+				}
 				pageStores()
+				if err := page.refusals.WaitContext(ctx); err != nil {
+					t.Fatalf("wait for the page's process to learn of the refusal: %v", err)
+				}
+				if c.order == writerLeft {
+					page.addConnection(document, 2, carol)
+					page.removeConnection(document, 1)
+				}
 				pageTakesIn()
 			case measuredBefore, waitingFirst, settled:
 				pageTypes()
@@ -287,11 +329,50 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				if _, err := joinedApplyOps(page, document, []model.EditOp{{Op: "replace", Find: "First.", With: "First, own."}}, agentVersionActor, nil); err != nil {
 					t.Fatalf("the write of the page's process: %v", err)
 				}
+			case ontoOpenCopy, ontoStoredCopy:
+				pageStores()
+				if c.order == ontoStoredCopy {
+					page.removeConnection(document, 1)
+					if err := page.Evict(ctx, document); err != nil {
+						t.Fatalf("close the page's room: %v", err)
+					}
+				}
+				if err := page.ArmLiveWritePause(document, PauseBeforeLock); err != nil {
+					t.Fatalf("arm the pause between the edit's copy and its lock: %v", err)
+				}
+				testcleanup.Add(t, func() { _, _ = page.ReleaseLiveWritePause(document, PauseBeforeLock) })
+				edited := make(chan error, 1)
+				go func() {
+					_, err := editInTurn(ctx, page, document, []model.EditOp{{Op: "replace", Find: "Second", With: "The second"}})
+					edited <- err
+				}()
+				if err := page.AwaitLiveWriteParked(testwait.Context(t), document, PauseBeforeLock); err != nil {
+					t.Fatalf("wait for the edit to hold its copy: %v", err)
+				}
+				agentWrites()
+				if !slices.Contains(latestVersionAuthors(t, agent, document), carol) {
+					t.Fatal("the other process's version does not name the person who wrote it")
+				}
+				if c.order == ontoOpenCopy {
+					pageTakesIn()
+				}
+				if released, err := page.ReleaseLiveWritePause(document, PauseBeforeLock); err != nil || !released {
+					t.Fatalf("release the edit = %v (%v), want it released", released, err)
+				}
+				if err := testwait.Receive(t, "the edit to commit", edited); err != nil {
+					t.Fatalf("the edit on the older copy: %v", err)
+				}
 			}
-			before := latestVersionNumber(t, page, document)
+			before, lastEvent := latestVersionNumber(t, page, document), latestEventID(t, database)
 			settleNow(page, document)
 			if c.order == settled {
 				pageStores()
+			}
+			if c.pageRetypes == question {
+				edits := askEventsOf(t, eventsAfter(t, database, lastEvent), "ask.edited", blockAskOn(t, page, document, "ship").ID)
+				if len(edits) != 1 || !edits[0].actor.SameAs(bob) {
+					t.Errorf("the settlement's ask.edited events are %+v, want one that names the page's user, as its version does", edits)
+				}
 			}
 			var changed bool
 			if err := database.Pool.QueryRow(ctx, `
@@ -330,6 +411,14 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			if newest != live {
 				t.Errorf("the newest version holds %q and the document %q, want them alike", newest, live)
+			}
+			if ontoCopy {
+				if !strings.Contains(newest, "The second, agent.") {
+					t.Errorf("the newest version holds %q, want both edits in it", newest)
+				}
+				if authors := latestVersionAuthors(t, page, document); slices.Contains(authors, carol) {
+					t.Errorf("the version of the agent's edit names %+v, want nobody of the other process", authors)
+				}
 			}
 			if latest := latestVersionNumber(t, page, document); latest != before+map[bool]int{true: 1}[c.version] {
 				t.Errorf("the settlement moved the newest version from %d to %d, want a new one: %v", before, latest, c.version)
@@ -537,10 +626,78 @@ func TestAnUpdateIsAPersonsWhereItHoldsWhatNoPageWritesByItself(t *testing.T) {
 		if got := wroteTextOrBlock(edited); got != c.measured {
 			t.Errorf("%s: puts in text or a block = %v, want %v", name, got, c.measured)
 		}
-		if got := wroteWhileWaiting(edited); got != c.waited {
+		if got, _ := wroteWhileWaiting(nil, edited); got != c.waited {
 			t.Errorf("%s, waiting for a missing edit: a person's = %v, want %v", name, got, c.waited)
 		}
 	}
+}
+
+func TestARemovalThatWaitsInTheStoreNamesNobodyWhenAPageSendsItAgain(t *testing.T) {
+	t.Parallel()
+	for _, recordsSizes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the build records the sizes of waiting edits: %v", recordsSizes), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			service, document := newTestService(t)
+			service.settle, service.recordsMessageFacts = time.Hour, recordsSizes
+			seedSettledDocument(t, service, document, "First.\n")
+			if err := service.Evict(ctx, document); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			missing := documentOf(t, "Second.\n")
+			removal := transactedEdit(t, missing, replaceRun("Second.", "Sec"))
+			if _, err := service.persistence.AppendParkedUpdate(ctx, document, BrowserUpdate{Update: removal}); err != nil {
+				t.Fatalf("store a removal that waits: %v", err)
+			}
+			if err := service.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the document's room: %v", err)
+			}
+			service.addConnection(document, 1, model.Actor{Kind: "user", ID: "bob"})
+			room := service.srv.GetDoc(document)
+			origin := &struct{ page bool }{true}
+			names := func(update []byte) bool {
+				t.Helper()
+				service.pageApplies.Store(origin, update)
+				if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+					t.Fatalf("the page's removal: %v", err)
+				}
+				if room.PendingStats().DeleteRanges == 0 {
+					t.Fatal("the page's removal does not wait")
+				}
+				state := service.lockState(document)
+				defer service.unlockState(document, state)
+				return len(state.parked) > 0 && state.parked[len(state.parked)-1].class.unmeasuredCredit != nil
+			}
+			if names(removal) {
+				t.Error("the removal that the store already holds names the page's user, want nobody")
+			}
+			if !names(transactedEdit(t, missing, replaceRun("Second.", "S"))) {
+				t.Error("a removal of more text names nobody, want the page's user")
+			}
+			service.handOffParked(document)
+			if err := service.parkedAppends.WaitContext(ctx); err != nil {
+				t.Fatalf("wait for the removals to be stored: %v", err)
+			}
+		})
+	}
+}
+
+// The flush runs under the document's lock, so it takes the name that the update's own observer
+// decided: bytes that no document can be built from still carry it.
+func TestAFlushReadsNoUpdateToNameItsWriter(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	cursor, credit, update := &roomCursor{}, &UpdateCredit{}, []byte("no update")
+	service.queueUpdateClass(document, update, documentUpdateClass{seq: 1, durable: true, cursor: cursor, unmeasuredCredit: credit}, false)
+	updates, _ := service.flushRun(&RoomFlush{service: service, room: document, cursor: cursor}, 1)
+	if len(updates) != 1 || updates[0].ContentChanged || updates[0].unmeasuredCredit != credit {
+		t.Errorf("the flush takes %+v, want the one update without a change, with its observer's credit", updates)
+	}
+	class, state, found := service.consumeUpdateClass(document, update)
+	if !found {
+		t.Fatal("the update's class is gone")
+	}
+	service.finishUpdateClass(document, state, class)
 }
 
 func TestARepairMeasuredBeforeAnotherProcessesEditCountsAsAChange(t *testing.T) {

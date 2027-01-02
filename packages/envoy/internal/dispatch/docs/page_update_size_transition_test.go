@@ -824,7 +824,7 @@ func TestTheFirstStoredRefusalRefusesEachMessageThatNeedsIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, cut, err := p.AppendGuardedUpdate(ctx, room, next, arrivedMessage(ranges, nil, &messageSize{}).record)
+			_, cut, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: next, message: arrivedMessage(ranges, nil, &messageSize{}).record})
 			if want := [][2]uint64{{uint64(first), 0}}; err != nil || !slices.Equal(cut, want) {
 				t.Fatalf("the append of a later message of the refused client cut %v (%v), want %v", cut, err, want)
 			}

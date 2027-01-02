@@ -46,6 +46,7 @@ type BrowserUpdate struct {
 
 	othersMeasured   int64
 	unmeasuredCredit *UpdateCredit
+	guardedCredit    *UpdateCredit
 }
 
 func (u BrowserUpdate) waits() []guardedRange {
@@ -56,22 +57,6 @@ func (u BrowserUpdate) waits() []guardedRange {
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
-
-type parkedEntryKey struct{}
-
-type carriedEntry struct {
-	admission      *schemaAdmission
-	othersMeasured int64
-	credit         *UpdateCredit
-}
-
-func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
-	entry, carried := ctx.Value(parkedEntryKey{}).(*carriedEntry)
-	if !carried {
-		return BrowserUpdate{Update: update}
-	}
-	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
-}
 
 func (admission *schemaAdmission) checkProject(ctx context.Context, q store.Queryer, room string, cursor *roomCursor) error {
 	if admission == nil || admission.canWrite == nil {
@@ -101,9 +86,6 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		}
 		checked = append(checked, admission)
 		return admission.checkProject(ctx, q, room, cursor)
-	}
-	if parked, ok := ctx.Value(parkedEntryKey{}).(*carriedEntry); ok {
-		return check(parked.admission)
 	}
 	var instance *roomInstance
 	for _, update := range updates {

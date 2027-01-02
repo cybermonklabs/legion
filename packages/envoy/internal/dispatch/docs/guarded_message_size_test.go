@@ -48,7 +48,7 @@ func appendWaitingMessage(t *testing.T, p *PgVersioned, room string, update []by
 		t.Fatal(err)
 	}
 	message := arrivedMessage(ranges, deletes, &size)
-	version, cut, err := p.AppendGuardedUpdate(context.Background(), room, update, message.record)
+	version, cut, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: update, message: message.record})
 	if err != nil || len(cut) > 0 {
 		t.Fatalf("store a waiting message: cut %v, %v", cut, err)
 	}
@@ -494,7 +494,7 @@ func TestAMessageIsNotStoredBesideClocksItsRoomHasNotRead(t *testing.T) {
 				}
 			}
 			message := arrivedMessage(ranges, deletes, &messageSize{})
-			_, _, err = p.AppendGuardedUpdate(withRoomCursor(ctx, cursor), room, f.update, message.record)
+			_, _, err = p.AppendGuardedUpdate(withRoomCursor(ctx, cursor), room, BrowserUpdate{Update: f.update, message: message.record})
 			if errors.Is(err, ErrRoomBehindHead) != row.refused || !row.refused && err != nil {
 				t.Fatalf("the message's append answered %v, want ErrRoomBehindHead %t", err, row.refused)
 			}
@@ -612,7 +612,7 @@ func TestTheReleaseWithoutSizeFactsWritesBesideThisOne(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		db, p, room, f := storeWaitingBase(t)
-		version, err := p.AppendParkedUpdate(ctx, room, f.update)
+		version, err := p.AppendParkedUpdate(ctx, room, BrowserUpdate{Update: f.update})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,7 +641,7 @@ func TestTheReleaseWithoutSizeFactsWritesBesideThisOne(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored, _, err := p.AppendGuardedUpdate(ctx, room, message, arrivedMessage(ranges, nil, nil).record)
+		stored, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: message, message: arrivedMessage(ranges, nil, nil).record})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -680,7 +680,7 @@ func TestAWaitingMessageIsStoredWithTheFactsItsLandingsLeft(t *testing.T) {
 		}
 		message.facts.Store(&left)
 	}}
-	version, _, err := p.AppendGuardedUpdate(ctx, room, f.update, message)
+	version, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: f.update, message: message})
 	if err != nil {
 		t.Fatal(err)
 	}

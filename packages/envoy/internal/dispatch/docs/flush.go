@@ -249,34 +249,23 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
-			Update:         class.content(),
-			ContentChanged: stored[index].changed,
-			Credit:         stored[index].credit,
-			Observed:       class.observed,
-			guarded:        class.guarded,
-			message:        class.message,
-			partial:        class.partial,
-			continues:      class.continues,
-			refusedCut:     &class.refusedCut,
-			admission:      class.admission,
-			instance:       class.instance,
-			othersMeasured: stored[index].othersMeasured,
-		}
-		if !stored[index].changed {
-			updates[index].unmeasuredCredit = class.unmeasuredCredit()
+			Update:           class.content(),
+			ContentChanged:   stored[index].changed,
+			Credit:           stored[index].credit,
+			Observed:         class.observed,
+			guarded:          class.guarded,
+			message:          class.message,
+			partial:          class.partial,
+			continues:        class.continues,
+			refusedCut:       &class.refusedCut,
+			admission:        class.admission,
+			instance:         class.instance,
+			othersMeasured:   stored[index].othersMeasured,
+			unmeasuredCredit: class.unmeasuredCredit,
+			guardedCredit:    class.guardedCredit,
 		}
 	}
 	return updates, taking
-}
-
-func (class *queuedClass) unmeasuredCredit() *UpdateCredit {
-	if class.contentChanged {
-		return class.credit
-	}
-	if class.roomCredit == nil || !wroteTextOrBlock(class.update) {
-		return nil
-	}
-	return class.roomCredit
 }
 
 func (s *Service) unstoredClasses(room string, cursor *roomCursor, after, through uint64) (*roomState, shadowWindow, []*queuedClass) {
@@ -428,10 +417,6 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 	if repair == nil {
 		return 0, false, errUnclassifiedRepair
 	}
-	changed, othersMeasured := repair.contentChanged, repair.othersMeasured
-	if window.shadow != nil && window.provisional(cursor, repair.seq) {
-		changed = window.shadow.measure(room, repair, window.repairs)
-		othersMeasured = min(othersMeasured, window.shadow.othersMeasured)
-	}
+	changed, othersMeasured := window.measured(room, repair)
 	return repair.seq, changed || cursor.tookOthersAfter(othersMeasured), nil
 }

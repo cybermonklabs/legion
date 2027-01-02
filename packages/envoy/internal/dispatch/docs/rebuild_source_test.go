@@ -749,7 +749,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 			appendUpdates(t, persist, artifactID, history.base)
 			if !heldBack {
 				appendUpdates(t, persist, artifactID, newer)
-			} else if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, newer, nil); err != nil {
+			} else if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, BrowserUpdate{Update: newer}); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			appendUpdates(t, persist, artifactID, history.predecessor)
@@ -783,7 +783,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 			t.Helper()
 			history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
 			appendUpdates(t, persist, artifactID, history.base)
-			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, history.update, nil); err != nil {
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, BrowserUpdate{Update: history.update}); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			appendUpdates(t, persist, artifactID, newerElementUpdate(t))

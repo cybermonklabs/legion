@@ -40,6 +40,8 @@ type roomInstance struct {
 
 	placing sync.Mutex
 	placed  atomic.Bool
+
+	waitingRemovals *crdt.IDSet
 }
 
 type roomLoad struct {
