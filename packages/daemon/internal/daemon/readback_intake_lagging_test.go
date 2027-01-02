@@ -155,11 +155,7 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	r := newBusRig(t)
 	forgedKey, held := r.key(1), r.key(2)
 	r.seedRoot(r.rootAt(forgedKey, phase.Implementing))
-	queued := r.rootAt(held, phase.Admitted)
-	queued.Status, queued.DispatchStatus = "todo", "todo"
-	r.seedRoot(queued)
 	r.board.feed(forgedKey, 1)
-	r.board.feed(held, 2)
 	r.board.listing()
 	forged := r.issueUpdated(forgedKey, "in_progress", 50)
 	holding := make(chan struct{})
@@ -180,8 +176,15 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 		}
 		return false
 	})
-	forgedStream := r.publish(forged)
 	r.boot()
+	var forgedStream uint64
+	r.restart(func() {
+		queued := r.rootAt(held, phase.Admitted)
+		queued.Status, queued.DispatchStatus = "todo", "todo"
+		r.seedRoot(queued)
+		r.board.feed(held, 2)
+		forgedStream = r.publish(forged)
+	})
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(holdingMessage, nil)) > 0 }) {
 		t.Fatalf("the boot's admission held no root while the notice of absent event %d was unread, want %s held behind the stream", forged.ID, held)
 	}
