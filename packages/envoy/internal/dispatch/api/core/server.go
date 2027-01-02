@@ -1255,9 +1255,6 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 	if !facts.approveOnly && credential.ApproveOnly {
 		return &apicode.Refused{Code: apicode.ApproveOnlyToken, Message: messages.approve}
 	}
-	if !facts.delegationAdmitted && credential.Delegated {
-		return DelegationRefusal("this route is not a session read or a permitted text answer operation")
-	}
 	if facts.createsCredential && credential.SignInApprove {
 		return CredentialNeedsBrowserError()
 	}
