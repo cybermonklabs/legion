@@ -64,6 +64,7 @@ go_test(
         "holds_test.go",
         "launch_test.go",
         "log_test.go",
+        "lostticket_test.go",
         "mcpuse_test.go",
         "notstarted_test.go",
         "quarantine_test.go",

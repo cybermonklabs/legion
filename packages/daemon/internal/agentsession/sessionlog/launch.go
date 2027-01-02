@@ -98,24 +98,33 @@ func (l *PG) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter Ex
 // AbortLaunchTicket closes a right with the proof that no fork can follow it. It is also the
 // close for a consumed right whose child never came to exist.
 func (l *PG) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
-	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "abort", proof, Forker{})
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "abort", proof, Forker{}, 0)
 }
 
 // HandoffLaunchTicket closes a right against the child it became, whose identity the holder read
 // from that child itself. The generation still owes the evidence that the child ended, and an
 // inside right of that generation is granted only to this child.
 func (l *PG) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child Forker) error {
-	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "handoff", detail, child)
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "handoff", detail, child, 0)
 }
 
-func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, reason, detail string, child Forker) error {
+// ExecFailedLaunchTicket closes a consumed call or helper right whose clone failed to exec, on
+// the reaper's kept reading that the clone's own call leaf, leaf, held no process once the clone
+// was reaped. It names no child: Go's Start gives no pid for such a clone, and none is invented.
+// Nothing of the clone runs, so the right owes nothing more, but it is never recorded as a right
+// that no clone used.
+func (l *PG) ExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, leaf uint64) error {
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "exec_failed", detail, Forker{}, leaf)
+}
+
+func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, reason, detail string, child Forker, leaf uint64) error {
 	var closed bool
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_close_launch_ticket(
-				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
 			reason, detail, int64(child.PID), child.StartTicks, child.BootID,
-			int64(child.PIDNamespace), int64(child.CgroupNamespace))).Scan(&closed); err != nil {
+			int64(child.PIDNamespace), int64(child.CgroupNamespace), int64(leaf))).Scan(&closed); err != nil {
 			return err
 		}
 		if !closed {
@@ -131,22 +140,30 @@ func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCr
 
 // AdoptLaunchTicket records the child reported by the original generation's surviving reaper.
 func (l *PG) AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child Forker) error {
-	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "handoff", detail, reaper, child)
+	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "handoff", detail, reaper, child, 0)
 }
 
 // AdoptAbortLaunchTicket requires a successful abort and affirmative no-fork proof from that reaper.
 func (l *PG) AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper Forker) error {
-	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "abort", proof, reaper, Forker{})
+	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "abort", proof, reaper, Forker{}, 0)
 }
 
-func (l *PG) adoptTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, reason, detail string, reaper, child Forker) error {
+// AdoptExecFailedLaunchTicket closes an earlier incarnation's consumed right whose clone failed to
+// exec, on its surviving reaper's kept reading of the clone's call leaf as empty. The reaper's
+// identity must be the forker the right was consumed with, as for every adoption.
+func (l *PG) AdoptExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper Forker, leaf uint64) error {
+	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "exec_failed", detail, reaper, Forker{}, leaf)
+}
+
+func (l *PG) adoptTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, reason, detail string, reaper, child Forker, leaf uint64) error {
 	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var closed bool
 		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_adopt_launch_ticket(
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
 			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, original, attemptID, launcherID, reason, detail,
 			int64(reaper.PID), reaper.StartTicks, reaper.BootID, int64(reaper.PIDNamespace), int64(reaper.CgroupNamespace),
-			int64(child.PID), child.StartTicks, child.BootID, int64(child.PIDNamespace), int64(child.CgroupNamespace))).Scan(&closed); err != nil {
+			int64(child.PID), child.StartTicks, child.BootID, int64(child.PIDNamespace), int64(child.CgroupNamespace),
+			int64(leaf))).Scan(&closed); err != nil {
 			return launchError(err)
 		}
 		if !closed {

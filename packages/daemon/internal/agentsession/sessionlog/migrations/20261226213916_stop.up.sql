@@ -454,6 +454,16 @@ begin
     insert into public.events (session_id, seq, kind, author, actor, epoch, body)
     values (sid, next_seq, 'calls_fenced', 'driver', f.actor, 0,
         jsonb_build_object('fence_id', f.id, 'method', f.method, 'executor_id', f.executor_id, 'incarnation', f.incarnation));
+    -- The fence is the proof that no process of the incarnation exists, and no right of it can be
+    -- taken again, since every consume needs that incarnation's current credential. So a right it
+    -- consumed is discharged here, whether its child was made or not, and a right it never took is
+    -- revoked. Both close in this transaction, so no attempt of the incarnation stays open to block
+    -- a fresh attempt of its call (P1026) or to keep its evidence owed.
+    update public.launch_tickets set state = 'closed',
+        closed_reason = case when state = 'consumed' then 'discharged' else 'revoked' end,
+        closed_detail = format('calls_fenced at %s: fence %s, %s', next_seq, f.id, f.method),
+        closed_seq = next_seq
+    where session_id = sid and incarnation = f.incarnation and state <> 'closed';
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', sid, 'seq', next_seq, 'owner', holder))::text);
     return sid;
 end
@@ -1099,6 +1109,31 @@ begin
     values (p_sid, head + 1, p_kind, 'executor', 0, p_body);
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
+    -- An authenticated empty discharges the consumed rights its challenge covered, in the
+    -- transaction that writes it. A generation's reaper seals its admission before it reads its
+    -- calls ended, and it is the only process an inside right of that generation is granted to, so
+    -- a right it took and never cloned can no longer clone. A retired instance read empty holds no
+    -- process of any right forked into it. The challenge covers only the rights reserved before it
+    -- was issued, when its pending stop had left each of them consumed or closed, so a right taken
+    -- after that is never discharged by the older reading. Loss, retirement and a report that
+    -- answers no challenge discharge nothing, and neither does the executor's word.
+    if p_kind = 'processes_ended' and coalesce(p_body ->> 'drain_id', '') <> '' then
+        update public.launch_tickets t set state = 'closed', closed_reason = 'discharged',
+            closed_detail = format('processes_ended at %s answered drain %s', head + 1, p_body ->> 'drain_id'),
+            closed_seq = head + 1
+        from public.stop_drains d, public.sessions s, public.executor_incarnations i,
+            public.executor_incarnations source
+        where d.drain_id = (p_body ->> 'drain_id')::uuid and d.session_id = p_sid and s.id = p_sid
+            and t.session_id = p_sid and t.state = 'consumed' and not t.outside and t.seq <= d.covers_seq
+            and i.incarnation = t.incarnation and source.incarnation = reported
+            and i.executor_id = source.executor_id
+            and case when p_body ->> 'scope' = 'session_cgroup'
+                -- Group evidence covers every right forked into the exact instance it names.
+                then i.host_ref = source.host_ref and coalesce(nullif(t.cgroup_id, 0),
+                    (s.reapers -> (t.executor_id || '/' || t.incarnation::text)
+                        -> 'cgroup_ids' ->> t.generation::text)::bigint) = d.cgroup_id
+                else t.incarnation = reported and t.generation = d.generation end;
+    end if;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', p_sid, 'seq', head + 1, 'owner', holder))::text);
     return head + 1;
 end
@@ -1131,7 +1166,7 @@ create table public.launch_tickets (
     pid_ns bigint,
     cgroup_ns bigint,
     consumed_at timestamptz,
-    closed_reason text check (closed_reason in ('abort', 'handoff', 'revoked', 'no_fork')),
+    closed_reason text check (closed_reason in ('abort', 'handoff', 'revoked', 'no_fork', 'discharged', 'exec_failed')),
     closed_detail text,
     closed_seq bigint,
     created_at timestamptz not null default clock_timestamp(),
@@ -1312,13 +1347,23 @@ grant execute on function public.agentsession_consume_launch_ticket(uuid, text, 
 create function public.agentsession_close_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
     p_reason text, p_detail text, p_child_pid bigint, p_child_start bigint, p_child_boot text,
-    p_child_pid_ns bigint, p_child_cgroup_ns bigint
+    p_child_pid_ns bigint, p_child_cgroup_ns bigint, p_leaf_cgroup bigint default 0
 ) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     held public.launch_tickets%rowtype;
 begin
-    if p_reason not in ('abort', 'handoff') or (p_reason = 'handoff' and coalesce(p_detail, '') = '') then
-        raise sqlstate 'P1001' using message = 'a launch ticket closes with a proven abort or a tracked child';
+    if p_reason not in ('abort', 'handoff', 'exec_failed')
+        or (p_reason in ('handoff', 'exec_failed') and coalesce(p_detail, '') = '') then
+        raise sqlstate 'P1001' using message = 'a launch ticket closes with a proven abort, a tracked child or an empty call leaf';
+    end if;
+    -- A clone whose exec failed has no child to name: Go's Start gives no pid for it, and none is
+    -- invented. What closes it is the call leaf the reaper cloned it into and kept as read empty
+    -- once the clone was reaped, and only that close names a leaf.
+    if (p_reason = 'exec_failed') <> (coalesce(p_leaf_cgroup, 0) <> 0)
+        or (p_reason = 'exec_failed' and (p_leaf_cgroup <= 0
+            or row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
+                is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint))) then
+        raise sqlstate 'P1001' using message = 'only a failed exec closes on a call leaf, and it names no child';
     end if;
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
         raise sqlstate 'P1007' using message = 'executor credential is not current';
@@ -1328,24 +1373,34 @@ begin
         or held.executor_id <> p_id or held.incarnation <> p_reporter then
         return false;
     end if;
+    -- The leaf is one the generation's reaper made for a call or helper it forks itself, under a
+    -- right that was consumed; it is never the instance the reaper itself is in, which can never
+    -- read empty while the reaper lives.
+    if p_reason = 'exec_failed' and (held.outside or held.launch_kind not in ('call', 'helper')
+        or held.consumed_at is null or p_leaf_cgroup = held.cgroup_id) then
+        return false;
+    end if;
     if held.state = 'closed' then
-        return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '');
+        return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '')
+            and held.leaf_cgroup_id is not distinct from nullif(p_leaf_cgroup, 0);
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason,
         closed_detail = nullif(p_detail, ''), child_pid = nullif(p_child_pid, 0),
         child_start_ticks = nullif(p_child_start, 0), child_boot_id = nullif(p_child_boot, ''),
-        child_pid_ns = nullif(p_child_pid_ns, 0), child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+        child_pid_ns = nullif(p_child_pid_ns, 0), child_cgroup_ns = nullif(p_child_cgroup_ns, 0),
+        leaf_cgroup_id = nullif(p_leaf_cgroup, 0)
     where attempt_id = p_attempt;
     return true;
 end
 $$;
-revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) from public;
-grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) to agentsession_executor;
+revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint) from public;
+grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint) to agentsession_executor;
 
 create function public.agentsession_adopt_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_original uuid, p_attempt uuid, p_launcher uuid,
     p_reason text, p_detail text, p_pid bigint, p_start bigint, p_boot text, p_pid_ns bigint, p_cgroup_ns bigint,
-    p_child_pid bigint, p_child_start bigint, p_child_boot text, p_child_pid_ns bigint, p_child_cgroup_ns bigint
+    p_child_pid bigint, p_child_start bigint, p_child_boot text, p_child_pid_ns bigint, p_child_cgroup_ns bigint,
+    p_leaf_cgroup bigint
 ) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     held public.launch_tickets%rowtype;
@@ -1373,12 +1428,22 @@ begin
     -- Consumption already matched this tuple to the generation's handed-off reaper.
     if p_reason = 'handoff' then
         if not coalesce(p_child_pid > 0 and p_child_start > 0 and p_child_boot = p_boot
-            and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) then
+            and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) or coalesce(p_leaf_cgroup, 0) <> 0 then
             return false;
         end if;
     elsif p_reason = 'abort' then
         if row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
-            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint) then
+            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint)
+            or coalesce(p_leaf_cgroup, 0) <> 0 then
+            return false;
+        end if;
+    elsif p_reason = 'exec_failed' then
+        -- The clone failed to exec, so it has no child to name, and the surviving reaper kept that
+        -- the call leaf it cloned the attempt into read empty once the clone was reaped. The leaf
+        -- is never the instance the reaper itself is in.
+        if row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
+            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint)
+            or coalesce(p_leaf_cgroup, 0) <= 0 or p_leaf_cgroup = held.cgroup_id then
             return false;
         end if;
     else
@@ -1388,18 +1453,19 @@ begin
         return held.closed_reason = p_reason and held.closed_detail is not distinct from p_detail
             and row(held.child_pid, held.child_start_ticks, held.child_boot_id, held.child_pid_ns, held.child_cgroup_ns)
                 is not distinct from row(nullif(p_child_pid, 0), nullif(p_child_start, 0), nullif(p_child_boot, ''),
-                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0));
+                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0))
+            and held.leaf_cgroup_id is not distinct from nullif(p_leaf_cgroup, 0);
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason, closed_detail = p_detail,
         child_pid = nullif(p_child_pid, 0), child_start_ticks = nullif(p_child_start, 0),
         child_boot_id = nullif(p_child_boot, ''), child_pid_ns = nullif(p_child_pid_ns, 0),
-        child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+        child_cgroup_ns = nullif(p_child_cgroup_ns, 0), leaf_cgroup_id = nullif(p_leaf_cgroup, 0)
     where attempt_id = p_attempt and state = 'consumed';
     return found;
 end
 $$;
-revoke execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) from public;
-grant execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) to agentsession_executor;
+revoke execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint, bigint) from public;
+grant execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint, bigint) to agentsession_executor;
 
 create function public.agentsession_confirm_drained(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_request bigint, p_incarnation uuid,
@@ -1663,6 +1729,10 @@ begin
     end if;
     select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
         coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
+            -- A right still open is owed. The evidence that discharges a consumed right, a fence
+            -- of its incarnation or an authenticated empty whose challenge covered it, closes it as
+            -- discharged in the transaction that writes that evidence, so a closed right owes
+            -- nothing more here unless it was handed off.
             or count(*) filter (where t.state <> 'closed') > 0
             -- A handed-off right became a process. Loss and retirement move the obligation; they
             -- do not end it. Only an authenticated empty for that generation — a report that
@@ -1711,6 +1781,13 @@ alter table public.launch_tickets
     add column child_boot_id text,
     add column child_pid_ns bigint,
     add column child_cgroup_ns bigint;
+
+-- The call leaf an exec_failed close rests on: the kernel id of the cgroup the reaper cloned the
+-- attempt into and kept as read empty once Start had reaped the clone. Only that close names one,
+-- and it always does.
+alter table public.launch_tickets add column leaf_cgroup_id bigint check (leaf_cgroup_id > 0);
+alter table public.launch_tickets add constraint launch_tickets_exec_failed_leaf
+    check ((closed_reason is not distinct from 'exec_failed') = (leaf_cgroup_id is not null));
 
 create function public.agentsession_retire_directory(p_host text, p_dir text, p_taker text)
 returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
