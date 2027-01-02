@@ -1,10 +1,7 @@
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
-import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
-import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
@@ -36,22 +33,16 @@ import {
   reportUnkeptSources,
   SOURCES_READ_MS,
 } from "../src/transcript-sources"
+import { codexDispatchSummary } from "./codex-dispatch-summary"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
   hookDeadline,
-  OPEN_ASKS_TIMEOUT_MS,
   SESSION_END_HOOK_TIMEOUT_MS,
   SESSION_START_HOOK_TIMEOUT_MS,
   SHARED_RECORD_TIMEOUT_MS,
   timeLeft,
 } from "./codex-hook-bounds"
-import {
-  leavesReadToReader,
-  openAsksFromReader,
-  readerEntryBeside,
-  readOpenAsks,
-} from "./detached-reader"
 
 const CODEX_HOOKS_USER_AGENT = `codex-envoy-hooks/${codexPackageVersion}`
 
@@ -237,52 +228,7 @@ async function sessionStart(raw: unknown): Promise<void> {
     }
   }
 
-  const chosen = sessionConfigFile("codex", process.env)
-  const session = registeredCodexSession(process.env) ?? input.session_id
-  let commandKept = false
-  const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
-    cwd: input.cwd,
-    session,
-    commands: () => {
-      if (timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS) return "run"
-      commandKept = true
-      return "kept"
-    },
-  })
-  for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
-  if (!dispatch.enabled) {
-    if (dispatch.error !== null) {
-      const why = commandKept ? " (too little of this hook's time was left to run a command)" : ""
-      process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
-    }
-    return
-  }
-  process.stdout.write(`${CODEX_DISPATCH_NOTE}\n\n`)
-  const asksMs = Math.min(OPEN_ASKS_TIMEOUT_MS, timeLeft(deadline))
-  if (asksMs === 0) {
-    process.stdout.write(
-      "Dispatch authored-ask summary unavailable: this hook's time ran out before it could read the open asks\n",
-    )
-    return
-  }
-  const read = leavesReadToReader(dispatch)
-    ? await openAsksFromReader({
-        entry: readerEntryBeside(import.meta.url),
-        session,
-        cwd: input.cwd,
-        host: "codex",
-        dispatchUrl: dispatch.url,
-        waitMs: asksMs,
-      })
-    : await readOpenAsks(dispatch, session, {
-        deadlineMs: asksMs,
-        userAgent: CODEX_HOOKS_USER_AGENT,
-      })
-  process.stdout.write(
-    "snapshot" in read
-      ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: read.asOf })}\n`
-      : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
-  )
+  await codexDispatchSummary(input, deadline, CODEX_DISPATCH_NOTE, CODEX_HOOKS_USER_AGENT, "envoy")
 }
 
 if (import.meta.main) {

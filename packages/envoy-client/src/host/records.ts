@@ -245,6 +245,19 @@ export type OwedPayload = {
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
 };
+export const RetainedAcceptRequest = lazySchema("RetainedAcceptRequest", () =>
+  z.strictObject({
+    key: z.uuid(),
+    proof: z.string().optional(),
+    timing: z
+      .strictObject({
+        envoy_stored_at: z.string(),
+        plugin_receipt_to_accept_ms: z.number().nonnegative(),
+      })
+      .optional(),
+  })
+);
+
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
@@ -252,6 +265,7 @@ export type HostRecordPayloads = {
   readonly "acceptance-attempt": {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
+    readonly request?: z.infer<typeof RetainedAcceptRequest> | undefined;
     readonly stoppedAt?: number | undefined;
     readonly takenAt?: number | undefined;
   };
@@ -858,6 +872,7 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
           .object({
             identity: HandledIdentitySchema,
             acceptedAt: time,
+            request: RetainedAcceptRequest.optional(),
             stoppedAt: time.optional(),
             takenAt: time.optional(),
           })

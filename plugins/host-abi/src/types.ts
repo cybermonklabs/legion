@@ -81,6 +81,7 @@ export interface HostAbiDisposition {
 export type HostAbiEventHandler = (event: HostAbiEvent) => Promise<HostAbiDisposition>;
 
 export type HostAbiLifecycleType =
+  | "subscribed"
   | "registered"
   | "unregistered"
   | "generation_replaced"
@@ -92,3 +93,9 @@ export interface HostAbiLifecycleEvent {
 }
 
 export type HostAbiLifecycleHandler = (event: HostAbiLifecycleEvent) => void;
+
+export interface HostAbiRegistrationEvent extends HostAbiLifecycleEvent {
+  readonly reason?: string;
+  readonly session: string;
+  readonly deliveryMode?: HostAbiDeliveryMode;
+}

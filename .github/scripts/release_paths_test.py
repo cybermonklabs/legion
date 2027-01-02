@@ -84,11 +84,12 @@ class ReleasePathsTest(unittest.TestCase):
                 self.assertEqual({package for package in go_packages(family) if package.rpartition("/")[0] == f"{module}/cmd"}, built)
 
     def test_plugin_families_cover_every_workspace_package_they_are_built_from(self):
-        for family in ("pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy"):
+        for family in ("pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy", "codex_dispatch"):
             with self.subTest(family=family):
                 packages = plugin_packages(family)
-                if family != "codex_envoy":
-                    self.assertIn("packages/pi-shared", packages)
+                if family == "codex_envoy":
+                    packages |= plugin_packages("claude_envoy")
+                self.assertIn("packages/pi-shared", packages)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
 
     def test_every_dispatch_skill_is_in_the_host_dispatch_families(self):

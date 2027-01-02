@@ -12,6 +12,8 @@ import {
 import { isCommandBody, terminalShellCommand } from "@legion/envoy-client/shell-host"
 import {
   acceptUserTurn,
+  newUserTurnRequest,
+  type RetainedUserTurnRequest,
   isUserTurnCandidate,
   type UserTurnAcceptance,
 } from "@legion/pi-shared/accept-user-turn"
@@ -27,6 +29,7 @@ import {
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
+import type { CodexPersonTurnGate } from "./codex-person-turn"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
@@ -38,6 +41,7 @@ export interface CodexUserTurnOptions {
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   readonly ask: (question: string, sessionId: string) => Promise<string>
   readonly warn: (text: string) => void
+  readonly personTurnGate?: CodexPersonTurnGate | undefined
   readonly shellCommand?: UserTurnRouterOptions["shellCommand"]
   readonly managedAcceptance?:
     | ((sessionId: string) =>
@@ -193,11 +197,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             return await answerOnce({ body, command_outcome: "refused" })
           }),
       })
-      if (key !== undefined && view.attempts.has(key)) {
+      if (showsAgain(view, delivery)) return undefined
+      const previous = key === undefined ? undefined : view.attempts.get(key)
+      if (previous !== undefined) {
         const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
         checked()
         if (shown?.delivery.withdrawn_at != null) {
           await retained?.forget(delivery)
+          checked()
           return withdrawn
         }
         if (shown?.delivery.accepted_at != null && isCommandBody(shown.body)) {
@@ -205,25 +212,59 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             return refusedCommand(shown.body)
           }
           await retained?.forget(delivery)
+          checked()
           const answered = answeredCommand(acceptingSessionId, delivery, runtime.now())
           return { kind: "stopped", work: () => work(async () => answered) }
         }
-        if (retained === undefined) return undefined
+        if (retained === undefined && previous.payload.request === undefined) return undefined
       }
       checked()
-      const accepted = await acceptUserTurn({
+      const alreadyHandled = previous !== undefined
+      const save = async (request?: RetainedUserTurnRequest) => {
+        checked()
+        await runtime.append([
+          runtime.record("acceptance-attempt", {
+            identity,
+            acceptedAt: runtime.now(),
+            ...(request === undefined ? {} : { request }),
+          }),
+        ])
+        checked()
+      }
+      const gate = options.personTurnGate
+      const prepare = async () => {
+        checked()
+        const create = () => newUserTurnRequest(frame)
+        const request = retained === undefined
+          ? previous === undefined ? create() : previous.payload.request
+          : await retained.request(delivery, alreadyHandled ? undefined : create)
+        checked()
+        if (request === undefined) throw new Error("Missing recorded Dispatch acceptance request")
+        if (!alreadyHandled) await save(retained === undefined ? request : undefined)
+        checked()
+        return request
+      }
+      const routed = gate === undefined || isCommandBody(delivery.body)
+        ? "standalone"
+        : await gate({ rendered, session: acceptingSessionId, prepare, check: checked })
+      checked()
+      if (routed === "standalone" && previous?.payload.request !== undefined) {
+        throw new Error("The saved Dispatch acceptance is waiting for its subscriber")
+      }
+      if (routed !== "standalone" && routed.kind !== "accepted") {
+        await retained?.forget(delivery)
+        checked()
+        if (routed.kind === "withdrawn") return withdrawn
+        warn(`Dispatch refused person-turn ${delivery.id}: ${routed.reason}`)
+        return undefined
+      }
+      const accepted = routed === "standalone" ? await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient: checked,
         dispatch: options.dispatch,
         frame,
-        handled: () => (key !== undefined && view.attempts.has(key)) || showsAgain(view, delivery),
-        handle: async () => {
-          checked()
-          await runtime.append([
-            runtime.record("acceptance-attempt", { identity, acceptedAt: runtime.now() }),
-          ])
-          checked()
-        },
+        handled: () => alreadyHandled,
+        handle: () => save(),
         rendered,
         retained,
         warn: (refusal) => {
@@ -239,7 +280,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
           )
         },
-      })
+      }) : { delivery, turn: routed }
       if (accepted === undefined) return undefined
       if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
@@ -308,6 +349,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             const handed = options.deliver(item)
             admit()
             await handed
+            checked()
             runtime.rowsChanged()
             return {
               kind: "conversation",

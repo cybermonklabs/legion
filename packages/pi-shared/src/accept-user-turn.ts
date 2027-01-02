@@ -119,6 +119,7 @@ const refusalGivesNoTurn: Readonly<Record<string, true>> = {
   ACCEPT_STALE: true,
   ACCEPT_SUPERSEDED: true,
   ACCEPT_WRITTEN_BY_AGENT: true,
+  COMMENT_HAS_NO_OWNER: true,
 };
 
 function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
@@ -141,6 +142,12 @@ function acceptanceTiming(
     elapsedMs >= 0
     ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
     : undefined;
+}
+
+export function newUserTurnRequest(frame?: UserTurnAcceptFrame): RetainedUserTurnRequest {
+  const timing = acceptanceTiming(frame);
+  const proof = frame?.claimFirstHandling?.();
+  return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
 }
 
 function isWithdrawn(accepted: unknown): boolean {
@@ -187,9 +194,7 @@ export async function acceptUserTurn(
         ? undefined
         : () => {
             requestIsNew = true;
-            const timing = acceptanceTiming(options.frame);
-            const proof = options.frame?.claimFirstHandling?.();
-            return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
+            return newUserTurnRequest(options.frame);
           }
     );
   }

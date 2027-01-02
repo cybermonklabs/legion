@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
+import { findsCredentialPaths, ownDispatchCommand } from "@legion/envoy-client/codex-command-env"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
@@ -56,7 +57,6 @@ import { codexServersDirectory, serverDefaults } from "../src/codex/codex-owner"
 import { codexHome, codexProcessId, commandLine } from "../src/codex/codex-session-record"
 import { codexServerEnv, codexServerReceived } from "../src/codex/codex-standby"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   forgetNotesOf,

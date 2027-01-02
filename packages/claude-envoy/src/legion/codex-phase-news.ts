@@ -1,3 +1,4 @@
+import { RetainedAcceptRequest } from "@legion/envoy-client/host/records"
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import {
@@ -17,7 +18,6 @@ import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
-import { z } from "zod"
 import { recordCodexTake, retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
 import { withStagedStateFile } from "../session-state"
@@ -489,17 +489,6 @@ const managedHandoffs = `
   LEFT JOIN phase_input AS declared ON declared.sequence = target.declaration
   WHERE native.claim_token = ? AND hook.generation <= ?
 `
-
-const RetainedAcceptRequest = z.strictObject({
-  key: z.uuid(),
-  proof: z.string().optional(),
-  timing: z
-    .strictObject({
-      envoy_stored_at: z.string(),
-      plugin_receipt_to_accept_ms: z.number().nonnegative(),
-    })
-    .optional(),
-})
 
 function readPublishedWait(
   database: Database,

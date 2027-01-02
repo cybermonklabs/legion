@@ -72,6 +72,7 @@
         "@legion/cipher-client": "workspace:*",
         "@legion/contracts": "workspace:*",
         "@legion/envoy-client": "workspace:*",
+        "@legion/host-abi": "workspace:*",
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.30.0",
@@ -386,6 +387,22 @@
     "plugins/codex-cipher": {
       "name": "@sjawhar/codex-cipher",
       "version": "0.0.0",
+    },
+    "plugins/codex-dispatch": {
+      "name": "@sjawhar/codex-dispatch",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@legion/cipher-client": "workspace:*",
+        "@legion/contracts": "workspace:*",
+        "@legion/envoy-client": "workspace:*",
+        "@legion/host-abi": "workspace:*",
+        "@legion/pi-shared": "workspace:*",
+        "@legion/test-fixtures": "workspace:*",
+        "@modelcontextprotocol/sdk": "^1.30.0",
+        "bun-types": "latest",
+        "typescript": "^5.3.0",
+        "zod": "4.3.6",
+      },
     },
     "plugins/host-abi": {
       "name": "@legion/host-abi",
@@ -1361,6 +1378,8 @@
     "@sjawhar/claude-envoy": ["@sjawhar/claude-envoy@workspace:packages/claude-envoy"],
 
     "@sjawhar/codex-cipher": ["@sjawhar/codex-cipher@workspace:plugins/codex-cipher"],
+
+    "@sjawhar/codex-dispatch": ["@sjawhar/codex-dispatch@workspace:plugins/codex-dispatch"],
 
     "@sjawhar/pi-cipher": ["@sjawhar/pi-cipher@workspace:plugins/pi-cipher"],
 

@@ -11,7 +11,8 @@ import {
 import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { codexDispatchClient, runDispatchCommand } from "../src/codex/codex-server"
+import { runDispatchCommand } from "@legion/envoy-client/codex-dispatch-tool"
+import { codexDispatchClient } from "../src/codex/codex-server"
 
 const directory = temporaryDirectory("codex-dispatch-comparison")
 

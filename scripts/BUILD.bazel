@@ -1138,6 +1138,7 @@ exports_files(
         "//packages/pi-shared:__pkg__",
         "//plugins/claude-code-cipher:__pkg__",
         "//plugins/codex-cipher:__pkg__",
+        "//plugins/codex-dispatch:__pkg__",
         "//plugins/pi-cipher:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts/e2e/lib:__pkg__",

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Codex now shares each registered thread with the Dispatch plugin. Each command uses the calling thread’s working directory. An installation with only Envoy can still run Dispatch commands.
+time: 2027-01-02T08:37:30Z
+custom:
+  Issue: INFRA-9958

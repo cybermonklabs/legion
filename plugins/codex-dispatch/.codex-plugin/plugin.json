@@ -1,0 +1,74 @@
+{
+  "name": "codex-dispatch",
+  "version": "0.0.0",
+  "description": "Run the dispatch command as this Codex session, through the codex-envoy plugin's host interface. Ships the Dispatch skills.",
+  "author": {
+    "name": "Legion",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/cybermonklabs/legion",
+  "keywords": ["dispatch", "legion"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "dispatch": {
+      "command": "bun",
+      "args": ["./dist/dispatch-server.js"],
+      "cwd": "./",
+      "env_vars": [
+        "AGENT_SECRETS_DEVICE_LOGIN_FILE",
+        "AGENT_SECRETS_ENROLL_WAIT",
+        "AGENT_SECRETS_KEY_DIR",
+        "AGENT_SECRETS_MACHINE_AUDIENCE",
+        "AGENT_SECRETS_MACHINE_IDENTITY",
+        "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+        "AGENT_SECRETS_PERSON",
+        "AGENT_SECRETS_POOL_ACCOUNT",
+        "AGENT_SECRETS_POOL_AUDIENCE",
+        "AGENT_SECRETS_PROJECTS",
+        "AGENT_SECRETS_SESSION",
+        "AGENT_SECRETS_SIGNIN_CLIENT_ID",
+        "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE",
+        "AGENT_SECRETS_SIGNIN_DIR",
+        "AGENT_SECRETS_SIGNIN_ISSUER",
+        "AGENT_SECRETS_URL",
+        "CIPHER_TOKEN_FILE",
+        "CODEX_HOME",
+        "DISPATCH_BROKER_DPOP_KEY_FILE",
+        "DISPATCH_BROKER_TOKEN_FILE",
+        "DISPATCH_PUBLIC_URL",
+        "DISPATCH_STATE_DIR",
+        "DISPATCH_TOKEN",
+        "DISPATCH_TOKEN_BROKER",
+        "DISPATCH_TOKEN_BROKER_AS_OF",
+        "DISPATCH_TOKEN_BROKER_READ",
+        "DISPATCH_TOKEN_FILE",
+        "DISPATCH_URL",
+        "ENVOY_CONFIG_FILE",
+        "ENVOY_SESSION_TITLE",
+        "HOST_ABI_POINTER_FILE",
+        "HOST_ABI_SOCKET",
+        "LEGION_CODEX_THREAD_FILE",
+        "PERSON_SIGNIN_TRADE",
+        "PLUGIN_DATA",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_STATE_HOME"
+      ],
+      "tools": {
+        "dispatch": {
+          "approval_mode": "approve"
+        }
+      }
+    }
+  },
+  "interface": {
+    "displayName": "Dispatch",
+    "shortDescription": "Run dispatch commands as this session",
+    "longDescription": "Runs the dispatch command as this Codex session through the codex-envoy plugin's host interface. Provides a person's turns and the live view. Requires the codex-envoy plugin to be installed.",
+    "developerName": "Legion",
+    "category": "Productivity",
+    "capabilities": ["Interactive"],
+    "defaultPrompt": ["Use $dispatch-first to find the Dispatch issue for this work."]
+  }
+}

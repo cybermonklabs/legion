@@ -40,6 +40,7 @@
     "scripts",
     "plugins/claude-code-cipher",
     "plugins/codex-cipher",
+    "plugins/codex-dispatch",
     "plugins/host-abi",
     "plugins/pi-cipher"
   ],

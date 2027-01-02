@@ -64,6 +64,16 @@
       "bun": "./src/dispatch-cli.ts",
       "default": "./dist/dispatch-cli.js"
     },
+    "./codex-command-env": {
+      "types": "./src/codex-command-env.ts",
+      "bun": "./src/codex-command-env.ts",
+      "default": "./dist/codex-command-env.js"
+    },
+    "./codex-dispatch-tool": {
+      "types": "./src/codex-dispatch-tool.ts",
+      "bun": "./src/codex-dispatch-tool.ts",
+      "default": "./dist/codex-dispatch-tool.js"
+    },
     "./dispatch-command": {
       "types": "./src/dispatch-command.ts",
       "bun": "./src/dispatch-command.ts",

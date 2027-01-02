@@ -1,0 +1,40 @@
+{
+  "name": "@sjawhar/codex-dispatch",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "description": "Dispatch for Codex: the dispatch tool, bin/dispatch, a person's turns and the live view",
+  "type": "module",
+  "bin": {
+    "dispatch": "bin/dispatch"
+  },
+  "files": [
+    ".codex-plugin/**",
+    "bin/**",
+    "dist/**",
+    "hooks/**",
+    "skills/**",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun build src/dispatch-server.ts --outfile dist/dispatch-server.js --target bun --format esm && bun build src/dispatch-hook.ts --outfile dist/dispatch-hook.js --target bun --format esm && bun build ../../packages/claude-envoy/hooks/session-hook.ts --outfile dist/session-hook.js --target bun --format esm && bash ../../packages/envoy-client/scripts/build-dispatch-cli.sh dist",
+    "prepack": "bash ../../scripts/fronted-pack-skills.sh",
+    "postpack": "bash ../../scripts/fronted-pack-skills.sh --restore",
+    "typecheck": "bun ../../packages/contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "devDependencies": {
+    "@legion/cipher-client": "workspace:*",
+    "@legion/contracts": "workspace:*",
+    "@legion/envoy-client": "workspace:*",
+    "@legion/host-abi": "workspace:*",
+    "@legion/pi-shared": "workspace:*",
+    "@legion/test-fixtures": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "bun-types": "latest",
+    "typescript": "^5.3.0",
+    "zod": "4.3.6"
+  }
+}

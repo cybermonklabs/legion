@@ -1,0 +1,44 @@
+{
+  "description": "Dispatch for the Codex CLI: tell the model how to use the dispatch tool, read open asks, load the dispatch-first skill, and check stale asks at turn end.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/dispatch-hook.js\" session-start",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" dispatch-first --host codex",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" stop-open-asks --host codex",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(request_user_input|request_user_input_async|send_message_to_user_async)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/dispatch-hook.js\" no-native-ask",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
