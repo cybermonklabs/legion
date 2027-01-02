@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -369,7 +371,7 @@ func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T)
 // remembers the sessions it tied (recordSessionToken), so that a session's later requests write
 // nothing. Another process ties alice's session to bob, here access.TieSession called directly,
 // which announces the tie on events.SessionAccessChannel. This process then forgets what it
-// remembered, so alice's next proof here ties the session to her again, and her personal token
+// remembered of that session, so alice's next proof here ties the session to her again, and her personal token
 // names it. A process that kept remembering would skip that tie, and the session would stay bob's.
 func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 	t.Parallel()
@@ -391,17 +393,91 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 		t.Fatalf("another process ties the session to bob: %v", err)
 	}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session another process tied to bob last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
-	testwait.Eventually(t, "this process forgets the sessions it tied, once another process announces a tie", func() bool {
+	testwait.Eventually(t, "this process forgets the session it tied, once another process announces a tie of it", func() bool {
 		return !remembered()
 	})
 	p.proves(t, "alice", p.caller, p.token)
 	apitest.WantStatus(t, "alice's token names the session her broker token proved last, here", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
 }
 
+// TestAnotherSessionsFirstUseLeavesThisOneRemembered: each first use and each new tie announces its session to every
+// process. A process forgets that session alone, so the next request of a session it remembers still writes nothing.
+func TestAnotherSessionsFirstUseLeavesThisOneRemembered(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true, Tracer: trace})
+	records := &p.rig.Served.SessionRecords
+	remembered := func(session string) bool {
+		core.SessionRecordsMuForTest(records).Lock()
+		defer core.SessionRecordsMuForTest(records).Unlock()
+		_, held := core.SessionRecordsItemsForTest(records)[session]
+		return held
+	}
+	writes := func() []string {
+		t.Helper()
+		trace.Take()
+		request := p.caller.Presenting(t, http.MethodGet, "/api/v2/me", p.token, nil)
+		apitest.WantStatus(t, "alice's session reads who it is",
+			p.rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK)
+		var tables []string
+		for _, statement := range trace.Take() {
+			if into := sessionWrite.FindStringSubmatch(statement.Sql); into != nil {
+				tables = append(tables, into[1])
+			}
+		}
+		slices.Sort(tables)
+		return slices.Compact(tables)
+	}
+	anotherProcessRecords := func(session string) {
+		t.Helper()
+		core.SessionRecordsMuForTest(records).Lock()
+		core.SessionRecordsRememberForTest(records, session)
+		core.SessionRecordsMuForTest(records).Unlock()
+		tx, err := p.rig.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the other process's transaction: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+		if _, err := store.RecordSessionUse(t.Context(), tx, store.SessionUse{Session: session, Person: apitest.SessionPersonOther}); err != nil {
+			t.Fatalf("another process records the first use of %s: %v", session, err)
+		}
+		if _, err := access.TieSessionIn(t.Context(), tx, session, apitest.SessionPersonOther, access.ProofHeld); err != nil {
+			t.Fatalf("another process ties %s: %v", session, err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatalf("commit what the other process wrote of %s: %v", session, err)
+		}
+		testwait.Eventually(t, "this process hears of "+session, func() bool { return !remembered(session) })
+	}
+
+	records.Forget()
+	if got, want := writes(), []string{"agent_sessions", "session_owners"}; !slices.Equal(got, want) {
+		t.Fatalf("a request of a session this process does not remember writes %q, want %q", got, want)
+	}
+	anotherProcessRecords("ses-heard-after-every-notice-of-alices")
+	writes()
+	if got := writes(); got != nil {
+		t.Fatalf("a request of a session this process remembers writes %q, want nothing", got)
+	}
+	anotherProcessRecords("ses-used-for-the-first-time")
+	if got := writes(); got != nil {
+		t.Errorf("after another session's first use the next request of alice's session writes %q, want nothing", got)
+	}
+	if !remembered(apitest.BrokerTestSession) {
+		t.Error("another session's first use made this process forget alice's session")
+	}
+
+	if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, events.SessionAccessChannel); err != nil {
+		t.Fatalf("announce as a process of the release before does: %v", err)
+	}
+	testwait.Eventually(t, "this process forgets every session at a message that names none", func() bool { return !remembered(apitest.BrokerTestSession) })
+}
+
+var sessionWrite = regexp.MustCompile(`insert into (?:public\.)?(agent_sessions|session_owners)\b`)
+
 // TestATieWrittenAcrossAForgetIsNotRemembered: a proof ties its session under the person's lock and
 // the session's (access.TieSession), and waits there while another writer holds either. A tie
-// another process announces meanwhile makes this process forget every session it remembered
-// (sessionRecords.forget). The waiting proof read what this process remembered before that, and its
+// another process announces meanwhile makes this process forget the session (SessionRecords.Write). The waiting proof read what this process remembered before that, and its
 // tie may stand behind the one the other process wrote, so this process does not remember it and
 // the session's next proof ties it again. A proof that no forget crossed is remembered.
 func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
