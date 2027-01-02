@@ -1492,6 +1492,9 @@ func (w *workflowRuntime) importedSessionRoleTypes(ctx context.Context, issue st
 	if len(types) == 0 {
 		return nil, nil
 	}
+	if original.Type != "" && (len(types) != 1 || types[0] != original.Type) {
+		return nil, nil
+	}
 	if processGeneration != worker.Generation {
 		if worker.State != supervise.StateQueued || worker.Locator != nil {
 			return nil, nil
@@ -1530,7 +1533,7 @@ func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) 
 			continue
 		}
 		if run.State != "ended" || run.Kind != "step" || run.Record.Type == "" || run.PlanVersion == nil || *run.PlanVersion <= 0 {
-			return nil, 0
+			continue
 		}
 		selected := false
 		for _, plan := range source.PlanVersions {
@@ -1540,7 +1543,7 @@ func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) 
 			}
 		}
 		if !selected {
-			return nil, 0
+			continue
 		}
 		if !slices.Contains(types, run.Record.Type) {
 			types = append(types, run.Record.Type)

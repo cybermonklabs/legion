@@ -497,7 +497,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	}
 	endedQueued := w.State == WorkerQueued && w.Process == ProcessEnded
 	kept := w.State == WorkerQueued && w.Process == ProcessNone && !l.Prepared
-	unbound := l.Generation == 0 && held == ""
+	unbound := held == ""
 	if free && f.Outside && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
 		return waits
 	}
