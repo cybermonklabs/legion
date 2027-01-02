@@ -229,12 +229,6 @@ type PodConfig struct {
 	VolumeMounts             []corev1.VolumeMount
 	ServiceAccount           string
 	ControllerServiceAccount string
-	// RecordedControllerSandbox names the daemon-launched controller's Sandbox whose launcher starts
-	// through the Sessions recorder's agent-start, and RecordedReaderServiceAccount the Google
-	// service account whose Cloud SQL IAM login reads that controller's transcripts; both are empty
-	// where every pod starts its launcher directly.
-	RecordedControllerSandbox    string
-	RecordedReaderServiceAccount string
 }
 
 const (
@@ -1443,48 +1437,7 @@ func readPod(value *yaml.Node) (PodConfig, error) {
 	if err := serviceAccountName(podKey+".controller_service_account", pod.ControllerServiceAccount); err != nil {
 		return PodConfig{}, err
 	}
-	if pod.RecordedControllerSandbox, pod.RecordedReaderServiceAccount, err = readRecordedController(fields["recorded_controller_sandbox"]); err != nil {
-		return PodConfig{}, err
-	}
 	return pod, nil
-}
-
-const recordedControllerKey = podKey + ".recorded_controller_sandbox"
-
-// readRecordedController reads the opt-in that starts the daemon-launched controller's launcher
-// through the Sessions recorder's agent-start: the controller's Sandbox and the Google service
-// account whose Cloud SQL IAM login reads that controller's transcripts. Both are required.
-func readRecordedController(value *yaml.Node) (sandbox, account string, err error) {
-	if value == nil {
-		return "", "", nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return "", "", fmt.Errorf("%s must be a mapping of sandbox and reader_service_account", recordedControllerKey)
-	}
-	fields, err := describedMembers(value, recordedControllerKey, recordedControllerKey)
-	if err != nil {
-		return "", "", err
-	}
-	const why = ": the recorded start needs the controller's Sandbox and the account that reads its transcripts"
-	if sandbox, err = requiredString(fields["sandbox"], recordedControllerKey+".sandbox", why); err != nil {
-		return "", "", err
-	}
-	if err := unfilledPlaceholder(recordedControllerKey+".sandbox", sandbox, "the name of the controller's Sandbox"); err != nil {
-		return "", "", err
-	}
-	if err := dns1123SubdomainName(recordedControllerKey+".sandbox", sandbox, "Sandbox", "a Sandbox"); err != nil {
-		return "", "", err
-	}
-	if account, err = requiredString(fields["reader_service_account"], recordedControllerKey+".reader_service_account", why); err != nil {
-		return "", "", err
-	}
-	if err := unfilledPlaceholder(recordedControllerKey+".reader_service_account", account, "the Google service account that reads the transcripts"); err != nil {
-		return "", "", err
-	}
-	if _, ok := ompsessions.ServiceAccountLogin(account); !ok {
-		return "", "", fmt.Errorf("%s is no Google service account's email (<name>@<project>.iam.gserviceaccount.com)", recordedControllerKey+".reader_service_account")
-	}
-	return sandbox, account, nil
 }
 
 func unfilledPlaceholder(key, value, put string) error {

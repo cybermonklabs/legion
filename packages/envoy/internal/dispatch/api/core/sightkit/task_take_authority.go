@@ -50,31 +50,6 @@ func CurrentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (s
 	return session, err
 }
 
-// TaskTeam is the issue whose team a session leads, and the run of that team.
-type TaskTeam struct {
-	Issue string `json:"-" dispatch:"private"`
-	Run   string `json:"-" dispatch:"private"`
-}
-
-// ReadTaskTeamOfArchitect is the team that session leads as an architect which project's daemon
-// published, and zero where it leads none. The run is that of the team's held plan task, and empty
-// where the team holds none.
-func ReadTaskTeamOfArchitect(ctx context.Context, q store.Queryer, session, project string) (TaskTeam, error) {
-	var team TaskTeam
-	err := q.QueryRow(ctx, `select h.issue_key, coalesce(held.team_run::text, '')
-		from issue_role_session_holders h join issues i on i.key = h.issue_key
-		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $3
-		left join workflow_task_attempts held on held.issue_key = i.key and held.id = slot.attempt
-			and held.team_project = $2 and coalesce(held.task->>'team_issue', i.key) = i.key
-		where h.session = $1 and h.role = 'architect' and h.daemon_proven and i.project_key = $2
-		order by h.recorded_at desc, h.issue_key collate "C" limit 1`, session, project, workflowstore.PlanningTaskKey).
-		Scan(&team.Issue, &team.Run)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
-	}
-	return team, err
-}
-
 func ReadActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
 	var attempt string
 	err := q.QueryRow(ctx, `select a.id::text

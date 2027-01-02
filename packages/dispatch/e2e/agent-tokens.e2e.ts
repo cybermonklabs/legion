@@ -19,6 +19,7 @@ import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { PANELS } from "./first-opening";
 import { dismissBanner, offerReload, serveNextBuild } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1991,7 +1992,7 @@ async function holdExpiryChoices(
 ): Promise<{ asks: () => number; end: (as: ChoicesEnd) => void }> {
   const ends = [Promise.withResolvers<ChoicesEnd>()];
   let asks = 0;
-  await page.route(/\/assets\/panel-parts-[\w-]+\.js$/, async (route) => {
+  await page.route(PANELS, async (route) => {
     const end = ends[asks];
     asks += 1;
     ends.push(Promise.withResolvers());

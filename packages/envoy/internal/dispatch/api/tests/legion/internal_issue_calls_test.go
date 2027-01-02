@@ -3,7 +3,9 @@
 package legion_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -274,6 +276,55 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 var reportOrders = []struct{ name, first, other string }{
 	{"the public address first", "/api/v2", core.InternalPrefix},
 	{"the internal address first", core.InternalPrefix, "/api/v2"},
+}
+
+func TestAWaitingReportIsTheSameReportAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 4
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	for _, order := range reportOrders {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewReportObservationReplayFixture(t, number, false)
+			key := uuid.NewString()
+			callers := newIssueCallers(f.RouteTour, f.Daemon)
+			send := func(prefix string, change func([]byte) []byte) *httptest.ResponseRecorder {
+				t.Helper()
+				saved := f.Request(t, key)
+				body, err := io.ReadAll(saved.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := callers.send(t, http.MethodPut, http.MethodPost, f.Submitter(), json.RawMessage(change(body)), key)
+				return f.Serve(request(prefix + strings.TrimPrefix(saved.URL.Path, "/api/v2")))
+			}
+			same := func(body []byte) []byte { return body }
+			changed := func(body []byte) []byte {
+				other := bytes.Replace(body, []byte("Completed the work"), []byte("Completed other work"), 1)
+				if bytes.Equal(other, body) {
+					t.Fatalf("the report %s has no summary to change", body)
+				}
+				return other
+			}
+			requireWaiting := func(what string, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if code, _ := testserver.RefusalOf(t, answer); code != apicode.RunReportPullIdentityUnavailable.Name() {
+					t.Errorf("%s answered %d %s, want %s", what, answer.Code, answer.Body, apicode.RunReportPullIdentityUnavailable.Name())
+				}
+			}
+			requireWaiting("the report before its pull request is observed", send(order.first, same))
+			requireWaiting("its repeat at the other address", send(order.other, same))
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+
+			f.ObservePull(t, repositoryID, pullID)
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+			accepted := send(order.other, same)
+			f.RequireAcceptance(t, accepted, key)
+			apitest.RequireAnswerAgain(t, "the repeat at the first address after the acceptance", accepted, send(order.first, same))
+			f.CheckEffects(t, "after the repeats at both addresses", 1)
+			f.CheckKeptRefusals(t, key, 0)
+		})
+	}
 }
 
 func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {

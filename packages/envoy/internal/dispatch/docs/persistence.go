@@ -206,7 +206,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end fun
 	}); err != nil {
 		return storedLog{}, err
 	}
-	if stored.rows > 1 && ctx.Value(previewAskAnchorKey{}) == nil {
+	if stored.rows > 1 {
 		p.noted(room, stored.through)
 	}
 	return stored, nil

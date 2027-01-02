@@ -364,8 +364,8 @@ Each host supplies the session identity, working directory and shell environment
   It looks only in the row of the session that the call was for, so where the process has moved on, it looks once it is back.
   A registration that was answered cannot arrive after the unfollow, since an unsubscribe goes out after each registration asked for before it.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
-  One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
-  The other process's own next heartbeat puts it back, so while that process runs the topic is off for at most one heartbeat.
+  One loss is left: where a late call was possible, and another process of the session follows the topic before that look, its follow goes off the row.
+  While that other process runs, its own next heartbeat puts the topic back; where it has ended, nothing does, and the topic stays off the row, without a word to the agent, until the next start of the session.
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 
@@ -374,7 +374,10 @@ Each host supplies the session identity, working directory and shell environment
   The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
   Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
   It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  A saved topic that was asked for after the time of that file stays too, also where the row lacks it or the agent had left it through `envoy-agent` before.
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
+  Claude Code saves the list only while the records still give the same one, and makes it again otherwise, since another process can follow or leave a topic in between.
+  Oh My Pi saves it without that look.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
@@ -429,6 +432,10 @@ Each host supplies the session identity, working directory and shell environment
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 
+- Where only Dispatch's list brings a request that is older than 72 hours or has no time, the agent is told which of its topics the request ended, since no message says it any more (`carryOutListed` in `src/host/removals.ts`).
+  In the first 72 hours the list says nothing to the agent, since the message itself still comes, so a message that is lost in a younger gap ends its topic without a word.
+  The agent is told once the end is saved, since a word from before the save could name a topic that stays, so a kill between the two loses the word.
+
 - A person's request can come before Envoy's first list, and it says nothing about the topics that it does not name.
   So its follow change does not count as a list (`givesList` in `src/host/saved-follows.ts`), since a follow that still waits for Envoy would otherwise end at the next start.
 
@@ -452,7 +459,7 @@ Each host supplies the session identity, working directory and shell environment
   On Oh My Pi's relay all names of one ask share a line (`followAlways`).
   Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
   Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
-  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name and no line has the time of that ask for it yet.
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name, its topic was not left since its last saved ask and no line has the time of that ask for it yet.
   No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
   A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
   On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
@@ -570,6 +577,8 @@ Each host supplies the session identity, working directory and shell environment
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
+  The agent is told of that end, unless an open unfollow makes it the session's own (`isOwnEnd` in `noticesOf`).
+  It is no own end where a spelling of the topic that the session still follows ends with it.
   A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
@@ -614,6 +623,7 @@ Each host supplies the session identity, working directory and shell environment
   Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
   The agent hears nothing of that.
   A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+  It saves that only while the records still give the same answer, and works it out again otherwise, since another process can follow the topic again in between.
 
 - Some cases stay in which such a topic comes back, and the agent can leave it again.
   A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.

@@ -52,6 +52,7 @@ go_library(
         "staging_holds.go",
         "staging_judge.go",
         "staging_progress.go",
+        "staging_push.go",
         "staging_readiness.go",
         "staging_recovery.go",
         "staging_refs.go",
@@ -274,6 +275,7 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/cirecord",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",

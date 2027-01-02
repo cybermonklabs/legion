@@ -55,6 +55,7 @@
   --container-card-head-snooze-word: 40rem;
   --container-card-head-snooze-date: 36rem;
   --container-card-head-tight: 37rem;
+  --container-card-head-mute: 32.25rem;
 }
 
 @theme {

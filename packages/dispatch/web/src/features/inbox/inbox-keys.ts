@@ -11,7 +11,7 @@ import type { InboxListPane } from "./inbox-list-pane";
 import { type InboxListRow, rowId } from "./list-row";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 import { isSnoozed } from "./snooze";
-import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
+import { dismissRow, type InboxDismissRow, offersMute } from "./useInboxDismiss";
 import type { InboxSelection } from "./useInboxSelection";
 
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
@@ -43,13 +43,6 @@ function markableRow(list: InboxListPane): string | undefined {
   return row.kind === "answered" && row.answered.thread === undefined ? undefined : rowId(row);
 }
 
-/** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
- *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
-function dismissableRow(list: InboxListPane): InboxDismissRow | undefined {
-  const row = list.handRow();
-  return row === undefined ? undefined : dismissRow(row);
-}
-
 export function ownPage(list: InboxListPane): string | undefined {
   const owner = list.inHand(ROW_OWNER_SELECTOR);
   const row = list.handRow();
@@ -66,6 +59,7 @@ export function inboxKeys(
   {
     barOpen,
     byId,
+    canDismiss,
     dismissedWindow,
     done,
     onCompose,
@@ -75,6 +69,7 @@ export function inboxKeys(
   }: {
     readonly barOpen: boolean;
     readonly byId: ReadonlyMap<string, InboxListRow>;
+    readonly canDismiss: (row: InboxDismissRow) => boolean;
     readonly dismissedWindow: RefObject<DismissedWindowHandle | null>;
     readonly done: boolean;
     readonly onCompose: () => void;
@@ -100,6 +95,17 @@ export function inboxKeys(
     list.move(delta, event, (id) => {
       if (id !== at && byId.has(id)) markRange(id, false);
     });
+  };
+  /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
+   *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
+  const dismissableRow = (): InboxDismissRow | undefined => {
+    const target = list.handRow();
+    const row = target === undefined ? undefined : dismissRow(target);
+    return row !== undefined && canDismiss(row) ? row : undefined;
+  };
+  const mutableRow = (): InboxDismissRow | undefined => {
+    const target = list.handRow();
+    return target?.kind === "thread" && offersMute(target.thread) ? dismissableRow() : undefined;
   };
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
@@ -197,7 +203,7 @@ export function inboxKeys(
       // does nothing on one.
       label: done ? `Move the ${acted} thread back to the Inbox` : `Dismiss the ${acted} thread`,
       run: (event) => {
-        const named = dismissableRow(list);
+        const named = dismissableRow();
         if (named === undefined) return;
         // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
         list.armPaneKey();
@@ -205,7 +211,20 @@ export function inboxKeys(
       },
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
-      when: () => dismissableRow(list) !== undefined && (!list.keysOnShownRow || outsideAskCard()),
+      when: () => dismissableRow() !== undefined && (!list.keysOnShownRow || outsideAskCard()),
+    },
+    {
+      effect: done ? "moves nothing" : "moves the reader",
+      id: "mute",
+      keys: "m",
+      label: `Mute the ${acted} thread`,
+      run: (event) => {
+        const named = mutableRow();
+        if (named === undefined) return;
+        if (!done) list.armPaneKey();
+        list.dismissThread(named, done ? undefined : event.target, true);
+      },
+      when: () => mutableRow() !== undefined && (!list.keysOnShownRow || outsideAskCard()),
     },
     {
       // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key

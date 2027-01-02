@@ -189,8 +189,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, core.Errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
-		if _, err := model.ParseRoute(*input.Route); err != nil {
-			return core.IssueWriteRead{}, core.Errorf(apicode.RouteInvalid, "invalid route")
+		if _, err := core.WrittenRoute(*input.Route, apicode.RouteInvalid, "invalid route"); err != nil {
+			return core.IssueWriteRead{}, err
 		}
 	}
 	if input.Labels != nil && input.LabelsAdd != nil {
@@ -377,12 +377,15 @@ func (s *Server) writeIssueTransaction(
 		if err != nil {
 			return err
 		}
-		return w.open(ctx)
+		if err := w.open(ctx); err != nil {
+			return err
+		}
+		return w.lockAlone(ctx)
 	}
 	var tx pgx.Tx
 	var err error
 	if verifiedRead.readsExactBranches() {
-		tx, err = s.OpenWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+		tx, err = s.openWhileBranchesAreFresh(ctx, branchesConfirmed, open)
 	} else {
 		tx, err = s.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
@@ -476,6 +479,7 @@ type issueWriteColumns struct {
 	args       []any
 	rankPlaced boardrank.Placed
 	linksMoved bool
+	rankMoved  bool
 }
 
 type issueWritePrepared struct {
@@ -484,7 +488,7 @@ type issueWritePrepared struct {
 	above          reopenAbove
 	advice         *displaymodel.WriteAdvice
 	comment        *conversationkit.PreparedIssueComment
-	rankOrders     rankOrders
+	movedOrders    []string
 }
 
 type issueWriteRows struct {
@@ -528,13 +532,15 @@ func (s *Server) PrepareIssueWrite(
 	return w.prepare(ctx, prepared)
 }
 
-func (w *issueWrite) open(ctx context.Context) error {
-	for _, step := range []func(context.Context) error{w.planLocks, w.lockOwners, w.lockRest} {
-		if err := step(ctx); err != nil {
-			return err
-		}
+func (w *issueWrite) open(ctx context.Context) (err error) {
+	if err := w.planLocks(ctx); err != nil {
+		return err
 	}
-	return nil
+	if err := w.lockOwners(ctx); err != nil {
+		return err
+	}
+	w.found.before, err = w.server.LoadIssue(ctx, w.opened.Tx, w.call.Key)
+	return err
 }
 
 func (w *issueWrite) prepare(ctx context.Context, prepared func(PreparedIssueWrite) (IssueWriteResult, error)) (IssueWriteResult, error) {

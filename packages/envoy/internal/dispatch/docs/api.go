@@ -33,6 +33,7 @@ type API interface {
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	SettleDocument(ctx context.Context, artifactID string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
+	AwaitRoomCleared(ctx context.Context, artifactID string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
@@ -57,7 +58,6 @@ type API interface {
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
-	PreviewAskAnchor(ctx context.Context, artifactID string, input model.AnchorInput, actor model.Actor) error
 	SuggestionKind(ctx context.Context, artifactID, id string) (string, error)
 	AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error
 	RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error

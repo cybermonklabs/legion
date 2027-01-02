@@ -32,9 +32,18 @@ export const CREDENTIAL_ROUTES = [
 ] as const;
 
 const BODY = ["body"];
-const ASK = ["question", "authored_question", "options", "ref", "pictures.[].name"];
+const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
+const CHECK_IN_REPORT = [
+  "fields.overall",
+  "fields.finished.[]",
+  "fields.doing.[]",
+  "fields.blocked.[].what",
+  "fields.blocked.[].cause",
+  "fields.from_you.[]",
+  "fields.tasks.[].line",
+];
 
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
@@ -61,6 +70,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
+  ["POST", "/api/v2/issues/{key}/check-in/reports", "issue", CHECK_IN_REPORT],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
   ["POST", "/api/v2/issues/{key}/handoffs", "none", BODY],
   ["POST", "/api/v2/issues/{key}/messages", "issue", BODY],

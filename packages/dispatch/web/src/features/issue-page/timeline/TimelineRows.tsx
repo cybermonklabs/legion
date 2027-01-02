@@ -38,6 +38,7 @@ import type { GanttPart } from "../plan-filter/GanttChart";
 import { iso, spanStyle } from "../plan-filter/GanttTimeMarks";
 import type { GanttAxis } from "../plan-filter/gantt-time";
 import { MINUTE } from "../plan-filter/gantt-time";
+import { RINGS } from "./milestone-sign";
 import type { TaskName } from "./task-names";
 import {
   type AgentsAtOnce,
@@ -135,12 +136,6 @@ export const PR_WAITS_LOOK = pageTimelinePullWaits;
 export const DOCUMENT_LOOK = pageTimelineDocument;
 
 export const CLOSED_LOOK = pageTimelineClosed;
-
-export const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
-  done: ["done", "text-issue-ring-done"],
-  not_started: ["backlog", "text-issue-ring-idle"],
-  under_way: ["testing", "text-issue-ring-active"],
-};
 
 const CHILD_STATES: Readonly<Record<ChildGroup, TaskState>> = {
   finished: "done",

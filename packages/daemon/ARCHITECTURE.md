@@ -131,6 +131,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
+- Provider refusals affect scheduling only after the daemon has stored the authenticated turn that they end: the launcher's turn end, or the turn outcome in the claim's row for a claim that reports through its plugin or worker stream.
+  Each stored turn counts once, whichever of the plugin's report and the prompt result stores it first.
+  A daemon restart ends the in-memory hold; the stored turns still prevent replays from counting twice.
+  The same hold orders both paced wakes and admission writes, without stopping work that already runs.
+  An admission write whose commit reply is lost keeps its place in that order until the store says whether it committed.
+
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
   A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
@@ -331,15 +337,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
@@ -656,6 +665,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
   Dispatch takes the end of a launch as a checkout mismatch only where the launch has no session and its placement names a revision or is an imported worktree, so the daemon asks for that end first for a launch that no process served, and retires the launch in the ordinary way where Dispatch answers `RUN_REPORT_CONFLICT`.
   The worker can report to Dispatch during a daemon outage.
+  Where the daemon ended after Dispatch confirmed a launch and before it saved the launch's session, and the task then got its report, no start comes back to that launch, so the next look at the issue saves the session that Dispatch holds for the same reservation (`saveReportedSession` in `internal/daemon/task_launch_delivery.go`).
 
 - Conversion stages durable identities before the daemon takes its leader epoch and imports each issue's records into Dispatch as one write.
   The same import can be retried after an interruption.

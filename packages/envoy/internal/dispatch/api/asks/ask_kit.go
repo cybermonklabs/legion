@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -226,7 +225,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		return err
 	}
 	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
-	if _, err := askroutes.NewAskOf(input, true, false); err != nil {
+	if _, err := askroutes.NewAskOf(input, true); err != nil {
 		return err
 	}
 	if input.AskedOf != nil {
@@ -281,62 +280,16 @@ func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
 func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskV2Input](r), query, conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
 func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	query := createAskQuery(r)
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskV2Input](r), query, conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
-
-// askDryRunKey keeps no request key for a dry run of the ask edit, which stores nothing to repeat,
-// also under invocation headers.
-func askDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
-	return core.KeyedRoute{Unkeyed: true, DryRun: true}, core.V2Query[askroutes.AskWriteQuery](r).DryRun
-}
-
-// askCreateDryRunKey is askDryRunKey for the ask creates, whose dry run also compares the question.
-func askCreateDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
-	return core.KeyedRoute{Unkeyed: true, DryRun: true}, core.V2Query[askroutes.CreateAskQuery](r).DryRun
-}
-
-// askDryRunRefusals are the refusals that a dry run of an ask write adds to the write's: those of
-// the image uploads it plans. A planned upload that the upload route holds invalid, or whose name
-// stands for a document of another kind or an issue's role document, is a value that its member does
-// not take, the case ValueInvalid; a name past its bound is ValuePastBound, which every ask write
-// declares.
-func askDryRunRefusals(write []apicode.Refusal) []apicode.Refusal {
-	return append(write,
-		apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
-		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
-		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
-	)
-}
-
-// askDryRunAnswer is the answer of a dry run of the ask edit whose checks all pass.
-var askDryRunAnswer = core.RouteAnswer{Status: http.StatusNoContent}
-
-// askDryRunChecks says what the query dry_run=true checks on an ask write.
-const askDryRunChecks = "With the query dry_run=true the route checks the write as it would check it now, with " +
-	"image uploads planned before it in uploads, each {name, size, mime, header} and one more picture after pictures, " +
-	"in order: Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses it " +
-	"where the upload would be refused, and checks the question with every picture's line. An upload that the upload " +
-	"route would refuse as invalid, or whose name stands for a document of another kind or an issue's plan or " +
-	"Verification document, is 400 INVALID_INPUT naming uploads, and a name past the bound of a new artifact's name " +
-	"or reference key is 400 CAP_EXCEEDED. It answers the refusal the write or an upload would meet, and it stores " +
-	"neither the write nor an upload. A dry run holds no Idempotency-Key or invocation step and names no write " +
-	"recipients: a repeat checks again. A write whose uploads names any upload, without dry_run=true, is 400 INVALID_ASK. "
-
-// askDryRunText says what the query dry_run=true does on the ask edit.
-const askDryRunText = askDryRunChecks + "When every check passes it answers 204 with no body and stores nothing, " +
-	"and a Prefer for recipients leaves that answer 204. "
-
-// askCreateDryRunText says what the query dry_run=true does on an ask create.
-const askCreateDryRunText = askDryRunChecks + "Only when every check passes does it compare the question as " +
-	"dry_run=true says above, so a refused dry run leaves no record of a comparison. "
 
 func (s *Server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
 	if missing := s.askIssue(r).Missing; missing != nil {

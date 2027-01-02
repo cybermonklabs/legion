@@ -58,14 +58,17 @@ const sendButton = () =>
   );
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
-const linesSaid = () =>
-  [...document.querySelectorAll('[data-thread-box="new"] p')].map((line) => line.textContent);
 
-async function linesOnceNamesRead(): Promise<(string | null)[]> {
+/** The lines under the new thread's box, once the box has read the agents that its words name. The
+ *  box loads that reader the first time its words name an agent, and draws those agents' lines when
+ *  the load ends, which can be after the paste returns. */
+async function linesSaid(): Promise<(string | null)[]> {
   await act(async () => {
     await loadDraftParties();
   });
-  return linesSaid();
+  return [...document.querySelectorAll('[data-thread-box="new"] p')].map(
+    (line) => line.textContent
+  );
 }
 
 function partiesOffered(): (string | null)[] {
@@ -416,7 +419,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(row.chosen) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(await linesOnceNamesRead()).toEqual(row.said);
+      expect(await linesSaid()).toEqual(row.said);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [KEY, { body: NAMES_WORKER, delivery: row.sent, mentions: [{ target: row.chosen }] }],
@@ -439,7 +442,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_SESSION) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(await linesOnceNamesRead()).toEqual([]);
+      expect(await linesSaid()).toEqual([]);
       await user.click(sendButton());
       expect(create.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
     } finally {

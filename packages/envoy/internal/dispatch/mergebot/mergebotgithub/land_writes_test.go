@@ -154,6 +154,7 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 // It fails where the read answers another object than the directory's, or takes a failed read for
 // a commit without the directory.
 func TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		status int
@@ -166,6 +167,7 @@ func TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit(t *testing.T) {
 		{"a read GitHub fails", http.StatusConflict, `{"message":"Git Repository is empty."}`, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/repos/acme/widgets/git/trees/"+head+":.github/workflows" {
 					t.Errorf("unexpected %s", r.URL)

@@ -536,19 +536,13 @@ beforeAll(() => {
     port: 0,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
-      const fields: Record<string, unknown> = {
-        ...Object.fromEntries(url.searchParams),
-        ...bodyFields(await request.text()),
-      };
-      requests.push({ line: `${request.method} ${url.pathname}`, fields });
+      requests.push({
+        line: `${request.method} ${url.pathname}`,
+        fields: { ...Object.fromEntries(url.searchParams), ...bodyFields(await request.text()) },
+      });
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
       const answer = request.method === "GET" ? lookups[url.pathname] : undefined;
       if (answer !== undefined) return Response.json(answer);
-      // The dry run of a new ask writes nothing: the server compares the question and passes it.
-      const dryRun = fields["dry_run"] === "true";
-      if (dryRun && request.method === "POST" && url.pathname.endsWith("/asks")) {
-        return Response.json({ id: fields["comparison"], outcome: "passed" });
-      }
       return Response.json(
         { code: "TEST_REFUSED", error: "the test server takes no write" },
         { status: 400 }
@@ -615,12 +609,9 @@ describe("the command against a server that records every request", () => {
 
   test("prose that mentions a stdin path reaches the server once in each request that carries it, in its field, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
     for (const [targets, field, argv] of [
-      // A new ask sends its wording as the question an older server stores and as the authored
-      // question a current server keeps apart from what it renders, in the create's dry run and in
-      // the create.
       [
         ["POST /api/v2/issues/INFRA-6037/asks", "POST /api/v2/issues/INFRA-6037/asks"],
-        "question,authored_question",
+        "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [
@@ -629,7 +620,7 @@ describe("the command against a server that records every request", () => {
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
       [
-        ["POST /api/v1/issues/INFRA-6037/comments"],
+        ["POST /api/v2/issues/INFRA-6037/comments"],
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],

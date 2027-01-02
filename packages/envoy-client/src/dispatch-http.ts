@@ -23,6 +23,7 @@ import type {
   Comment,
   CommentRead,
   CommentReplyRead,
+  CommentThreadFollower,
   CommentThreadFollowers,
   CommentWithTrees,
   CommentWriteResponse,
@@ -61,7 +62,6 @@ import type {
   IssueCoverage,
   IssuePriority,
   IssueRouteStatus,
-  ItemBlocks,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
@@ -72,7 +72,6 @@ import type {
   PostHistoryRead,
   RecordCheckResultInput,
   RelatedCheckInput,
-  RequestKeyReceived,
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
@@ -141,6 +140,8 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
+  type CheckInReportFormView,
+  type CheckInReportInput,
   type CheckInView,
   type CheckV2,
   type CreatedAskV2,
@@ -176,6 +177,7 @@ import {
   type RecordCheckInReminderInput,
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
+  type RequestKeyReceived,
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
@@ -206,6 +208,7 @@ import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import { commentOf } from "./comment-forms";
 import {
   type IssueNeedsAnswer,
   rowStores,
@@ -224,6 +227,7 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
+import { normalizeUUID } from "./uuid";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", () =>
@@ -975,6 +979,13 @@ export class DispatchCheckInsUnsupportedError extends Error {
 
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
 
+export interface CheckInReportSent {
+  readonly comment_id: string;
+  readonly issue_key: string;
+  readonly body: string;
+  readonly advice: readonly string[];
+}
+
 export type RecordReminderResult =
   | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
   | { readonly kind: "not_due"; readonly due_at: string; readonly now: string }
@@ -1352,6 +1363,22 @@ function missingMessageRefusals(id: string): readonly RefusalWording[] {
   ];
 }
 
+function missingCommentRefusals(id: string): readonly RefusalWording[] {
+  return [
+    {
+      answered: { code: "COMMENT_NOT_FOUND", errorHolds: "no comment has the id " },
+      printed:
+        normalizeUUID(id) === undefined
+          ? {
+              code: "COMMENT_ID_INPUT",
+              error: "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+            }
+          : { code: "NOT_FOUND", error: "not found" },
+    },
+    { answered: { code: "COMMENT_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
+  ];
+}
+
 function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
   const wording = words.find(
     ({ answered }) =>
@@ -1630,14 +1657,7 @@ const UNKEYED_REQUESTS = {
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-// The ask write routes that take `?dry_run=true`. Their dry run checks the write, stores nothing
-// and takes no request key.
-const ASK_DRY_RUN_ROUTES: Readonly<Partial<Record<"GET" | DispatchApiMethod, RegExp>>> = {
-  POST: /^\/api\/v2\/(?:issues|artifacts)\/[^/]+\/asks$/,
-  PATCH: /^\/api\/v2\/asks\/[^/]+$/,
-};
-
-type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH" | "DELETE">;
 
 type WriteMethod = DispatchApiMethod;
 
@@ -1848,15 +1868,6 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
   | { readonly kind: "document"; readonly id: string };
-
-// An image upload that an ask's dry run checks before the command uploads the file: its name,
-// size in bytes, media type and base64 leading bytes.
-export interface PlannedAskUpload {
-  readonly name: string;
-  readonly size: number;
-  readonly mime: string;
-  readonly header: string;
-}
 
 export type HeldReason = "record_unsaved";
 
@@ -2373,7 +2384,7 @@ export class DispatchClient {
 
   async compareAsk(
     owner: AskOwner,
-    input: CreateAskInput & { readonly uploads?: readonly PlannedAskUpload[] },
+    input: CreateAskInput,
     signal: AbortSignal
   ): Promise<AskVerdict> {
     const target =
@@ -2756,11 +2767,13 @@ export class DispatchClient {
   }
 
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
-    return this.#write(
+    const key = await this.#resolveIssue(issue);
+    return this.#writeComment(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", key, "comments"],
       WRITE_ROWS.comment,
-      input
+      input,
+      [missingIssueRefusal(key, "not found")]
     );
   }
 
@@ -2810,31 +2823,37 @@ export class DispatchClient {
     }
   ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
-    return this.#write(
+    const key = await this.#resolveIssue(issue);
+    return this.#writeComment(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", key, "comments"],
       WRITE_ROWS.suggest,
       {
         ...comment,
         suggestion: { replace_with },
-      }
+      },
+      [missingIssueRefusal(key, "not found")]
     );
   }
 
   async getArtifactComments(id: string, read: AsOfRead = {}): Promise<Comment[]> {
-    return this.#read(["api", "v1", "artifacts", id, "comments"], undefined, read);
+    const comments = await this.#read<Comment[]>(
+      ["api", "v1", "artifacts", id, "comments"],
+      undefined,
+      read
+    );
+    return comments.map(commentOf);
   }
 
   async artifactComment(
     id: string,
     input: CreateCommentInput
   ): Promise<Advised<CommentWriteResponse>> {
-    return this.#write(
+    return this.#writeComment(
       "POST",
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
-      input,
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      input
     );
   }
 
@@ -2846,15 +2865,14 @@ export class DispatchClient {
     }
   ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
-    return this.#write(
+    return this.#writeComment(
       "POST",
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactSuggest,
       {
         ...comment,
         suggestion: { replace_with },
-      },
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      }
     );
   }
 
@@ -2888,7 +2906,7 @@ export class DispatchClient {
     sessionId: string,
     input: DirectPostInput
   ): Promise<WithWriteRecipients<CommentWithTrees>> {
-    return this.#write(
+    return this.#writeComment(
       "POST",
       ["api", "v2", "agents", sessionId, "comments"],
       WRITE_ROWS.agentComment,
@@ -3238,6 +3256,40 @@ export class DispatchClient {
     return { check_in: checkIn === null ? null : { ...checkIn, issue_key: key } };
   }
 
+  async checkInReportForm(issue: string): Promise<CheckInReportFormView> {
+    return this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "check-in", "report-form"],
+      undefined,
+      { noRouteStands: true }
+    );
+  }
+
+  async sendCheckInReport(
+    issue: string,
+    input: CheckInReportInput
+  ): Promise<WithWriteRecipients<CheckInReportSent>> {
+    const key = await this.#resolveIssue(issue);
+    const written: WithWriteRecipients<{
+      readonly id: string;
+      readonly issue_key: string | null;
+      readonly body: string;
+      readonly advice?: { readonly check_in_report?: readonly string[] | null } | null;
+    }> = await this.#write(
+      "POST",
+      ["api", "v2", "issues", key, "check-in", "reports"],
+      WRITE_ROWS.checkInReport,
+      input
+    );
+    const { id, issue_key, body, advice, write_recipients: recipients } = written;
+    return {
+      comment_id: id,
+      issue_key: issue_key ?? key,
+      body,
+      advice: advice?.check_in_report ?? [],
+      ...(recipients === undefined ? {} : { write_recipients: recipients }),
+    };
+  }
+
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
     let rows: IssueListItemV2[];
     try {
@@ -3321,10 +3373,6 @@ export class DispatchClient {
     });
   }
 
-  async commentBlocks(id: string): Promise<ItemBlocks> {
-    return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
-  }
-
   async docEdit(
     id: string,
     input: EditArtifactInput,
@@ -3396,17 +3444,14 @@ export class DispatchClient {
     id: string,
     sessionId: string,
     actor: Actor
-  ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+  ): Promise<WithWriteRecipients<CommentThreadFollower>> {
+    return this.#write(
       "PUT",
-      ["api", "v1", "comments", id, "followers", sessionId],
+      ["api", "v2", "comments", id, "followers", sessionId],
+      WRITE_ROWS.followCommentThread,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { refusals: missingCommentRefusals(id) }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async unfollowCommentThread(
@@ -3414,20 +3459,17 @@ export class DispatchClient {
     sessionId: string,
     actor: Actor
   ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+    return this.#write(
       "DELETE",
-      ["api", "v1", "comments", id, "followers", sessionId],
+      ["api", "v2", "comments", id, "followers", sessionId],
+      WRITE_ROWS.unfollowCommentThread,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { prefer: WRITE_RECIPIENTS_PREFERENCE, refusals: missingCommentRefusals(id) }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
-    return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
+    return this.#json("GET", ["api", "v2", "comments", id, "followers"]);
   }
 
   async getComment(
@@ -3446,60 +3488,58 @@ export class DispatchClient {
             delivery_attempt: delivery.attempt,
           }),
     };
-    return this.#read(
+    const thread = await this.#read<CommentRead>(
       ["api", "v1", "comments", id],
       Object.keys(query).length === 0 ? undefined : query,
       read
     );
+    return {
+      ...thread,
+      comment: commentOf(thread.comment),
+      replies: thread.replies?.map(commentOf) ?? null,
+    };
   }
 
   async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "resolve"],
-      WRITE_ROWS.resolveComment,
-      {
-        actor,
-      }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.resolveComment, "resolved", actor);
   }
 
   async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("POST", ["api", "v1", "comments", id, "reopen"], WRITE_ROWS.reopenComment, {
-      actor,
-    });
+    return this.#putCommentState(id, WRITE_ROWS.reopenComment, "open", actor);
   }
 
   async acceptSuggestion(
     id: string,
     actor: Actor
   ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "accept"],
-      WRITE_ROWS.acceptSuggestion,
-      { actor }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.acceptSuggestion, "accepted", actor);
   }
 
   async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "reject"],
-      WRITE_ROWS.rejectSuggestion,
-      { actor }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.rejectSuggestion, "rejected", actor);
   }
 
   async editComment(
     id: string,
     input: { readonly body: string; readonly actor: Actor }
   ): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("PATCH", ["api", "v1", "comments", id], WRITE_ROWS.editComment, input);
+    return this.#writeComment(
+      "PATCH",
+      ["api", "v2", "comments", id],
+      WRITE_ROWS.editComment,
+      input,
+      missingCommentRefusals(id)
+    );
   }
 
   async deleteComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#json("DELETE", ["api", "v1", "comments", id], { actor });
+    return this.#writeComment(
+      "DELETE",
+      ["api", "v2", "comments", id],
+      WRITE_ROWS.deleteComment,
+      { actor },
+      missingCommentRefusals(id)
+    );
   }
 
   async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {
@@ -3507,11 +3547,12 @@ export class DispatchClient {
   }
 
   async getComments(issue: string, read: AsOfRead = {}): Promise<Comment[]> {
-    return this.#read(
+    const comments = await this.#read<Comment[]>(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "comments"],
       undefined,
       read
     );
+    return comments.map(commentOf);
   }
 
   async mergedWorkflowPull(
@@ -3968,6 +4009,33 @@ export class DispatchClient {
     };
   }
 
+  async #writeComment<T extends Comment>(
+    method: WriteMethod,
+    path: readonly string[],
+    row: WriteRow,
+    body: object,
+    missing: readonly RefusalWording[] = []
+  ): Promise<T> {
+    return commentOf(
+      await this.#write<T>(method, path, row, body, { refusals: [...EDIT_REFUSALS, ...missing] })
+    );
+  }
+
+  async #putCommentState<T extends Comment>(
+    id: string,
+    row: WriteRow,
+    state: "resolved" | "open" | "accepted" | "rejected",
+    actor: Actor
+  ): Promise<T> {
+    return this.#writeComment(
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
+      row,
+      { state, actor },
+      missingCommentRefusals(id)
+    );
+  }
+
   async #write<T>(
     method: WriteMethod,
     path: readonly string[],
@@ -4288,17 +4356,9 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
+    const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
-    // The dry run of an ask write stores nothing, so it is sent as a read. It needs the write
-    // route's whole path, matched after the base URL's own path and without the query string, and
-    // dry_run=true, so no other query member can turn a write into a dry run.
-    const base = new URL(`${this.#baseUrl}/`).pathname;
-    const route = target.pathname.startsWith(base) ? target.pathname.slice(base.length - 1) : "";
-    const askDryRun =
-      target.searchParams.get("dry_run") === "true" &&
-      ASK_DRY_RUN_ROUTES[method]?.test(route) === true;
-    const writes = UNKEYED_REQUESTS[method].writes && !askDryRun;
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     if (method === sessionMoveReservationMethod(path)) {

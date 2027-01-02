@@ -30,6 +30,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -65,6 +66,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
 	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
+	reflect.TypeOf(checkinreport.Report{}):                   "CheckInReportFields",
+	reflect.TypeOf(checkinreport.Blocked{}):                  "CheckInReportBlocked",
+	reflect.TypeOf(checkinreport.TaskLine{}):                 "CheckInReportTaskLine",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
@@ -212,8 +216,6 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
 	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
 	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},
@@ -278,13 +280,6 @@ var (
 		"type":        "string",
 		"maxLength":   200,
 		"description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
-	}
-	openAPIExpectedValues = map[string]any{
-		"anyOf": []any{
-			map[string]any{"type": "string"},
-			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
-		},
-		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
 
 	uploadPrimaryField = rawField{Fragment: map[string]any{

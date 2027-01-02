@@ -553,7 +553,7 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
-	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
+	return s.w.noticeTaskPlacementRefused(ctx, s.role, s.launch, s.bindingErr)
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer
