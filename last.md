@@ -1,0 +1,53 @@
+**Outcome:** No test, test helper or stand-in server in `packages/daemon` calls or serves an `/api/v1` route of Dispatch, except the lines named below with their reasons. A team can delete an old route without a red daemon test.
+
+**Why:** Teams delete Dispatch's `/api/v1` routes now, and the daemon's tests start a real Dispatch. This is the second and last pull request for INFRA-10568. The first one is #FIRST.
+
+**Change:**
+
+- The calls that the first pull request left, in 50 test files, go to `/api/v2`.
+- Five helpers in `dispatch_lists_test.go` each hold one address that will move once more: an issue's documents, events, comments and results, and a document's reviews. 129 calls of a real Dispatch use them, so the next move changes one line for each address.
+- A call whose `/api/v2` form differs sends and reads the new form. For example, a result is retracted with `PUT /api/v2/results/{id}/state`, and the goal check reads each open question and thread with one `GET /api/v2/me/inbox?waiting_on=anyone`.
+- Two tests that delete a task from a plan (`composed_workflows_cancel_last_task_live_test.go`, `project_release_kind_live_test.go`) read the document's token first and send it, because `/api/v2` refuses such an edit without one.
+- The stand-ins for Dispatch in `dispatch_board_test.go` and `retained_relist_daemon_test.go` no longer answer `/api/v1`.
+- The test of an earlier release's key (`earlier_release_scratch_dispatch_test.go`) writes on `/api/v2` and then puts the kept key on the old route in Dispatch's database, where such a key still is.
+- No test is new or switched off, and no assertion is gone.
+
+**What still names `/api/v1`, and why:**
+
+The search, from the repository root:
+
+```
+git grep -n 'api/v1\b' HEAD -- 'packages/daemon/*.go' | grep -v 'internal/api/contract_\|namespaces\|ateapi/v1'
+```
+
+It leaves out Kubernetes paths (`/api/v1/namespaces/…`), the Go package `ateapi/v1` and the daemon's own recorded contracts. It prints 36 lines:
+
+| Lines | File | Reason |
+|---|---|---|
+| 6 and 2 | `composed_workflows_v87_copy_live_test.go`, `composed_workflows_v87_preplan_writer_live_test.go` | They drive an older Dispatch, built at `0031d91331`, which serves no `/api/v2` for these calls. |
+| 5 | `composed_workflows_capture_test.go` | Text that names the calls of an older build's own helpers (`4803fa099a`). |
+| 12 and 1 | `scratch_dispatch_lines_test.go`, `role_holders_real_sessions_live_test.go` | Log lines that a real Dispatch wrote, kept as recorded. |
+| 1 and 1 | `internal/store/plan_ratings_way_back_test.go`, `internal/store/step_variant_way_back_test.go` | Error texts that an earlier daemon stored. |
+| 2 | `earlier_release_scratch_dispatch_test.go` | SQL that puts a kept key on the old route, where the earlier release kept it. It calls nothing. |
+| 4 | `architect_world_live_test.go`, `goal_context_recovery_live_test.go`, `project_release_kind_live_test.go`, `provider_capacity_native_slot_test.go` | `PUT /api/v1/projects/{key}/default-repository` has no other address yet. INFRA-10470 moves it. |
+| 1 | `internal/dispatch/api_calls_test.go` | INFRA-10463's file. It answers `404` to such a call and serves nothing. |
+| 1 | `internal/dispatch/client.go` | A comment in product code. |
+
+Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls nothing: recorded answers and log lines with their READMEs, changelog fragments and comments in migrations.
+
+`scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. INFRA-10464 moves that code and deletes those routes, so the three lines move there.
+
+**Proven by:** FILL
+
+**Not proven:** `project-release-kind`, `goal-check-live` with a model and `TestQualifiedReferencesAcrossTwoDispatchBuilds` did not run. The first needs a kind cluster, the second a model, and the third two older builds of Dispatch. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
+
+These fail for a cause that is not this change:
+
+- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed.
+- `role-holders-real-sessions.sh` fails on `main` too, at the same line: the daemon does not start a task claim within 3 minutes (`role_holders_real_sessions_live_test.go:1389`). Its steps before that one pass.
+- `TestComposedWorkflowReturnLifecycleLive` fails on `main` too, in the same five cases with the same messages. Four wait for `issue.pull_request_attribution_changed`, which does not come. In the fifth, Dispatch refuses a plan in which no task checks work.
+@@LEFT@@
+
+## Verification
+
+FILL

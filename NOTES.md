@@ -83,3 +83,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - between 05:31Z and 05:34Z: base-cycle ended: TestComposedWorkflowReturnLifecycleLive fails on main 454c76d704 in the same five cases with the same words (four wait for issue.pull_request_attribution_changed, standalone-planner gets 400 PLAN_INPUT): NOT this change.
 - 05:34Z: first-chain FAILED (57.2 s, alone), as base-chain on main. first-message-scope.sh fails on last-five and base-five.
 - Files in the first change whose proof is open: left_session_claims_live_test.go only. role_holders, return_lifecycle and step_models are in the last change.
+- 05:38Z: base-holders ended: role-holders-real-sessions.sh fails on main 454c76d704 at the same line (1389, task claim on ...-57 not started in 3 min): NOT this change.
