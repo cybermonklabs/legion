@@ -475,6 +475,7 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		{"all made", "field", "done", "done", "", true, false},
 		{"one failed", "field", "failed", "done", "", false, false},
 		{"one never written", "field", "approved", "approved", "", false, false},
+		{"one whose outcome is not known", "field", "unknown", "approved", "", false, false},
 		{"one failed after a new issue was made", "create", "failed", "done", "", true, false},
 		{"the rest left out by its person", "field", "skipped", "done", "", true, false},
 		{"turned down by its person", "", "skipped", "rejected", "", false, true},
@@ -557,7 +558,7 @@ func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T)
 func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
-	const unmade = "approved changes 2 and 3 were not made"
+	const unmade = "approved changes 2 and 3 were not made; approved change 4 is possibly done"
 	for _, tc := range []struct {
 		name, login string
 		end         func(t *testing.T, id string)
@@ -581,7 +582,8 @@ func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.
 		run := createTestRun(t, pool, tc.login)
 		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
 		execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}')`, run.ID)
+			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}'),
+			($1, 1, 3, '{}', '{}', 'unknown', '{}')`, run.ID)
 		tc.end(t, run.ID)
 		var reason string
 		if err := pool.QueryRow(ctx, `select coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&reason); err != nil {
@@ -644,6 +646,7 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
 		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
+		killedUnended + "; " + unmadeChanges([]int{1}) + "; " + possiblyDone([]int{3}), killedAlone + "; " + possiblyDone([]int{0, 2}),
 	} {
 		if !DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = false, want true", reason)
@@ -655,10 +658,115 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
 		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
+		killedAlone + "; " + possiblyDone([]int{3}) + "; " + unmadeChanges([]int{1}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + possiblyDone([]int{0}) + timeBudgetNext,
+		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + possiblyDone([]int{0, 1, 4}) + agentLostNext,
 		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, 3*time.Minute),
 	} {
 		if DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = true, want false", reason)
 		}
 	}
+}
+
+// TestAClaimRaisesTheShapeOfARunThePreviousReleaseQueued claims runs saved at shape 1, the shape of
+// the release before, which notes no sources. An Ask run and an Auto-review run with nothing stored
+// go to their mode's shape, so a build that claims only shape 1 takes neither once it waits again. A
+// run with a step saved at shape 1 keeps it, since nothing notes where that step came from.
+func TestAClaimRaisesTheShapeOfARunThePreviousReleaseQueued(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	const previousShape = 1
+	for _, tc := range []struct {
+		name, mode string
+		saved      bool
+		want       int
+	}{
+		{"an Ask run with nothing stored", ModeAsk, false, AskShape},
+		{"an Auto-review run with nothing stored", ModeAutoReview, false, AutoReviewShape},
+		{"an Ask run with a step saved at shape 1", ModeAsk, true, previousShape},
+	} {
+		run := createTestRun(t, pool, "alice")
+		execTest(t, pool, `update going_runs set shape = $2, mode = $3 where id = $1`, run.ID, previousShape, tc.mode)
+		if tc.saved {
+			execTest(t, pool, `insert into going_run_steps (run_id, step, kind, body, note) values ($1, 1, 'model', '{}', 'Read')`, run.ID)
+		}
+		claimed := claimTestRun(t, pool, "head", run.ID)
+		if err := ReleaseClaim(ctx, pool, run.ID, claimed.LeaseToken); err != nil {
+			t.Fatal(err)
+		}
+		var shape int
+		if err := pool.QueryRow(ctx, `select shape from going_runs where id = $1`, run.ID).Scan(&shape); err != nil {
+			t.Fatal(err)
+		}
+		if claimed.Shape != tc.want || shape != tc.want {
+			t.Errorf("%s: the claim answered shape %d and the queued run holds %d; want %d", tc.name, claimed.Shape, shape, tc.want)
+		}
+		if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "the next case"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep: an agent dies holding two runs,
+// and neither is counted. Each is then taken only by an agent that holds no other run, and that agent
+// takes no other run, nor one queued after them, until the run saves a new step. A death while the
+// run is alone counts against it.
+func TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	first, second := createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '2 minutes' where id = $1`, first)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, second)
+	claim := func(instance, want string) *Claimed {
+		t.Helper()
+		claimed, err := Claim(ctx, pool, instance, 8)
+		switch {
+		case err != nil:
+			t.Fatalf("claim for %s: %v", instance, err)
+		case want == "" && claimed != nil:
+			t.Fatalf("claim for %s took run %s; want nothing", instance, claimed.ID)
+		case want != "" && (claimed == nil || claimed.ID != want):
+			t.Fatalf("claim for %s took %+v; want run %s", instance, claimed, want)
+		}
+		return claimed
+	}
+	kills := func(id string) int {
+		t.Helper()
+		var kills int
+		if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+			t.Fatal(err)
+		}
+		return kills
+	}
+	saveStep := func(id string, held *Claimed) {
+		t.Helper()
+		if _, err := Step(ctx, pool, id, held.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claim("agent-1", first)
+	claim("agent-1", second)
+	if freed, alone, err := ReleaseInstance(ctx, pool, "agent-1", true); err != nil || freed != 2 || alone {
+		t.Fatalf("the death of agent-1: %d freed, alone %t, %v; want its 2 runs freed", freed, alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 0 || b != 0 {
+		t.Fatalf("the runs that agent-1 held side by side when it died count %d and %d deaths; want none", a, b)
+	}
+	later := createTestRun(t, pool, "carol").ID
+	claim("agent-2", first)
+	claim("agent-2", "")
+	if _, alone, err := ReleaseInstance(ctx, pool, "agent-2", true); err != nil || !alone {
+		t.Fatalf("the death of agent-2: alone %t, %v; want it alone with the first run", alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 1 || b != 0 {
+		t.Fatalf("after agent-2 died holding the first run alone, the runs count %d and %d deaths; want 1 and 0", a, b)
+	}
+	saveStep(first, claim("agent-3", first))
+	claim("agent-3", "")
+	held := claim("agent-4", second)
+	claim("agent-4", "")
+	saveStep(second, held)
+	claim("agent-4", later)
 }

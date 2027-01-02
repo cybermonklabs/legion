@@ -106,7 +106,7 @@ interface Ring {
 async function tabRings(page: Page): Promise<Ring[]> {
   const rings: Ring[] = [];
   let entered = false;
-  for (let press = 0; press < 120; press += 1) {
+  for (let press = 0; press < 200; press += 1) {
     await page.keyboard.press("Tab");
     const ring = await page.evaluate(() => {
       const element = document.activeElement;

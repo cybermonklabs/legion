@@ -73,6 +73,7 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []st
 	if err != nil {
 		return goingRunWithPlan{}, err
 	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	plan, err := goingplan.PlanOf(ctx, pool, run.ID, model.CanonicalLogin(caller.ID))
 	if err != nil {
 		return goingRunWithPlan{}, err
@@ -197,6 +198,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		plan  *goingplan.Plan
 		held  bool
 		asker model.Actor
+		lists = &goingplan.ListReads{}
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
@@ -243,6 +245,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
+			backend.Lookups.Lists = lists
 			built, err := goingplan.Build(ctx, run, proposal, backend)
 			if err == nil && !filing && carry.carries(proposal) {
 				var calls map[int]goingplan.CarriedCall
@@ -273,6 +276,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return err
 		}
+		reader.Lookups.Lists = lists
 		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 			return err
 		}

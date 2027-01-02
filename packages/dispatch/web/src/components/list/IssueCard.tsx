@@ -5,7 +5,6 @@ import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
-import { PlannedChanges } from "../../features/refs/Planned";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
@@ -19,10 +18,12 @@ import { UnreadDot } from "./UnreadDot";
 export function IssueCard({
   firstScreen,
   issue,
+  planned,
   unread,
 }: {
   firstScreen: boolean;
   issue: IssueSummary;
+  planned: ReactNode;
   unread: boolean;
 }): ReactNode {
   const {
@@ -82,7 +83,7 @@ export function IssueCard({
           {issue.title}
         </span>
       </Link>
-      <PlannedChanges item={issue.key} />
+      {planned}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {unread ? <UnreadDot /> : null}
         <PriorityControl

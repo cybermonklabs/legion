@@ -215,6 +215,27 @@ func TestAModelCallPastItsDeadlineAndItsGraceGivesUpItsLease(t *testing.T) {
 	}
 }
 
+// TestAStuckModelCallGivesUpItsLeaseTenSecondsPastItsDeadline: section 5 of the design gives one
+// step the model call's timeout and 10 s. A model call that has not returned 11 s past its deadline
+// has given up its lease to the server and counts one stuck goroutine.
+func TestAStuckModelCallGivesUpItsLeaseTenSecondsPastItsDeadline(t *testing.T) {
+	t.Parallel()
+	for _, kind := range callKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			h := holdCalls(t, kind, 1)
+			h.renewal(t, "holding the run's lease", h.renews)
+			h.clock.advance(kind.deadline + 11*time.Second)
+			given := h.renewal(t, "giving up the lease 11 s past the model call's deadline", func(request agentwire.RenewRequest) bool {
+				return len(request.Given) != 0
+			})
+			if lease := (agentwire.Lease{Run: h.runs[0], LeaseToken: "lease-" + h.runs[0]}); !slices.Contains(given.Given, lease) || given.Health.StuckGoroutines != 1 {
+				t.Errorf("the renewal gives up %+v and counts %d stuck goroutines; want %+v given up and 1", given.Given, given.Health.StuckGoroutines, lease)
+			}
+		})
+	}
+}
+
 // TestAModelCallThatReturnsInsideItsGraceKeepsItsLease: a model call that returns after its
 // deadline, but before the grace after it ends, is a call that failed: its run keeps its lease,
 // also once the grace has passed, and the agent counts no stuck goroutine.

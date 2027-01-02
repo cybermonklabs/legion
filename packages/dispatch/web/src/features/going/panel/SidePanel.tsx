@@ -88,6 +88,13 @@ function PanelBody({
   const taken = useRef<string | undefined>(undefined);
   const [firstDraft, setFirstDraft] = useState("");
   const follow = useFollowInPlace();
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const aside = panel.current;
+    if (aside === null) return;
+    aside.addEventListener("click", follow);
+    return () => aside.removeEventListener("click", follow);
+  }, [follow]);
   const runView = useRunView();
   useEffect(() => {
     void loadRunView().catch(() => undefined);
@@ -189,14 +196,13 @@ function PanelBody({
     }
   };
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link makes its own click.
     <aside
       aria-label="Command bar at the side"
       className={`${wide ? WIDE : SIDE} ${card} ${borderDefault}`}
       data-testid={PANEL_ID}
       data-width={state.width}
       id={PANEL_ID}
-      onClick={follow}
+      ref={panel}
       style={{ "--panel-left": inset } as CSSProperties}
     >
       <div

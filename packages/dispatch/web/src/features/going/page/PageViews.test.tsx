@@ -179,6 +179,25 @@ test("the page bar opens the conversation in the bar", async () => {
   expect(opened).toBe(1);
 });
 
+test("the page bar keeps Approve, Discard and Conversation in one group, so a narrow bar wraps them together", () => {
+  show(<PagePlanBar model={barModel(changePlan([planRow(0)]))} />);
+  const bar = screen.getByTestId("going-page-bar");
+  const actions = screen.getByTestId("going-page-bar-actions");
+  expect(actions.parentElement).toBe(bar);
+  for (const name of [/Approve/u, "Discard", "Conversation"]) {
+    expect(actions).toContainElement(screen.getByRole("button", { name }));
+  }
+  expect(actions).not.toContainElement(screen.getByTestId("going-page-bar-drawn"));
+});
+
+test("the page bar's result keeps Undo beside Conversation", () => {
+  const plan = changePlan([planRow(0, { state: "done" })], { state: "done" });
+  show(<PagePlanBar model={barModel(plan, { phase: "result", undo: () => undefined })} />);
+  const actions = screen.getByTestId("going-page-bar-actions");
+  expect(actions).toContainElement(screen.getByRole("button", { name: "Undo" }));
+  expect(actions).toContainElement(screen.getByRole("button", { name: "Conversation" }));
+});
+
 test("the page bar says the words the card says about what was made", () => {
   const plan = changePlan([planRow(0, { state: "done" }), planRow(1, { state: "done" })], {
     state: "done",

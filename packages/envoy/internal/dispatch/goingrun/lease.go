@@ -29,6 +29,12 @@ const (
 	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
 
+var raisedShape = `case when r.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + ` or not exists (
+	  select 1 from going_run_steps where run_id = r.id union all select 1 from going_run_events where run_id = r.id
+	  union all select 1 from going_plans where run_id = r.id)
+	then greatest(r.shape, case when r.mode = '` + ModeAutoReview + `' then ` + strconv.Itoa(AutoReviewShape) + ` else ` + strconv.Itoa(AskShape) + ` end)
+	else r.shape end`
+
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	_, err := advisorystore.LockGoingAgent(instance).Exec(ctx, tx)
 	return err
@@ -62,7 +68,9 @@ type SavedStep struct {
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
 // So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
 // crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold,
-// and Claim then takes it after every other ready run.
+// and Claim then takes it after every other ready run. Claim raises a run's shape to its mode's,
+// so a build that knows neither the dispatch tool nor that mode takes it no more, unless the run
+// holds records saved at a shape below store.GoingRunShapeWithSources, which must stay closed.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	return claim(ctx, pool, instance, limit, savedHistory)
 }
@@ -77,23 +85,23 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if limit > 0 {
-		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
-			return nil, fmt.Errorf("lock the instance's runs: %w", err)
-		}
-		var held int64
-		if err := tx.QueryRow(ctx, `
-			select count(*) from going_runs where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
-		`, instance).Scan(&held); err != nil {
-			return nil, fmt.Errorf("count the instance's working runs: %w", err)
-		}
-		if held >= limit {
-			return nil, nil
-		}
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
+		return nil, fmt.Errorf("lock the instance's runs: %w", err)
+	}
+	var held int64
+	var heldAlone bool
+	if err := tx.QueryRow(ctx, `
+		select count(*), coalesce(bool_or(claim_alone), false) from going_runs
+		where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
+	`, instance).Scan(&held, &heldAlone); err != nil {
+		return nil, fmt.Errorf("count the instance's working runs: %w", err)
+	}
+	if heldAlone || (limit > 0 && held >= limit) {
+		return nil, nil
 	}
 
 	rows, err := tx.Query(ctx, `
-		select r.id::text, r.author_login from going_runs r
+		select r.id::text, r.author_login, coalesce(r.claim_alone, false) from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
 		  and ((r.state = 'queued' and `+notHeld+`) or r.lease_ends_at <= statement_timestamp())
 		order by r.state = 'queued' and r.lease_ends_at is not null, r.created_at, r.id
@@ -102,10 +110,13 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 	if err != nil {
 		return nil, fmt.Errorf("read ready runs: %w", err)
 	}
-	type candidate struct{ id, login string }
+	type candidate struct {
+		id, login string
+		alone     bool
+	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.id, &c.login)
+		err := row.Scan(&c.id, &c.login, &c.alone)
 		return c, err
 	})
 	if err != nil {
@@ -135,11 +146,14 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 			unavailable[c.login] = true
 			continue
 		}
+		if c.alone && held > 0 {
+			return nil, nil
+		}
 		claimed := Claimed{Login: c.login}
 		var kills int
 		claimed.Run, err = scanRun(tx.QueryRow(ctx, `
 			update going_runs r set state = 'working', kills = kills + (state = 'working')::int, lease_token = gen_random_uuid(), lease_owner = $2,
-			  lease_ends_at = statement_timestamp() + make_interval(secs => $3),
+			  lease_ends_at = statement_timestamp() + make_interval(secs => $3), shape = `+raisedShape+`,
 			  budget_used = case when budget_used ? 'queued_ms' then budget_used
 			    else budget_used || jsonb_build_object('queued_ms',
 			      greatest(floor(extract(epoch from statement_timestamp() - created_at) * 1000), 0)::bigint) end
@@ -388,8 +402,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 			on conflict (run_id, step) do nothing
 			returning created_at
 		), stamped as (
-			update going_runs r set first_step_at = saved.created_at from saved
-			where r.id = $1::uuid and r.first_step_at is null
+			update going_runs r set first_step_at = coalesce(r.first_step_at, saved.created_at), claim_alone = null from saved
+			where r.id = $1::uuid and (r.first_step_at is null or r.claim_alone)
 		)
 		select created_at from saved
 	`, id, step.Number, step.Kind, []byte(step.Body), step.Note, step.Whole)
@@ -535,11 +549,11 @@ func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold tim
 
 const countKillQuery = `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`
 
-func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
+func unmadeRows(ctx context.Context, tx pgx.Tx, id, state string) ([]int, error) {
 	rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
-		where r.run_id = $1::uuid and r.state = 'approved'
+		where r.run_id = $1::uuid and r.state = $2
 		  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
-		order by r.row`, id)
+		order by r.row`, id, state)
 	if err != nil {
 		return nil, err
 	}
@@ -547,25 +561,43 @@ func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
 }
 
 func withUnmadeChanges(ctx context.Context, tx pgx.Tx, id, reason string) (string, error) {
-	unmade, err := unmadeRows(ctx, tx, id)
-	if err != nil || len(unmade) == 0 {
+	unmade, err := unmadeRows(ctx, tx, id, "approved")
+	if err != nil {
 		return reason, err
 	}
-	return reason + "; " + unmadeChanges(unmade), nil
+	unknown, err := unmadeRows(ctx, tx, id, "unknown")
+	if err != nil {
+		return reason, err
+	}
+	if len(unmade) != 0 {
+		reason += "; " + unmadeChanges(unmade)
+	}
+	if len(unknown) != 0 {
+		reason += "; " + possiblyDone(unknown)
+	}
+	return reason, nil
 }
 
 func unmadeChanges(rows []int) string {
+	if len(rows) == 0 {
+		return "the work on this run stopped three times"
+	}
+	return approvedChanges(rows, "was not made", "were not made")
+}
+
+func possiblyDone(rows []int) string {
+	return approvedChanges(rows, "is possibly done", "are possibly done")
+}
+
+func approvedChanges(rows []int, one, several string) string {
 	names := make([]string, len(rows))
 	for i, row := range rows {
 		names[i] = strconv.Itoa(row + 1)
 	}
-	switch len(names) {
-	case 0:
-		return "the work on this run stopped three times"
-	case 1:
-		return "approved change " + names[0] + " was not made"
+	if len(names) == 1 {
+		return "approved change " + names[0] + " " + one
 	}
-	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
+	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " " + several
 }
 
 // ReleaseInstance gives back the runs this instance holds, and answers how many and whether it
@@ -573,7 +605,8 @@ func unmadeChanges(rows []int) string {
 // it, so a deploy costs a run none of its tries. A run whose lease has ended, as a step that gave
 // up its lease leaves it, stays for Claim, which counts that stop of its work as it counts any
 // lease that ran out. A crash while working on one run alone counts against that run. On its
-// third such crash the run ends instead.
+// third such crash the run ends instead. A crash marks each run it held, so that Claim takes each
+// alone, for an instance that holds no other run and takes none beside it, until it saves a new step.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -598,6 +631,15 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 		return 0, false, err
 	}
 	alone := len(held) == 1
+	if crashed {
+		ids := make([]string, len(held))
+		for i, run := range held {
+			ids[i] = run.id
+		}
+		if _, err := tx.Exec(ctx, `update going_runs set claim_alone = true where id = any($1::uuid[])`, ids); err != nil {
+			return 0, alone, err
+		}
+	}
 	if alone && crashed {
 		var kills int
 		if err := tx.QueryRow(ctx, countKillQuery, held[0].id).Scan(&kills); err != nil {

@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
 			"written. documents is the approval.review_documents the caller read of GET /api/v2/artifacts/{id}, the " +
 			"documents of an open request that names more than one, each at its version ([] for none), a guard too: a " +
-			"review whose request names other documents or versions is 409 REVIEW_VERSION_MOVED with nothing written. Answers 201 " +
+			"review whose request names other documents, names or versions is 409 REVIEW_VERSION_MOVED with nothing written. Answers 201 " +
 			"the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
 			"its rule, changes_reason the " +
