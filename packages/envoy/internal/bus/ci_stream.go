@@ -99,6 +99,9 @@ func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, las
 		return "", 0, 0, err
 	}
 	info := stream.CachedInfo()
+	if err := RefuseOtherStream(Stream, info.Config.Name); err != nil {
+		return "", 0, 0, err
+	}
 	return info.Config.Metadata[StreamIDMetadataKey], info.State.LastSeq, info.Config.MaxAge, nil
 }
 
