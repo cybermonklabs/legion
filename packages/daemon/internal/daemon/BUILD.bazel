@@ -564,6 +564,34 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "daemon_tree_removal_joined_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAFormerParentsStopEndsOnlyWhatDispatchPlacesBeneathItThroughAReplayAndTheLastRelease",
+            "TestAParentsStopFollowsWhatDispatchPlacesBeneathItNotTheDaemonsRecords",
+            "TestAFirstArchitectStartsOnlyWithOneCurrentDispatchRevision",
+            "TestAFirstArchitectOnOlderDispatchNeedsCurrentParentage",
+            "TestAWarmRootArchitectUsesCurrentDispatchStopAndPlacement",
+            "TestAQueuedRootCannotJoinItsMovedParentsFormerTree",
+            "TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers",
+            "TestAQueuedRootsNewestParentReadSurvivesBothApplyOrders",
+            "TestAQueuedRootsChainDoesNotRegressAtTheSameRootRevision",
+            "TestAWarmRootArchitectStartsAfterRecoveryWithARetainedFormerParent",
+            "TestAQueuedRootsUnreadChainPreventsAdoptionUntilItsOwedRead",
+        ]),
+    ],
+    deadline = 120,
+    shared = True,
+    tools = [
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
