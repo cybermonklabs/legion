@@ -1031,3 +1031,16 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_native_%d" % n,
+        size = "small",
+        srcs = _NATIVE_TESTS,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for n in range(8)
+]
