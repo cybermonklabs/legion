@@ -6,11 +6,12 @@ import {
   type ListboxOptionProps,
   type ListboxProps,
 } from "@legion/design/ui";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useState } from "react";
 
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
+import { useDrawnChoices } from "./useDrawnChoices";
 
 function breakingAfterAt(words: string): ReactNode {
   const at = words.indexOf("@") + 1;
@@ -59,11 +60,12 @@ export function useKeptFoot(allowed: boolean, picked: number): boolean {
 export interface ChoiceRowsProps {
   readonly active: string | undefined;
   readonly children?: ReactNode;
+  readonly created?: boolean;
   readonly detailOf?: (value: string) => string | undefined;
   readonly disabled?: boolean;
   readonly held?: { readonly selected: boolean; readonly words: string };
   readonly labelOf: (value: string) => string;
-  readonly list: ListboxProps;
+  readonly list: ListboxProps & { readonly ref: RefObject<HTMLDivElement | null> };
   readonly mark: "box" | "check";
   readonly note: string | undefined;
   readonly onChoose: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
@@ -71,6 +73,7 @@ export interface ChoiceRowsProps {
   readonly optionId: (value: string) => string;
   readonly optionTabIndex?: number;
   readonly picked: (value: string) => boolean;
+  readonly show: (value: string) => void;
   readonly shortcutOf?: (value: string) => string | undefined;
   readonly spokenDetailOf?: (value: string) => string | undefined;
   readonly values: readonly string[];
@@ -80,6 +83,7 @@ export interface ChoiceRowsProps {
 export function ChoiceRows({
   active,
   children,
+  created = false,
   detailOf,
   disabled,
   held,
@@ -93,12 +97,28 @@ export function ChoiceRows({
   optionTabIndex,
   picked,
   shortcutOf,
+  show,
   spokenDetailOf,
   values,
   whole,
 }: ChoiceRowsProps): ReactNode {
+  const drawn = useDrawnChoices({
+    active,
+    after: created ? 1 : 0,
+    before: held === undefined ? 0 : 1,
+    list: list.ref,
+    show,
+    values,
+  });
   return (
-    <Listbox {...list}>
+    <Listbox
+      {...list}
+      onBlur={drawn.onBlur}
+      onFocus={(event) => {
+        drawn.onFocus(event);
+        list.onFocus?.(event);
+      }}
+    >
       {held === undefined ? null : (
         <FieldChoice
           active={false}
@@ -109,12 +129,13 @@ export function ChoiceRows({
           words={held.words}
         />
       )}
-      {values.map((value) => {
+      {drawn.choices.map(({ place, value }) => {
         const words = labelOf(value);
         const detail = detailOf?.(value);
         const spoken = spokenDetailOf?.(value) ?? detail;
         return (
           <FieldChoice
+            {...place}
             active={active === value}
             {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
             detail={detail}

@@ -233,6 +233,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const triggerRef = props.triggerRef ?? ownTriggerRef;
   const openerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(false);
   const opensOn = useRef<string | undefined>(undefined);
   const opensAt = useRef<string | undefined>(undefined);
@@ -645,6 +646,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           </ListboxHead>
           <ChoiceRows
             active={activeRow}
+            created={createValue !== undefined}
             detailOf={optionDetail}
             disabled={disabled}
             held={
@@ -656,7 +658,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   }
             }
             labelOf={labelOf}
-            list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+            list={{
+              "aria-label": `${label} options`,
+              id: listboxId,
+              multiple: !single,
+              ref: listRef,
+            }}
             mark={single ? "check" : "box"}
             note={note}
             onChoose={(option, event) => choose(option, event.detail > 0)}
@@ -664,6 +671,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             optionId={optionId}
             picked={isPicked}
             shortcutOf={optionShortcut}
+            show={showOption}
             spokenDetailOf={optionDetailLabel}
             values={visibleOptions}
             whole={wholeWords}

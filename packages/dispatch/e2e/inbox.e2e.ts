@@ -1371,6 +1371,96 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
   }
 });
 
+// SLOW(>=2s): it opens a menu of 1,290 people, and goes to both ends and the middle of it.
+test("a menu of 1,290 people draws only the choices in sight, and the arrows, a scroll, the search and Enter reach each of them @phone @webkit", async ({
+  browser,
+}) => {
+  const issue = await createIssue({ project: "CORE", title: "Alice's issue" });
+  const ask = await createAsk(issue.key, { question: "Alice's decision" }, session);
+  const people = Array.from({ length: 1290 }, (_, at) => `person-${String(at).padStart(4, "0")}`);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route("**/api/v2/users?*", async (route) => {
+      const response = await route.fetch();
+      const body: { readonly items: readonly object[] } = await response.json();
+      const asked = new URL(route.request().url()).searchParams;
+      const from = Number(asked.get("offset") ?? 0);
+      const logins = people.slice(from, from + Number(asked.get("limit") ?? people.length));
+      const items = logins.map((login) => ({ ...body.items[0], login }));
+      await route.fulfill({ json: { ...body, items, total: people.length }, response });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId(`ask-${ask.id}`)).toBeVisible();
+    await openAssigneeFilter(page);
+    const search = page.getByRole("combobox", { name: "Search people" });
+    const options = assigneeOptions(page).getByRole("option");
+    await expect(options.first(), "how many choices the list says").toHaveAttribute(
+      "aria-setsize",
+      /^129\d$/
+    );
+    const all = Number(await options.first().getAttribute("aria-setsize"));
+    const expectFewDrawn = async (when: string) =>
+      expect(await options.count(), `the choices drawn ${when}`).toBeLessThan(80);
+    await expectFewDrawn("at first");
+
+    const expectMarked = async (at: number, when: string) => {
+      await expect
+        .poll(async () => {
+          const id = await search.getAttribute("aria-activedescendant");
+          return page.locator(`[id="${id}"]`).evaluateAll((rows) =>
+            rows.map((row) => {
+              const { height, left, top, width } = row.getBoundingClientRect();
+              const over = document.elementFromPoint(left + width / 2, top + height / 2);
+              return { at: Number(row.getAttribute("aria-posinset")), seen: row.contains(over) };
+            })
+          );
+        }, `the marked choice ${when}`)
+        .toEqual([{ at, seen: true }]);
+      await expectFewDrawn(when);
+    };
+    await search.press("ArrowUp");
+    await expectMarked(all, "after Up from the first");
+    await search.press("ArrowDown");
+    await expectMarked(1, "after Down from the last");
+    for (let press = 0; press < 30; press += 1) await search.press("ArrowDown");
+    await expectMarked(31, "after 30 times Down");
+
+    const scrolledTo = (share: number | null) =>
+      assigneeOptions(page).evaluate((list, to) => {
+        let box = list.parentElement;
+        while (box !== null && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement;
+        if (box === null) return ["UNKNOWN: nothing scrolls"];
+        if (to !== null) box.scrollTop = box.scrollHeight * to;
+        const { left, top, width } = box.getBoundingClientRect();
+        const found: string[] = [];
+        for (let y = top + 80; y < top + box.clientHeight - 60; y += 20) {
+          const option = document
+            .elementsFromPoint(left + width / 2, y)
+            .find((element) => element.closest('[role="option"]') !== null);
+          found.push(option === undefined ? "a hole" : "a choice");
+        }
+        return found.length < 3 ? ["UNKNOWN: too little was read"] : [...new Set(found)];
+      }, share);
+    await scrolledTo(0.5);
+    await expect
+      .poll(() => scrolledTo(null), "what the middle of the list shows")
+      .toEqual(["a choice"]);
+    await expectFewDrawn("in the middle");
+    const middle = await options.evaluateAll((rows) =>
+      rows.map((row) => Number(row.getAttribute("aria-posinset")))
+    );
+    expect(Math.max(...middle), "the places of the choices in the middle").toBeGreaterThan(all / 2);
+
+    await search.fill("person-0777");
+    await expect(options).toHaveCount(1);
+    await search.press("Enter");
+    await expect(page).toHaveURL(/[?&]assignee=person-0777(?:&|$)/);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("clearing the filter lists every question, and the Unassigned filter lists none of them", async ({
   browser,
 }) => {

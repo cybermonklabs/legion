@@ -242,6 +242,7 @@ export function FieldChoices({
         optionId={optionId}
         optionTabIndex={-1}
         picked={chosen}
+        show={(value) => showRow(optionId(value), list.current, head.current)}
         spokenDetailOf={field.kind === "many" ? field.optionDetailLabel : undefined}
         values={visible}
         whole={field.kind === "many" && field.people !== undefined}
