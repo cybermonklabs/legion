@@ -22,12 +22,13 @@ func note(record roles.Group, revision uint64) rolemove.NoteRead {
 
 type reading struct {
 	now   time.Time
+	took  time.Duration
 	notes rolemove.NotesRead
 	sides [2]rolemove.SideRead
 }
 
 func (r reading) input() rolemove.Input {
-	return rolemove.Input{Now: r.now, NotesAt: r.now, Notes: &r.notes, Checked: new([]string), Sides: [2]*rolemove.SideRead{&r.sides[0], &r.sides[1]}}
+	return rolemove.Input{Now: r.now, NotesAsked: r.now.Add(-r.took), NotesAt: r.now, Notes: &r.notes, Checked: new([]string), Sides: [2]*rolemove.SideRead{&r.sides[0], &r.sides[1]}}
 }
 
 func first(d rolemove.Decision) rolemove.Action {
@@ -144,6 +145,18 @@ func TestTheClockCannotWriteANoteMoreThanTenSecondsAway(t *testing.T) {
 		r.notes.Rest[0].At = start.Add(away)
 		if d := r.decides(s); len(d.Actions) > 0 || d.End != rolemove.EndBlocked {
 			t.Errorf("%s away: %+v", away, d)
+		}
+	}
+}
+
+func TestALongReadingOfTheRecordsIsNoWrongClock(t *testing.T) {
+	t.Parallel()
+	for said, blocks := range map[time.Duration]bool{-31 * time.Second: true, -20 * time.Second: false, 0: false, 11 * time.Second: true} {
+		s, r := toService()
+		r.took = 20 * time.Second
+		r.notes.Rest[0].At = r.now.Add(said)
+		if d := r.decides(s); (d.End == rolemove.EndBlocked) != blocks {
+			t.Errorf("the store's time is %s from the end of a reading of %s: %+v, want it to end the move: %t", said, r.took, d, blocks)
 		}
 	}
 }

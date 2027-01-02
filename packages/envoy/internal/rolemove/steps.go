@@ -180,14 +180,16 @@ type State struct {
 
 // Input is what happened since the last decision: the answers to its writes, or what it asked to read. What it did not
 // ask for is nil. Checked has what stands in the way of a move and no side shows, and Now is the time after all of it.
-// NotesAt is the time here once the records had come, since a reading of the sides can take long after that.
+// NotesAsked and NotesAt are the times here before the records were asked for and once they had come. The time that a store
+// gave with them lies between the two if both clocks are right, however long the reading took.
 type Input struct {
-	Now     time.Time
-	Results []WriteResult
-	Notes   *NotesRead
-	NotesAt time.Time
-	Sides   [2]*SideRead
-	Checked *[]string
+	Now        time.Time
+	Results    []WriteResult
+	Notes      *NotesRead
+	NotesAsked time.Time
+	NotesAt    time.Time
+	Sides      [2]*SideRead
+	Checked    *[]string
 }
 
 // Decision is what a mover does next: writes that go out together, a reading, or its end. Until is when it does so at the

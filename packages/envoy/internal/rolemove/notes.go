@@ -149,7 +149,7 @@ func (m *mover) noStart() (EndReason, string) {
 		return EndBlocked, "the first store of the groups' records answers, so it is not gone"
 	case !m.FirstGone && !answers(notes[1]):
 		return EndUnanswered, "the second store of the groups' records gives no answer"
-	case first.At.Before(m.in.NotesAt.Add(-clockLimit)) || first.At.After(m.in.NotesAt.Add(clockLimit)):
+	case first.At.Before(m.in.NotesAsked.Add(-clockLimit)) || first.At.After(m.in.NotesAt.Add(clockLimit)):
 		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.NotesAt.UTC(), first.At.UTC())
 	case !known && contradict(m.in.Notes.Small):
 		small := m.in.Notes.Small

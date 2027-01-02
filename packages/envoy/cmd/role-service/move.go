@@ -188,11 +188,12 @@ type move struct {
 
 type lastNotes struct {
 	rolemove.Notes
-	last rolemove.NotesRead
-	at   time.Time
+	last      rolemove.NotesRead
+	asked, at time.Time
 }
 
 func (n *lastNotes) Read(ctx context.Context) rolemove.NotesRead {
+	n.asked = time.Now()
 	n.last, n.at = n.Notes.Read(ctx), time.Now()
 	return n.last
 }
@@ -305,7 +306,7 @@ func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRea
 		return nil
 	}
 	return append(why, rolemove.Hindrances(m.state(), rolemove.Input{
-		Now: time.Now(), Notes: &notes, NotesAt: m.records.at, Sides: [2]*rolemove.SideRead{&sides[0], &sides[1]},
+		Now: time.Now(), Notes: &notes, NotesAsked: m.records.asked, NotesAt: m.records.at, Sides: [2]*rolemove.SideRead{&sides[0], &sides[1]},
 	})...)
 }
 

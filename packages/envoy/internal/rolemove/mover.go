@@ -57,8 +57,8 @@ func (m *Mover) Run(ctx context.Context) (Decision, error) {
 	}
 }
 
-// Decide reads what the last decision asked for, and takes the next one. now is asked once the records have come, and
-// once everything is read.
+// Decide reads what the last decision asked for, and takes the next one. now is asked before and after the records are
+// read, and once everything is read.
 func (m *Mover) Decide(ctx context.Context, now func() time.Time) Decision {
 	ctx, done := m.next.within(ctx)
 	defer done()
@@ -71,7 +71,10 @@ func (m *Mover) Decide(ctx context.Context, now func() time.Time) Decision {
 	}
 	var reads sync.WaitGroup
 	if m.next.Notes {
-		reads.Go(func() { in.Notes, in.NotesAt = new(m.Notes.Read(ctx)), now() })
+		reads.Go(func() {
+			in.NotesAsked = now()
+			in.Notes, in.NotesAt = new(m.Notes.Read(ctx)), now()
+		})
 	}
 	for i, request := range m.next.Sides {
 		if request != nil {
