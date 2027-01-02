@@ -225,7 +225,7 @@ export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promis
 export const piMovesThreeTimes = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED), true);
 export const piWritesToARole = (scenarios: PiScenarios, dir: string): Promise<void> => writesToARoleOnTheRelay(piNative(scenarios, dir, UNHURRIED, ["envoy_publish"]), piNative(scenarios, join(dir, "partner"), UNHURRIED));
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
-export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });
+export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false, asideFirst = false) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain, isOnTheRelay, asideFirst });
 export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => quietCardsOnNative(session, then));
 export const piWorksAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "works"));
 export const piIsStoppedAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "is stopped"));
