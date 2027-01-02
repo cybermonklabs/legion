@@ -129,20 +129,23 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	}
 
 	hold.release()
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the outbox to finish the held first start", func() bool {
+	s.resumeTheRoot(t)
+	var last string
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		var left bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, heldRow.ID).Scan(&left); err != nil {
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1), coalesce((select last_error from outbox where id = $1), '')`, heldRow.ID).Scan(&left, &last); err != nil {
 			t.Fatalf("read the held first start row %d: %v", heldRow.ID, err)
 		}
 		return !left
-	})
+	}) {
+		t.Fatalf("the first start of %s queued in row %d before the root's backlog is still queued %s after its release and the root's todo (last error %q), want it finished", queued, heldRow.ID, stepRecordsWait, last)
+	}
 	if launches := launchesSince(r.rt, queued, 0); len(launches) != 0 {
 		t.Fatalf("the first start of %s, queued before the root's backlog, launched %+v after it; want it refused with no launch", queued, launches)
 	}
 	if launches := launchesSince(r.rt, worker.token, moved); len(launches) != 0 {
 		t.Fatalf("the child's ended worker %s launched again %+v after the root's backlog, want it left ended", worker.token, launches)
 	}
-	s.resumeTheRoot(t)
 }
 
 func (s *boundariesRun) resumeTheRoot(t *testing.T) {
