@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const stagingWorkflowsRefusal = "Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required."
@@ -101,22 +103,59 @@ func TestMergeBotStagingPushOnABaseBehindMainsWorkflowsTakesTheWorkflowsProfile(
 // push without the workflows permission also where the bot finds no workflow change against main,
 // as where GitHub cannot tell in time whether the push changes a workflow. The bot then sends the
 // same push again at once with the _WORKFLOWS profile, in the same step, and says so at WARN with
-// GitHub's words. The push is sent and the staging goes on.
+// GitHub's words. The second send is the first one with the _WORKFLOWS token and proxy in place of
+// the plain ones. The push is sent and the staging goes on.
 //
-// It fails where such a refusal leaves the push unsent until the staging stalls.
+// It fails where such a refusal leaves the push unsent until the staging stalls, or where the
+// second send pushes anything else or through the plain grant's proxy.
 func TestMergeBotStagingPushRefusedWithoutWorkflowsGoesAgainWithThem(t *testing.T) {
 	r := workflowsRig(t)
+	r.tokens.workflowsProxy = &conflicts.Proxy{URL: "http://workflows-proxy.test:3128", CA: "workflows-ca"}
 	r.builder.refused = map[string]bool{"test-token": true}
 	r.step(t)
 	s := r.first(t)
 	if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token-workflows"}) {
 		t.Fatalf("the push went with tokens %q; want the plain one, then the workflows one: %s", got, r.logs.String())
 	}
+	r.builder.mu.Lock()
+	first, second := r.builder.sent[0], r.builder.sent[1]
+	r.builder.mu.Unlock()
+	if first.Proxy != nil || second.Proxy != r.tokens.workflowsProxy {
+		t.Fatalf("the sends went through proxies %+v, then %+v; want none, then the _WORKFLOWS grant's", first.Proxy, second.Proxy)
+	}
+	second.Token, second.Proxy = first.Token, first.Proxy
+	if second.Repo != first.Repo || second.Base != first.Base || second.Ref != first.Ref || second.ExpectSHA != first.ExpectSHA || !second.Push ||
+		!slices.Equal(second.Members, first.Members) {
+		t.Fatalf("the second send = %+v; want the first, %+v, with the _WORKFLOWS grant", second, first)
+	}
 	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" {
 		t.Fatalf("staging = %+v; want its one push sent and the staging in flight", s)
 	}
 	if !warnedOfTheRefusal(r) {
 		t.Fatalf("the bot did not warn of GitHub's refusal: %s", r.logs.String())
+	}
+}
+
+// TestMergeBotStagingPushWhoseWorkflowsSendFailsGoesOn: where the send with the _WORKFLOWS profile
+// fails for another reason than a workflows refusal, the bot cannot tell whether GitHub took the
+// push. The staging stays in flight with the push unsent, so a later step sends it again, and it
+// ends no staging as workflows_refused.
+//
+// It fails where such a failure ends the staging or records the push as sent.
+func TestMergeBotStagingPushWhoseWorkflowsSendFailsGoesOn(t *testing.T) {
+	r := workflowsRig(t)
+	r.builder.refused = map[string]bool{"test-token": true}
+	r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker answered 502")}
+	r.step(t)
+	s := r.first(t)
+	if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token-workflows"}) {
+		t.Fatalf("the push went with tokens %q; want the plain one, then the workflows one: %s", got, r.logs.String())
+	}
+	if len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !s.EndedAt.IsZero() {
+		t.Fatalf("staging = %+v; want its one push unsent and the staging in flight", s)
+	}
+	if tellsOf(t, r, s.ID) != 0 {
+		t.Fatalf("a failed send told an issue: %s", r.logs.String())
 	}
 }
 
@@ -230,6 +269,76 @@ func TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce(t *testing.T) 
 	}
 	if told := tellsOf(t, r, s.ID); told != 0 {
 		t.Fatalf("the end told %d issues; want none", told)
+	}
+}
+
+// TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant: a push left unsent can come to need the
+// _WORKFLOWS profile, as where main moves past a workflow change before the bot sends it again.
+// Where the broker then gives no _WORKFLOWS token, the staging ends workflows_refused in that step,
+// with the missing token as its reason, sends nothing and tells no issue.
+//
+// It fails where the push waits unsent for the staging to stall.
+func TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant(t *testing.T) {
+	r := workflowsRig(t)
+	r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, refSuffix: "/1", err: errors.New("worker unavailable")}
+	r.step(t)
+	pending := r.first(t)
+	if len(pending.Pushes) != 1 || !pending.Pushes[0].SentAt.IsZero() || pending.Verdict != "" {
+		t.Fatalf("expected an unsent staging push, got %+v", pending)
+	}
+	r.g.mainHead = "main-2"
+	r.g.workflowsTrees = map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
+	r.tokens.workflowsErr = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE_WORKFLOWS")
+	r.b.Builder = r.builder
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || !s.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("staging = %+v, want workflows_refused without a send", s)
+	}
+	if len(sentTokens(r)) != 0 || tellsOf(t, r, s.ID) != 0 || !strings.Contains(endReason(t, r, s.ID), "_WORKFLOWS") {
+		t.Fatalf("a missing grant should record its reason without a push or an issue notice: %s", r.logs.String())
+	}
+}
+
+type stagingWorkflowEndFailure struct {
+	mergebot.StagingStore
+}
+
+func (stagingWorkflowEndFailure) EndWorkflowsRefusedStaging(context.Context, string, uuid.UUID, mergebot.StagingProgress, string, string) (bool, error) {
+	return false, errors.New("cannot store workflow refusal")
+}
+
+// TestMergeBotStagingWorkflowRefusalWriteFailureDoesNotBecomeAStall: where the store cannot write a
+// workflows_refused end of a staging whose stall time has passed, the bot logs the failure and ends
+// nothing in that step, so the stall check does not end it stalled and tell its issues. The next
+// step ends it workflows_refused.
+//
+// It fails where a failed write of the refusal lets the staging end stalled.
+func TestMergeBotStagingWorkflowRefusalWriteFailureDoesNotBecomeAStall(t *testing.T) {
+	r := workflowsRig(t)
+	r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, refSuffix: "/1", err: conflicts.ErrUnanswered}
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" {
+		t.Fatalf("expected an unsent staging push, got %+v", s)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set started_at=now()-interval '31 minutes' where id=$1`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.b.Builder = r.builder
+	r.builder.refused = map[string]bool{"test-token": true, "test-token-workflows": true}
+	r.b.Stagings = stagingWorkflowEndFailure{r.s}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() {
+		t.Fatalf("the workflow-refusal write failed, but staging ended as %q", s.Verdict)
+	}
+	if !strings.Contains(r.logs.String(), "cannot store workflow refusal") {
+		t.Fatalf("the bot did not log the failed verdict write: %s", r.logs.String())
+	}
+	r.b.Stagings = r.s
+	r.step(t)
+	if s := r.first(t); s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() {
+		t.Fatalf("the next step did not record the refusal: %+v", s)
 	}
 }
 

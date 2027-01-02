@@ -1,7 +1,9 @@
 package conflicts_test
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -115,6 +117,8 @@ func TestTheWorkersWorkflowsRefusalReadsGitHubsAnswers(t *testing.T) {
 			"remote: - Commit author must match: a workflow can be created or updated by the owner\n" +
 			" ! [remote rejected] 5e2ec182f8fa7592338fb21e4e5e8ea4874d1572 -> automation/merge-bot/01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e/1 (push declined due to repository rule violations)\n", ""},
 		{"a hook that quotes the words", " ! [remote rejected] 5e2ec182f8fa7592338fb21e4e5e8ea4874d1572 -> automation/merge-bot/01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e/1 (pre-receive hook declined: no one may create or update workflow files here)\n", ""},
+		{"a rule that quotes a rejection marker", "remote: - Commit message does not match [remote rejected] (" + timeout + ")\n", ""},
+		{"a workflow path contains a rejection marker", "remote: refusing to allow a GitHub App to create or update workflow `.github/workflows/[remote rejected].yaml` without `workflows` permission\n", "refusing to allow a GitHub App to create or update workflow `.github/workflows/[remote rejected].yaml` without `workflows` permission"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -123,5 +127,70 @@ func TestTheWorkersWorkflowsRefusalReadsGitHubsAnswers(t *testing.T) {
 				t.Fatalf("refusal = %q, %t; want %q", detail, refused, row.detail)
 			}
 		})
+	}
+}
+
+func workflowsRefusingWorker(t *testing.T, ref, detail string) *conflicts.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "workflows_refused", "ref": ref, "detail": detail})
+	}))
+	t.Cleanup(server.Close)
+	return conflicts.NewClient(server.URL, server.Client())
+}
+
+// TestStagingClientTypesOnlyWorkflowRefusalsForTheRequestedPush: the client gives a worker's
+// workflows refusal as a WorkflowsRefusedError only for a push, of the ref the request pushed, with
+// GitHub's words. A refusal of another ref, of no ref, with no words, or of a request that pushes
+// nothing is a plain error, so the bot does not end a staging on it.
+//
+// It fails where such an answer comes back typed, or a refusal of the requested push does not.
+func TestStagingClientTypesOnlyWorkflowRefusalsForTheRequestedPush(t *testing.T) {
+	t.Parallel()
+	detail := "refusing to allow a GitHub App to create or update workflow `.github/workflows/" + strings.Repeat("x", 120) + ".yaml` without `workflows` permission"
+	for _, row := range []struct {
+		name, responseRef, detail string
+		push, wantTyped           bool
+	}{
+		{"match", stagingRef, detail, true, true},
+		{"other ref", stagingRef + "1", detail, true, false},
+		{"missing ref", "", detail, true, false},
+		{"missing detail", stagingRef, "", true, false},
+		{"build only", stagingRef, detail, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := workflowsRefusingWorker(t, row.responseRef, row.detail)
+			_, err := client.Stage(t.Context(), conflicts.StageRequest{Push: row.push, Ref: stagingRef})
+			refused, typed := errors.AsType[*conflicts.WorkflowsRefusedError](err)
+			if err == nil || typed != row.wantTyped {
+				t.Fatalf("got %T (%v), want a typed workflow refusal: %t", err, err, row.wantTyped)
+			}
+			if typed && (refused.Ref != stagingRef || refused.Detail != row.detail) {
+				t.Fatalf("got workflow refusal %+v for push %s", refused, stagingRef)
+			}
+		})
+	}
+}
+
+// TestATypedWorkflowsRefusalKeepsTheCredentialsOut: a workflows refusal whose words echo the
+// request's token or the proxy's password comes back typed, with each replaced by [redacted].
+//
+// It fails where a typed refusal prints a credential.
+func TestATypedWorkflowsRefusalKeepsTheCredentialsOut(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_workflows_token_apart_0123456789"
+	const password = "agent-secrets-placeholder-proxyonly0123456789abcdef"
+	client := workflowsRefusingWorker(t, stagingRef, "refusing to allow a GitHub App to create or update workflow with "+token+" through "+password)
+	_, err := client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Token: token, Push: true, Ref: stagingRef,
+		Proxy: &conflicts.Proxy{URL: "http://agent-secrets:" + password + "@proxy.test:3128", CA: "unread"}})
+	refused, typed := errors.AsType[*conflicts.WorkflowsRefusedError](err)
+	if !typed {
+		t.Fatalf("got %T (%v); want a WorkflowsRefusedError", err, err)
+	}
+	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), password[:20]) || strings.Count(refused.Detail, "[redacted]") != 2 {
+		t.Fatalf("the typed refusal = %q; want both credentials redacted", refused.Detail)
 	}
 }

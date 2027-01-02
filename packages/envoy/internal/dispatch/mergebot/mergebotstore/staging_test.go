@@ -481,31 +481,39 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 
 // A pod that read a staging's push unsent and then had GitHub refuse its send for the workflows
 // permission ends the staging workflows_refused only while the push is still unsent: where another
-// pod recorded its own send of the push in between, the end is refused and the staging goes on. The
-// end stores GitHub's refusal as its reason, tells no member, and its members wait out the
-// infrastructure cooldown.
+// pod recorded its own send of the push in between, the end is refused and the staging goes on. A
+// progress that holds a sent push, or no push, ends nothing either. The end stores GitHub's refusal
+// as its reason, tells no member, and its members wait out the infrastructure cooldown.
 func TestEndWorkflowsRefusedStagingEndsOnlyAnUnsentPush(t *testing.T) {
 	t.Parallel()
-	for _, sentMeanwhile := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unsent", true: "sent by another pod"}[sentMeanwhile], func(t *testing.T) {
+	for _, state := range []string{"unsent", "sent by another pod", "known sent", "no push"} {
+		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			s, p, g := builtStaging(t)
-			if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + g.ID.String() + "/1", Reason: mergebot.PushFirst}); !ok || err != nil {
-				t.Fatalf("IntendPush = %v, %v", ok, err)
+			if state != "no push" {
+				if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + g.ID.String() + "/1", Reason: mergebot.PushFirst}); !ok || err != nil {
+					t.Fatalf("IntendPush = %v, %v", ok, err)
+				}
+			}
+			if state == "known sent" {
+				if ok, err := s.MarkPushSent(t.Context(), g.Repo, g.ID, 1); !ok || err != nil {
+					t.Fatalf("MarkPushSent = %v, %v", ok, err)
+				}
 			}
 			read, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sentMeanwhile {
+			if state == "sent by another pod" {
 				if ok, err := s.MarkPushSent(t.Context(), g.Repo, g.ID, 1); !ok || err != nil {
 					t.Fatalf("MarkPushSent = %v, %v", ok, err)
 				}
 			}
 			const refusal = "GitHub refused the staging push with the workflows profile: Unable to determine if workflow can be created or updated due to timeout"
 			ended, err := s.EndWorkflowsRefusedStaging(t.Context(), g.Repo, g.ID, read.Progress(), refusal, mergebot.ModeStage)
-			if err != nil || ended == sentMeanwhile {
-				t.Fatalf("end = %v, %v; want it to end: %t", ended, err, !sentMeanwhile)
+			wantEnd := state == "unsent"
+			if err != nil || ended != wantEnd {
+				t.Fatalf("end = %v, %v; want it to end: %t", ended, err, wantEnd)
 			}
 			var verdict, reason *string
 			if err := p.QueryRow(t.Context(), `select verdict,unknown_reason from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&verdict, &reason); err != nil {
@@ -519,7 +527,7 @@ func TestEndWorkflowsRefusedStagingEndsOnlyAnUnsentPush(t *testing.T) {
 			if err != nil || len(untold) != 0 {
 				t.Fatalf("untold = %+v, %v; want none", untold, err)
 			}
-			if sentMeanwhile {
+			if !wantEnd {
 				if verdict != nil || len(cooldowns) != 0 {
 					t.Fatalf("verdict %v, cooldowns %v; want the staging in flight and no cooldown", verdict, cooldowns)
 				}
