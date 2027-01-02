@@ -203,7 +203,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 }
 
 func paneDispatch(session string) (*dispatch.HTTPClient, error) {
-	if strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
+	if os.Getenv("DISPATCH_TOKEN_FILE") == "" && strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
 		client, err := cipherclient.NewMachineClient(os.Getenv, session)
 		if err != nil {
 			return nil, err

@@ -585,6 +585,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, order 
 			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		broker = r.paneBroker.pairs(registrar, keyDir)
+		broker[len(broker)-1] = "DISPATCH_TOKEN_FILE=" + r.dispatchToken
 	}
 	path := r.paneLaunchPath()
 	var inner string
