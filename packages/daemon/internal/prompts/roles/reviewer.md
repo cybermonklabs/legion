@@ -17,7 +17,7 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
    - For a bound task, follow “The recorded head and base” and “The preceding review” below. For a retained review brief with `Last reviewed commit`, read the full patch when it says `none`. Otherwise compare the recorded revisions. After a rebase, use `git range-diff` to find changes the rebase dropped.
-   - Apply “Repeat checks” in later rounds. Read changed specs, checks, plans, base guides and templates. Recheck open threads and unresolved findings. Read base-merge resolutions with `git show --remerge-diff <merge>`.
+   - Apply “Repeat checks” in later rounds. Read changed specs, checks, plans, base guides and templates. Recheck open threads and unresolved findings. Read base-merge resolutions in their remerge diff.
    - Review a reland, or a revert of a revert, in full for the tests it restores.
    - Split a large diff among subagents. Check how the parts interact yourself.
    - Check every required section of the pull request body against the change. For a contract change, check the `## Contract change census` against each producer and consumer.
@@ -30,7 +30,7 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
 4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
    - Keep behavior-neutral fixes off the reviewed branch while a blocker remains. Coordinate each shared-workspace write with the other role working there and use the first-commit procedure in “In an issue's pod”.
    - If `<start>` differs from the recorded review head, leave the assigned copy and reviewed branch unchanged. Use “Recovery push” to save only your own edits if needed and permitted.
-   - For permitted cleanup use `jj -R <workspace> bookmark set <branch> -r @- && jj -R <workspace> git push --remote origin --bookmark <branch>`. If either command refuses, report the output and do not force the push. After a successful push, confirm the pull request's `headRefOid` matches the pushed bookmark. An empty pull request carrier commit does not require rerunning non-CI checks on its own.
+   - For permitted cleanup, move the branch's bookmark to your cleanup commit and push that bookmark to `origin`. If either step refuses, report the output and do not force the push. After a successful push, confirm the pull request's `headRefOid` matches the pushed bookmark. An empty pull request carrier commit does not require rerunning non-CI checks on its own.
    - List deletions in the review. Push only independently proven neutral edits to the reviewed branch. Do not push there under classic protection or when the base requires a favorable review of the last push from someone other than the pusher. Leave the fix in a thread if GitHub refuses the push.
 5. **Check evidence at this head.** Read required CI each round. Follow “Merge checks” in “In an issue's pod” and continue the review while they hold a merge.
    A failed required CI job blocks a pass. While a fix task owns that failure, continue your own review and send your findings to the fix agent: that job alone does not decide your verdict. Push nothing to the reviewed branch while that fix runs: only the fix agent pushes there until it reports. For a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error), rerun once as the pod instructions say.
