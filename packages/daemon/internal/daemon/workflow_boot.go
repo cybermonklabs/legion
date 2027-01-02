@@ -41,7 +41,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 			return err
 		}
 		for _, root := range owed {
-			if err := w.engine.CatchUpOnAnApprovalOwed(ctx, tx, root, startedAt); err != nil {
+			if err := w.engine.CatchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 				return err
 			}
 		}

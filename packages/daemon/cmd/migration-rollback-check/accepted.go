@@ -50,6 +50,25 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102021500,
+	path:       daemon + "/internal/store/migrations/20270102021500_kept_approvals.up.sql",
+	fileSHA256: "fceec3a7ff52ffed841b6efccc106f361fd299e4b3ae8d9d4c9989cf10f4d3af",
+	previous:   []string{"9e71d3661b588ca3ecb78eed556d68948f3106b9"},
+	findings: []string{
+		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
+		"FOREIGN KEY public.kept_approvals REFERENCES public.outbox (id)",
+		"CREATE TRIGGER kept_approvals_tree_fence ON public.kept_approvals",
+		"CREATE TRIGGER kept_approvals_truncate_fence ON public.kept_approvals",
+		"CREATE FUNCTION sha256:9e1a9a1e22ddf89bc8b055240b751ab30256edfda14ad74664a1a87e061b6fb6",
+		"CREATE TRIGGER kept_approvals_old_table ON public.kept_approvals",
+	},
+	reason: "the foreign keys and the triggers are on kept_approvals, a table that this migration makes and that 59.2.0 (9e71d366) names nowhere, so a statement of 59.2.0 reaches it through the two foreign keys alone. " +
+		"They refuse no delete, since a delete from issues cascades and a delete from outbox sets claimed_by to null, and 59.2.0 changes neither issues.key nor outbox.id. " +
+		"legion_tree_fence then runs for the root's row, as it does for readmitted_approvals, which has the same two foreign keys and the same fence: the deleted row is the root's own or a message to it, so a scope that may delete it may write the approval too. " +
+		"No statement of 59.2.0 runs legion_keep_old_approval, because the trigger's condition pg_trigger_depth() = 0 is false for what a foreign key writes. " +
+		"The function writes rows of readmitted_approvals alone, each a copy of a row of kept_approvals, whose checks are as strict as those of readmitted_approvals. " +
+		"It sets no search path, role or setting, runs no dynamic SQL and defines nothing, and no column of an earlier release changes.",
 }}
 
 type recordMatch struct {

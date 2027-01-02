@@ -243,12 +243,6 @@ func (e *Engine) CatchUpOnTheNextApproval(ctx context.Context, tx pgx.Tx, tree s
 	if err != nil || !slices.ContainsFunc(approvals, func(approval record.KeptApproval) bool { return approval.Step != named.OrSpec() }) {
 		return err
 	}
-	return e.CatchUpOnAnApprovalOwed(ctx, tx, tree, now)
-}
-
-// CatchUpOnAnApprovalOwed queues a catch-up for tree where it is owed an approval that no message names
-// and that the gates let the daemon tell now. Otherwise it queues nothing.
-func (e *Engine) CatchUpOnAnApprovalOwed(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
 	root, err := e.store.Issue(ctx, tx, tree)
 	if err != nil || root == nil {
 		return err
