@@ -341,6 +341,7 @@ func (d declarations) all() []guard {
 const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
+	notAskedFor   = ` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE for the object as it is now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
 )
 
@@ -371,9 +372,7 @@ If the line above names a right, an owner, a comment, a default privilege or a t
 
 The lists are in ` + choicesPath + `.
 The reasons are in the package doc of ` + commandDir + `/main.go.
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-` + runAgain
+` + testAndRerun
 }
 
 func linesThatFind(commits []string) string {

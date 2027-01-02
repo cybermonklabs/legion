@@ -259,7 +259,13 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{choices}, nil)
 }
 
-const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
+const (
+	addItsFile     = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
+	testsTheChange = `
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+`
+)
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
@@ -286,7 +292,7 @@ func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in "+choicesPath+". No other statement of its file may begin in the same way. "+addItsFile+" Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.", testsTheChange, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
@@ -657,10 +663,6 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 		tables, sequences     = "20261202000001_tables.up.sql", "20261202000002_sequences.up.sql"
 		firstTake, firstBlock = "20261202000003_first_revoke.up.sql", "20261202000004_first_block.up.sql"
 		nextTake, nextBlock   = "20261202000005_second_revoke.up.sql", "20261202000006_second_block.up.sql"
-		testsTheChange        = `
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-`
 	)
 	kinds := crafted{
 		tables:    "alter default privileges revoke all on tables from public;\n",
