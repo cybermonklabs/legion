@@ -173,6 +173,49 @@ function drawnRows(page: Page): Promise<string[]> {
     );
 }
 
+const heldPages = new Set<() => void>();
+
+async function holdOlderPages(page: Page): Promise<void> {
+  await page.route(
+    (url) =>
+      /^\/api\/v1\/issues\/[^/]+\/(?:comments|messages|asks)$/u.test(url.pathname) &&
+      url.searchParams.has("before"),
+    async (route) => {
+      const held = Promise.withResolvers<void>();
+      heldPages.add(held.resolve);
+      const timer = setTimeout(held.resolve, 700);
+      await held.promise;
+      clearTimeout(timer);
+      heldPages.delete(held.resolve);
+      await route.continue().catch(() => undefined);
+    }
+  );
+}
+
+async function olderPagesAnswer(page: Page, drawn: number): Promise<void> {
+  const rows = list(page).locator("[data-inbox-row]");
+  const place = () =>
+    rows.nth(drawn - 1).evaluate((row) => ({
+      id: row.getAttribute("data-inbox-row"),
+      top: row.getBoundingClientRect().top,
+    }));
+  const was = await place();
+  const out = heldPages.size;
+  for (const release of heldPages) release();
+  await expect(
+    list(page).locator('[data-issue-threads-more][aria-busy="true"]'),
+    "CONTROL the press has ended"
+  ).toHaveCount(0);
+  const is = await place();
+  const now = await rows.count();
+  const last = await rows.last().evaluate((row) => row.getBoundingClientRect().top);
+  if (out > 0) {
+    console.log(
+      `CONTROL ${out} reads out at ${drawn} rows, ${now - drawn} came late: the same row moved ${Math.round(is.top - was.top)} px (${is.id === was.id}), the last row stands ${Math.round(last - is.top)} px lower`
+    );
+  }
+}
+
 async function hasMoreToShow(page: Page): Promise<boolean> {
   const button = "[data-issue-threads-more]";
   await expect(list(page).locator(`${button}[aria-busy="true"]`)).toHaveCount(0);
@@ -270,6 +313,7 @@ async function threadsHoldTheLargestIssue(
   try {
     const page = await context.newPage();
     const watch = await watchPage(page, seed.key);
+    await holdOlderPages(page);
     const requests = watchApiRequests(page);
     await page.goto(`${buildIssuePath({ key: seed.key, kind: "issue" })}?threads=1`);
     await expect(page.getByRole("heading", { level: 1, name: seed.title })).toBeVisible();
@@ -292,6 +336,7 @@ async function threadsHoldTheLargestIssue(
     const clicks: number[] = [];
     while (await hasMoreToShow(page)) {
       const drawn = await list(page).locator("[data-inbox-row]").count();
+      await olderPagesAnswer(page, drawn);
       await more.scrollIntoViewIfNeeded();
       await nextFrames(page);
       const oldest = list(page)
