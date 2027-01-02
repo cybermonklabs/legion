@@ -1380,6 +1380,59 @@ The `path` label is made from the path's `link`. So after a new link a connectio
 old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
 session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
 
+### A session's own messages
+
+On the new servers a full member's session on `native` can store its messages to agents and to a team's topics itself.
+Without that it sends through the listener.
+The servers' file has the way for it in every stack, and one for the topics of programs.
+`BROKER_NATS_SESSION_SENDS` opens the first, and a program's record the second:
+
+| Value | What a session on `native` gets |
+| --- | --- |
+| empty, the default | no right to store a message, and no word of it |
+| `allowed` | the right, at its next sign-in at the new servers |
+| `announced` | the right, and the field `envoy_sends=own` in the answer to its token, which has its program use it |
+
+With the right, an agent writes to the log with no listener between.
+So set neither value on a stack before all of this is true there:
+
+- The log stands on the new servers.
+
+- Every reader takes a source that only one program may state, such as Dispatch or GitHub, only from that program's own subjects.
+  The read service does so with `ENVOY_CATCHUP_SOURCE_CHECK=true`, and each listener of the hub with `ENVOY_LISTENER_SOURCE_CHECK=true`.
+  Fan-out has no such check in this release, so no stack meets this yet.
+  Without it an agent can store a message that its readers show as Dispatch's or GitHub's.
+
+- No agent can work out the id under which another program stores a message.
+  Dispatch and the listener make theirs with a key that no agent holds, and a program beside the agents takes random ones.
+  Otherwise an agent can make such a message vanish, since the log drops the second message under one id for 72 hours.
+
+- The broker's wakes come on their own subject.
+
+- No header on a message can stop a program that reads the log, hide a message from it, or have it publish or confirm something.
+
+- Every server of the log has the repair of [NATS issue 9120](https://github.com/nats-io/nats-server/issues/9120).
+
+- An alert fires when the log takes no more messages.
+
+Then:
+
+1. Set `allowed` in every program that answers the new servers.
+
+2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
+   By then each connection of a session has signed in again.
+   Every program that runs an agent first has to be of a release that drops an answer of the log that it did not ask for.
+   Whoever stores a message names the address for the log's answer, and can name another agent's.
+
+To go back, set `allowed` again, and empty the setting once each token given out before that has ended.
+A token lives for `BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default and an hour at most.
+An agent whose token still says so sends by itself, and with an empty setting the servers refuse that.
+Turn a source check off only 72 hours after the setting is empty.
+Only a full member's session gets the right, and only such a session is told of it.
+An invited person's session and one whose token may not send go on as without the setting.
+The session writes to agents under its own projects and under `_`, which stands for no project, and to the teams' topics but those under `notifications.team.program.`.
+Today's servers give no such right, whatever the setting says.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the
@@ -4868,8 +4921,8 @@ The listener says the same in its own log, the ERROR `listener KV bucket is miss
 bucket every 30 seconds until a read confirms it is back (for `envoy_known_sessions`, which a
 listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing`
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
-([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
-Google Cloud: the deployment repository's companion change installs this query for its hubs.
+([the module README](../README.md#the-aws-components)). This module renders no alerting policy with
+this query: the deployment repository's companion change installs it for its hubs.
 
 The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
 renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
@@ -4920,3 +4973,14 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `container_name`: for example `kubernetes.io/container/uptime` absent, or
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
+
+An agent that [stores its own messages](#a-sessions-own-messages) keeps a message that gets no answer and tries again.
+Its program then writes `Envoy send kept: <id>` to its log, and `Envoy send stored: <id>` once that message is stored.
+Set `sessionSendAlarms` on `gcp:ClusteredNatsHub` to count both lines and to get an alert when messages stay kept.
+It takes the `project`, `clusterName`, `clusterLocation`, `namespace` and `containers` that the agents run in, and it needs the explicit Google provider; set `notificationChannels` to receive incidents.
+The lines count as plain text and as the `msg` or `message` of a JSON line, in the named containers alone.
+The alert fires when more messages were kept than stored in the last hour, for 15 minutes without a break: a program that closes tries for at most 11 minutes.
+It then means that messages still wait, were refused at a later try, or are lost, and its text has the filter that finds them.
+While messages are kept all the time, the alert can fire although each of them is stored a little later.
+The incident also closes an hour after the last such message was kept, whether it was stored or not.
+Without `sessionSendAlarms` the hub makes no metric and no alert for these lines.

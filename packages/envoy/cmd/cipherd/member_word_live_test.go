@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -209,6 +210,41 @@ func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
 			}
 			if in, err := maySend(p.program(t, client), sends); !in {
 				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
+			}
+		})
+	}
+}
+
+func TestOnlyAFullMembersSessionStoresItsOwnMessages(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		person  string
+		isTold  any
+		maySend bool
+	}{
+		"colleague": {person, oauthwire.SendsOwn, true},
+		"outsider":  {"eve@outside.example", nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSetsStand(t)
+			s.native.start(t)
+			s.startForSessions(t, offersNative, startsOnNative, "BROKER_NATS_SESSION_SENDS=announced", "BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+row.person)
+			p := s.session(t, "ses_a")
+			status, answer := newLiveBroker(s.brokers[0].Addr, p.proof).exchange(t, with(p.form(t), oauthwire.FormMember, "true"))
+			token, _ := answer["access_token"].(string)
+			if status != http.StatusOK || token == "" || answer[oauthwire.ExtraPath] != "native" {
+				t.Fatalf("the token request = %d, with an access token %t and the path %v, want 200 with one and native", status, token != "", answer[oauthwire.ExtraPath])
+			}
+			p.keepContext(t, token, answer)
+			if told := answer[oauthwire.ExtraSends]; told != row.isTold {
+				t.Errorf("the answer says of the session's own messages %v, want %v", told, row.isTold)
+			}
+			conn := p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(s.native.url(), token) })
+			for _, subject := range []string{"notifications.agent._.ses_b", "notifications.agent." + project + ".ses_b", "notifications.team.example"} {
+				if may, err := maySend(conn, subject); may != row.maySend || err != nil {
+					t.Errorf("the session may store a message on %s: %t (%v), want %t", subject, may, err, row.maySend)
+				}
 			}
 		})
 	}

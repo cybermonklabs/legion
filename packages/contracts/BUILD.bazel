@@ -609,6 +609,7 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//packages/envoy/internal/copyform:__pkg__",
         "//packages/envoy/internal/copyrules:__pkg__",

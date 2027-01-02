@@ -3,7 +3,7 @@
 # must fail: TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -70,6 +70,9 @@
+@@ -84,6 +84,9 @@
  		}
  		told = sessionpath.Told{Problem: sessionpath.TryAgain}
  	}
@@ -13,13 +13,13 @@
  	if !answered {
  		return nil
  	}
-@@ -83,9 +86,6 @@
+@@ -101,9 +104,6 @@
+ 	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" {
+ 		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
  	}
- 	if told.Path != "" {
- 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
--	}
 -	if told.Place != nil {
 -		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)
- 	}
+-	}
  	if told.Problem != "" {
  		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
+ 	}

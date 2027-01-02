@@ -413,6 +413,21 @@ func clusteredSeedRows() []clusteredSeedRow {
 			a.AccountLayoutEdgeMachines = []string{s}
 		}},
 		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
+		{"sessionSendAlarms.project", "sessionSendAlarms.project", "sessionSendAlarms.project", func(a *A, s string) {
+			a.SessionSendAlarms = &gcp.SessionSendAlarmsArgs{Project: s}
+		}},
+		{"sessionSendAlarms.clusterName", "sessionSendAlarms.clusterName", "sessionSendAlarms.clusterName", func(a *A, s string) {
+			a.SessionSendAlarms = &gcp.SessionSendAlarmsArgs{ClusterName: s}
+		}},
+		{"sessionSendAlarms.clusterLocation", "sessionSendAlarms.clusterLocation", "sessionSendAlarms.clusterLocation", func(a *A, s string) {
+			a.SessionSendAlarms = &gcp.SessionSendAlarmsArgs{ClusterLocation: s}
+		}},
+		{"sessionSendAlarms.namespace", "sessionSendAlarms.namespace", "sessionSendAlarms.namespace", func(a *A, s string) {
+			a.SessionSendAlarms = &gcp.SessionSendAlarmsArgs{Namespace: s}
+		}},
+		{"sessionSendAlarms.containers", "sessionSendAlarms.containers[1]", "sessionSendAlarms.containers", func(a *A, s string) {
+			a.SessionSendAlarms = &gcp.SessionSendAlarmsArgs{Containers: []string{"worker", s}}
+		}},
 		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
 		}},

@@ -106,9 +106,13 @@ func newVMListenerAlarms(ctx *pulumi.Context, parent pulumi.Resource, project pu
 	})
 }
 
+func listenerAlarmNamespaceScope(a *ListenerAlarmsArgs, namespace string) string {
+	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q`,
+		a.Project, a.ClusterLocation, a.ClusterName, namespace)
+}
+
 func listenerAlarmResourceScope(a *ListenerAlarmsArgs, w listenerAlarmWorkload) string {
-	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name=%q`,
-		a.Project, a.ClusterLocation, a.ClusterName, w.namespace, w.container)
+	return fmt.Sprintf(`%s AND resource.labels.container_name=%q`, listenerAlarmNamespaceScope(a, w.namespace), w.container)
 }
 
 func listenerAlarmLogScope(resourceScope string, w listenerAlarmWorkload) string {
@@ -185,13 +189,67 @@ func vmListenerJSONMatch(record core.ListenerLogRecord) string {
 	return fmt.Sprintf(`jsonPayload.message=~%q`, pattern)
 }
 
-func listenerAlarmMetricName(prefix, alarm string) string {
+func alarmMetricName(family, prefix, alarm string) string {
 	name := prefix + "/" + alarm
 	if len(name) <= 100 {
 		return name
 	}
 	scope := sha256.Sum256([]byte(prefix))
-	return fmt.Sprintf("envoy/listener/%x/%s", scope[:16], alarm)
+	return fmt.Sprintf("%s/%x/%s", family, scope[:16], alarm)
+}
+
+type logCounter struct {
+	project           pulumi.StringInput
+	name, description string
+	filter            pulumi.StringInput
+}
+
+func newLogCounter(ctx *pulumi.Context, parent pulumi.Resource, name string, c logCounter) (*logging.Metric, error) {
+	return logging.NewMetric(ctx, name, &logging.MetricArgs{
+		Project:     c.project,
+		Name:        pulumi.String(c.name),
+		Description: pulumi.String(c.description),
+		Filter:      c.filter,
+		MetricDescriptor: &logging.MetricMetricDescriptorArgs{
+			MetricKind: pulumi.String("DELTA"),
+			ValueType:  pulumi.String("INT64"),
+			Unit:       pulumi.String("1"),
+		},
+	}, pulumi.Parent(parent))
+}
+
+type logCounterPolicy struct {
+	project                      pulumi.StringInput
+	channels                     pulumi.StringArrayInput
+	displayName, condition, text string
+	query                        pulumi.StringInput
+	duration                     time.Duration
+}
+
+func newLogCounterPolicy(ctx *pulumi.Context, parent pulumi.Resource, name string, a logCounterPolicy) (*monitoring.AlertPolicy, error) {
+	condition := &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
+		Query:                   a.query,
+		Duration:                pulumi.String(fmt.Sprintf("%ds", int(a.duration/time.Second))),
+		EvaluationInterval:      pulumi.String("30s"),
+		DisableMetricValidation: pulumi.Bool(true),
+	}
+	return monitoring.NewAlertPolicy(ctx, name, &monitoring.AlertPolicyArgs{
+		Project:              a.project,
+		DisplayName:          pulumi.String(a.displayName),
+		Combiner:             pulumi.String("OR"),
+		Enabled:              pulumi.Bool(true),
+		NotificationChannels: a.channels,
+		AlertStrategy: &monitoring.AlertPolicyAlertStrategyArgs{
+			NotificationPrompts: pulumi.ToStringArray([]string{"OPENED", "CLOSED"}),
+		},
+		Documentation: &monitoring.AlertPolicyDocumentationArgs{
+			Content:  pulumi.String(a.text),
+			MimeType: pulumi.String("text/markdown"),
+		},
+		Conditions: monitoring.AlertPolicyConditionArray{
+			&monitoring.AlertPolicyConditionArgs{DisplayName: pulumi.String(a.condition), ConditionPrometheusQueryLanguage: condition},
+		},
+	}, pulumi.Parent(parent))
 }
 
 func newListenerAlarms(ctx *pulumi.Context, parent pulumi.Resource, a *ListenerAlarmsArgs, w listenerAlarmWorkload) ([]pulumi.Resource, error) {
@@ -219,45 +277,20 @@ func registerListenerAlarms(ctx *pulumi.Context, parent pulumi.Resource, target 
 	waits := make([]pulumi.Resource, 0, len(alarms))
 	for _, alarm := range alarms {
 		name := target.workloadName + "-" + alarm.Name
-		metric, err := logging.NewMetric(ctx, name, &logging.MetricArgs{
-			Project:     target.project,
-			Name:        pulumi.String(listenerAlarmMetricName(target.metricPrefix, alarm.Name)),
-			Description: pulumi.String(alarm.Summary),
-			Filter:      pulumi.Sprintf("%s AND %s", target.logScope, listenerAlarmLogCondition(alarm, target.rawMessage)),
-			MetricDescriptor: &logging.MetricMetricDescriptorArgs{
-				MetricKind: pulumi.String("DELTA"),
-				ValueType:  pulumi.String("INT64"),
-				Unit:       pulumi.String("1"),
-			},
-		}, pulumi.Parent(parent))
+		metric, err := newLogCounter(ctx, parent, name, logCounter{
+			project: target.project, name: alarmMetricName("envoy/listener", target.metricPrefix, alarm.Name), description: alarm.Summary,
+			filter: pulumi.Sprintf("%s AND %s", target.logScope, listenerAlarmLogCondition(alarm, target.rawMessage)),
+		})
 		if err != nil {
 			return nil, err
 		}
-		condition := &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
-			Query: pulumi.Sprintf(
+		policy, err := newLogCounterPolicy(ctx, parent, name, logCounterPolicy{
+			project: target.project, channels: target.notificationChannels, displayName: target.displayPrefix + name,
+			condition: alarm.Name, text: alarm.Summary + "\n\n" + target.readLogs,
+			query: pulumi.Sprintf(
 				`sum(sum_over_time({__name__="logging.googleapis.com/user/%s", %s}[%s])) >= %d`,
 				metric.Name, target.metricSelector, window, core.ListenerLogAlarmOccurrences),
-			Duration:                pulumi.String("0s"),
-			EvaluationInterval:      pulumi.String("30s"),
-			DisableMetricValidation: pulumi.Bool(true),
-		}
-		policy, err := monitoring.NewAlertPolicy(ctx, name, &monitoring.AlertPolicyArgs{
-			Project:              target.project,
-			DisplayName:          pulumi.String(target.displayPrefix + name),
-			Combiner:             pulumi.String("OR"),
-			Enabled:              pulumi.Bool(true),
-			NotificationChannels: target.notificationChannels,
-			AlertStrategy: &monitoring.AlertPolicyAlertStrategyArgs{
-				NotificationPrompts: pulumi.ToStringArray([]string{"OPENED", "CLOSED"}),
-			},
-			Documentation: &monitoring.AlertPolicyDocumentationArgs{
-				Content:  pulumi.String(alarm.Summary + "\n\n" + target.readLogs),
-				MimeType: pulumi.String("text/markdown"),
-			},
-			Conditions: monitoring.AlertPolicyConditionArray{
-				&monitoring.AlertPolicyConditionArgs{DisplayName: pulumi.String(alarm.Name), ConditionPrometheusQueryLanguage: condition},
-			},
-		}, pulumi.Parent(parent))
+		})
 		if err != nil {
 			return nil, err
 		}

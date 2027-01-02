@@ -45,7 +45,6 @@ const (
 	RuleJSAPIInfo              Rule = "jsapi-info"
 	RuleReaderAccount          Rule = "reader-account"
 	RuleClickHouseAccount      Rule = "clickhouse-account"
-	RuleDeleteImport           Rule = "delete-import"
 	RuleBookingImport          Rule = "booking-import"
 	RuleWakeCrossing           Rule = "wake-crossing"
 	RuleFamilyCoverage         Rule = "family-coverage"
@@ -71,6 +70,9 @@ const (
 	RuleExportDestination      Rule = "export-destination"
 	RuleServiceRelay           Rule = "service-relay"
 	RuleNamePlaceholder        Rule = "name-placeholder"
+	// RuleDeleteImport refuses a crossing by which somebody deletes one message of the log. The log itself
+	// refuses that for good once its deny_delete stands, and NATS never takes that setting back.
+	RuleDeleteImport Rule = "delete-import"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or

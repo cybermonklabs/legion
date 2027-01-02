@@ -36,7 +36,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 		{word: "quadrant", block: "gone", question: "Ship the quadrant?"},
 	}
 	for _, ask := range asks {
-		written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": askBlock(ask.block, ask.question)}},
 		})
@@ -53,8 +53,9 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	}); resolved.Code != http.StatusOK {
 		t.Fatalf("retract the ask of the block gone: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{"op": "delete", "block": "gone"}},
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": "gone"}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice"); deleted.Code != http.StatusOK {
 		t.Fatalf("delete the ask block gone: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}

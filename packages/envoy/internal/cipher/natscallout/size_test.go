@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -413,6 +414,9 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 		_, err := Decide(t.Context(), r.deps, settings.Services, r.request(t, natslayout.Occupant{Kind: natslayout.KindSession}, []string{stepTags[string(step)]}))
 		requirePathRefusal(t, err, r.session.id, labelPathTryAgain)
 	}
+	r.deps.SessionSends = true
+	r.session.authorize(t, native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: longestProjectKeys(oauthwire.MaxProjects), OnBehalfOf: "person:person@example.com", Member: native.TokenMemberFull})
+	require.Equal(t, r.sent(t, settings, answerSubject{kind: "session", step: "native"}), r.measured(t, settings)[answerSubject{kind: "session", path: sessionpath.Native, step: "native"}], "a session that stores its own messages under as many projects as a token names")
 	r.deps.NativeGrant = func(string, string) (natsgrant.Permissions, error) {
 		return natsgrant.Permissions{Publish: numbered("example.%0100d", 6000), Subscribe: []string{"example.>"}}, nil
 	}

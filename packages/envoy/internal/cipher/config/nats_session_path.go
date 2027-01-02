@@ -19,6 +19,7 @@ const (
 	NATSNewSessionPathVariable  = "BROKER_NATS_NEW_SESSION_PATH"
 	NATSNativeInstallVariable   = "BROKER_NATS_NATIVE_INSTALL"
 	NATSPathsLetInVariable      = "BROKER_NATS_PATHS_LET_IN"
+	NATSSessionSendsVariable    = "BROKER_NATS_SESSION_SENDS"
 )
 
 // MaxNATSNativeSessions is the most sessions that BROKER_NATS_NATIVE_SESSIONS names.
@@ -28,9 +29,15 @@ const maxNATSNativeInstall = 512
 
 // NATSSessionPaths are a stack's settings of the sessions' mail paths. Install is the line that a
 // program which cannot run sessionpath.Native is told, "" for none.
+//
+// SendsAllowed gives a session on sessionpath.Native at the new servers the right to store its own messages in
+// the log, and SendsAnnounced has the answer to its token say so too. A program that is told so sends by itself,
+// so a stack first sets allowed in every program that answers the new servers, and announced only once each
+// connection has the right. It takes them back in the other order.
 type NATSSessionPaths struct {
-	Rules   sessionpath.Rules
-	Install string
+	Rules                        sessionpath.Rules
+	Install                      string
+	SendsAllowed, SendsAnnounced bool
 }
 
 func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) {
@@ -58,6 +65,15 @@ func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) 
 			return NATSSessionPaths{}, fmt.Errorf("%s must be legacy or native, got %q", NATSNewSessionPathVariable, path)
 		}
 		paths.Rules.NewSessions = sessionpath.Path(path)
+	}
+	switch sends := strings.TrimSpace(getenv(NATSSessionSendsVariable)); sends {
+	case "":
+	case "allowed":
+		paths.SendsAllowed = true
+	case "announced":
+		paths.SendsAllowed, paths.SendsAnnounced = true, true
+	default:
+		return NATSSessionPaths{}, fmt.Errorf("%s must be allowed or announced, got %q", NATSSessionSendsVariable, sends)
 	}
 	paths.Install = strings.TrimSpace(getenv(NATSNativeInstallVariable))
 	if len(paths.Install) > maxNATSNativeInstall || strings.ContainsFunc(paths.Install, unicode.IsControl) {

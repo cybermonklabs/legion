@@ -51,6 +51,7 @@ type sessionPaths struct {
 	lists   sessionlist.Store
 	rules   sessionpath.Rules
 	text    string
+	sends   bool
 	metrics *natscallout.Metrics
 }
 
@@ -70,7 +71,7 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	writes := logindb.NewWrites(pool)
 	return sessionPaths{
 		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
-		rules: settings.Rules, text: settings.Install, metrics: metrics,
+		rules: settings.Rules, text: settings.Install, sends: settings.SendsAnnounced, metrics: metrics,
 	}
 }
 
@@ -119,6 +120,7 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
+		OwnSends:    p.sends,
 	}
 }
 

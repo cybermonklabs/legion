@@ -77,10 +77,6 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
-	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
-	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
-	// broker operator guide for the file schema and provider permissions.
-	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -1160,7 +1156,7 @@ type Config struct {
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
 	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
 	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
-	// BROKER_NATS_PATHS_LET_IN: the NATS
+	// BROKER_NATS_PATHS_LET_IN, BROKER_NATS_SESSION_SENDS: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1417,11 +1413,12 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
-	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
-	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
-	// paths are set again after a restore of the login's database: no session is admitted, no token
-	// names a path, and the operator may set each session's path whatever is stored.
+	// The five from BROKER_NATS_SESSION_PROFILES to BROKER_NATS_PATHS_LET_IN are the sessions' mail paths
+	// (internal/cipher/sessionpath), legacy and native. Each session's path is stored, and no setting
+	// changes a stored one. BROKER_NATS_SESSION_PROFILES is legacy, the default; legacy,native, with which
+	// the stack offers native; or restore, while the paths are set again after a restore of the login's
+	// database: no session is admitted, no token names a path, and the operator may set each session's
+	// path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
 	// alone; empty, it holds for every session. Neither holds for an id that native cannot name
 	// (native.ValidNativeSessionID). BROKER_NATS_NEW_SESSION_PATH, legacy by default or
@@ -1440,6 +1437,12 @@ type Config struct {
 	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
 	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
 	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	//
+	// BROKER_NATS_SESSION_SENDS lets a full member's session on native store its own messages at the servers of
+	// BROKER_NATIVE_NATS_URLS: empty, the default, gives no such right; allowed gives it; announced gives it
+	// and says so in the answer to the session's token. Every program that answers those servers holds allowed
+	// before a broker that gives out tokens holds announced. Neither is set before what infra/docs/nats-hub.md
+	// lists under "A session's own messages" is true on the stack.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -3724,9 +3727,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
-	}
-	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

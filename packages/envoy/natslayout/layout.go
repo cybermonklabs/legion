@@ -94,16 +94,32 @@ func SessionServices() []string {
 	return []string{
 		LiveSubjects,
 		ReadServiceAnswers,
-		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
+		roleServiceAnswers,
 	}
 }
 
 // ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
 const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
 
+const roleServiceAnswers = native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>"
+
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {
 	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
+}
+
+// StoredSends are the subjects on which a login of account stores a message of its own in the log of StepNative,
+// where its stack or its record gives it the right. Each crosses as a service, so the log's answer comes back to
+// the account that sent, and each is a pattern: NATS stores an answer of a server that somebody aims at a crossing
+// of one exact name, also from a login that may not publish there.
+func StoredSends(account string) []string {
+	switch account {
+	case SessionAccount:
+		return []string{natsgrant.SessionAgentSends, natsgrant.SessionTeamSends}
+	case ProgramsAccount:
+		return []string{native.ProgramTopicPrefix + ">"}
+	}
+	return nil
 }
 
 // Occupant is a placed identity, by its kind and its CONNECT user: a natsgrant kind, KindSession or

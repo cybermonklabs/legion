@@ -33,11 +33,16 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 	if claims.BindingGeneration < 0 {
 		return nil, fmt.Errorf("oauthwire: binding generation %d is negative", claims.BindingGeneration)
 	}
+	return native.EncodeTokenAnswer(StatedRights(claims, scopes))
+}
+
+// StatedRights is what Authority writes.
+func StatedRights(claims Claims, scopes []string) native.TokenAnswer {
 	owner := cmp.Or(claims.LegionOwner, claims.Owner)
 	if owner == "" && claims.PersonPod {
 		owner = personPodOwner
 	}
-	return native.EncodeTokenAnswer(native.TokenAnswer{
+	return native.TokenAnswer{
 		Scope:             BaseProjectScope(claims.ProjectScope),
 		ReadOnly:          slices.Contains(scopes, ScopeRead),
 		ApproveOnly:       slices.Contains(scopes, ScopeApprove) && !slices.Contains(scopes, ScopePerson),
@@ -46,5 +51,5 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 		BindingGeneration: uint64(claims.BindingGeneration),
 		OnBehalfOf:        OnBehalfOf(claims.Person, claims.Service, claims.ProjectScope == ProjectScopeConsented, claims.CredentialID),
 		Member:            claims.Member,
-	})
+	}
 }

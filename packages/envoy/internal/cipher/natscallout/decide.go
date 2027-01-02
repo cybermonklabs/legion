@@ -79,6 +79,9 @@ type Deps struct {
 	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
 	// that it answers. Without Program no decision gets a line.
 	Program, Hub string
+	// SessionSends lets a session on the path native store its own messages (natsgrant.SessionSends). It is set
+	// for the new servers alone, whose layout has a way from the sessions' account to the log.
+	SessionSends bool
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
