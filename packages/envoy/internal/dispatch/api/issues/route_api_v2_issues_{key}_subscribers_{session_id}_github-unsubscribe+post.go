@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type githubUnsubscribeInput struct {
+type gitHubUnsubscribeInput struct {
 	Topics []string `json:"topics" nullable:"false" required:"true" minItems:"1"`
 }
 
@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:                (&Server{Server: s}).unsubscribeGitHubTopicsV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeGitHubUnsubscribeReplay,
 		Resource:               "github-unsubscribe", Kind: routing.KindSingleton, Key: "{session_id}",
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: githubUnsubscribeInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: gitHubUnsubscribeInput{}},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.GitHubUnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
 		NoCommand: "program-only:github-unsubscribe",
@@ -44,20 +44,23 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 
 func (s *Server) unsubscribeGitHubTopicsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if _, ok := s.RequireSeenIssue(w, r, key); !ok {
-		return
-	}
-	subscribers := conversationkit.Of(s.Server)
-	actor, ok := subscribers.SubscriptionRemover(w, r, nil)
+	actor, ok := s.gitHubUnsubscribeRemover(w, r, key)
 	if !ok {
 		return
 	}
-	topics, err := githubUnsubscribeTopics(core.V2Body[githubUnsubscribeInput](r).Topics)
+	topics, err := conversationkit.ParseGitHubPullRequestTopics(core.V2Body[gitHubUnsubscribeInput](r).Topics)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	subscribers.UnsubscribeTopics(w, r, actor, core.IssueOwner(key), topics)
+	conversationkit.Of(s.Server).UnsubscribeTopics(w, r, actor, core.IssueOwner(key), topics)
+}
+
+func (s *Server) gitHubUnsubscribeRemover(w http.ResponseWriter, r *http.Request, key string) (model.Actor, bool) {
+	if _, ok := s.RequireSeenIssue(w, r, key); !ok {
+		return model.Actor{}, false
+	}
+	return conversationkit.Of(s.Server).SubscriptionRemover(w, r, nil)
 }
 
 func (s *Server) authorizeGitHubUnsubscribeReplay(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
@@ -67,22 +70,15 @@ func (s *Server) authorizeGitHubUnsubscribeReplay(w http.ResponseWriter, r *http
 		return nil, false
 	}
 	r = r.WithContext(ctx)
-	key := r.PathValue("key")
-	if _, ok := s.RequireSeenIssue(w, r, key); !ok {
-		return nil, false
-	}
-	subscribers := conversationkit.Of(s.Server)
-	actor, ok := subscribers.SubscriptionRemover(w, r, nil)
+	key, sessionID := r.PathValue("key"), r.PathValue("session_id")
+	actor, ok := s.gitHubUnsubscribeRemover(w, r, key)
 	if !ok {
 		return nil, false
 	}
-	after, seen, err := s.SeesAgent(ctx, w, r.PathValue("session_id"))
+	subscribers := conversationkit.Of(s.Server)
+	after, err := subscribers.SeenSubscriber(ctx, w, sessionID)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return nil, false
-	}
-	if !seen {
-		core.WriteError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
 		return nil, false
 	}
 	if after != ctx {
@@ -95,9 +91,8 @@ func (s *Server) authorizeGitHubUnsubscribeReplay(w http.ResponseWriter, r *http
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}
 	if json.Unmarshal(stored, &answer) == nil {
-		ids := answer.Recipients.EventIDs
-		if len(ids) == 1 && ids[0] > 0 {
-			subscribers.RetryUnsubscribeTopics(core.OutlivingTheClient(r), actor, core.IssueOwner(key), ids[0], r.PathValue("session_id"))
+		if ids := answer.Recipients.EventIDs; len(ids) == 1 && ids[0] > 0 {
+			subscribers.RetryUnsubscribeTopics(core.OutlivingTheClient(r), actor, core.IssueOwner(key), ids[0], sessionID)
 		}
 	}
 	return stored, true

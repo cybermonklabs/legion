@@ -58,7 +58,7 @@ issues.DeliveryRankRequest holding[] issue
 issues.DeliveryRankRequest returned[] issue
 issues.DeliveryRankRequest starting[] issue
 issues.DeliveryRankRequest waiting[] issue
-issues.githubUnsubscribeInput topics[] none
+issues.gitHubUnsubscribeInput topics[] none
 core.IssueCloseInput expected_revision none
 core.IssueCloseInput reason none
 core.IssueCloseInput request_id none

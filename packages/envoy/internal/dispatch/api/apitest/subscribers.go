@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -109,10 +110,10 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 		conversationkit.UnsubscribeAnswer
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}](t, response).Recipients.EventIDs
-	expected := append([]string{"write_recipients"}, extraMembers...)
-	if len(members) != len(expected) || len(named) != 1 ||
-		slices.ContainsFunc(expected, func(member string) bool { return members[member] == nil }) {
-		t.Fatalf("%s: body=%s, want fields %v with the id of one event", what, response.Body.String(), expected)
+	want := append([]string{"write_recipients"}, extraMembers...)
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(members)); !slices.Equal(got, want) || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want members %v with the id of one event", what, response.Body.String(), want)
 	}
 	return named[0]
 }

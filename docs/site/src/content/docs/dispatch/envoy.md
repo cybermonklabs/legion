@@ -783,14 +783,6 @@ A session asks it for itself alone, with a credential that proves the session.
 A credential that neither holds that scope nor proves a session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
 The session's subscription then ends in the agent's own program, or a person unsubscribes the agent on the page.
 
-A person can call `POST /api/v2/issues/<KEY>/subscribers/<session_id>/github-unsubscribe` to request removal of specific GitHub pull request follows, with a JSON body such as `{"topics":["notifications.github.acme.widgets.pr.7.>"]}`.
-Each topic must name a literal owner, repository and positive pull request number with the `pr`, `pr_workflow` or `stream` kind.
-The `pr` form can end at the number.
-The other forms require at least one suffix token.
-Dispatch checks a concrete matching subject for each requested topic and keeps exact names from the session's interests.
-The `202` response contains those exact names in `topics` and the event ID in `write_recipients.event_ids`.
-The request is recorded on the issue and is visible in the session's open requests without making that session a subscriber of the issue.
-
 The Envoy plugins of Oh My Pi, Claude Code and Codex do this.
 An older plugin, and a Claude Code session that keeps no host records, end the topics when the request's message arrives and report nothing, so the request stays open.
 The program ends each request once: it takes the topics out of what the session follows, then out of the listener's record, and reports the request when the listener has confirmed that or the session follows the topic again.
@@ -801,6 +793,15 @@ A request has no time limit and nobody can take it back, so it also ends a subsc
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
 A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `404 SUBSCRIBER_NOT_FOUND`, or the listener's own failure.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
+
+A person can call `POST /api/v2/issues/<KEY>/subscribers/<session_id>/github-unsubscribe` to request removal of specific GitHub pull request follows, with a JSON body such as `{"topics":["notifications.github.acme.widgets.pr.7.>"]}`.
+Each topic must name a literal owner, repository and positive pull request number with the `pr`, `pr_workflow` or `stream` kind.
+The `pr` form can end at the number.
+The other forms require at least one suffix token.
+Dispatch checks a concrete matching subject for each requested topic and keeps exact names from the session's interests.
+Where it keeps none, it answers `404 SUBSCRIBER_NOT_FOUND` and records nothing.
+The `202` response contains those exact names in `topics` and the event ID in `write_recipients.event_ids`.
+The request is recorded on the issue and is visible in the session's open requests, but the issue's subscriber lists do not show the session for it.
 
 ## Topics and subscriptions
 

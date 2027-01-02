@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -339,6 +340,9 @@ func (s *Server) UnsubscribeSession(
 	own core.Owner,
 	subjects ...EventSubject,
 ) {
+	if refusedEarlierPage(w, r) {
+		return
+	}
 	if s.unsubscribeSession(w, r, actor, own, nil, subjects) {
 		routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 	}
@@ -348,35 +352,38 @@ type GitHubUnsubscribeAnswer struct {
 	Topics []string `json:"topics" nullable:"false" required:"true" minItems:"1"`
 }
 
-// UnsubscribeTopics requests removal of the already validated topics the named session follows.
-func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, topics []string) {
-	if s.Deps.Envoy == nil {
-		s.WriteHandlerError(w, r, errEnvoyUnconfigured())
+// GitHubPullRequestTopics holds topics that each name one GitHub pull request, in byte order and without repeats.
+// ParseGitHubPullRequestTopics alone fills it, and its zero value names no topic.
+type GitHubPullRequestTopics struct{ sorted []string }
+
+const gitHubTopicSuffix = `(?:\.(?:\*|[^.*>\s\p{Z}\p{Cc}]+))*\.(?:\*|>|[^.*>\s\p{Z}\p{Cc}]+)`
+
+var gitHubPullRequestTopic = regexp.MustCompile(
+	`^notifications\.github\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:pr\.[1-9][0-9]*(?:` +
+		gitHubTopicSuffix + `)?|(?:pr_workflow|stream)\.[1-9][0-9]*` + gitHubTopicSuffix + `)$`)
+
+// ParseGitHubPullRequestTopics refuses the body member topics with 400 INVALID_BODY where it names no topic, or
+// a topic that names no GitHub pull request.
+func ParseGitHubPullRequestTopics(topics []string) (GitHubPullRequestTopics, error) {
+	if len(topics) == 0 {
+		return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.InvalidBody, "send one or more GitHub pull request topics")
+	}
+	for _, topic := range topics {
+		if len(topic) > contracts.SubjectMaxBytes || !gitHubPullRequestTopic.MatchString(topic) {
+			return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.InvalidBody, "each topic must name a GitHub pull request")
+		}
+	}
+	return GitHubPullRequestTopics{sorted: slices.Compact(slices.Sorted(slices.Values(topics)))}, nil
+}
+
+// UnsubscribeTopics requests removal of those of topics that the named session follows by name.
+func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, topics GitHubPullRequestTopics) {
+	if refusedEarlierPage(w, r) {
 		return
 	}
-	sessionID := r.PathValue("session_id")
-	var listed []string
-	for _, topic := range topics {
-		tokens := strings.Split(topic, ".")
-		for index, token := range tokens {
-			if token == "*" || token == ">" {
-				tokens[index] = "x"
-			}
-		}
-		interest, err := s.Deps.Envoy.Interest(r.Context(), sessionID, strings.Join(tokens, "."))
-		if errors.Is(err, envoy.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			s.WriteEnvoyError(w, r, err)
-			return
-		}
-		if slices.Contains(interest.Topics, topic) {
-			listed = append(listed, topic)
-		}
-	}
-	if len(listed) == 0 {
-		s.WriteHandlerError(w, r, errNotSubscribed())
+	listed, err := s.namedTopics(r.Context(), r.PathValue("session_id"), topics)
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
 		return
 	}
 	if s.unsubscribeSession(w, r, actor, own, listed, nil) {
@@ -384,13 +391,60 @@ func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor
 	}
 }
 
-func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) bool {
-	if webcaps.RequestPredatesUnsubscribeRequests(r) {
-		core.WriteError(w, r, apicode.EarlierPageRefused,
-			"This page is out of date: it would say \"unsubscribed\" for what is only a request to the agent. "+
-				"Nothing was written. Reload the page, then unsubscribe the agent again.")
+func (s *Server) namedTopics(ctx context.Context, sessionID string, topics GitHubPullRequestTopics) ([]string, error) {
+	if s.Deps.Envoy == nil {
+		return nil, errEnvoyUnconfigured()
+	}
+	var listed []string
+	for _, topic := range topics.sorted {
+		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, literalSubjectUnder(topic))
+		if errors.Is(err, envoy.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(interest.Topics, topic) {
+			listed = append(listed, topic)
+		}
+	}
+	if len(listed) == 0 {
+		return nil, errNotSubscribed()
+	}
+	return listed, nil
+}
+
+func literalSubjectUnder(topic string) string {
+	tokens := strings.Split(topic, ".")
+	for index, token := range tokens {
+		if token == "*" || token == ">" {
+			tokens[index] = "x"
+		}
+	}
+	return strings.Join(tokens, ".")
+}
+
+// SeenSubscriber answers the context after the roster read, and 404 SUBSCRIBER_NOT_FOUND for a session that the caller
+// may not see.
+func (s *Server) SeenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string) (context.Context, error) {
+	after, seen, err := s.SeesAgent(ctx, w, sessionID)
+	if err == nil && !seen {
+		err = errNotSubscribed()
+	}
+	return after, err
+}
+
+func refusedEarlierPage(w http.ResponseWriter, r *http.Request) bool {
+	if !webcaps.RequestPredatesUnsubscribeRequests(r) {
 		return false
 	}
+	core.WriteError(w, r, apicode.EarlierPageRefused,
+		"This page is out of date: it would say \"unsubscribed\" for what is only a request to the agent. "+
+			"Nothing was written. Reload the page, then unsubscribe the agent again.")
+	return true
+}
+
+func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) bool {
 	sessionID := r.PathValue("session_id")
 	var refusal error
 	if len(subjects) != 0 {
@@ -463,10 +517,11 @@ func (s *Server) openUnsubscribeRequest(ctx context.Context, own core.Owner, req
 	if err != nil {
 		return nil, err
 	}
-	for i := range requests {
-		if requests[i].ID == requestID && requests[i].Open {
-			return &requests[i], nil
-		}
+	at := slices.IndexFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
+		return request.ID == requestID && request.Open
+	})
+	if at < 0 {
+		return nil, nil
 	}
-	return nil, nil
+	return &requests[at], nil
 }
