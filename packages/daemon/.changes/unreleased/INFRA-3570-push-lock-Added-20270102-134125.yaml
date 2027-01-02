@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `legion git` judges every push. The worker image's git wrapper now hands every `git push` and
+  `git send-pack` to `legion git --real`, and a pane's git does the same through `legion git
+  --after`; a `jj git push` runs through that wrapper. Before the push, `legion git` runs it with
+  `--dry-run` to learn the refs it would change and their repository, and reads
+  `GET /api/v2/push-locks` for them with `dispatch api`. It refuses the push when a running CI fix
+  that the caller's session does not run holds one of those refs, and names the fix, its task, its
+  issue and the failed check. When Dispatch does not answer within 10 s of retries, it refuses the
+  push: `legion git: refused: Dispatch did not answer the push-lock read; push again later`.
+time: 2027-01-02T13:41:25Z
+custom:
+  Issue: INFRA-3570

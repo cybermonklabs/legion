@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -21,6 +22,11 @@ value is valid, and only when git alone would accept the commit's message. It ad
 the caller asks git for an isolated configuration: GIT_CONFIG_NOSYSTEM set to a value git reads
 as true, or GIT_CONFIG_GLOBAL=/dev/null.
 
+For a git push or a git send-pack, it first asks git where the push goes, with the same arguments
+and --dry-run, and asks Dispatch (dispatch api, GET /api/v2/push-locks) which of those branches a
+running CI fix holds. It refuses the push when a CI fix that the caller's session does not run holds
+one of them, and when Dispatch has not answered within 10 s.
+
   --real <git>         run <git>, the real git (the pod's form: /usr/bin/git)
   --after <directory>  run the next git on PATH after <directory>, the wrapper's own directory
                        (the form of the git first on a tmux pane's PATH)
@@ -35,14 +41,18 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	gitArgs := args[3:]
 	sub := workspace.GitSubcommand(gitArgs)
 	commit := sub >= 0 && gitArgs[sub] == "commit"
+	push := sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack")
 	env := os.Environ()
 	if args[0] == "--real" {
-		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
+		if push {
 			var err error
 			env, err = workspace.GitPushEnvironment(env)
 			if err != nil {
 				fmt.Fprintf(stderr, "legion git: %v\n", err)
 				return 2
+			}
+			if status, runs := judgePush(args[1], gitArgs, sub, env, stderr); !runs {
+				return status
 			}
 		}
 		if !commit {
@@ -60,6 +70,11 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return 127
 	}
 	env = withVariable(env, wrappedGitAt, pick.chain.String())
+	if push && !pick.reentry {
+		if status, runs := judgePush(cmp.Or(pick.helper(), pick.run), gitArgs, sub, env, stderr); !runs {
+			return status
+		}
+	}
 	if !commit || pick.reentry {
 		return execWrapped("legion git", pick.run, gitArgs, env, nil, stderr)
 	}

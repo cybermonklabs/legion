@@ -124,4 +124,7 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
+	// PushLocksQueryInvalid is GET /api/v2/push-locks's repository that is missing or no
+	// owner/name, or a ref of it that does not start refs/.
+	PushLocksQueryInvalid = Condition{"push locks query invalid"}
 )

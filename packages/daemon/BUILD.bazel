@@ -331,6 +331,13 @@ filegroup(
 
 # keep
 filegroup(
+    name = "docker_git",
+    srcs = ["docker/git"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/workflow:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "files_docker_claude_code_all",
     srcs = glob(["docker/claude-code/**"]),
     visibility = [

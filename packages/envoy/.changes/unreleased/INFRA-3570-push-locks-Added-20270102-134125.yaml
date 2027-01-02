@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /api/v2/push-locks?repository=owner/name&ref=refs/heads/<branch>` answers the branches that
+  running CI fixes hold. A CI fix holds the head branch of the pull request of the implementation
+  whose check failed, from when Dispatch starts the fix until the fix reports or stops being its
+  task's current attempt. Each lock names its repository, ref, issue, the fix's task and attempt,
+  the failed check and the implementation's attempt, and `caller_holds` says whether the caller is
+  the session of the fix's open launch. `legion git` reads it before each push and refuses a push
+  to a locked branch from every other session.
+time: 2027-01-02T13:41:25Z
+custom:
+  Issue: INFRA-3570

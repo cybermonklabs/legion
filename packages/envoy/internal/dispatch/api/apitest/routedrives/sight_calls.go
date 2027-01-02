@@ -234,6 +234,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{"day=" + apitest.SightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
 		return []string{"day=" + apitest.SightDesignGateDay}
+	case strings.HasSuffix(pattern, "/push-locks"):
+		return []string{url.Values{"repository": {apitest.SettlementRepo}}.Encode()}
 	}
 	return nil
 }
