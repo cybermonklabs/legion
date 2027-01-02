@@ -139,7 +139,7 @@ type Commit = {
 type Call = { request: Request; url: URL; origin: string; actor: Actor; body: Obj };
 type LogLine = Obj & { at: string; method: string; host: string; path: string };
 
-const zero = "0".repeat(40);
+const objectName = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const branchPrefix = "refs/heads/";
 const workflowFile = ".github/workflows/ci.yaml";
 const single = { type: "string" } as const;
@@ -262,6 +262,7 @@ type Setting = {
   person: string;
   checkSeconds: number;
   apps: { role: string; id: number; slug: string }[];
+  objectFormat: "sha1" | "sha256";
 };
 
 const lastingReads = new Set(
@@ -270,12 +271,17 @@ const lastingReads = new Set(
 
 class Git {
   readonly bare: string;
+  readonly zero: string;
   private readonly reads = new Map<string, ReturnType<typeof collect>>();
   readonly env: Record<string, string>;
   private tail: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly dir: string) {
+  constructor(
+    readonly dir: string,
+    readonly objectFormat: "sha1" | "sha256" = "sha1"
+  ) {
     this.bare = join(dir, "repository.git");
+    this.zero = "0".repeat(objectFormat === "sha256" ? 64 : 40);
     this.env = {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: dir,
@@ -289,7 +295,7 @@ class Git {
     const lasting =
       input === undefined &&
       lastingReads.has(text(args[0])) &&
-      args.slice(1).every((arg) => arg.startsWith("-") || /^[0-9a-f]{40}([.:^].*)?$/.test(arg));
+      args.slice(1).every((arg) => arg.startsWith("-") || /^(?:[0-9a-f]{40}|[0-9a-f]{64})([.:^].*)?$/.test(arg));
     const key = args.join("\0");
     const held = lasting ? this.reads.get(key) : undefined;
     if (held !== undefined) return held;
@@ -324,7 +330,14 @@ class Git {
   async start() {
     if (existsSync(this.bare)) return;
     mkdirSync(this.dir, { recursive: true });
-    await this.text(["init", "--quiet", "--bare", "--initial-branch=main", this.bare]);
+    await this.text([
+      "init",
+      "--quiet",
+      "--bare",
+      "--initial-branch=main",
+      `--object-format=${this.objectFormat}`,
+      this.bare,
+    ]);
     for (const [key, value] of Object.entries({
       "http.receivepack": "true",
       "uploadpack.allowFilter": "true",
@@ -392,7 +405,7 @@ class Git {
 
   async find(name: string, type = "commit"): Promise<string | undefined> {
     if (name === "" || name.startsWith("-") || /[\s~^:?*[\\]|\.\./.test(name)) return undefined;
-    const tries = /^[0-9a-f]{40}$/.test(name)
+    const tries = objectName.test(name)
       ? [name]
       : name.startsWith("refs/")
         ? [name]
@@ -544,7 +557,7 @@ class World {
     this.owner = text(owner);
     this.name = text(name);
     this.id = hashed(setting.repository);
-    this.git = new Git(setting.dir);
+    this.git = new Git(setting.dir, setting.objectFormat);
     this.person = {
       login: setting.person,
       id: hashed(setting.person),
@@ -894,6 +907,7 @@ class World {
   async moved(actor: Actor, changes: Change[], type?: string) {
     for (const change of changes) {
       const { ref, before, after } = change;
+      const zero = this.git.zero;
       const forced = before !== zero && after !== zero && !(await this.git.includes(after, before));
       this.activity.unshift({
         id: this.next(),
@@ -1178,7 +1192,9 @@ class World {
       );
     await this.git.alone(async () => {
       await this.git.text(
-        after === zero ? ["update-ref", "-d", ref, before] : ["update-ref", ref, after, before]
+        after === this.git.zero
+          ? ["update-ref", "-d", ref, before]
+          : ["update-ref", ref, after, before]
       );
       if (ref.startsWith(branchPrefix)) await this.moved(actor, [{ ref, before, after }]);
     });
@@ -1196,6 +1212,7 @@ class World {
 
   async tellPush(actor: Actor, { ref, before, after }: Change, forced: boolean) {
     if (this.setting.webhook === undefined) return;
+    const zero = this.git.zero;
     const pushed = async () => {
       if (after === zero) return [];
       const range = before === zero ? [after, "--not", "refs/heads/main"] : [`${before}..${after}`];
@@ -2074,7 +2091,7 @@ async function writeContents(world: World, call: Call, path: string, remove: boo
   const index = { GIT_INDEX_FILE: join(world.git.bare, `index-${randomUUID()}`) };
   await world.git.text(["read-tree", before], undefined, index);
   const blob = remove
-    ? zero
+    ? world.git.zero
     : await world.git.text(
         ["hash-object", "-w", "--stdin"],
         Buffer.from(text(call.body.content), "base64")
@@ -2559,7 +2576,7 @@ const routes: Route[] = [
     if (sha === undefined) throw new Refusal(422, "Object does not exist");
     if ((await world.git.find(ref)) !== undefined)
       throw new Refusal(422, "Reference already exists");
-    await world.setRef(actor, ref, sha, zero);
+    await world.setRef(actor, ref, sha, world.git.zero);
     return new Made(201, refJson(world, ref, sha));
   }),
   inRepository("PATCH", "/git/refs/:ref*", async (world, { actor, body }, name) => {
@@ -2578,7 +2595,7 @@ const routes: Route[] = [
     need(actor, "contents");
     const before = await world.git.find(`refs/${name}`);
     if (before === undefined) throw new Refusal(422, "Reference does not exist");
-    await world.setRef(actor, `refs/${name}`, zero, before);
+    await world.setRef(actor, `refs/${name}`, world.git.zero, before);
     return new Made(204, null);
   }),
   inRepository("GET", "/git/commits/:sha", async (world, _, sha = "") => {
@@ -2650,7 +2667,7 @@ const routes: Route[] = [
       await world.git.text(
         ["update-index", "--add", "--index-info"],
         sha === null
-          ? `0 ${zero}\t${entry.path}\n`
+          ? `0 ${world.git.zero}\t${entry.path}\n`
           : `${entry.mode ?? "100644"} ${sha}\t${entry.path}\n`,
         index
       );
@@ -2664,7 +2681,7 @@ const routes: Route[] = [
     });
   }),
   inRepository("GET", "/git/blobs/:sha", async (world, call, sha = "") => {
-    if (!/^[0-9a-f]{40}$/.test(sha)) throw notFound();
+    if (!objectName.test(sha)) throw notFound();
     const { status, out } = await world.git.run(["cat-file", "blob", sha]);
     if (status !== 0) throw notFound();
     if (wantsRaw(call))
@@ -4939,7 +4956,7 @@ async function serveGit(world: World, call: Call, signedIn: boolean, match: RegE
     const after = await world.git.refs();
     const changes: Change[] = [];
     for (const ref of new Set([...before.keys(), ...after.keys()])) {
-      const [old, fresh] = [before.get(ref) ?? zero, after.get(ref) ?? zero];
+      const [old, fresh] = [before.get(ref) ?? world.git.zero, after.get(ref) ?? world.git.zero];
       if (old !== fresh) changes.push({ ref, before: old, after: fresh });
     }
     await world.moved(call.actor, changes);
@@ -5163,12 +5180,14 @@ async function serve(args: string[]) {
       "check-seconds": single,
       "implement-app": single,
       "review-app": single,
+      "object-format": single,
     },
   });
   const { repository = "", dir, log } = v;
   const [cert, key] = [v["tls-cert"], v["tls-key"]];
   const visibility = v.visibility ?? "private";
   const checkSeconds = Number(v["check-seconds"] ?? "0");
+  const objectFormat = v["object-format"] ?? "sha1";
   if (
     !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
     !dir ||
@@ -5179,10 +5198,11 @@ async function serve(args: string[]) {
     !v["http-port"] ||
     !["public", "private", "internal"].includes(visibility) ||
     !(checkSeconds >= 0) ||
+    (objectFormat !== "sha1" && objectFormat !== "sha256") ||
     (v.webhook === undefined) !== (v["webhook-secret-file"] === undefined)
   )
     throw new Error(
-      "usage: github-standin.ts serve --repository OWNER/NAME --dir DIR --tls-port PORT --tls-cert FILE --tls-key FILE --http-port PORT --log FILE [--listen ADDRESS] [--webhook URL --webhook-secret-file FILE] [--hold-merge] [--require-login] [--visibility public|private|internal] [--person LOGIN] [--check-seconds N] [--implement-app ID:SLUG] [--review-app ID:SLUG]"
+      "usage: github-standin.ts serve --repository OWNER/NAME --dir DIR --tls-port PORT --tls-cert FILE --tls-key FILE --http-port PORT --log FILE [--listen ADDRESS] [--webhook URL --webhook-secret-file FILE] [--hold-merge] [--require-login] [--visibility public|private|internal] [--person LOGIN] [--check-seconds N] [--implement-app ID:SLUG] [--review-app ID:SLUG] [--object-format sha1|sha256]"
     );
   const world = new World({
     repository,
@@ -5197,6 +5217,7 @@ async function serve(args: string[]) {
     visibility,
     person: v.person ?? "operator",
     checkSeconds,
+    objectFormat,
     apps: [
       appFlag("implement", v["implement-app"], 1001),
       appFlag("review", v["review-app"], 1002),

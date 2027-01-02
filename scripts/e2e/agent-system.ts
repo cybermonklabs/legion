@@ -50,6 +50,7 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
   --postgres URL           a PostgreSQL server whose user may create databases
   --project KEY            the project in Dispatch (ACME)
   --repository OWNER/NAME  the repository of the project (acme/widgets)
+  --object-format FORMAT   the object names of that repository: sha1 or sha256 (sha1)
   --person EMAIL           the person whose work it is
   --dispatch-env FILE      more settings of Dispatch, one NAME=VALUE on each line
   --listener-env FILE      more settings of the listener
@@ -71,6 +72,7 @@ const { values, positionals } = parseArgs({
     postgres: text,
     project: { ...text, default: "ACME" },
     repository: { ...text, default: "acme/widgets" },
+    "object-format": { ...text, default: "sha1" },
     person: { ...text, default: "ada@example.com" },
     "dispatch-env": text,
     "listener-env": text,
@@ -80,7 +82,14 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 const backend = { omp: "omp", "claude-code": "claude" }[values.program] ?? "";
-if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const objectFormat = values["object-format"];
+if (
+  values.help ||
+  !backend ||
+  !values.binaries ||
+  !existsSync(join(values.binaries, "commit")) ||
+  (objectFormat !== "sha1" && objectFormat !== "sha256")
+) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -220,6 +229,7 @@ async function start() {
   const github = await startGithub(processes, {
     directory,
     repository,
+    objectFormat,
     listener: `http://127.0.0.1:${ports.listener}`,
     webhookSecret: settings.webhookSecret,
   });
