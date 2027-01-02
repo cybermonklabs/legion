@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -298,15 +299,24 @@ func (r *standingWaitRig) declareRetained(w standingWorker, run record.Run, id s
 	return standingRetained{id: id, claim: w.request.ClaimToken, task: w.task, run: run, wakeAt: wakeAt.UTC().Truncate(time.Microsecond), at: at}
 }
 
+// stageReceipt records the import receipt the daemon keeps once Dispatch accepted the import of the
+// retained runs: the kept payload beside the legacy copy, then imported_at with Dispatch's receipt, as
+// KeepTaskWorkflowImport and CompleteTaskWorkflowImport write them. A receipt without its payload is a
+// state the daemon never writes, and every task reconcile of the issue fails to read it.
 func (r *standingWaitRig) stageReceipt() string {
 	r.t.Helper()
 	var importID string
 	if err := store.TransactScoped(r.ctx, r.built.store.Pool(), "stage the retained runs' import receipt", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, imported_at)
-			select $1, $2, gen_random_uuid(), $3, '[]'::jsonb,
-			       jsonb_build_object('runs', jsonb_agg(to_jsonb(s) order by s.task)), now()
-			from step_starts s where s.issue = $1 and s.generation = $3 and s.declared_wait is not null
-			returning import_id::text`, r.issue, r.cfg.Project, int64(r.generation)).Scan(&importID)
+		return tx.QueryRow(ctx, `with staged as (select gen_random_uuid() as id)
+			insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+			select $1::text, $2::text, staged.id, $3::bigint, '[]'::jsonb,
+			       jsonb_build_object('runs', (select jsonb_agg(to_jsonb(s) order by s.task) from step_starts s
+			           where s.issue = $1::text and s.generation = $3::bigint and s.declared_wait is not null)),
+			       jsonb_build_object('import_id', staged.id, 'attempts', '[]'::jsonb,
+			           'plan', jsonb_build_object('id', $4::text, 'generation', $3::bigint, 'source', 'default', 'tasks', '[]'::jsonb)),
+			       jsonb_build_object('import_id', staged.id, 'plan_id', $4::text), now()
+			from staged
+			returning import_id::text`, r.issue, r.cfg.Project, int64(r.generation), workflow.PlanID(r.issue, 1)).Scan(&importID)
 	}); err != nil {
 		r.t.Fatal(err)
 	}
@@ -594,4 +604,226 @@ func TestEachStandingWaitKeepsItsOwnClaim(t *testing.T) {
 	r.wantPlainNative(plain, nativeB, b)
 	r.wantPlainRetained(plain, retainedA)
 	r.wantPlainRetained(plain, retainedB)
+}
+
+type standingNative struct {
+	wait   api.WaitView
+	worker standingWorker
+}
+
+// retry stops the worker through the operator route, retries it and attaches the launch the retry
+// starts. A retry that keeps the worker's session resumes it, so the runtime sees a Resume and no Spawn.
+func (r *standingWaitRig) retry(w standingWorker) standingWorker {
+	r.t.Helper()
+	token := w.request.ClaimToken
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status/100 != 2 {
+		r.t.Fatalf("the operator's stop of %s = %d; body %s", token, status, body)
+	}
+	testwait.Eventually(r.t, "the stop of "+string(token)+" to stand", func() bool {
+		c, found, err := r.built.store.ReadClaim(r.ctx, token)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return found && c.State == supervise.StateQueued && c.StopHolds()
+	})
+	launched := launchesOfToken(r.rt, token)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status != http.StatusAccepted {
+		r.t.Fatalf("the operator's retry of %s = %d; body %s, want 202", token, status, body)
+	}
+	var successor store.SavedTaskLaunch
+	testwait.Eventually(r.t, "the retry of "+string(token)+" to start the next launch of task "+w.task, func() bool {
+		launch, found, err := r.built.store.LatestTaskLaunch(r.ctx, r.issue, w.launch.Task, w.launch.Attempt)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		successor = launch
+		return found && launch.Launch > w.launch.Launch && launch.ProcessGeneration != 0 && launchesOfToken(r.rt, token) > launched
+	})
+	next := r.attach(w.task, successor)
+	if next.request.ClaimToken != token || next.launch.Attempt != w.launch.Attempt || next.launch.Launch != w.launch.Launch+1 {
+		r.t.Fatalf("the retry of task %s started %+v, want launch %d of attempt %s under %s", w.task, next.launch,
+			w.launch.Launch+1, w.launch.Attempt, token)
+	}
+	return next
+}
+
+// restart stops the daemon and starts it again on the same store, Dispatch and ports, and connects each
+// worker's running process to it again.
+func (r *standingWaitRig) restart(workers ...standingWorker) []standingWorker {
+	r.t.Helper()
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.d = startDaemon(r.t, r.cfg, r.o)
+	r.built.mu.Lock()
+	address := r.built.address
+	r.built.mu.Unlock()
+	back := make([]standingWorker, 0, len(workers))
+	for _, w := range workers {
+		inTurn := w.shim.inTurn.Load()
+		sh := dialShimUntilAcked(r.t, address, lastLaunch(r.t, r.rt, w.request.ClaimToken).BootToken)
+		sh.inTurn.Store(inTurn)
+		sh.serve(func() {
+			for {
+				line, err := sh.lines.ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				frame, err := shimwire.Decode(line)
+				if err != nil {
+					continue
+				}
+				switch got := frame.(type) {
+				case shimwire.NegotiateProtocol:
+					_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+				case shimwire.GetState:
+					streaming := sh.inTurn.Load()
+					data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+					_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+				case shimwire.Prompt:
+					_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypePrompt, Success: true})
+				}
+			}
+		})
+		w.shim = sh
+		back = append(back, w)
+	}
+	return back
+}
+
+func (r *standingWaitRig) taskWaits() []report.TaskWait {
+	r.t.Helper()
+	snapshot, err := r.client.WorkflowSnapshot(r.ctx, r.issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return snapshot.TaskWaits()
+}
+
+func (r *standingWaitRig) nativeEndLines(id string) []map[string]any {
+	var ends []map[string]any
+	for line := range strings.SplitSeq(r.dispatchLog.String(), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["message"] == "a native task wait ended" && entry["wait"] == id {
+			ends = append(ends, entry)
+		}
+	}
+	return ends
+}
+
+// wantNativeEnded checks the wait Dispatch stores and the one line Dispatch logs for its end: the
+// reason, the time and the launch that declared it.
+func (r *standingWaitRig) wantNativeEnded(declared api.WaitView, w standingWorker, reason report.WaitEndReason) {
+	r.t.Helper()
+	var stored report.TaskWait
+	testwait.Eventually(r.t, "Dispatch to end the native wait "+declared.ID+" and log its end", func() bool {
+		stored = report.TaskWait{}
+		for _, wait := range r.taskWaits() {
+			if wait.ID == declared.ID {
+				stored = wait
+			}
+		}
+		return stored.EndedAt != nil && len(r.nativeEndLines(declared.ID)) != 0
+	})
+	if stored.Current || stored.EndReason != reason || stored.Task != w.launch.Task || stored.Attempt != w.launch.Attempt ||
+		stored.Launch != w.launch.Launch || stored.Session != w.request.SessionID || stored.WaitingOn != standingWaitReason ||
+		!stored.WakeAt.Equal(declared.WakeAt) || !stored.DeclaredAt.Equal(declared.DeclaredAt) {
+		r.t.Fatalf("Dispatch stores the native wait %s as %+v, want it ended as %q on launch %d of attempt %s of task %s by session %s, "+
+			"with reason %q, declared %s and deadline %s", declared.ID, stored, reason, w.launch.Launch, w.launch.Attempt, w.launch.Task,
+			w.request.SessionID, standingWaitReason, declared.DeclaredAt.Format(time.RFC3339Nano), declared.WakeAt.Format(time.RFC3339Nano))
+	}
+	ends := r.nativeEndLines(declared.ID)
+	if len(ends) != 1 {
+		r.t.Fatalf("Dispatch logged %d ends of the native wait %s, want one: %v", len(ends), declared.ID, ends)
+	}
+	want := map[string]any{"issue": r.issue, "attempt": w.launch.Attempt, "launch": float64(w.launch.Launch), "wait": declared.ID,
+		"owner": w.request.SessionID, "end_reason": string(reason), "actor_kind": "session", "actor": dispatch.DaemonSession(r.issue)}
+	for key, value := range want {
+		if ends[0][key] != value {
+			r.t.Fatalf("Dispatch's end line of the native wait %s gives %s %v, want %v: %v", declared.ID, key, ends[0][key], value, ends[0])
+		}
+	}
+	if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(ends[0]["ended_at"])); err != nil || !at.Equal(*stored.EndedAt) {
+		r.t.Fatalf("Dispatch's end line of the native wait %s gives ended_at %v (%v), want the stored end %s", declared.ID,
+			ends[0]["ended_at"], err, stored.EndedAt.Format(time.RFC3339Nano))
+	}
+}
+
+// wantStanding checks that every read shows exactly the waits that still stand, each with its own claim,
+// attempt or step run, reason, declaration time and deadline, and that no read or Dispatch wait names the
+// successor launch.
+func (r *standingWaitRig) wantStanding(when string, successor store.SavedTaskLaunch, natives []standingNative, retained []standingRetained, ended ...string) {
+	r.t.Helper()
+	if successor.Launch != 0 {
+		for _, wait := range r.taskWaits() {
+			if wait.Attempt == successor.Attempt && wait.Launch == successor.Launch {
+				r.t.Fatalf("%s: Dispatch holds the wait %+v on launch %d of attempt %s, the successor the retry started", when, wait,
+					successor.Launch, successor.Attempt)
+			}
+		}
+	}
+	for _, read := range r.structuredReads() {
+		for _, wait := range read.waits {
+			if successor.Launch != 0 && wait.TaskAttempt == successor.Attempt && wait.TaskLaunch == successor.Launch {
+				r.t.Fatalf("%s: %s shows the wait %+v on launch %d of attempt %s, the successor the retry started", when, read.name, *wait,
+					successor.Launch, successor.Attempt)
+			}
+		}
+		count := len(retained)
+		for _, kept := range retained {
+			r.wantRetained(read, kept)
+		}
+		if !strings.HasSuffix(read.name, "retained-waits") {
+			count += len(natives)
+			for _, native := range natives {
+				r.wantNative(read, native.wait, native.worker)
+			}
+		}
+		for _, id := range ended {
+			r.wantAbsent(read, id, "has ended ("+when+")")
+		}
+		if len(read.waits) != count {
+			r.t.Fatalf("%s: %s shows the waits %v, want exactly the %d that stand; body %s", when, read.name, waitIDs(read.waits), count, read.body)
+		}
+	}
+	plain := r.readLegionPlain()
+	for _, kept := range retained {
+		r.wantPlainRetained(plain, kept)
+	}
+	for _, native := range natives {
+		r.wantPlainNative(plain, native.wait, native.worker)
+	}
+	for _, id := range ended {
+		r.wantPlainAbsent(plain, id, "has ended ("+when+")")
+	}
+	if named := fmt.Sprintf("attempt %s launch %d", successor.Attempt, successor.Launch); successor.Launch != 0 && strings.Contains(plain, named) {
+		r.t.Fatalf("%s: legion state names %s, the successor the retry started:\n%s", when, named, plain)
+	}
+}
+
+func TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart(t *testing.T) {
+	t.Parallel()
+	r := newStandingWaitRig(t)
+	a, b := r.startWork("a"), r.startWork("b")
+	runs := r.seedLegacyRuns(a, b)
+	now := time.Now().UTC().Truncate(time.Second)
+	retried := r.declareNative(a, now.Add(20*time.Minute))
+	nativeB := r.declareNative(b, now.Add(30*time.Minute))
+	kept := r.declareRetained(a, runs["a"], "retained-kept-a", now.Add(40*time.Minute))
+	r.endTurn(b)
+	r.stageReceipt()
+	receipt := r.receipt()
+	retained := []standingRetained{kept}
+	r.wantStanding("before the retry", store.SavedTaskLaunch{},
+		[]standingNative{{wait: retried, worker: a}, {wait: nativeB, worker: b}}, retained)
+	successor := r.retry(a)
+	t.Logf("the retry of %s started launch %d of attempt %s", successor.request.ClaimToken, successor.launch.Launch, successor.launch.Attempt)
+	r.wantNativeEnded(retried, a, report.WaitEndOperatorRetry)
+	r.wantStanding("after the retry", successor.launch, []standingNative{{wait: nativeB, worker: b}}, retained, retried.ID)
+	workers := r.restart(successor, b)
+	successor, b = workers[0], workers[1]
+	r.wantStanding("after the daemon restarted", successor.launch, []standingNative{{wait: nativeB, worker: b}}, retained, retried.ID)
+	r.wantNativeEnded(retried, a, report.WaitEndOperatorRetry)
+	if after := r.receipt(); after != receipt {
+		t.Fatalf("the retry and the restart changed the import receipt from %s to %s", receipt, after)
+	}
 }
