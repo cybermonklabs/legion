@@ -95,13 +95,16 @@ describe("task start reads task from Dispatch", () => {
     expect(httpCalled).toBe(false);
     expect(stderr.join("")).toContain("DISPATCH_TOKEN");
   });
-  test("URL uses session from agent identity", async () => {
+  test("reads the session's task with only the launcher agent request", async () => {
     const dir = tempDir();
-    const { socketPath } = taskStartSocket(dir);
-    let receivedUrl = "";
+    const calls: string[] = [];
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      calls.push(`launcher ${kind}`);
+      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
+    });
     const { io } = collectIo();
-    io.fetchImpl = async (input) => {
-      receivedUrl = String(input);
+    io.fetchImpl = async (input, options) => {
+      calls.push(`${options?.method ?? "GET"} ${String(input)}`);
       return new Response(
         JSON.stringify({ ...TASK_IDENTITY, text: "ok", read_at: "2026-12-29T10:00:00Z" }),
         {
@@ -109,7 +112,7 @@ describe("task start reads task from Dispatch", () => {
         }
       );
     };
-    await runTaskStartCommand(
+    const code = await runTaskStartCommand(
       ["task", "start"],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -118,7 +121,11 @@ describe("task start reads task from Dispatch", () => {
       },
       io
     );
-    expect(receivedUrl).toContain("/api/internal/agents/test-session-1/task");
+    expect(code).toBe(0);
+    expect(calls).toEqual([
+      "launcher agent",
+      "GET http://localhost:9999/api/internal/agents/test-session-1/task",
+    ]);
   });
   test("a repeatedly interrupted 200 exhausts one deadline", async () => {
     const dir = tempDir();
