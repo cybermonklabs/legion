@@ -6,6 +6,7 @@ import { IssueLabels } from "../../issue/IssueLabels";
 import { PROPERTY_LABELS } from "../property-labels";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
+import { OpensDetailsAt } from "./refusal-opens";
 
 export function LabelsGroup({
   fold,
@@ -20,8 +21,10 @@ export function LabelsGroup({
 }): ReactNode {
   const labels = issue.labels ?? [];
   const removeLabelsOnly = isClosed && issue.status === "done";
+  const refused = writes.labels.isError && writes.labels.variables?.issueKey === issue.key;
   return (
     <PropertyGroup fold={fold} id={groupId("labels")} title={GROUP_TITLES.labels}>
+      {refused ? <OpensDetailsAt row="labels" /> : null}
       <Property
         label={PROPERTY_LABELS.labels}
         labelShown={false}

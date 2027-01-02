@@ -19,7 +19,7 @@ import { firstUsable } from "../usable-control";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { PeopleLists } from "./people-lists";
-import { OpensDetailsAt } from "./refusal-opens";
+import { OpensDetailsAt, useAssigneeRefusal } from "./refusal-opens";
 
 export function PeopleGroup({
   editingRoute,
@@ -55,6 +55,7 @@ export function PeopleGroup({
           groupHeading("people")
         )
   );
+  const sayAssigneeFailure = useAssigneeRefusal(issue.key, isClosed);
   return (
     <PropertyGroup fold={fold} id={groupId("people")} title={GROUP_TITLES.people}>
       <Property
@@ -66,7 +67,9 @@ export function PeopleGroup({
           disabled={isClosed}
           issueKey={issue.key}
           variant="header"
-        />
+        >
+          {sayAssigneeFailure}
+        </AssigneeControl>
       </Property>
       <Property label={PROPERTY_LABELS.claim} marks={rowMarks(PROPERTY_LABELS.claim, "claim")}>
         <div
