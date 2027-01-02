@@ -112,7 +112,7 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 
 func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) error {
 	_, err := tx.Exec(ctx, `
-		update workflow_run_launches set retired = true, end_result = nullif($4::text, '')
+		update workflow_run_launches set retired = true, retired_at = transaction_timestamp(), end_result = nullif($4::text, '')
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
 	`, issue, run, launch, result)
 	return err
@@ -128,6 +128,12 @@ func AttemptStarted(issue, id string) string {
 }
 
 func launchStarted(launch string) string { return launch + `.session <> ''` }
+
+// LaunchEndedAt is the SQL of the time at which a start of an agent ended: the end that the daemon proved of
+// its worker, else the time at which Dispatch let the start go.
+func LaunchEndedAt(launch string) string {
+	return `coalesce(` + launch + `.ended_at, ` + launch + `.retired_at)`
+}
 
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
 // that no session started and for a run that no attempt holds.

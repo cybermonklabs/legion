@@ -256,14 +256,15 @@ func attemptsSeen(ctx context.Context, q Queryer, viewer model.Viewer, cuts []Ev
 		return nil, nil
 	}
 	ctx = WithHeldViewer(asof.WithoutCut(ctx), viewer)
-	steps, err := workflowstore.IssuesStepReads(ctx, q, slices.Compact(slices.Sorted(maps.Values(runs))))
+	seen, err := workflowstore.IssuesRuns(ctx, q, slices.Compact(slices.Sorted(maps.Values(runs))), ReferenceSeen(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("count the attempts that the events name: %w", err)
 	}
-	visible := RunSeen(ctx)
 	attempts := make(map[string]int, len(runs))
-	for id, issue := range runs {
-		attempts[id] = workflowstore.AttemptSeen(steps[issue], id, visible)
+	for _, issue := range seen {
+		for _, run := range issue {
+			attempts[run.ID] = run.Attempt
+		}
 	}
 	return attempts, nil
 }

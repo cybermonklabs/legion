@@ -8,12 +8,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// LaunchExecutionActor is the actor of an event that tells of a run. The daemon that runs it can be that
-// of a private project, and the event does not name it.
-var LaunchExecutionActor = model.Actor{Kind: "system", ID: "legion-launch-execution"}
 
 // TellRunsChanged appends, through append, the event that a run of each task of an issue began, changed
 // or ended. It first owes the settlement of the checks that such a run's result decides without a CI job.
@@ -26,7 +23,7 @@ func TellRunsChanged[E any](ctx context.Context, tx pgx.Tx, issue string, tasks 
 	}
 	told := make([]E, len(tasks))
 	for i, task := range tasks {
-		event, err := append(model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(LaunchExecutionActor), LaunchExecutionActor, report.TaskChanged{Task: task}))
+		event, err := append(model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(legionkit.LaunchExecutionActor), legionkit.LaunchExecutionActor, report.TaskChanged{Task: task}))
 		if err != nil {
 			return nil, err
 		}

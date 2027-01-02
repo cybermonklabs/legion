@@ -752,7 +752,7 @@ func upsertTaskPlanSlots(ctx context.Context, tx pgx.Tx, issue string, keys, slu
 	return err
 }
 
-const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true, retired_at = transaction_timestamp() from workflow_task_attempts a
 	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
 
 func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {

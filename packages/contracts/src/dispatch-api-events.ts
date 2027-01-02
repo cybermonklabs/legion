@@ -137,6 +137,8 @@ export const StepRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
   "StepRecordedPayloadSchema",
   () =>
     StepRecordSchema.extend({
+      agent_project: z.string().optional(),
+      returned: z.literal(true).optional(),
       changed: z.array(z.string()).nonempty(),
     })
 );

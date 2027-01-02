@@ -16,6 +16,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type pendingEvent struct {
@@ -160,7 +161,7 @@ var readBatchSQL = `
 		       count(*) over (partition by first) as window_size
 		from chosen
 	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
-	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
+	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "(item.copied_project_keys || "+runProjectSQL+")")+`,
 	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
 	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`)`) + `
 	cross join lateral (
@@ -170,6 +171,9 @@ var readBatchSQL = `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+const runProjectSQL = `case when e.type = '` + model.StepRecordedEventType + `' and e.payload ? 'agent_project'
+	then array[coalesce(nullif(e.payload ->> 'agent_project', ''), '` + store.EveryProjectTarget + `')] else '{}'::text[] end`
 
 var eventShownJoin = access.ShownJoin(askrows.EventAskersSQL("e.id"), askrows.EventCommentersSQL, askrows.EventQuotedSQL)
 

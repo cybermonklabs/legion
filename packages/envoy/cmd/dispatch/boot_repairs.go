@@ -54,6 +54,9 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
+	{name: usecases.RunRecordsLease, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		return usecases.SendRunRecords(ctx, deps.Deps) == nil
+	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true

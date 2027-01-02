@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -132,6 +133,34 @@ func recordedEventsOf[P any](t *testing.T, database *store.Store, issue, eventTy
 func StepEventsOf(t *testing.T, database *store.Store, issue string) []RecordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
 	return recordedEventsOf[model.StepRecordedEventPayload](t, database, issue, model.StepRecordedEventType)
+}
+
+// RequireRunRecords requires that the newest step.recorded of each run that the issue's page shows
+// tells of the run as the page does, but for the plan document, which no event names. It answers how
+// many of these events the issue has.
+func RequireRunRecords(t *testing.T, database *store.Store, handler http.Handler, issue string) int {
+	t.Helper()
+	recorded, newest := StepEventsOf(t, database, issue), map[string]model.StepRecord{}
+	for _, event := range recorded {
+		newest[event.Record.ID] = event.Record.StepRecord
+	}
+	for _, run := range StepsOf(t, handler, issue) {
+		run.PlanDocument = nil
+		if got, want := newest[run.ID], run; !reflect.DeepEqual(got, want) {
+			t.Errorf("the newest step.recorded of the run %s of %s tells of %s\nwant, as the page shows the run, %s",
+				run.ID, issue, runText(t, got), runText(t, want))
+		}
+	}
+	return len(recorded)
+}
+
+func runText(t *testing.T, run model.StepRecord) string {
+	t.Helper()
+	text, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
 }
 
 func OwnedByNoIssue[P any](t *testing.T, issue string, recorded []RecordedEvent[P]) {

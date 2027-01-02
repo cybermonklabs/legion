@@ -660,7 +660,8 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	return selected, appended, nil
+	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, write.issue, legionkit.LaunchExecutionActor)
+	return selected, append(appended, records...), err
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,

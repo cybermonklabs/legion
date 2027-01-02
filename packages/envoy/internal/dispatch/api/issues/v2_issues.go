@@ -51,7 +51,9 @@ const DependencyConflictText = "A write that meets other writes of the same pare
 const stepEventText = "A write that would make the record of a run that an attempt of a task holds is taken only from the daemon " +
 	"of the project that runs the attempt, and is 403 STEP_WRITER from any other caller. A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
-	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"reader, and changed, the fields that write set; a write that sets no field appends none. For a run that an attempt of a task " +
+	"holds, the event carries the run as a read of the issue's steps answers it, changed names the fields that differ from the run's event before it, " +
+	"agent_project is the project whose agents made the run, and returned is true where the run sent its task back. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 

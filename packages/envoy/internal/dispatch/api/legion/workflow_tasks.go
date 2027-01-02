@@ -296,6 +296,12 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
+	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, key, legionkit.LaunchExecutionActor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	appending = append(appending, records...)
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

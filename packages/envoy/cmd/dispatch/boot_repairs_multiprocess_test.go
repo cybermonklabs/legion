@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -293,6 +294,29 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of state on asks for each row execute function record_boot_repair_update('id');`,
 		lock:     `select pg_backend_pid() from asks where issue_key = 'REL-2' for no key update`,
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
+	},
+	{
+		name: usecases.RunRecordsLease, first: 1,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, bootRepairTwoIssues+`
+				insert into workflow_task_slots (issue_key, task_key, task_id) select key, 'default/work', 'work' from issues;
+				insert into workflow_task_attempts
+					(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+				select key, gen_random_uuid(), 'default/work', 'work', gen_random_uuid(), 'REL', gen_random_uuid(), 0,
+					'{"id": "work", "role": "implementer"}', now() - interval '1 day' from issues;
+				insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+				select issue_key, id, 1, id::text, 'task', 0, 1, 'worker-of-' || issue_key, gen_random_uuid() from workflow_task_attempts;`)
+		},
+		triggers: `
+			create function record_waits_for_its_issue() returns trigger language plpgsql as $$
+			begin
+				perform from issues where key = new.payload->>'issue' for no key update;
+				return new;
+			end $$;
+			create trigger repair_waits before insert on events for each row when (new.type = 'step.recorded') execute function record_waits_for_its_issue();
+			create trigger repair_count after insert on events for each row when (new.type = 'step.recorded') execute function record_boot_repair_update('id');`,
+		lock: `select pg_backend_pid() from issues where key = 'REL-2' for no key update`,
+		done: `select count(distinct payload->>'issue') from events where type = 'step.recorded' and payload->>'session' = 'worker-of-' || (payload->>'issue')`,
 	},
 	{
 		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: issuekit.IssuePatchApplicationName,

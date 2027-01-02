@@ -296,7 +296,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		select p.issue, i.project_key, p.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
 		       jsonb_build_object('role', a.task->'role', 'type', a.task->'type', 'model', a.task->'model', 'launch_role_types', a.task->'launch_role_types'),
 		       a.started_at, coalesce(a.fix_check, ''),
-		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, l.ended_at,
+		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, `+LaunchEndedAt("l")+`,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at
 		from picked p

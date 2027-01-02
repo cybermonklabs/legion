@@ -4205,6 +4205,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
   An entry of `references_changed` can tell no project: an agent's file, or a question on a project's document in an event that an older server wrote.
   Dispatch looks its item up and keeps it for a reader who sees it, where the listener, which cannot, leaves it out.
+  A `step.recorded` of a run that an attempt of a task holds names the project whose agents made the run (`agent_project`), since its actor is Dispatch and names none.
+  A reader who does not see that project does not get the event, as the reads of the run leave it out.
   The `attempt` of a `step.recorded` is stored as the run's place among all runs of its step.
   While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.AttemptSeen`), because a count stored for one audience is wrong for another and once a project turns private.
   A reader of every project gets the stored number.

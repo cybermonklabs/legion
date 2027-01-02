@@ -42,11 +42,12 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, Mi
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
-// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
-// adds none says so with an empty list rather than none, so a reader tells it from a build of an
-// earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload), `result.recorded`'s
+// `request_id`, `attempt_id` and `ran` (CheckResultEventPayload) and `step.recorded`'s
+// `agent_project` and `returned` (StepRecordedEventPayload). A build that adds none says so with an
+// empty list rather than none, so a reader tells it from a build of an earlier release.
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran",
+	"step.recorded:agent_project", "step.recorded:returned"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
@@ -61,9 +62,18 @@ var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:
 // move it with no event of this run's own. While a project is private, a reader who does not see
 // every project gets in its place the run's place at the read among the runs the reader sees, and
 // a listener, which cannot count them, leaves it out.
+//
+// Each write that begins, changes or ends a run that an attempt of a task holds appends the event too,
+// and so does a write of the record of such a run. The event then carries the whole run as it is after
+// the write, and Changed names each field whose value differs from the event of the run before it, in
+// the order of the fields here. A result that is empty and that Changed names is one that no longer
+// counts. Such an event alone names AgentProject, the project whose agents made the run, which is empty
+// where the record and the attempt name two, and has Returned where the run sent its task back.
 type StepRecordedEventPayload struct {
 	StepRecord
-	Changed []string `json:"changed"`
+	AgentProject *string  `json:"agent_project,omitempty"`
+	Returned     bool     `json:"returned,omitempty"`
+	Changed      []string `json:"changed"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It

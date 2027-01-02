@@ -599,8 +599,13 @@ Each event is a row of Dispatch's event log that no issue owns, so it leaves the
 On the subject, the event carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload.
 A step or plan carries the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, with `plan_document` null), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
+A run that an attempt of a task holds sends its `step.recorded` from each write that begins, changes or ends it: a start, its end or retirement, a report, its decision, an import, and a plan that no longer wants its task.
+Such an event carries the whole run as a read of the issue's steps answers it then, and `changed` names each field that differs from the run's event before it.
+It also carries `agent_project`, the project whose agents made the run, and `returned: true` where the run sent its task back.
+`agent_project` is an empty string where Dispatch's record and the attempt name two projects, and a reader who does not see both does not get that event.
+A run can lose its end and its result, as when its worker starts again after a stop: the event then carries `ended_at` null and `result` `""`, and `changed` names both.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
-A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it, and only a run that an attempt of a task holds then sends an event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 While a project is private, Dispatch's event lists and its live feed give a reader who does not see every project the run's place at the read among the runs that the reader sees.
 A listener cannot count them, so while a project is private, and at an edge listener always, a frame leaves `attempt` out.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.

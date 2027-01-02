@@ -503,9 +503,13 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	if err != nil {
 		return err
 	}
+	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, held.Issue, legionkit.LaunchExecutionActor)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.Publish(ctx, event)
+	s.Publish(ctx, append(records, event)...)
 	return nil
 }

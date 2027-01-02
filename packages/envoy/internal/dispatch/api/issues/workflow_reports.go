@@ -157,10 +157,14 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if err != nil {
 		return nil, nil, err
 	}
+	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, target.Issue, legionkit.LaunchExecutionActor)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, err
 	}
-	return answer, write.events, nil
+	return answer, append(write.events, records...), nil
 }
 
 func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, launch workflowstore.RunLaunch, requireIdentity, renamedResult bool) (workflowstore.ReportPullIdentity, error) {

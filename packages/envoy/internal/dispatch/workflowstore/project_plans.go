@@ -146,8 +146,8 @@ func plansStatement(listed, counts, visible string) string {
 			left join workflow_run_reports r on ` + plansStandingReport + `
 			join lateral (
 				select bool_or(` + launchStarted("launch") + `) as started,
-					(array_agg(launch.ended_at order by launch.launch desc))[1] as newest_end,
-					max(launch.ended_at) filter (where launch.launch = r.launch) as reported_end,
+					(array_agg(` + LaunchEndedAt("launch") + ` order by launch.launch desc))[1] as newest_end,
+					max(` + LaunchEndedAt("launch") + `) filter (where launch.launch = r.launch) as reported_end,
 					(array_agg(launch.agent_key order by launch.launch = r.launch desc nulls last, launch.launch desc)
 						filter (where ` + launchStarted("launch") + `))[1] as agent
 				from workflow_run_launches launch

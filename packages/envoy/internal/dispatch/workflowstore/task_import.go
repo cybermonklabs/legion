@@ -418,10 +418,11 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 		// The signed import can confirm a new exact binding for the plural report
 		// route. Leave the route of an existing binding unchanged on conflict.
 		written, err := tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, durable_reports)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, true)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, retired_at, durable_reports)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, case when $8 then transaction_timestamp() end, true)
 			on conflict (issue_key, run_id, launch) do update set placement = excluded.placement,
-			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired
+			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired,
+			  retired_at = case when workflow_run_launches.retired then workflow_run_launches.retired_at else excluded.retired_at end
 			where workflow_run_launches.session = excluded.session and workflow_run_launches.binding_id = excluded.binding_id
 			  and (workflow_run_launches.placement is null or workflow_run_launches.placement = excluded.placement)`,
 			issue, attempt.ID, launch.Number, launch.Session, launch.BindingID, launch.Agent, launch.Placement, launch.Retired)

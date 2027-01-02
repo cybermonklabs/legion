@@ -514,6 +514,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
       "result.recorded:request_id",
       "result.recorded:attempt_id",
       "result.recorded:ran",
+      "step.recorded:agent_project",
+      "step.recorded:returned",
     ],
     started_at: "2026-10-27T12:00:00Z",
   });

@@ -50,7 +50,8 @@ func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswe
 // live view and the time of its last change have all moved, and the same request again moves none. An
 // update of the issue appends an event each time, so there the live view alone must stay. A write that
 // tells of a run with an event of its own also announces each event that it stored, or an open page
-// would not hear of it.
+// would not hear of it. The newest step.recorded of each run tells of it as the page does, and the same
+// request again sends none.
 func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 	t.Parallel()
 	type runWrite struct {
@@ -292,6 +293,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			defer end()
 			write(t)
 			after := keptRunAnswersOf(t, rig)
+			records := apitest.RequireRunRecords(t, rig.Database, rig.Served, rig.Issue.Key)
 			for answer, moved := range map[string]bool{
 				"the merge bot's revision of the issue": after.mergeBot != before.mergeBot,
 				"the revision of the issue's live view": after.live > before.live,
@@ -311,6 +313,9 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			}
 			write(t)
 			again := keptRunAnswersOf(t, rig)
+			if got := apitest.RequireRunRecords(t, rig.Database, rig.Served, rig.Issue.Key); got != records {
+				t.Errorf("the same write again left %d step.recorded events, want the %d from before it", got, records)
+			}
 			if row.updates {
 				after, again = keptRunAnswers{live: after.live}, keptRunAnswers{live: again.live}
 			}

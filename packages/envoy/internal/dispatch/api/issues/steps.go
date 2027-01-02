@@ -24,6 +24,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -249,6 +250,20 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
+	task, err := workflowstore.RunTask(r.Context(), tx, key, written.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if task != "" {
+		records, err := legionkit.AppendRunRecords(r.Context(), tx, s.Deps.Events, key, actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.commitRecordWrite(w, r, tx, nil, nil, shown(steps, record), records...)
+		return
+	}
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
 	}, shown(steps, record))

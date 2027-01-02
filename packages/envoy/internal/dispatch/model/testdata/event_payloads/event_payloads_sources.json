@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 189,
-    "total_recordings": 438
+    "additional_recordings": 190,
+    "total_recordings": 439
   },
   "copied_recordings": [
     {
@@ -3592,6 +3592,24 @@
       ]
     },
     {
+      "file": "step.recorded-writer-attempt.json",
+      "event_type": "step.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/legionkit/run_records.go",
+      "source_symbol": "AppendRunRecords",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/dispatchwire/report/workflow_records.go",
+          "symbol": "StepRecord"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/workflowstore/read.go",
+          "symbol": "StepRead.Record"
+        }
+      ],
+      "notes": "A run that an attempt of a task holds. Only its events name agent_project and returned."
+    },
+    {
       "file": "step.recorded-writer-retro.json",
       "event_type": "step.recorded",
       "construction": "manually_constructed_from_writer",
@@ -5639,12 +5657,14 @@
     {
       "event_type": "step.recorded",
       "files": [
+        "step.recorded-writer-attempt.json",
         "step.recorded-writer-retro.json",
         "step.recorded-writer-start.json",
         "step.recorded-writer.json"
       ],
       "payload_members": [
         "agent",
+        "agent_project",
         "answers",
         "attempt",
         "changed",
@@ -5665,6 +5685,7 @@
         "repo",
         "report",
         "result",
+        "returned",
         "returned_to",
         "role",
         "session",
@@ -5903,7 +5924,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 169,
+    "manually_constructed_from_writer": 170,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

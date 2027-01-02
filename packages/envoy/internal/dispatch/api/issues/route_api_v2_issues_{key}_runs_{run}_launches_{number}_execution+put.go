@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -82,7 +81,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		}
 		if ended {
 			end := report.LaunchEnd{Attempt: write.Run, Number: number}
-			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, issuekit.LaunchExecutionActor)
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, legionkit.LaunchExecutionActor)
 			if err != nil {
 				return nil, err
 			}

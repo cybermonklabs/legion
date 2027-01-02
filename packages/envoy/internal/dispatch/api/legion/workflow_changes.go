@@ -50,10 +50,10 @@ var workflowChangesStatement = `
 			  and earlier.payload ->> 'receipt' = e.payload ->> 'receipt' and earlier.seq < e.seq
 		)
 		union all
-		select l.issue_key, l.run_id, l.ended_at, true
+		select l.issue_key, l.run_id, ` + workflowstore.LaunchEndedAt("l") + `, true
 		from workflow_run_launches l
 		left join workflow_run_reports r on r.issue_key = l.issue_key and r.run_id = l.run_id and r.state in ('accepted', 'applied')
-		where l.ended_at >= $1 and l.ended_at < $2 and l.launch = coalesce(r.launch, (
+		where ` + workflowstore.LaunchEndedAt("l") + ` >= $1 and ` + workflowstore.LaunchEndedAt("l") + ` < $2 and l.launch = coalesce(r.launch, (
 			select max(newest.launch) from workflow_run_launches newest
 			where newest.issue_key = l.issue_key and newest.run_id = l.run_id
 		)) and not exists (

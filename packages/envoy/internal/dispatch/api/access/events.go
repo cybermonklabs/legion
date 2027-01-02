@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -35,10 +36,16 @@ var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or
 		from (select coalesce(e.issue_key, e.payload->>'issue') as issue_key offset 0) recorded_on) and ` + stepWriterVisibleSQL + `)`
 
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
-	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
-		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
-			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
-		offset 0))`
+	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and (
+		select coalesce(bool_and(coalesce(held.visible, false)), false) from (
+			select ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + ` as visible
+			from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
+			union all
+			select attempt.team_project in ('', part_of.project_key) or ` + access.ProjectClause(`attempt.team_project`, liveEventReaderSQL) + `
+			from public.workflow_task_attempts attempt
+			join public.issues part_of on part_of.key = attempt.issue_key
+			where attempt.id = ` + store.CastableUUID(`e.payload->>'id'`) + ` and attempt.issue_key = e.payload->>'issue'
+		) held))`
 
 const notControllerFeedSQL = `e.type <> '` + model.ControllerFeedEventType + `'`
 

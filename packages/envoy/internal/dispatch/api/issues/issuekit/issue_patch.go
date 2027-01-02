@@ -1464,6 +1464,15 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		return nil, err
 	}
 	w.changing.appended = append(w.changing.appended, ended...)
+	if len(ended) > 0 {
+		records, err := legionkit.AppendRunRecords(ctx, w.opened.Tx, w.server.Deps.Events, key, legionkit.LaunchExecutionActor)
+		if err != nil {
+			return nil, err
+		}
+		for i := range records {
+			w.changing.appended = append(w.changing.appended, &records[i])
+		}
+	}
 	if kind == model.IssueClosed && w.change.payload.Reason != nil {
 		supplement := w.change.payload
 		supplement.Changed = []string{}
@@ -1760,7 +1769,12 @@ func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue stri
 	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
 		return nil, err
 	}
-	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
+	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
+	if err != nil {
+		return nil, err
+	}
+	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, issue, legionkit.LaunchExecutionActor)
+	return append(settled, records...), err
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)

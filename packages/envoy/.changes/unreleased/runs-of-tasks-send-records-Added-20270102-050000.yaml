@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A run of a plan's task sends `step.recorded` when it starts, ends, reports or changes, as a run of a
+  step does. The event names the project of the run's agents in `agent_project`, and carries
+  `returned: true` where the run sent its task back. Dispatch also sends one event for each such run from
+  before this release, one issue at a time, after it starts.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: runs-of-tasks-send-records

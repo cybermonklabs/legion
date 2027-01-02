@@ -1460,6 +1460,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					part = append(part, wake)
 				}
 			}
+			if len(changed) != 0 {
+				records, err := legionkit.AppendRunRecords(ctx, tx, c.events, issue, legionkit.LaunchExecutionActor)
+				if err != nil {
+					return settled, err
+				}
+				part = append(part, records...)
+			}
 			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return settled, err

@@ -29,7 +29,11 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 			routed.Payload = model.WithoutPreviousAnswer(routed.Payload)
 		}
 	} else if send.dest.role == "" {
+		keys := protected.Keys
 		protected = protected.OnTopic(send.dest.wakes)
+		if send.event.event.Type == model.StepRecordedEventType {
+			protected.Keys = keys
+		}
 	}
 	routed.Payload = protected.AddTo(routed.Payload)
 	return routed

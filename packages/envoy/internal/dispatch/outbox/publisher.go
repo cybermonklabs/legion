@@ -2765,6 +2765,8 @@ func stepSummary(step model.StepRecordedEventPayload) string {
 		run = step.Kind
 	}
 	switch {
+	case slices.Contains(step.Changed, "result") && step.Result == "":
+		run += " no longer has a result"
 	case slices.Contains(step.Changed, "result"):
 		run += " " + step.Result
 		if step.ReturnedTo != nil {
