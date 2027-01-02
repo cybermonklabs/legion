@@ -125,7 +125,7 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	`, "The first paragraph.\n\nThe second paragraph.").Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); err != nil || !written {
@@ -166,7 +166,7 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	`, body).Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, comment); err != nil {

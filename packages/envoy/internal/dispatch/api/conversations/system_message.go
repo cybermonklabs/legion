@@ -28,7 +28,7 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 	issueKey := message.IssueKey
 	stored, err := docs.UnderTransactionSchema(poolguard.WithTransactionTracking(ctx), func(ctx context.Context) (model.Message, error) {
 		input := core.CreateMessageInput{Body: message.Body}
-		delivery, err := conversationkit.ValidateCreateMessage(&input)
+		delivery, err := conversationkit.Of(s.Server).ValidateCreateMessage(ctx, &input)
 		if err != nil {
 			return model.Message{}, err
 		}

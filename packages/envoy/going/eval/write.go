@@ -766,7 +766,7 @@ func (w *seedWriter) orderEvents(ctx context.Context) error {
 
 func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body string, at time.Time) error {
 	located := text.ExtractAt(body, text.Origins{})
-	if _, err := refs.IndexItem(ctx, w.tx, kind, id, body, text.Origins{}, at, located, nil); err != nil {
+	if _, err := refs.IndexItem(ctx, w.tx, nil, kind, id, body, text.Origins{}, at, located, nil); err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
 	if _, err := refs.WriteItemWindows(ctx, w.tx, kind, id); err != nil {

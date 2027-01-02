@@ -3,6 +3,7 @@ package issues
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,7 +103,7 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, r
 		core.WriteError(w, r, apicode.InvalidComment, err.Error())
 		return
 	}
-	if err := core.BlockBoundError(itemblocks.Check("body", normalized)); err != nil {
+	if err := s.CheckBody(r.Context(), "body", normalized); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -122,7 +124,11 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 	rendered := s.EscapeNoticeParties(normalized)
-	if err := itemblocks.CheckDecisionBlocks("body", rendered); err != nil {
+	if err := itemblocks.CheckDecisionBlocks(r.Context(), s.Deps.Texts, "body", rendered); err != nil {
+		if errors.Is(err, doctext.ErrNoAnswer) {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		core.WriteError(w, r, apicode.NoticeRenderFailed, "notice rendering produced a decision block")
 		return
 	}

@@ -309,7 +309,7 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
 		target, delivery := "session:"+subject.Writer, "btw"
 		input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
-		if _, err := conversationkit.ValidateCreateMessage(&input); err != nil {
+		if _, err := conversationkit.Of(s.Server).ValidateCreateMessage(ctx, &input); err != nil {
 			return model.Message{}, err
 		}
 		input.RecordWith, input.Committed = run.Rewriting.QueueQuestion, stored

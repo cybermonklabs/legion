@@ -86,7 +86,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	}) {
 		return
 	}
-	body, err := conversationkit.MessageBody(input.Body, apicode.InvalidMessage)
+	body, err := conversationkit.Of(s.Server).MessageBody(r.Context(), input.Body, apicode.InvalidMessage)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

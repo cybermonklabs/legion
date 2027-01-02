@@ -180,7 +180,7 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 	if err != nil {
 		t.Fatalf("read the message's mentions as the rule before does: %v", err)
 	}
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message, body, origins, refsGrammarWritten, located, nil); err != nil {
+	if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemMessage, message, body, origins, refsGrammarWritten, located, nil); err != nil {
 		t.Fatalf("index the message's blocks as the rule before does: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -229,7 +229,7 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	}
 
 	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
-	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

@@ -87,7 +87,7 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 		}
 	}
 	owed := apitest.OweBlockGrammar(t, database, "comment", comment.ID)
-	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
+	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, nil, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the comment = %v (%v), want it indexed", indexed, err)
 	}
 	apitest.RequireCommentBlocks(t, database, comment.ID, "first indexing", "b1@1 b2@1", 1)
@@ -135,7 +135,7 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	}
 
 	owed := apitest.OweBlockGrammar(t, database, "message", message.ID)
-	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
+	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, nil, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
 	}
 
@@ -421,7 +421,7 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 			"selected": []string{"Monday"}, "expected_edited_at": answered.EditedAt, "expected_answer_at": answered.Answer.At,
 		})},
 		{"an index that was owed", func() {
-			if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, apitest.OweBlockGrammar(t, database, "message", older), apitest.TestOrigins); err != nil || !indexed {
+			if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, nil, apitest.OweBlockGrammar(t, database, "message", older), apitest.TestOrigins); err != nil || !indexed {
 				t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
 			}
 		}},
@@ -790,7 +790,7 @@ func TestAnItemKeepsTheBlocksItWasStoredWith(t *testing.T) {
 			}
 		}
 		owed := apitest.OweBlockGrammar(t, database, kind, item.id)
-		if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
+		if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, nil, owed, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("index the %s again = %v (%v), want it indexed", kind, indexed, err)
 		}
 

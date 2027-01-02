@@ -79,7 +79,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 			return
 		}
 	}
-	delivery, err := conversationkit.ValidateCreateMessage(&input)
+	delivery, err := conversationkit.Of(s.Server).ValidateCreateMessage(r.Context(), &input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -145,7 +145,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	session := r.PathValue("session_id")
 	messageInput := input.MessageTo(session)
 	messageInput.LiveView = hasLiveViewMessageSource(r)
-	delivery, err := conversationkit.ValidateCreateMessage(&messageInput)
+	delivery, err := conversationkit.Of(s.Server).ValidateCreateMessage(r.Context(), &messageInput)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

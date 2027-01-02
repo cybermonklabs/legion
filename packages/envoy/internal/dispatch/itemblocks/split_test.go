@@ -1,12 +1,15 @@
 package itemblocks
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -73,7 +76,7 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	}
 }
 
-func TestSplitReadsPastTheBodysByteOrderMarkAndKeepsItInTheFirstBlock(t *testing.T) {
+func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	refused := "\ufeff<div>\nx\n</div>\n\nNext."
 	if _, err := pmdoc.Parse(refused); err == nil {
 		t.Fatalf("pmdoc.Parse(%q) accepted the body this test needs refused", refused)
@@ -132,6 +135,19 @@ func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 		t.Fatalf("pmdoc.Render(%q) = %q, which no longer rewrites the table and the list this test needs", body, rendered)
 	}
 	assertSplit(t, body, []typed{{"table", table}, {"bullet_list", list}})
+}
+
+func TestABodyThatNothingReadsIsNeitherDividedNorPassed(t *testing.T) {
+	texts := doctext.NewTexts(doctexttest.Failing(doctext.ErrLimit))
+	if blocks, err := Split(t.Context(), texts, "Words."); blocks != nil || !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("Split = %+v, %v; want ErrNoAnswer and no blocks", blocks, err)
+	}
+	if err := Check(t.Context(), texts, "body", "Words."); !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("Check = %v, want ErrNoAnswer", err)
+	}
+	if err := CheckDecisionBlocks(t.Context(), texts, "body", theAsk); !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("CheckDecisionBlocks = %v, want ErrNoAnswer", err)
+	}
 }
 
 func TestHashReadsCRLFAsLF(t *testing.T) {

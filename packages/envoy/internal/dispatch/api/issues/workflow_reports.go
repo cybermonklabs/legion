@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -488,7 +487,7 @@ func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, writer cor
 //carry:part workflow_report_answers.go
 
 func (s *Server) putRunReport(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.RunReportRecovery]) {
-	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
+	s.mutateRunReportPrepared(w, r, false, s.readReportTexts, func(write *runReportWrite) (any, error) {
 		write.recovery = recovery
 		answer, err := s.acceptRunReport(write)
 		if receipt, ok := answer.(report.Receipt); ok && err == nil {
@@ -496,6 +495,16 @@ func (s *Server) putRunReport(w http.ResponseWriter, r *http.Request, recovery c
 		}
 		return answer, err
 	})
+}
+
+func (s *Server) readReportTexts(write *runReportWrite) error {
+	input := core.V2Body[report.Submission](write.request)
+	texts := []string{pmdoc.LineFeeds(input.Summary)}
+	for _, prose := range documentkit.HandoffTexts(pmdoc.LineFeeds(input.Body)) {
+		texts = append(texts, prose)
+	}
+	_, err := s.Deps.Texts.Divide(write.request.Context(), texts...)
+	return err
 }
 
 func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
@@ -587,7 +596,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task"))
 		}
 	}
-	if refused := core.BlockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
+	if refused := s.CheckBody(ctx, "summary", input.Summary); refused != nil {
 		return write.keepRefusal(launch.Number, refused)
 	}
 	if handled, receipt, err := s.retainAssignedSideReview(write, launch, input, afterReceipt, author); handled || err != nil {
@@ -645,7 +654,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if err := checkReportHandoffText(input.Body); err != nil {
+	if err := s.checkReportHandoffText(ctx, input.Body); err != nil {
 		return write.keepRefusal(launch.Number, err)
 	}
 	if historical {
@@ -802,10 +811,10 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 
 //carry:part workflow_report_answers.go
 
-func checkReportHandoffText(body string) error {
+func (s *Server) checkReportHandoffText(ctx context.Context, body string) error {
 	if body != "" {
 		for field, prose := range documentkit.HandoffTexts(body) {
-			if refused := core.BlockBoundError(itemblocks.Check("body"+field, prose)); refused != nil {
+			if refused := s.CheckBody(ctx, "body"+field, prose); refused != nil {
 				return refused
 			}
 		}

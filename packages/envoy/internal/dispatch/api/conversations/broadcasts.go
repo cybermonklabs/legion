@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -86,7 +85,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	body = lineending.ToLF(body)
 	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
-	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
+	requested, err := s.validateBroadcastInput(r.Context(), body, delivery, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -148,11 +147,11 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
 
-func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
+func (s *Server) validateBroadcastInput(ctx context.Context, body, delivery string, sessionIDs []string) ([]string, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, core.Errorf(apicode.InvalidMessage, "message body is required")
 	}
-	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
+	if err := s.CheckBody(ctx, "body", body); err != nil {
 		return nil, err
 	}
 	if !listenerwire.IsDeliveryMode(delivery) {
@@ -365,7 +364,7 @@ func (s *Server) WriteBroadcast(
 		if err != nil {
 			return BroadcastRead{}, nil, time.Time{}, err
 		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
+		if _, err := refs.IndexItem(ctx, tx, s.Deps.Texts, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
 			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		payload := conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})

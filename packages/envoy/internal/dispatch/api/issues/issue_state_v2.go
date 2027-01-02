@@ -62,7 +62,7 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
 		var err error
-		if attempt.reason, err = checkedIssueStateReason(input.Reason); err != nil {
+		if attempt.reason, err = checkedIssueStateReason(r.Context(), conversationkit.Of(s.Server), input.Reason); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -75,12 +75,12 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 	})
 }
 
-func checkedIssueStateReason(sent *string) (*string, error) {
+func checkedIssueStateReason(ctx context.Context, messages *conversationkit.Server, sent *string) (*string, error) {
 	if sent == nil {
 		return nil, nil
 	}
 	note := core.CreateMessageInput{Body: *sent}
-	if _, err := conversationkit.ValidateCreateMessage(&note); err != nil {
+	if _, err := messages.ValidateCreateMessage(ctx, &note); err != nil {
 		return nil, err
 	}
 	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {

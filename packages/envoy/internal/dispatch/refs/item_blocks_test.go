@@ -20,7 +20,7 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	t.Helper()
 	ctx := context.Background()
 	located := NewReader(ctx, tx, prefixAuthor, string(kind), itemID, origins).Mentions(body)
-	if _, err := IndexItem(ctx, tx, kind, itemID, body, origins, at, located, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, nil, kind, itemID, body, origins, at, located, nil); err != nil {
 		t.Fatalf("index the blocks of %s %s: %v", kind, itemID, err)
 	}
 	if _, err := replaceRefs(ctx, tx, string(kind), itemID, text.Refs(located), nil, true); err != nil {
@@ -33,9 +33,9 @@ func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +
 		"See https://example.com.\n\n" +
 		"- dispatch://CORE-2\n- dispatch://CORE-1"
-	next := itemblocks.Split(body)
-	if len(next) != 3 {
-		t.Fatalf("Split = %+v, want three blocks", next)
+	next, err := itemblocks.Split(t.Context(), nil, body)
+	if err != nil || len(next) != 3 {
+		t.Fatalf("Split = %+v, %v, want three blocks", next, err)
 	}
 	ids := []string{"b1", "b4", "b2"}
 	pairs := itemBlockPairs(next, ids, text.ExtractAt(body, text.NewOrigins("https://dispatch.example")))

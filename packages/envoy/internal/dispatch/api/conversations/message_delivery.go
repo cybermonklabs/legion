@@ -813,7 +813,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body, err := conversationkit.MessageBody(*input.Body, apicode.MessageInput)
+		body, err := conversationkit.Of(s.Server).MessageBody(r.Context(), *input.Body, apicode.MessageInput)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

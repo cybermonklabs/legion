@@ -247,7 +247,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
-	if err := EditCommentRefusal(input, match != nil); err != nil {
+	if err := s.editCommentRefusal(r.Context(), input, match != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -451,11 +451,11 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	routing.WriteJSON(w, http.StatusOK, edited)
 }
 
-func EditCommentRefusal(input EditCommentInput, preconditioned bool) error {
+func (s *Server) editCommentRefusal(ctx context.Context, input EditCommentInput, preconditioned bool) error {
 	if strings.TrimSpace(input.Body) == "" {
 		return core.Errorf(apicode.InvalidComment, "comment body is required")
 	}
-	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := s.CheckBody(ctx, "body", input.Body); err != nil {
 		return err
 	}
 	if input.Blocks != nil && input.BaseRevision == nil && !preconditioned {

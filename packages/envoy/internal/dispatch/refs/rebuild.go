@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -497,7 +498,9 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(
+	ctx context.Context, begin func(context.Context) (pgx.Tx, error), texts *doctext.Texts, source Owed, origins text.Origins,
+) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -522,7 +525,7 @@ func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error
 	if err != nil || !owes {
 		return false, err
 	}
-	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
+	plan, err := planReindex(ctx, tx, texts, source.Kind, source.ID, body, origins, author, writtenAt, found)
 	if err != nil {
 		return false, err
 	}
@@ -543,7 +546,10 @@ type reindexPlan struct {
 	replacement    Replacement
 }
 
-func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins text.Origins, author []byte, writtenAt time.Time, found bool) (reindexPlan, error) {
+func planReindex(
+	ctx context.Context, tx pgx.Tx, texts *doctext.Texts, kind, id, body string, origins text.Origins, author []byte,
+	writtenAt time.Time, found bool,
+) (reindexPlan, error) {
 	plan := reindexPlan{kind: kind, id: id, found: found}
 	if !found {
 		return plan, nil
@@ -560,7 +566,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		if err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)
 		}
-		if plan.indexing, err = PlanItemIndex(index, itemKind, id, body, origins, writtenAt, located, nil); err != nil {
+		if plan.indexing, err = PlanItemIndex(ctx, texts, index, itemKind, id, body, origins, writtenAt, located, nil); err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)
 		}
 		plan.indexed = true
@@ -604,7 +610,10 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins, change ScopeChange) (bool, error) {
+func ReindexScopeSource(
+	ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), texts *doctext.Texts, kind, id string,
+	origins text.Origins, change ScopeChange,
+) (bool, error) {
 	reached, err := change.Reaches(ctx, pool, kind, id, origins)
 	if err != nil || !reached {
 		return false, err
@@ -625,16 +634,16 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 	if err != nil || !found {
 		return false, err
 	}
-	texts := []string{body}
+	linked := []string{body}
 	if kind == string(ItemAsk) {
-		if texts, err = askLinkTexts(ctx, tx, id); err != nil {
+		if linked, err = askLinkTexts(ctx, tx, id); err != nil {
 			return false, err
 		}
 	}
-	if !change.reachesAny(texts, origins) {
+	if !change.reachesAny(linked, origins) {
 		return false, nil
 	}
-	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
+	plan, err := planReindex(ctx, tx, texts, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {
 		return false, err
 	}

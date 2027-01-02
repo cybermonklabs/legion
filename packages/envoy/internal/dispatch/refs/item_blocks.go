@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,7 +181,7 @@ type CarriedEdit struct {
 
 // IndexItem records body, written at `at` (the created_at of an insert, the edited_at of an
 // edit), as the current revision of the blocks of comment or message itemID, in the caller's
-// transaction. It is ReadItemIndex, planItemBlocks and Queue back to back, the queued statements
+// transaction. It is ReadItemIndex, PlanItemIndex and Queue back to back, the queued statements
 // run at once as a batch of their own (store.RunWrite); a transaction that decides everything
 // before it writes calls the three apart and queues the writes in its write phase. An ask indexes
 // its parts through the same core (PlanAskParts, ItemIndexing.Queue).
@@ -223,10 +224,12 @@ type CarriedEdit struct {
 //
 // It returns the targets of the block mentions it inserted or deleted, which the caller's event
 // counts (ItemIndexing.Moved). origins are the server's, whose dashboard URLs each block's
-// excerpt is cut around (BlockExcerpt).
+// excerpt is cut around (BlockExcerpt). texts reads body, and an error of its that is
+// doctext.ErrNoAnswer leaves the index as it was.
 func IndexItem(
 	ctx context.Context,
 	tx pgx.Tx,
+	texts *doctext.Texts,
 	kind ItemKind,
 	itemID, body string,
 	origins text.Origins,
@@ -238,7 +241,7 @@ func IndexItem(
 	if err != nil {
 		return nil, err
 	}
-	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(index, kind, body, origins, located, carried))
+	indexing, err := PlanItemIndex(ctx, texts, index, kind, itemID, body, origins, at, located, carried)
 	if err != nil {
 		return nil, err
 	}
@@ -272,10 +275,17 @@ type itemBlockSource struct {
 // PlanItemIndex plans: the blocks of body (ItemIndex.blocksOf), the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // and a message's blocks record no maker of their own, so the source names none.
-func itemBodySource(index ItemIndex, kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
+func itemBodySource(
+	ctx context.Context, texts *doctext.Texts, index ItemIndex, kind ItemKind, body string, origins text.Origins,
+	located []text.Located, carried *CarriedEdit,
+) (itemBlockSource, error) {
 	bodySum := itemblocks.BodySHA256(body)
+	blocks, err := index.blocksOf(ctx, texts, body, bodySum)
+	if err != nil {
+		return itemBlockSource{}, err
+	}
 	return itemBlockSource{
-		blocks:  index.blocksOf(body, bodySum),
+		blocks:  blocks,
 		bodySum: bodySum,
 		origins: origins,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
@@ -293,7 +303,7 @@ func itemBodySource(index ItemIndex, kind ItemKind, body string, origins text.Or
 		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
 			return itemBlockPairs(next, ids, located)
 		},
-	}
+	}, nil
 }
 
 // TombstoneItem queues, on a write phase's batch, what the delete of comment or message itemID
@@ -541,11 +551,13 @@ type ItemIndexing struct {
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
 // index, what its block index holds (ReadItemIndex): the blocks, their ids, the links their
 // mentions write, the excerpt each block stores, cut around the dashboard URLs of origins, the
-// server's (BlockExcerpt), and the targets they move. It reads nothing, and it is where the
-// excerpts are cut: a writer plans in its read phase, before its write phase holds a transaction
-// id. A carried id it refuses returns a *itemblocks.CarriedError. An ask's parts are planned from
+// server's (BlockExcerpt), and the targets they move. It reads nothing but body, with texts, and it
+// is where the excerpts are cut: a writer plans in its read phase, before its write phase holds a
+// transaction id. A carried id it refuses returns a *itemblocks.CarriedError. An ask's parts are planned from
 // their own reading of its blocks through the same core (PlanAskParts, planItemBlocks).
 func PlanItemIndex(
+	ctx context.Context,
+	texts *doctext.Texts,
 	index ItemIndex,
 	kind ItemKind,
 	itemID, body string,
@@ -554,7 +566,11 @@ func PlanItemIndex(
 	located []text.Located,
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
-	return planItemBlocks(index, kind, itemID, at, itemBodySource(index, kind, body, origins, located, carried))
+	source, err := itemBodySource(ctx, texts, index, kind, body, origins, located, carried)
+	if err != nil {
+		return ItemIndexing{}, err
+	}
+	return planItemBlocks(index, kind, itemID, at, source)
 }
 
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
@@ -578,13 +594,14 @@ func NeverIndexed() ItemIndex {
 
 // PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
 // index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
-// indexed, with no block and no block mention. It reads nothing and writes nothing; its document
-// work - the split of body, the excerpts cut around the dashboard URLs of origins, the server's
+// indexed, with no block and no block mention. It writes nothing, and its document
+// work - the split of body, which texts reads, the excerpts cut around the dashboard URLs of origins, the server's
 // (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
 // plan does none.
-func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := NeverIndexed()
-	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(fresh, kind, body, origins, located, nil))
+func PlanNewItemIndex(
+	ctx context.Context, texts *doctext.Texts, kind ItemKind, body string, origins text.Origins, located []text.Located,
+) (NewItemPlan, error) {
+	indexing, err := PlanItemIndex(ctx, texts, NeverIndexed(), kind, "", body, origins, time.Time{}, located, nil)
 	if err != nil {
 		return NewItemPlan{}, err
 	}
@@ -1452,7 +1469,9 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
-func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.Tx, error), item OwedItemBlock, origins text.Origins) (bool, error) {
+func IndexOwedItemBlocks(
+	ctx context.Context, begin func(context.Context) (pgx.Tx, error), texts *doctext.Texts, item OwedItemBlock, origins text.Origins,
+) (bool, error) {
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1468,7 +1487,7 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 	if err != nil || !found {
 		return false, err
 	}
-	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
+	indexed, err := IndexItemIfOwed(ctx, tx, texts, item.Kind, item.ID, origins)
 	if err != nil {
 		return false, err
 	}
@@ -1565,12 +1584,12 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil {
 		return false, err
 	}
-	blocks, windowContext, found, err := itemWindowText(ctx, tx, kind, tables, itemID, stored)
+	blocks, windowContext, held, found, err := itemWindowText(ctx, tx, kind, tables, itemID, stored)
 	if err != nil || !found {
 		return false, err
 	}
 	ids, aligned := currentItemBlockIDs(stored, blocks)
-	if !aligned {
+	if !held || !aligned {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
@@ -1584,8 +1603,8 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // under its question, which is what gives an option and an answer their meaning - "eu, for
 // latency" is found by a reader asking which region was chosen only through the question it
 // answers. A comment on a document and an agent's direct message stand on no issue and have no
-// context: their blocks are embedded with their own text alone. found is false when the item is
-// gone.
+// context: their blocks are embedded with their own text alone. held is false when the text holds
+// other blocks than the index, and found when the item is gone.
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment, message and ask write now that no write of
@@ -1601,36 +1620,39 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // is api's lock table, which queues each of them behind a held owner lock (LockItemOwner,
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row takes
 // that lock, or the text read here can move under the windows written from it.
-func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, stored []itemblocks.Stored) ([]itemblocks.Block, string, bool, error) {
+func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, stored []itemblocks.Stored) (blocks []itemblocks.Block, title string, held, found bool, err error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
-			return nil, "", false, err
+			return nil, "", false, false, err
 		}
-		return AskParts(read.ask), read.ask.Question, true, nil
+		return AskParts(read.ask), read.ask.Question, true, true, nil
 	}
-	var body, title string
+	var body string
 	switch err := tx.QueryRow(ctx, `
 		select t.body, coalesce(i.title, '') from `+tables.items+` t
 		left join issues i on i.key = t.issue_key
 		where t.id = $1::uuid
 	`, itemID).Scan(&body, &title); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, "", false, nil
+		return nil, "", false, false, nil
 	case err != nil:
-		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
+		return nil, "", false, false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	return blocksAsStored(body, stored), title, true, nil
+	blocks, held := blocksAsStored(body, stored)
+	return blocks, title, held, true, nil
 }
 
-func (i ItemIndex) blocksOf(body, bodySum string) []itemblocks.Block {
+func (i ItemIndex) blocksOf(ctx context.Context, texts *doctext.Texts, body, bodySum string) ([]itemblocks.Block, error) {
 	if i.state.indexed && i.state.bodySHA256 == bodySum {
-		return blocksAsStored(body, i.stored)
+		if blocks, held := blocksAsStored(body, i.stored); held {
+			return blocks, nil
+		}
 	}
-	return itemblocks.Split(body)
+	return itemblocks.Split(ctx, texts, body)
 }
 
-func blocksAsStored(body string, stored []itemblocks.Stored) []itemblocks.Block {
+func blocksAsStored(body string, stored []itemblocks.Stored) ([]itemblocks.Block, bool) {
 	var hashes []string
 	for _, block := range stored {
 		if block.Position >= 0 {
@@ -1639,7 +1661,7 @@ func blocksAsStored(body string, stored []itemblocks.Stored) []itemblocks.Block 
 	}
 	spans, ok := itemblocks.Place(body, hashes)
 	if !ok {
-		return itemblocks.Split(body)
+		return nil, false
 	}
 	blocks := make([]itemblocks.Block, len(spans))
 	for index, span := range spans {
@@ -1648,7 +1670,7 @@ func blocksAsStored(body string, stored []itemblocks.Stored) []itemblocks.Block 
 			From: span.From, To: span.To,
 		}
 	}
-	return blocks
+	return blocks, true
 }
 
 // currentItemBlockIDs is the id of each of blocks in stored, the item's block rows: the current

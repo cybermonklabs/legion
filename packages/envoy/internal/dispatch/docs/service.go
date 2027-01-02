@@ -158,6 +158,7 @@ type Service struct {
 	identity            identity.Identity
 	origins             text.Origins
 	codec               doctext.Codec
+	texts               *doctext.Texts
 	formGate            atomic.Pointer[FormGate]
 	settle              time.Duration
 	resumePeriod        time.Duration
@@ -392,6 +393,7 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		codec:             deps.Text,
+		texts:             doctext.NewTexts(deps.Text),
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
 		blockPassRun:      defaultBlockPassRun,

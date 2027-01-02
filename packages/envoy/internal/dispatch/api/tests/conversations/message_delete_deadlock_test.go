@@ -89,7 +89,7 @@ func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store
 	`, issue.Key, parent.ID).Scan(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool.Begin,
+	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool.Begin, nil,
 		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: reply}, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("index the reply before the fill begins: indexed=%t err=%v", indexed, err)
 	}

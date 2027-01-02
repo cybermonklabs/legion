@@ -240,7 +240,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	for i, notice := range notices {
 		message := messages[i]
 		target := *message.Target
-		index, err := refs.PlanNewItemIndex(refs.ItemMessage, message.Body, text.Origins{}, nil)
+		index, err := refs.PlanNewItemIndex(ctx, s.Deps.Texts, refs.ItemMessage, message.Body, text.Origins{}, nil)
 		if err != nil {
 			return nil, err
 		}

@@ -357,7 +357,9 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 				seedRequire(t, tx.QueryRow(ctx, `select p.body, coalesce(i.title, ''), coalesce(i.project_key, a.project_key, '')
 					from `+string(kind)+`s p left join issues i on i.key=p.issue_key left join artifacts a on a.id=`+seedPostArtifact(kind)+`
 					where p.id=$1`, id).Scan(&body, &label, &project))
-				parts = itemblocks.Split(body)
+				var err error
+				parts, err = itemblocks.Split(ctx, nil, body)
+				seedRequire(t, err)
 			}
 			rows, err := tx.Query(ctx, `select block_id from `+string(kind)+`_blocks where `+string(kind)+`_id=$1 and position is not null order by position`, id)
 			seedRequire(t, err)

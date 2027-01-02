@@ -96,7 +96,7 @@ func (s *Server) PlanReplyBlock(
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *NamedBlock, error) {
 	kind, itemID := post.kind, post.id
-	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
+	repair, err := refs.PlanItemIfOwed(ctx, q, s.Deps.Texts, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
 	}

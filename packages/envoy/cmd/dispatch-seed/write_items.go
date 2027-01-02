@@ -451,11 +451,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				if err := flush(index); err != nil {
 					return err
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
@@ -464,7 +464,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				}
 				windowFrom = index + 1
 			} else {
-				planned, err := refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located)
+				planned, err := refs.PlanNewItemIndex(ctx, nil, refs.ItemComment, body, seedOrigins, located)
 				if err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
@@ -555,14 +555,14 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if message.Reindexed {
 				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
 			}
-			planned, err := refs.PlanNewItemIndex(refs.ItemMessage, indexedBody, seedOrigins, indexedLocated)
+			planned, err := refs.PlanNewItemIndex(ctx, nil, refs.ItemMessage, indexedBody, seedOrigins, indexedLocated)
 			if err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)
 			}
 			indexing := planned.For(message.ID, message.CreatedAt)
 			indexing.Queue(&batch)
 			if message.Reindexed {
-				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemMessage, message.ID, body, seedOrigins,
+				reindexed, err := refs.PlanItemIndex(ctx, nil, indexing.Held(), refs.ItemMessage, message.ID, body, seedOrigins,
 					message.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("reindex message %s: %w", message.ID, err)

@@ -169,7 +169,7 @@ func seedDeletedDirectMessage(t *testing.T, database *store.Store) ([]pendingRow
 func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id string) ([]pendingRow, rowsWriter) {
 	t.Helper()
 	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := refs.IndexItem(context.Background(), tx, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil); err != nil {
+		if _, err := refs.IndexItem(context.Background(), tx, nil, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil); err != nil {
 			return err
 		}
 		written, err := refs.WriteItemWindows(context.Background(), tx, kind, id)

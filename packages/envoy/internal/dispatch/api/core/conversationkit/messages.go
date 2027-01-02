@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -261,7 +260,7 @@ func (s *Server) prepareOpenedMessage(
 	var referenceChanges model.ReferenceChanges
 	var indexWrite writequeue.Step
 	if !cites && input.InReplyTo == nil && chosenID == "" {
-		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.Deps.Origins, nil)
+		plan, err := refs.PlanNewItemIndex(ctx, s.Deps.Texts, refs.ItemMessage, input.Body, s.Deps.Origins, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -363,19 +362,19 @@ func MessageEvent[T any](message model.Message, kind model.EventPayload[T], acto
 	return kind.New(model.Event{IssueKey: message.IssueKey}, actor, payload)
 }
 
-func MessageBody(body string, blank apicode.Code) (string, error) {
+func (s *Server) MessageBody(ctx context.Context, body string, blank apicode.Code) (string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
 		return "", core.Errorf(blank, "message body is required")
 	}
-	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
+	if err := s.CheckBody(ctx, "body", body); err != nil {
 		return "", err
 	}
 	return body, nil
 }
 
-func ValidateCreateMessage(input *core.CreateMessageInput) (string, error) {
-	body, err := MessageBody(input.Body, apicode.InvalidMessage)
+func (s *Server) ValidateCreateMessage(ctx context.Context, input *core.CreateMessageInput) (string, error) {
+	body, err := s.MessageBody(ctx, input.Body, apicode.InvalidMessage)
 	if err != nil {
 		return "", err
 	}

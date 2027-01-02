@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -108,7 +107,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			core.WriteError(w, r, apicode.MentionInput, "comment body is required")
 			return
 		}
-		if err := core.BlockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
+		if err := s.CheckBody(r.Context(), "body", *input.Body); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
