@@ -135,6 +135,12 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		hooks.AuthorizeStoredSuccess = func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil }
 		return Bind(scoped, handler, hooks)
 	}
+	withheld := func(replays Replays) Binding {
+		hooks := all
+		hooks.Recovery = Recover(recoverNothing[boundOutput], replays)
+		hooks.WithholdsStoredSuccess = func(context.Context, *Request, []byte) (bool, error) { return false, nil }
+		return Bind(scoped, handler, hooks)
+	}
 	cases := []struct {
 		name    string
 		binding Binding
@@ -148,6 +154,8 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
 		{"a Recovery of lost answers beside a judge of the kept one", judged(ReplaysLost), nil, "a Recovery and AuthorizeStoredSuccess"},
 		{"a Recovery that merges the kept answer beside its judge", judged(ReplaysMerged), nil, "a Recovery and AuthorizeStoredSuccess"},
+		{"a Recovery of lost answers beside a hook that withholds the kept one", withheld(ReplaysLost), nil, "a Recovery and WithholdsStoredSuccess"},
+		{"a Recovery that merges the kept answer beside a hook that withholds it", withheld(ReplaysMerged), nil, "a Recovery and WithholdsStoredSuccess"},
 		{"a Recovery of another operation's answer", Bind(scoped, handler, Hooks{
 			Recovery: Recover(recoverNothing[generatedOutput], ReplaysEach),
 		}), nil, "routing.generatedOutput"},
@@ -196,6 +204,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		"a typed binding with a Recovery":                                Bind(scoped, handler, recovered),
 		"a binding of generated code with a Recovery":                    BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, recovered),
 		"a Recovery of each repeat beside a judge of the answer it kept": judged(ReplaysEach),
+		"a Recovery of each repeat beside a hook that withholds it":      withheld(ReplaysEach),
 		"a Recovery of a word, which adds nothing": Bind(word, func(context.Context, *BoundInput) (*recoveredPaint, error) { return nil, nil }, Hooks{
 			Project: lookup, DocumentOwner: lookup, ID: all.ID, Recovery: Recover(recoverNothing[recoveredPaint], ReplaysEach),
 		}),

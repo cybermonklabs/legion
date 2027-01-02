@@ -38,7 +38,8 @@ type Recovered struct {
 // first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
 // such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused. Under ReplaysEach a
 // binding can give AuthorizeStoredSuccess too: that judge then decides each such repeat. So a write that forgets
-// its point is not logged there, and its repeat gets the first answer as the judge cuts it.
+// its point is not logged there, and its repeat gets the first answer as the judge cuts it. WithholdsStoredSuccess
+// stands beside a Recovery under ReplaysEach alone too, since the other two send a kept answer back without asking it.
 type Replays int
 
 const (
@@ -108,6 +109,8 @@ func (recovery *Recovery) fits(binding Binding) error {
 		return errors.New("its policy Resumes beside a Recovery, and both stand together under ReplaysEach alone")
 	case binding.hooks.AuthorizeStoredSuccess != nil && recovery.Replays != ReplaysEach:
 		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
+	case binding.hooks.WithholdsStoredSuccess != nil && recovery.Replays != ReplaysEach:
+		return errors.New("its binding gives a Recovery and WithholdsStoredSuccess, and both stand together under ReplaysEach alone")
 	case recovery.output != binding.output:
 		return fmt.Errorf("its Recovery answers a %s, and the operation a %s", recovery.output, binding.output)
 	case answer == nil:
