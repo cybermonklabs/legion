@@ -14,9 +14,13 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1675,6 +1679,134 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 
 var tbStart time.Time
 
+var tbDump string
+
+func tbTicks(t *testing.T, processes ...*dispatchProcess) int {
+	total := 0
+	for _, p := range processes {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p.Cmd.Process.Pid))
+		if err != nil {
+			t.Logf("TBPROBE ticks: %v", err)
+			continue
+		}
+		fields := strings.Fields(string(raw[strings.LastIndexByte(string(raw), ')')+2:]))
+		u, _ := strconv.Atoi(fields[11])
+		k, _ := strconv.Atoi(fields[12])
+		total += u + k
+	}
+	return total
+}
+
+func tbRun(t *testing.T, what, name string, args ...string) {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Logf("TBPROBE %s: %v", what, err)
+		return
+	}
+	began := time.Now()
+	out, err := exec.Command(path, args...).CombinedOutput()
+	if len(out) > 400 {
+		out = out[:400]
+	}
+	t.Logf("TBPROBE %s took %.3fs err=%v out=%q", what, time.Since(began).Seconds(), err, out)
+}
+
+var tbTocType = regexp.MustCompile(`^\d+; \d+ \d+ ((?:[A-Z]+ )+)`)
+
+func tbToc(t *testing.T) {
+	path, err := exec.LookPath("pg_restore")
+	if err != nil {
+		t.Logf("TBPROBE toc: %v", err)
+		return
+	}
+	out, err := exec.Command(path, "--list", tbDump).Output()
+	if err != nil {
+		t.Logf("TBPROBE toc: %v", err)
+		return
+	}
+	counts := map[string]int{}
+	lines := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if m := tbTocType.FindStringSubmatch(line); m != nil {
+			counts[strings.TrimSpace(m[1])]++
+			lines++
+		}
+	}
+	info, _ := os.Stat(tbDump)
+	t.Logf("TBPROBE dump %d bytes, %d toc entries: %v", info.Size(), lines, counts)
+}
+
+func tbReadConcurrently(reads []versionRead, read func(versionRead) versionAnswer, workers int) versionManifest {
+	reading := versionManifest{reads: reads, answers: make(map[string]versionAnswer, len(reads))}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	next := make(chan versionRead)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := range next {
+				a := read(r)
+				mu.Lock()
+				reading.answers[r.key()] = a
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, r := range reads {
+		next <- r
+	}
+	close(next)
+	wg.Wait()
+	return reading
+}
+
+func tbProbeEnd(t *testing.T, builds *twoBuilds) {
+	url := builds.database.Pool.Config().ConnString()
+	before := tbTicks(t, builds.previous(), builds.current())
+	time.Sleep(2 * time.Second)
+	t.Logf("TBPROBE idle previous+current builds used %d ticks in 2s", tbTicks(t, builds.previous(), builds.current())-before)
+	tbToc(t)
+	tbRun(t, "restore default", "pg_restore", "--dbname="+storetest.Empty(t), "--exit-on-error", "--no-owner", "--no-comments", tbDump)
+	tbRun(t, "restore single-transaction", "pg_restore", "--dbname="+storetest.Empty(t), "--exit-on-error", "--no-owner", "--no-comments", "--single-transaction", tbDump)
+	tbRun(t, "restore jobs=4", "pg_restore", "--dbname="+storetest.Empty(t), "--exit-on-error", "--no-owner", "--no-comments", "--jobs=4", tbDump)
+	sections := storetest.Empty(t)
+	for _, section := range []string{"pre-data", "data", "post-data"} {
+		tbRun(t, "restore section "+section, "pg_restore", "--dbname="+sections, "--exit-on-error", "--no-owner", "--no-comments", "--section="+section, tbDump)
+	}
+	dir := t.TempDir()
+	tbRun(t, "dump full, builds running", "pg_dump", "--dbname="+url, "--format=custom", "--file="+dir+"/a.dump")
+	tbRun(t, "dump schema-only", "pg_dump", "--dbname="+url, "--format=custom", "--schema-only", "--file="+dir+"/b.dump")
+	tbRun(t, "dump data-only", "pg_dump", "--dbname="+url, "--format=custom", "--data-only", "--file="+dir+"/c.dump")
+	tbRun(t, "dump full compress=0", "pg_dump", "--dbname="+url, "--format=custom", "--compress=0", "--file="+dir+"/d.dump")
+	stopped := time.Now()
+	stop(t, builds.previous(), builds.current())
+	t.Logf("TBPROBE stop previous+current took %.3fs", time.Since(stopped).Seconds())
+	tbRun(t, "dump full, builds stopped", "pg_dump", "--dbname="+url, "--format=custom", "--file="+dir+"/e.dump")
+}
+
+func tbProbeReads(t *testing.T, world *previousWorld, restored *store.Store, process *dispatchProcess, reads []versionRead, dumped versionManifest) {
+	release := world.holdPlanIndexGap(t, restored, process)
+	defer release()
+	read := world.readThroughPlanIndexGap(t, restored, process)
+	began := time.Now()
+	sequential := readEvery(reads, read)
+	lines, _ := dumped.differences(sequential, oneBuild)
+	t.Logf("TBPROBE sequential again %.3fs, %d differences", time.Since(began).Seconds(), len(lines))
+	for _, workers := range []int{4, 8, 16} {
+		began := time.Now()
+		reading := tbReadConcurrently(reads, read, workers)
+		lines, _ := dumped.differences(reading, oneBuild)
+		t.Logf("TBPROBE %d workers %.3fs, %d differences", workers, time.Since(began).Seconds(), len(lines))
+		for i, line := range lines {
+			if i >= 5 {
+				break
+			}
+			t.Logf("TBPROBE   %s", line)
+		}
+	}
+}
+
 func tbT(t *testing.T, what string) { t.Logf("TBTIME %7.3fs %s", time.Since(tbStart).Seconds(), what) }
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
@@ -1721,6 +1853,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
 	tbT(t, "restore: release gap")
+	tbReleaseTicks := tbTicks(t, builds.previous(), builds.current())
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
 	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
 	if planTaskRuns != wantPlanTaskRuns {
@@ -1730,6 +1863,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	tbT(t, "restore: task runs")
 	restored := restoreReadBack(t, builds, tools)
 	tbT(t, "restore: dump+restore")
+	t.Logf("TBPROBE previous+current builds used %d ticks from the gap's release to the restore's end", tbTicks(t, builds.previous(), builds.current())-tbReleaseTicks)
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
 	_, nats := multiprocessNATS(t)
 	tbT(t, "restore: nats")
@@ -1772,6 +1906,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		tbT(t, "restored: head reads")
 		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
 	})
+	tbProbeReads(t, world, restored, process, reads, dumped)
 	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
 		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
 		tbT(t, "save")
@@ -1848,6 +1983,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		}
 		tbT(t, "control: end")
 	})
+	tbProbeEnd(t, builds)
 	stop(t, process)
 	tbT(t, "stop")
 }
@@ -1924,6 +2060,7 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients) *store.Store {
 	t.Helper()
 	dump := tools.Dump(t, builds.database)
+	tbDump = dump
 	tbT(t, "dump")
 	restoredURL := tools.Restore(t, dump)
 	tbT(t, "restore")
