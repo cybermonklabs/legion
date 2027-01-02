@@ -27,6 +27,8 @@ func DelegationPolicyFaults(table []core.ApiRoute) []string {
 func delegationFault(route core.ApiRoute) string {
 	operation, state, body := route.Delegation, route.DelegationState, route.Body
 	switch {
+	case route.DelegationReadQuery != (routing.QueryGrant{}):
+		return queryGrantFault(route)
 	case operation == "" && state == "" && !route.DelegationRead:
 		return ""
 	case route.DelegationRead && (operation != "" || state != ""):
@@ -47,6 +49,19 @@ func delegationFault(route core.ApiRoute) string {
 		return fmt.Sprintf("names the state %s for a delegated write, which it does not declare", state)
 	case state == "" && body.Kind != routing.BodyJSON:
 		return "does not read a text answer's JSON body"
+	}
+	return ""
+}
+
+func queryGrantFault(route core.ApiRoute) string {
+	grant := route.DelegationReadQuery
+	switch {
+	case route.DelegationRead || route.Delegation != "" || route.DelegationState != "":
+		return "states a grant by a query key beside another delegation grant"
+	case grant.Key == "" || grant.Value == "":
+		return "states a grant by a query key with no key or no value"
+	case !route.Decoded():
+		return "states a grant by a query key, and the decoder does not read it"
 	}
 	return ""
 }

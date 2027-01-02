@@ -1160,6 +1160,7 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 		if actor, decided := resolvedActor(r.Context()); decided {
 			asked := facts
 			asked.escapedPath = literalPath && r.URL.EscapedPath() != r.URL.Path
+			asked.delegationAdmitted = facts.delegationAdmitted || facts.delegationQuery.HeldBy(r.URL.RawQuery)
 			err = LimitedCallerRefusal(actor, asked, s.LimitedTokenMessages(), r.Method, r)
 		}
 		timed.Stop()
@@ -1208,6 +1209,7 @@ type limitedTokenFacts struct {
 	read, refusesACut, refuseReadOnly, publisherReads           bool
 	resultsScope, approveOnly, createsCredential, introspection bool
 	delegationAdmitted, deploysScope                            bool
+	delegationQuery                                             routing.QueryGrant
 	escapedPath                                                 bool
 }
 
@@ -1230,7 +1232,7 @@ func PolicyTokenFacts(p routing.Policy, method string) limitedTokenFacts {
 		refusesACut:  p.RefusesCut || (read && p.Read.AsOf == routing.AsOfNoHistory),
 		resultsScope: p.ResultsScope, approveOnly: p.ApproveOnly, deploysScope: p.DeploysScope,
 		createsCredential: p.CreatesCredential, introspection: p.CallerIntrospection,
-		delegationAdmitted: AdmitsDelegation(p, method),
+		delegationAdmitted: AdmitsDelegation(p, method), delegationQuery: p.DelegationReadQuery,
 	}
 }
 

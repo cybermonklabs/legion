@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -322,6 +324,14 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		{"a route with no JSON body", comments, mounted(func(row *core.RouteRowForTest) { row.Body = routing.RequestBody{} })},
 		{"a route file's operation the gate does not know", routeFile, ofRouteFile(func(route *core.ApiRouteForTest) { route.Delegation = "widget-comment" })},
 		{"a route file's read of what stores something", routeFile, ofRouteFile(func(route *core.ApiRouteForTest) { route.DelegationRead = true })},
+		{"a read by a query key", "", mounted(func(row *core.RouteRowForTest) { row.Delegation, row.DelegationReadQuery = "", dryRunGrant })},
+		{"a read by a query key beside a text answer", comments, mounted(func(row *core.RouteRowForTest) { row.DelegationReadQuery = dryRunGrant })},
+		{"a read by a query key with no value", comments, mounted(func(row *core.RouteRowForTest) {
+			row.Delegation, row.DelegationReadQuery = "", routing.QueryGrant{Key: "dry_run"}
+		})},
+		{"a read by a query key of a row the decoder does not read", comments, mounted(func(row *core.RouteRowForTest) {
+			row.Delegation, row.DelegationReadQuery, row.Undecoded = "", dryRunGrant, true
+		})},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			faults := access.DelegationPolicyFaults([]core.ApiRouteForTest{test.route})
@@ -335,6 +345,97 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 				t.Fatalf("faults = %q; want one naming %s", faults, test.fault)
 			}
 		})
+	}
+}
+
+var dryRunGrant = routing.QueryGrant{Key: "dry_run", Value: "true"}
+
+type dryRunPaint struct {
+	Key    string `path:"key"`
+	DryRun bool   `query:"dry_run"`
+	Body   testserver.Paint
+}
+
+func paintsGranting[I any](policy func(*routing.Policy)) routing.Binding {
+	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[I, testserver.PaintOutput]) {
+		operation.Policy.Versions = routing.OnlyV2
+		policy(&operation.Policy)
+	}), testserver.Paints, routing.Hooks{Project: func(_ context.Context, path routing.PathValues) (string, bool, error) {
+		return path.PathValue("key"), false, nil
+	}})
+}
+
+// TestAGrantByAQueryKeyHoldsForThatKeyAndValueAlone sends a made-up write with the query that its grant
+// names, and with each query that is not that one.
+func TestAGrantByAQueryKeyHoldsForThatKeyAndValueAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := apitest.DelegationListener(t, nil)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL, Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "delegation-by-a-query-key"
+	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))
+	testserver.SeedProject(t, rig, "ACME", "The project of the token")
+	testserver.SeedProject(t, rig, "OTHER", "Another project")
+
+	ran := 0
+	serve := func(policy func(*routing.Policy)) http.Handler {
+		route := dispatchapi.OperationRoutes(paintsGranting[dryRunPaint](policy))[0].Route
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			ran++
+			w.WriteHeader(http.StatusNoContent)
+		}
+		mux := http.NewServeMux()
+		mux.Handle(route.Method+" "+route.Pattern, dispatchapi.ServerRouteHandlerForTest(rig.Served, route))
+		return mux
+	}
+	send := func(to http.Handler, project, query, key string) *httptest.ResponseRecorder {
+		request := caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+project+"/paints", token, map[string]any{"colour": "red"})
+		request.URL.RawQuery = query
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		to.ServeHTTP(response, request)
+		return response
+	}
+
+	granting := serve(func(policy *routing.Policy) { policy.DelegationReadQuery = dryRunGrant })
+	for index, query := range []string{"", "dry_run=false", "dry_run=1", "dry_run=true&dry_run=true", "dry_run=true&dry_run=false", "dry_run=true&other=%zz"} {
+		t.Run("refused with the query "+query, func(t *testing.T) {
+			key := fmt.Sprintf("grant-by-query-refused-%d", index)
+			requireDelegationRefusal(t, "the write", send(granting, "ACME", query, key))
+			if ran != 0 || delegationKeyCount(t, rig.Database, key) != 0 {
+				t.Fatalf("the refused write ran its handler %d times and kept %d keys, want none of either", ran, delegationKeyCount(t, rig.Database, key))
+			}
+		})
+	}
+
+	computation := serve(func(policy *routing.Policy) { policy.Kind, policy.DelegationRead = routing.KindComputation, true })
+	for _, project := range []string{"ACME", "OTHER"} {
+		ran = 0
+		granted := send(granting, project, "dry_run=true", "grant-by-query-"+project)
+		stated := send(computation, project, "dry_run=true", "computation-"+project)
+		if granted.Code != stated.Code || granted.Code == http.StatusNoContent && ran != 2 {
+			t.Errorf("in %s the write with its grant's query answered %d %s and a computation %d %s, the handlers ran %d times; want one answer", project, granted.Code, granted.Body, stated.Code, stated.Body, ran)
+		}
+		if project == "ACME" && granted.Code != http.StatusNoContent {
+			t.Errorf("the write with its grant's query answered %d %s, want its handler's 204", granted.Code, granted.Body)
+		}
+	}
+}
+
+// TestTheServerRefusesAGrantByAQueryKeyThatItsOperationDoesNotDeclare: a key that nothing reads would
+// let a delegated token write.
+func TestTheServerRefusesAGrantByAQueryKeyThatItsOperationDoesNotDeclare(t *testing.T) {
+	t.Parallel()
+	grant := func(policy *routing.Policy) { policy.DelegationReadQuery = dryRunGrant }
+	const want = "POST /api/v2/projects/{key}/paints: its delegation grant reads the query key dry_run, which the route's Query does not declare"
+	start := func(binding routing.Binding) string {
+		return apptest.StartRefusal(t, append(app.Modules(), apptest.Serving("scratch", binding)), core.Deps{})
+	}
+	if refusal := start(paintsGranting[testserver.PaintInput](grant)); !strings.Contains(refusal, want) {
+		t.Errorf("the server's start refused %q, want it to hold %q", refusal, want)
+	}
+	if refusal := start(paintsGranting[dryRunPaint](grant)); strings.Contains(refusal, "dry_run") {
+		t.Errorf("the server's start refused %q, want no fault of a grant whose key the operation declares", refusal)
 	}
 }
 

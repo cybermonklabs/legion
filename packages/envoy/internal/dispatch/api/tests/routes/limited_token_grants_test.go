@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type limitedTokenGrant struct {
@@ -20,6 +21,7 @@ type limitedTokenGrant struct {
 	delegation      core.DelegationWrite
 	delegationState string
 	delegationRead  bool
+	delegationQuery routing.QueryGrant
 }
 
 var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
@@ -60,6 +62,7 @@ func holdLimitedTokenGrantsV2(t *testing.T, table []core.ApiRouteForTest) {
 		grant := limitedTokenGrant{
 			approveOnly: route.ApproveOnly, approveStates: strings.Join(route.ApproveStates, ","), approvalAsks: route.ApproveApprovalAsks,
 			delegation: route.Delegation, delegationState: route.DelegationState, delegationRead: route.DelegationRead,
+			delegationQuery: route.DelegationReadQuery,
 		}
 		if grant != (limitedTokenGrant{}) {
 			granted[route.Method+" "+route.Pattern] = grant

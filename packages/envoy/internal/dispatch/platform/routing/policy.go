@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -36,6 +37,19 @@ const (
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
 )
+
+// QueryGrant is a query key and the one value of it under which a grant holds.
+type QueryGrant struct {
+	Key, Value string
+}
+
+// HeldBy reports whether rawQuery sends the key once, with the value. A query that cannot be read whole
+// holds no grant: a reader that drops the unreadable pair, and one that refuses it, would disagree on
+// what the request asked for.
+func (grant QueryGrant) HeldBy(rawQuery string) bool {
+	values, err := url.ParseQuery(rawQuery)
+	return err == nil && grant.Key != "" && slices.Equal(values[grant.Key], []string{grant.Value})
+}
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
@@ -91,7 +105,9 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// (WithDefaults). DelegationReadQuery is DelegationRead for a request that sends its key once with its
+// value, and no grant for any other request: an operation that writes states it for its dry run.
+// TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -116,6 +132,7 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DelegationReadQuery     QueryGrant
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission

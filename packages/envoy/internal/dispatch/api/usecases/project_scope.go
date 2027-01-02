@@ -86,13 +86,13 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 
 // HeldToItsProject reports whether the kind of token holds its write at route to the one project that it names,
 // whatever else its person sees: a token for results at every route, and a delegated one at each that does not state
-// DelegationRead. The scope gate asks the route's Scope and OwnProjectOnly beside it.
+// DelegationRead or DelegationReadQuery, whose key a delegated token sent where it came this far. The scope gate asks the route's Scope and OwnProjectOnly beside it.
 func HeldToItsProject(token *model.Credential, route *core.ApiRoute) bool {
 	return token != nil && token.ResultsOnly || writesByDelegation(token, route)
 }
 
 func writesByDelegation(token *model.Credential, route *core.ApiRoute) bool {
-	return token != nil && token.Delegated && !route.DelegationRead
+	return token != nil && token.Delegated && !route.DelegationRead && route.DelegationReadQuery == (routing.QueryGrant{})
 }
 
 func (s *Server) projectScopeRefusal(
