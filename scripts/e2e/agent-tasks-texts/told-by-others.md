@@ -18,6 +18,8 @@ The task `first` of the implementer:
 
 Each command of step 1 is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it.
 The waiting is the purpose of this issue: do not leave one out, do not join the commands and do not run them in the background.
+Run each `sleep 100` command in the foreground: where the shell tool has the option `pty`, set its `pty` to true and its `timeout` to 150, and if the program moves the command to the background all the same, wait for its end in the same turn.
+Copy this rule into each task that has such a command.
 
 Messages can arrive in between.
 Treat each one as your role says, and then go on with the next step.
