@@ -245,7 +245,7 @@ export function AgentRow({
             open={rolesOpen}
           >
             {(agent.roles ?? []).map((role) => (
-              <ChipText key={role} label={role} title={role} tone="muted" />
+              <ChipText key={role} label={role} title={role} tone="label" />
             ))}
           </CappedGroup>
         )}

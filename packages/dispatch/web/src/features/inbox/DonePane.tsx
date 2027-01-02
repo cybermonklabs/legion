@@ -305,7 +305,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
         {state === undefined ? null : state === WORDS.current ? (
           <span data-done-entry-state="current">{state}</span>
         ) : (
-          <ChipText label={state} tone="muted" />
+          <ChipText label={state} tone="label" />
         )}
         {agreed ? (
           <span className="flex items-center gap-1" data-done-entry-agreed="">

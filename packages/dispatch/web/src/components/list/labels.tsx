@@ -37,7 +37,7 @@ export function LabelsGroup({
           key={label}
           label={label}
           title={max === undefined ? label : undefined}
-          tone="muted"
+          tone="label"
         />
       ))}
     </CappedGroup>
@@ -50,7 +50,7 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
       key={label}
       label={label}
       marks={{ "data-list-form": "inline", "data-list-part": "labels" }}
-      tone="muted"
+      tone="label"
       wrap
     />
   ));

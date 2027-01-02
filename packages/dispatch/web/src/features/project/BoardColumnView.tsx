@@ -172,7 +172,7 @@ export const BoardColumnView = memo(function BoardColumnView({
       >
         <div className="flex items-center justify-between gap-2">
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <ChipText label={String(column.total ?? "–")} tone="muted" />
+          <ChipText label={String(column.total ?? "–")} tone="label" />
         </div>
       </header>
       {column.total !== 0 && column.issues.length === 0 ? (
@@ -261,7 +261,7 @@ export const BoardLaneRow = memo(function BoardLaneRow({
           label={
             boardLane.columns.every((column) => column.total !== undefined) ? String(count) : "–"
           }
-          tone="muted"
+          tone="label"
         />
       </h2>
       <div

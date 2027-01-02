@@ -199,7 +199,7 @@ export function ApprovalText({
         <ChipText
           label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
           size={size}
-          tone={state === "draft" ? "draft" : (TONES[state] ?? "draft")}
+          tone={state === "draft" ? state : TONES[state]}
           wrap={wrap}
         />
       </PagePalette>

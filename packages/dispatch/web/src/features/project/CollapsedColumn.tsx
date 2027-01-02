@@ -43,7 +43,13 @@ export function CollapsedColumn({
         className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-lg border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
-        <ChipText label={String(count?.total ?? "–")} tone="muted" />
+        <span className="flex w-max">
+          <ChipText
+            label={String(count?.total ?? "–")}
+            tight={count !== undefined && count.total > 999}
+            tone="label"
+          />
+        </span>
         <StatusRail
           elementTiming={count === undefined ? undefined : "board-empty"}
           status={column.status}

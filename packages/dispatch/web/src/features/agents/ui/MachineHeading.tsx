@@ -52,7 +52,7 @@ export function MachineHeading({
               {needsYou === 0 ? null : (
                 <ChipText
                   label={`${needsYou} ${needsYou === 1 ? "needs" : "need"} you`}
-                  tone="muted"
+                  tone="label"
                 />
               )}
             </span>

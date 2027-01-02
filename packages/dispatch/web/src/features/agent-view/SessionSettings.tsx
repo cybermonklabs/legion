@@ -133,7 +133,7 @@ export function SessionSettings({
             label={model}
             marks={{ "data-testid": "agent-session-model" }}
             title={model}
-            tone="muted"
+            tone="label"
           />
         </span>
       )}
@@ -253,7 +253,7 @@ function ThinkingControl({
         label={thinking.level ?? "model default"}
         marks={{ "data-testid": "agent-session-thinking" }}
         title="Thinking level"
-        tone="muted"
+        tone="label"
       />
     );
   }

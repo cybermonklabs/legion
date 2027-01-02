@@ -84,7 +84,7 @@ export function PersonPage(): ReactNode {
                     <ChipText
                       key={relation}
                       label={RELATION_LABELS[relation] ?? relation}
-                      tone="muted"
+                      tone="label"
                     />
                   ))}
                 </div>

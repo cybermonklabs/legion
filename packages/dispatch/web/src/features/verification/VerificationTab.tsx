@@ -39,7 +39,7 @@ const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = 
 
 const PASS_STANDS_TONES: Record<CheckBlock["pass_stands"]["answer"], ChipTextProps["tone"]> = {
   no: "refused",
-  unknown: "muted",
+  unknown: "label",
   yes: "success",
 };
 
@@ -192,7 +192,7 @@ function Result({
           <ChipText
             label="Retracted"
             marks={{ "data-testid": "verification-result-retracted" }}
-            tone="muted"
+            tone="label"
           />
         )}
         <span data-testid="verification-result-role">{resultRoleWords(result)}</span>

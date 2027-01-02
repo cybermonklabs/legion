@@ -160,7 +160,7 @@ export function ScopeLabels({
     >
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <ChipText label={SCOPE_LABELS[scope]} tight={tight} tone="muted" />
+          <ChipText label={SCOPE_LABELS[scope]} tight={tight} tone="label" />
         </li>
       ))}
     </ul>

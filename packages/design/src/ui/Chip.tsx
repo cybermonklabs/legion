@@ -15,11 +15,15 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
-type TextTone = StatedTone | "draft" | "status";
+type TextTone = StatedTone | "draft" | "label" | "status";
 export type ChoiceTone = "danger" | "neutral" | "question";
 
-const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
+interface Look {
+  readonly colours: string;
+  readonly edge?: string;
+}
 
+const QUIET = "bg-surface-hover text-ink-muted-strong";
 const CHOSEN_DANGER = "border-transparent bg-badge-danger-raised text-badge-danger-ink";
 const RESTING_CHOICE = "border-border-strong bg-surface text-text-muted";
 
@@ -40,20 +44,27 @@ const PAGE_CHOICE: Readonly<Record<ChoiceTone, { chosen: string; resting: string
     resting: "border-page-question bg-surface text-page-question",
   },
 };
-const STATED: Readonly<Record<StatedTone, string>> = {
-  danger: "border-border bg-surface-hover text-danger",
-  muted: RESTING,
-  neutral: "border-transparent bg-surface-muted-strong text-text-muted",
-  refused: "border-danger bg-transparent text-danger",
-  success: "border-success bg-transparent text-success",
-  waiting: "border-warning-line bg-attention-tint text-attention-text",
+const STATED: Readonly<Record<StatedTone, Look>> = {
+  danger: { colours: "bg-surface-hover text-danger", edge: "border-border" },
+  muted: { colours: QUIET, edge: "border-border" },
+  neutral: { colours: "bg-surface-muted-strong text-text-muted" },
+  refused: { colours: "bg-transparent text-danger", edge: "border-danger" },
+  success: { colours: "bg-transparent text-success", edge: "border-success" },
+  waiting: { colours: "bg-attention-tint text-attention-text", edge: "border-warning-line" },
 };
-const TEXT_TONES: Readonly<Record<TextTone, string>> = {
+const TEXT_LOOKS: Readonly<Record<TextTone, Look>> = {
   ...STATED,
-  draft: "border-dashed border-border-strong bg-transparent text-text-muted",
-  muted: "border-transparent bg-surface-hover text-ink-muted-strong",
-  status: "border-transparent bg-surface-hover text-status-pill-ink",
+  draft: {
+    colours: "bg-transparent text-text-muted",
+    edge: "border-dashed border-border-strong",
+  },
+  label: { colours: QUIET },
+  status: { colours: "bg-surface-hover text-status-pill-ink" },
 };
+
+function coloursOf({ colours, edge = "border-transparent" }: Look): string {
+  return `${edge} ${colours}`;
+}
 
 const BOX = "inline-flex max-w-full items-center justify-center gap-1";
 const SHAPE = `${BOX} rounded-full border`;
@@ -61,10 +72,17 @@ const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
 const IN_LINE = `${BOX} rounded-xl`;
-const WITHOUT_EDGE: ReadonlySet<TextTone> = new Set(["muted", "neutral", "status"]);
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 const STATED_WORDS = "px-2 text-xs font-medium";
+
+function pageFace(wrap: boolean): string {
+  return wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
+}
+
+function lineBox(tone: TextTone): string {
+  return TEXT_LOOKS[tone].edge === undefined ? IN_LINE : `${IN_LINE} border`;
+}
 
 type ChipLook =
   | {
@@ -100,11 +118,11 @@ function lookOf(look: ChipLook): string {
   const edge = look.selected ? CHOSEN_EDGE : "";
   if (look.size !== "page") {
     const { selected, size = "comfortable", tone = "neutral" } = look;
-    return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
+    return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : coloursOf(STATED.muted)}`;
   }
   if (look.selected === undefined) {
     const { tone = "neutral", wrap = false } = look;
-    return `${wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`} ${STATED_WORDS} ${STATED[tone]}`;
+    return `${pageFace(wrap)} ${STATED_WORDS} ${coloursOf(STATED[tone])}`;
   }
   const { selected, smallOnPhone = false, tone = "neutral" } = look;
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
@@ -167,17 +185,16 @@ export function ChipText({
 }: ChipTextProps) {
   const palette = usePaletteMark();
   const tooltips = useTooltipsOn();
-  const edge = WITHOUT_EDGE.has(tone) ? "" : "border";
   const face =
     size === "line"
-      ? `${IN_LINE} ${edge} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 ${ONE_LINE}`}`
-      : `${SHAPE} px-2 ${wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`}`;
+      ? `${lineBox(tone)} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 min-w-0 ${ONE_LINE}`}`
+      : `${SHAPE} px-2 ${pageFace(wrap)}`;
   const weight = tone === "status" ? "font-semibold" : "font-medium";
   return (
     <span
       {...marks}
       {...palette}
-      className={`${face} text-xs ${weight} ${TEXT_TONES[tone]}`}
+      className={`${face} text-xs ${weight} ${coloursOf(TEXT_LOOKS[tone])}`}
       title={tooltips ? title : undefined}
     >
       {label === undefined ? (
@@ -189,22 +206,18 @@ export function ChipText({
   );
 }
 
-const SIZES: Readonly<Record<"line" | "page", string>> = {
-  line: `${IN_LINE} min-h-6`,
-  page: `${SHAPE} ${CONTROL_FACE} border-transparent`,
-};
+export type ChipSizeProps = { readonly label: string } & (
+  | { readonly size?: "page"; readonly tone?: never }
+  | { readonly size: "line"; readonly tone: TextTone }
+);
 
-export function ChipSize({
-  label,
-  size = "page",
-}: {
-  readonly label: string;
-  readonly size?: "line" | "page";
-}) {
+export function ChipSize({ label, size = "page", tone = "label" }: ChipSizeProps) {
+  const box =
+    size === "line" ? `${lineBox(tone)} min-h-6` : `${SHAPE} ${CONTROL_FACE} border-transparent`;
   return (
     <span
       aria-hidden="true"
-      className={`invisible ${SIZES[size]} ${ONE_LINE} ${STATED_WORDS} before:content-[attr(data-chip-size)]`}
+      className={`invisible ${box} ${ONE_LINE} ${STATED_WORDS} before:content-[attr(data-chip-size)]`}
       data-chip-size={label}
     />
   );

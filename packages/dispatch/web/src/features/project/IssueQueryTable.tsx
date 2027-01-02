@@ -262,7 +262,7 @@ export function IssueQueryTable({
           <PagePalette>
             {chips.map(([field, values]) =>
               values.length === 0 ? null : (
-                <ChipText key={field} label={`${field}: ${values.join(", ")}`} tone="muted" wrap />
+                <ChipText key={field} label={`${field}: ${values.join(", ")}`} tone="label" wrap />
               )
             )}
           </PagePalette>

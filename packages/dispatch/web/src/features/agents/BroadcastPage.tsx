@@ -221,7 +221,7 @@ export function BroadcastPage(): ReactNode {
         title={`Broadcast to ${recipients.length} ${recipients.length === 1 ? "agent" : "agents"}`}
       >
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
-          <ChipText label={capabilityLabel(sent.delivery)} tone="muted" />
+          <ChipText label={capabilityLabel(sent.delivery)} tone="label" />
           <AgentName actor={sent.author} inline />
           <Timestamp at={sent.created_at} />
           <span>

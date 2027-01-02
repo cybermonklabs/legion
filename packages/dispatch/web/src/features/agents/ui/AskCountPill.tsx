@@ -33,7 +33,7 @@ export function AskCountPill({
       title={title}
       to={buildInboxPath({ agent: agent.session_id, assignees })}
     >
-      <ChipText label={`${wording} ${count}`} tone={selected ? "neutral" : "muted"} />
+      <ChipText label={`${wording} ${count}`} tone={selected ? "neutral" : "label"} />
     </Link>
   );
 }

@@ -41,13 +41,13 @@ function TabCount({
     return (
       <>
         {" "}
-        <ChipText label={String(count)} tone="muted" />
+        <ChipText label={String(count)} tone="label" />
       </>
     );
   }
   // A count shown on this visit keeps its room when it goes, so no tab after it moves
   // and the row keeps its lines. Its words are drawn by CSS, so no one reads them.
-  return kept === undefined ? null : <ChipSize label={kept} size="line" />;
+  return kept === undefined ? null : <ChipSize label={kept} size="line" tone="label" />;
 }
 
 export function TabRow<Id extends string>({

@@ -44,7 +44,7 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (
     <>
-      <ChipText label={requestKindLabel(row)} tone="muted" />
+      <ChipText label={requestKindLabel(row)} tone="label" />
       <span>{requestIdentifiers(row)}</span>
       {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
       <Timestamp at={row.requested_at} className={textMutedOnCanvas} />

@@ -476,7 +476,7 @@ const MOUNTS: readonly Mount[] = [
     name: "ChipText and StatusPill",
     node: () => (
       <>
-        <ChipText label="3" tone="muted" />
+        <ChipText label="3" tone="label" />
         <ChipText label="2 unread replies" />
         <StatusPill status="in_progress">In progress</StatusPill>
       </>

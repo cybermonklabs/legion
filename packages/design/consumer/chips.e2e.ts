@@ -128,6 +128,7 @@ for (const scheme of SCHEMES) {
       expect(await looks(text)).toEqual([
         owner,
         ["Not requested", "12px 500", `dashed ${roles[edge]}`, NO_FILL, roles[muted]],
+        ["Rewriting…", "12px 500", `solid ${roles[quietEdge]}`, roles[quietFace], roles[quietInk]],
       ]);
       const labels = page
         .getByRole("region", { exact: true, name: set })
@@ -159,6 +160,7 @@ for (const [width, height] of [
     for (const [name, least] of [
       ["size", 40],
       ["line size", 30],
+      ["line size with an edge", 32],
     ] as const) {
       const sizes = await page
         .getByRole("region", { exact: true, name: "page" })
@@ -287,6 +289,27 @@ test("text in a table's cell is as wide as its words, however little room the ta
   const [room, whole] = await words.evaluate((node) => [node.clientWidth, node.scrollWidth]);
   expect(whole).toBeGreaterThan(50);
   expect(room).toBe(whole);
+});
+
+test("two long texts in a grid's row share its width, and each is cut", async ({ page }) => {
+  await open(page, 1440);
+  const drawn = await page
+    .getByRole("region", { exact: true, name: "page" })
+    .locator('[data-row="grid"] > span')
+    .evaluateAll((faces) =>
+      faces.map((face) => {
+        const words = face.firstElementChild;
+        const room = face.parentElement?.getBoundingClientRect().right ?? 0;
+        return {
+          cut: words !== null && words.scrollWidth > words.clientWidth,
+          inRoom: face.getBoundingClientRect().right <= room,
+        };
+      })
+    );
+  expect(drawn).toEqual([
+    { cut: true, inRoom: true },
+    { cut: true, inRoom: true },
+  ]);
 });
 
 test("text in a line without an edge is 24 px high and 16 px wider than its words, or as wide as they are without its side padding", async ({

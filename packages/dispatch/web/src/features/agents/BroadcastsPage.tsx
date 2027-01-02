@@ -62,7 +62,7 @@ export function BroadcastsPage(): ReactNode {
                   <p
                     className={`flex flex-wrap items-center gap-2 self-stretch text-xs ${textMutedOnCanvas}`}
                   >
-                    <ChipText label={capabilityLabel(sent.delivery)} tone="muted" />
+                    <ChipText label={capabilityLabel(sent.delivery)} tone="label" />
                     <Timestamp at={sent.created_at} />
                     <span>
                       {sent.replies} of {sent.recipients} answered

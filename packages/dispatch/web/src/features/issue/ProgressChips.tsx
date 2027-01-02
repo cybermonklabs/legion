@@ -61,7 +61,7 @@ export function ProgressChips({
             label={`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
             marks={{ "data-testid": `issue-progress-${noun}` }}
             title={countTitle(count, noun)}
-            tone="muted"
+            tone="label"
           />
         )
       )}

@@ -262,7 +262,7 @@ function ClaimFrame({
       {children}
     </span>
   ) : (
-    <ChipText marks={CLAIM_MARKS} title={title} tone={takeable ? "muted" : "neutral"} wrap>
+    <ChipText marks={CLAIM_MARKS} title={title} tone={takeable ? "label" : "neutral"} wrap>
       <span className="flex flex-wrap items-center gap-1">{children}</span>
     </ChipText>
   );

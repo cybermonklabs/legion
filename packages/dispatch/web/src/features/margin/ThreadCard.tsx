@@ -736,7 +736,7 @@ export function ThreadCard({
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <PagePalette>
-              <ChipText label="Suggestion" tone="muted" />
+              <ChipText label="Suggestion" tone="label" />
             </PagePalette>
             {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
