@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,10 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	}
 	spec := reroledSpec(t)
 	spec.Backend = runtime.BackendClaude
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-implementer-g2", claudeTranscript(claim.RoleImplementer)
+	transcript := claudeTranscript(claim.RoleImplementer)
+	spec.Generation, spec.BootToken, spec.ResumeSessionID = 2, "boot-implementer-g2", claudeTranscriptID
+	// The file is named for another conversation: the recorded session alone says which one goes on.
+	spec.ResumeSessionFile = filepath.Join(filepath.Dir(transcript), "0b1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f.jsonl")
 	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatalf("prepare the tester generation of %s resuming %s: %v", implementerToken, spec.ResumeSessionFile, err)
@@ -38,8 +42,8 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
-	if start.ResumeFile != spec.ResumeSessionFile {
-		t.Errorf("the start frame resumes %q, want %s", start.ResumeFile, spec.ResumeSessionFile)
+	if start.ResumeFile != transcript {
+		t.Errorf("the start frame resumes %q, want %s", start.ResumeFile, transcript)
 	}
 	env := startEnv(start)
 	for name, want := range map[string]string{"CLAUDE_CONFIG_DIR": home + "/claude", "XDG_STATE_HOME": home} {

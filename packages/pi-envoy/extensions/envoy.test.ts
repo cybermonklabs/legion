@@ -2601,6 +2601,9 @@ function sessionSignedAs(
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
 
+const heldRelayToken = (session: string) =>
+  heldTokenFor(process.env, session, { paths: ["legacy"] });
+
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
   const identityFile = join(secrets, "projected-token");
@@ -4219,11 +4222,13 @@ describe("envoy OMP extension", () => {
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
         if (!shutsDown) {
-          await clock.steps(5_000, 250);
-          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
-            stored: 0,
-            isLastAnswered: false,
-          });
+          await clock.steppingUntil(
+            "Dispatch to store the resumed session's 0",
+            () => stored.get("ses_delivery") === 0,
+            30_000,
+            250
+          );
+          expect(last.answered).toBe(false);
         }
       });
       if (shutsDown) {
@@ -7189,7 +7194,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-      requests.push({ path: url.pathname, body });
+      if (url.pathname.startsWith("/v1/")) requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
         return response({
@@ -17979,6 +17984,48 @@ describe("envoy OMP extension", () => {
       });
     }
 
+    for (const [name, askId] of [
+      ["mention of a session", null],
+      ["reply on an ask", "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10"],
+    ] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`the cards of a ${name} show the agent the comment's id, and its edit time and its attempt where they are set`, async () => {
+        const slug = `identity-card-${name.replaceAll(" ", "-")}`;
+        const { agent, delivered, fixture } = await bootDirectSession(slug);
+        const editedAt = "2026-09-30T00:05:00Z";
+        const copies = [
+          { attempt: undefined, editedAt: undefined },
+          { attempt: "1", editedAt: undefined },
+          { attempt: undefined, editedAt },
+          { attempt: "2", editedAt },
+        ];
+
+        for (const [index, copy] of copies.entries()) {
+          const envelope = JSON.parse(
+            commentEnvelope("steer", `${slug}-${index}`, {
+              attempt: Number(copy.attempt ?? 1),
+              issueKey: "CORE-1",
+            })
+          );
+          const { event, delivery } = JSON.parse(envelope.payload);
+          Object.assign(event.payload, { ask_id: askId, edited_at: copy.editedAt ?? null });
+          envelope.payload = JSON.stringify(
+            copy.attempt === undefined ? event : { event, delivery }
+          );
+          agent.push(JSON.stringify(envelope));
+          await delivered(index + 1);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => ({
+            id: /^ +(?:comment|id): ([0-9a-f-]{36})$/m.exec(String(content))?.[1],
+            attempt: /^ {4}attempt: (\d+)$/m.exec(String(content))?.[1],
+            editedAt: /^ +edited_at: "(.+)"$/m.exec(String(content))?.[1],
+          }))
+        ).toEqual(copies.map((copy) => ({ id: DIRECT_MESSAGE_ID, ...copy })));
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -20397,7 +20444,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
-          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
+          expect(heldRelayToken("ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -20416,7 +20463,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
+          expect(heldRelayToken("ses_delivery")).toBeUndefined();
         } finally {
           broker.stop();
         }
@@ -20434,7 +20481,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -20885,7 +20932,7 @@ describe("envoy OMP extension", () => {
             {
               accept: async () => {
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,

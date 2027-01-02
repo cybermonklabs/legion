@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With a dialog in the middle or at the top of the page open, the notice "A new version is available" no
+  longer covers the dialog's text or its buttons, also on a phone held sideways. Such a dialog ends above
+  the notice and scrolls. The notice and the box "Pending changes" no longer stand above a bar that the
+  dialog hides. A drawer or a sheet at an edge of the page, and a thread or a picture that fills the
+  screen, still lie under the notice, as before.
+time: 2026-12-31T15:30:00Z
+custom:
+  Issue: INFRA-10469

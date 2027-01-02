@@ -65,6 +65,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 			case ofNobody:
 				placeAnswersSessionNowhere(t, f)
 			case nowhere:
+				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
 			read := func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -97,7 +98,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 							t.Errorf("comment lost its text: %+v", item)
 						}
 					case message:
-						f.IssuePlace(t, item, "message")
+						f.IssuePlace(t, item, "comment")
 						if item.Text != "The private queue needs a vacuum." {
 							t.Errorf("message lost its text: %+v", item)
 						}
@@ -250,7 +251,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 			t.Fatalf("resolve the viewer of %s: %v", login, err)
 		}
 		t.Run("the list itself judges the session "+login, func(t *testing.T) {
-			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false)
+			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false, false)
 			if err != nil || len(items) != want {
 				t.Fatalf("the list gives %s %d items (%v), want %d: %+v", login, len(items), err, want, items)
 			}
@@ -261,7 +262,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 				t.Fatalf("parse the cursor %q: %v", cursor, err)
 			}
 			newest, _ := f.NewestEvent(t)
-			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
+			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false, false)
 			if err != nil || len(change.Changed) != want {
 				t.Fatalf("the changes give %s %d items (%v), want %d: %+v", login, len(change.Changed), err, want, change.Changed)
 			}
@@ -283,7 +284,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsAtCommit: session.recordedAtCommit})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsByLookup: !session.recordedAtCommit})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")

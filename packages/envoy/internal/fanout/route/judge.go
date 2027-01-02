@@ -16,14 +16,10 @@ func NewVisibility(private func() visible.PrivateList, reader func(session strin
 	return visibility{private: private, reader: reader}
 }
 
-func (v visibility) Judge(j Judgement) (Answer, Shown, error) {
+func (v visibility) Judge(j Judgement) visible.Verdict {
 	reader, private := v.reader(j.Session, j.Rights), v.private()
 	reader.Session, reader.Addressed, reader.Replaced = j.Session, j.Replaced, j.Replaced
-	verdict := visible.Judge(reader, private, j.Copied)
-	if verdict.Answer != Withheld {
-		verdict.Err = nil
-	}
-	return verdict.Answer, Shown{Text: verdict.Data, SourceProjects: verdict.SourceProjects}, verdict.Err
+	return visible.Judge(reader, private, j.Copied)
 }
 
 func untold(j Judgement) bool {

@@ -26,7 +26,7 @@ import (
 // the five above, that names an issue as above, and of that source's issues the first that is held
 // for the repository the pull request is in (attributionCandidateHeld). pull_request_heads.attribution_rule records
 // the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (StalePullRequestHeads, pull_request_heads.go).
+// rule that judged it is older than this one (StalePullRequestHeads, stale_heads.go).
 // 0 is what a row written before that column has: the rule that took the first candidate
 // outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
@@ -623,7 +623,7 @@ func attributionStoredIdentity(column string) string {
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
-func attributionRowTerms(subjects string) string {
+func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
 				f.key, f.source, f.rank, f.n
@@ -631,7 +631,7 @@ func attributionRowTerms(subjects string) string {
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
-		), ` + subjects + `, ` + refs.IssueRepoTerms
+		), ` + candidateAndStoredSubjects + `, ` + refs.IssueRepoTerms
 }
 
 func attributionBatchQuery() string {
@@ -647,7 +647,7 @@ func attributionBatchQuery() string {
 		), stored as (
 			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
 			from batch src ` + followedHeadJoin("src") + `
-		), ` + attributionRowTerms(candidateAndStoredSubjects) + `, unidentified as (
+		), ` + attributionRowTerms() + `, unidentified as (
 			select src.repo, src.number
 			from batch src
 				join stored s on s.repo = src.repo and s.number = src.number

@@ -503,7 +503,9 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     lastActivity: performance.now(),
     open: new Set(),
   };
+  const seen: Request[] = [];
   page.on("request", (request) => {
+    seen.push(request);
     state.open.add(request);
     state.lastActivity = performance.now();
   });
@@ -526,6 +528,20 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     mainFrame = frame.id;
     state.document = frame.loaderId;
     state.data.clear();
+    const own = seen
+      .map((request) => {
+        if (!request.isNavigationRequest() || request.url().split("#")[0] !== frame.url) {
+          return false;
+        }
+        try {
+          return request.frame() === page.mainFrame();
+        } catch {
+          return false;
+        }
+      })
+      .lastIndexOf(true);
+    for (const request of seen.splice(0, Math.max(0, own))) state.open.delete(request);
+    state.lastActivity = performance.now();
   });
   cdp.on("Network.requestWillBeSent", ({ requestId, request, frameId }) => {
     if (frameId === mainFrame && new URL(request.url).origin === origin) {
@@ -614,22 +630,20 @@ async function within<T>(operation: Promise<T>, deadline: number): Promise<T> {
   }
 }
 
+function documentMarks(
+  state: Watch,
+  capture?: CapturePhase
+): Parameters<typeof readDocumentState>[0] {
+  return { capture, data: [...state.data], line: LOADING_LINE.source, texts: LOADING_TEXTS };
+}
+
 async function documentState(
   page: Page,
-  state: Watch,
-  deadline: number,
-  capture?: CapturePhase
+  marks: ReturnType<typeof documentMarks>,
+  deadline: number
 ): Promise<DocumentReading | undefined> {
   try {
-    return await within(
-      page.evaluate(readDocumentState, {
-        capture,
-        data: [...state.data],
-        line: LOADING_LINE.source,
-        texts: LOADING_TEXTS,
-      }),
-      deadline
-    );
+    return await within(page.evaluate(readDocumentState, marks), deadline);
   } catch (error) {
     if (error instanceof CaptureDeadline) throw error;
     return undefined;
@@ -648,6 +662,7 @@ async function settle(
   started: number,
   deadline: number
 ): Promise<Settled> {
+  let lastRead: { document: string; value: DocumentReading | undefined } | undefined;
   for (;;) {
     if (state.elsewhere !== undefined) {
       const now = performance.now();
@@ -662,7 +677,13 @@ async function settle(
       await Bun.sleep(LIMITS.pollMs);
       continue;
     }
-    const snapshot = await documentState(page, state, deadline);
+    const marks = documentMarks(state);
+    const canRead = performance.now() < deadline;
+    if (canRead) {
+      const document = state.document;
+      lastRead = { document, value: await documentState(page, marks, deadline) };
+    }
+    const snapshot = lastRead?.document === state.document ? lastRead.value : undefined;
     const loading = snapshot?.loading ?? ["a page that could not be read"];
     const socket = snapshot?.socket ?? { open: false };
     if (socket.failure !== undefined) {
@@ -674,7 +695,7 @@ async function settle(
     }
     const now = performance.now();
     const idle = state.open.size === 0 ? now - state.lastActivity : 0;
-    if (loading.length === 0 && socket.open && idle >= LIMITS.quietMs) {
+    if (canRead && loading.length === 0 && socket.open && idle >= LIMITS.quietMs) {
       const settledMs = now - started;
       return {
         check: { ok: true, text: `no loading or reconnecting screen after ${seconds(settledMs)}` },
@@ -688,7 +709,7 @@ async function settle(
         state.open.size === 0
           ? ""
           : `, with ${plural(state.open.size, "request")} still open: ${waiting.join(", ")}`;
-      if (loading.length === 0 && state.open.size === 0) {
+      if (!socket.open && loading.length === 0 && state.open.size === 0) {
         return {
           check: {
             ok: false,
@@ -938,7 +959,11 @@ async function shootSize(
     if (settled.check.ok) {
       await within(expectChecks(page, options.expects, true), captureDeadline);
     }
-    const before = await documentState(page, state, captureDeadline, { expects: options.expects });
+    const before = await documentState(
+      page,
+      documentMarks(state, { expects: options.expects }),
+      captureDeadline
+    );
     const png = join(options.out, pngName(options.route, size.name, options.dark));
     const shot = await within(
       page
@@ -947,7 +972,7 @@ async function shootSize(
       captureDeadline
     );
     const expects = await within(expectChecks(page, options.expects, false), captureDeadline);
-    const after = await documentState(page, state, captureDeadline, "finish");
+    const after = await documentState(page, documentMarks(state, "finish"), captureDeadline);
     const answers = state.answers.filter((answer) => answer.document === state.document);
     await Promise.all(state.bodies);
     const socket = after?.socket ?? { open: false };

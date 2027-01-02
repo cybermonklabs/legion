@@ -90,12 +90,8 @@ func (k *Keeper) StoodTogether(ctx context.Context, store *stores.Store, links m
 	group.SetLimit(readsAtOnce)
 	for name, read := range again {
 		group.Go(func() error {
-			now, _, err := store.ReadListCopy(reads, name)
-			if err != nil {
-				return k.failed(name, "the copy of the list was not read again", err)
-			}
-			if now.StoreID != read.StoreID || now.Value.Seq != read.Value.Seq {
-				return fmt.Errorf("%w: a handover on the way of a replaced session", ErrChanged)
+			if err := k.copyStands(reads, store, name, read); err != nil {
+				return fmt.Errorf("%w: a handover on the way of a replaced session", err)
 			}
 			return nil
 		})

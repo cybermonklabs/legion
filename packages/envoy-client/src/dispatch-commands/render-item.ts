@@ -423,7 +423,7 @@ export function messageSummary(
 
 export async function openAnchoredThreads(
   client: DispatchClient,
-  resolved: ResolvedArtifact,
+  resolved: ResolvedArtifact<"open_asks">,
   read: AsOfRead = {}
 ): Promise<string[]> {
   const asksPromise =

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A registration that may not take over a session, because the session moves to another Sandbox or its record names another principal or key than the token, is answered `403` also where the listener could not read the whole of the session's 30-day record. It was answered `503`, so the caller kept trying a registration that can never succeed.
+  The `503` of a session's move whose 30-day record could not be written because the bucket `envoy_known_sessions` was gone is now logged as a warning. It was counted in `envoy_registrations_refused_total`, under the cause `answer_store_error`, as it still is, but no log line named it.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-9352

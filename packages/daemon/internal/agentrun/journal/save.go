@@ -42,6 +42,7 @@ type state struct {
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
+	Choices      []Choice          `json:"choices,omitempty"`
 	Halted       bool              `json:"halted,omitempty"`
 }
 
@@ -155,7 +156,46 @@ func (s *state) lastEnd() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) lastWork() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && end.Work() {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+// lastTry passes over a failed command or compaction: owe raises no count for it.
+func (s *state) lastTry() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		failed := end.Reason == launcherwire.EndReasonFailed
+		if end.Conversation == s.Conversation.ID && (end.Work() || failed) && !(failed && (end.Command || end.Compaction)) {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+func (s *state) newest() []string {
+	last, _ := s.lastEnd()
+	work, _ := s.lastWork()
+	tried, _ := s.lastTry()
+	return []string{last.Turn, work.Turn, tried.Turn}
+}
+
+func (s *state) works(kind Kind) {
+	for id, m := range s.Messages {
+		m.Stopped = m.Stopped && kind == KindProgram
+		s.Messages[id] = m
+	}
+}
+
+func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
+
 func (s *state) owe(kind Kind, end End, calls []Call) {
+	if end.Command && end.Reason == launcherwire.EndReasonFailed {
+		kind = KindCompact
+	}
 	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
 		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
@@ -170,10 +210,13 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 			s.Retry = Retry{}
 		}
 	case launcherwire.EndReasonInterrupted:
-		if len(end.Saved) == 0 && end.Overdue == nil {
+		if len(end.Saved) == 0 && !s.rests(kind) && end.Overdue == nil {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
 		}
 	case launcherwire.EndReasonFailed:
+		if s.rests(kind) {
+			return
+		}
 		s.Retry.Failures++
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry

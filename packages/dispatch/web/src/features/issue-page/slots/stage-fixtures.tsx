@@ -23,6 +23,7 @@ import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtu
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
+import { timelineRead } from "../timeline/timeline-fixture";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
@@ -279,10 +280,11 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead()),
+    spyOn(api, "getIssueMilestones").mockResolvedValue([]),
   ];
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -173,11 +174,11 @@ func countedRows(t *testing.T, target, body string) (total, rows int, counted bo
 
 func TestAPrivateAnswerStaysPrivate(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, RecipientsAtCommit: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	var seen, hidden answeredProject
 	var past asof.Cut
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		seen, hidden = answerEveryWay(t, rig, f.Seen, "marshlantern"), answerEveryWay(t, rig, f.Hidden, "quillfeather")
 		past = apitest.DatabaseCut(t, rig.Database)
 	})

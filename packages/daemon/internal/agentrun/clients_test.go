@@ -33,6 +33,7 @@ type viewer struct {
 	from string
 
 	commands []string
+	joined   json.RawMessage
 
 	mu      sync.Mutex
 	asked   int
@@ -41,6 +42,7 @@ type viewer struct {
 	lines   []string
 	kinds   []string
 	states  []string
+	set     []string
 	closed  bool
 }
 
@@ -76,6 +78,7 @@ func (r *rig) viewAs(person, access string) *viewer {
 	}
 	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": meta})
 	v.log, v.last, v.from = joined.Meta.Log, joined.Meta.Last, string(joined.Meta.From)
+	v.joined = r.stateAt(v)
 	for _, line := range joined.Meta.Held {
 		for _, option := range line.Update.Options {
 			v.held = append(v.held, option.Value)
@@ -116,6 +119,9 @@ func (v *viewer) listen() {
 			if text := stateOf(v.r.t, message.Params); text != "" {
 				v.states = append(v.states, text)
 			}
+			if text := settingOf(message.Params); text != "" {
+				v.set = append(v.set, text)
+			}
 		}
 		v.mu.Unlock()
 	}
@@ -146,9 +152,13 @@ func told(t *testing.T, params json.RawMessage) string {
 			Message string          `json:"messageId"`
 			Stop    string          `json:"stopReason"`
 			Reason  string          `json:"reason"`
-			State   string          `json:"state"`
+			State   json.RawMessage `json:"state"`
 			Status  string          `json:"status"`
 			Since   string          `json:"since"`
+			Command string          `json:"command"`
+			Output  string          `json:"output"`
+			Exit    *int            `json:"exitCode"`
+			Ended   string          `json:"ended"`
 			Content json.RawMessage `json:"content"`
 			Meta    struct {
 				Turn  string `json:"dev.theorem.legion/turn"`
@@ -182,11 +192,15 @@ func told(t *testing.T, params json.RawMessage) string {
 	case legionacp.UpdateSessionEnded:
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
-		return "the program: " + update.State + " since " + update.Since
+		return "the program: " + strings.Trim(string(update.State), `"`) + " since " + update.Since
 	case "compaction_update":
 		return "compaction " + update.Status
 	case "usage_update", legionacp.UpdateMessageState:
 		return ""
+	case legionacp.UpdateShellStarted:
+		return fmt.Sprintf("%s runs %q by %s", update.Message, update.Command, update.Meta.Actor)
+	case legionacp.UpdateShellEnded:
+		return fmt.Sprintf("%s ran %q by %s: %s", update.Message, update.Command, update.Meta.Actor, shellText(update.Output, update.Exit, update.Ended))
 	default:
 		return update.Kind
 	}
@@ -781,7 +795,14 @@ type asks struct {
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
-	return asks{program, func() error { return nil }}
+	asked := asks{program, func() error { return nil }}
+	if forker, forks := program.(agentrun.Forker); forks {
+		return struct {
+			asks
+			agentrun.Forker
+		}{asked, forker}
+	}
+	return asked
 }
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {

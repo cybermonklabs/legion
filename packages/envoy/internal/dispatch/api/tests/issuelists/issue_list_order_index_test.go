@@ -20,10 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The two indexes of issues in the listing's order (migrations 20261204123440_issues_list_order
-// and 20261204123441_issues_project_list_order) hold issueListOrder: the /api/v2 page reads its
-// keys through them, across every project and within one, and INFRA-7641's key statement reads
-// them too. The planner reads a page through an index only where the index's key is the
+// The indexes of issues in a listing's order, each in one form for every project and in one for a
+// single project. The /api/v2 page by status reads its keys through the pair of migrations
+// 20270101174000_issues_status_list_order and 20270101174001_issues_project_status_list_order, and so
+// does the key statement of a continued list: their last key column is key in the C collation, in
+// which a page is cut. The list of /api/v1 reads in the order of the pair of migrations
+// 20261204123440_issues_list_order and 20261204123441_issues_project_list_order, which hold key in the
+// database's collation: to the planner that is another order. The planner reads a page through an index only where the index's key is the
 // statement's order, so each index's key columns, as PostgreSQL deparses them (pg_get_indexdef),
 // are compared with the order the listing writes: the `case` issueStatusCase holds,
 // deparsed from an index of the test's own (deparsedIssueStatusCase), then rank, created_at and
@@ -34,19 +37,25 @@ import (
 // parent_key too, which the Board's roots= reads on both routes; each key column is ascending
 // with nulls last, as the listing reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
-// one the append writes.
+// one the append writes. The two indexes of the order by creation time hold created_at, then key in the
+// C collation, and include no column.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	statusCase := deparsedIssueStatusCase(t, database)
 	for _, want := range []struct {
-		index   string
-		keys    []string
-		include []string
+		index      string
+		keys       []string
+		include    []string
+		keyInBytes bool
 	}{
-		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}},
-		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}},
+		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}, false},
+		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}, false},
+		{"issues_status_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}, true},
+		{"issues_project_status_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}, true},
+		{"issues_created_order", []string{"created_at", "key"}, nil, true},
+		{"issues_project_created_order", []string{"project_key", "created_at", "key"}, nil, true},
 	} {
 		t.Run(want.index, func(t *testing.T) {
 			var (
@@ -87,6 +96,9 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 			if keys := columns[:keyCount]; !slices.Equal(keys, want.keys) {
 				t.Errorf("%s's key columns are\n%s\nwant\n%s\nthe `case` issueStatusCase holds from model.IssueStatuses, then rank, created_at and key: a status added to model.IssueStatuses needs a migration that builds %s again",
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
+			}
+			if got := strings.Contains(definition, `key COLLATE "C"`); got != want.keyInBytes {
+				t.Errorf("%s holds its keys in the C collation: %t, want %t, as the lists that read through it end their order: %s", want.index, got, want.keyInBytes, definition)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
 				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause, a status filter and the Board's roots= from the index alone",
@@ -157,6 +169,14 @@ func TestTheListOrdersByCloseAndPutsAnOpenIssueLast(t *testing.T) {
 			}
 			if !slices.Equal(paged, order.want) {
 				t.Errorf("%s pages %v, want %v", target, paged, order.want)
+			}
+			var followed []string
+			for next := &target; next != nil && len(followed) < 10; {
+				page := apitest.DecodeV2IssueListPage(t, signedInAs(handler, "alice")(t, *next))
+				followed, next = append(followed, pageKeys(page)...), page.Next
+			}
+			if !slices.Equal(followed, order.want) {
+				t.Errorf("%s and its next pages list %v, want %v", target, followed, order.want)
 			}
 		}
 	}

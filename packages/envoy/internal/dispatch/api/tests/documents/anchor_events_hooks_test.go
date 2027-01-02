@@ -514,10 +514,7 @@ func TestEveryWriterOfAnAnchoredCommentEventCarriesTheAnchorTheWriteLeft(t *test
 		t.Run(refusal.name+" (comment.anchor_refreshed)", func(t *testing.T) {
 			rig := peers.Rig(t, apitest.AnchorEventSpec)
 			world := rig.World()
-			apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
-				Kind: docs.MarkSuggestion, ID: "m-orphaned",
-				Attrs: apitest.BrowserSuggestionAttrs("m-orphaned", "user:alice", "replace"),
-			}, "beta")
+			apitest.WriteCraftedMark(t, rig.Database, rig.Documents, rig.Spec, apitest.BrowserSuggestion("m-orphaned", "user:alice", "replace"), "beta")
 			created := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 				"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-orphaned"},
 				"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": "gamma"},
