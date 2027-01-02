@@ -1,0 +1,13 @@
+Fault: the launch drops the role definition of the selected plan, so a task of a role only the plan defines launches as if the plan had removed that definition
+Expect: the prober did not start after the implementer with the plan.s prompt and model
+diff --git a/packages/daemon/internal/daemon/task_launch_spec.go b/packages/daemon/internal/daemon/task_launch_spec.go
+index 96212ffbfa33..993a587d5cbb 100644
+--- a/packages/daemon/internal/daemon/task_launch_spec.go
++++ b/packages/daemon/internal/daemon/task_launch_spec.go
+@@ -113,6 +113,2 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
+ 		}
+-	} else if d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
+-		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+-			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
+-		}
+ 	} else if !claim.IsBuiltin(c.Role) {

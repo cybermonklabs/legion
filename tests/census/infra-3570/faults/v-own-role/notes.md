@@ -1,7 +1,3 @@
-- 1: existing_case TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart/a_role_neither_the_plan_nor_the_repository_defines is the approved run with the first plan's prober definition removed: it asserts the launch is refused (no process; claim exhausted as launch_refused naming the undefined role) while the other task of the selected plan starts. It ran and passed (roles.base.log). The row already exists in check-cases' v-own-role.tsv (line 12); it is repeated here only so this file lists every fault.
-- 2: mutant in api authoredTask (task_plan.go): plan selection refuses a task whose role neither the plan nor the deployment defines. TestRegisterPlanJudgesAgainstTheServersDeployment/unresolved_role (already a treatment row in the TSV) fails at its selected-plan assertion, plan_test.go:715 requireRegisteredPlan (register version 1 = 409 PLAN_REFUSED); the two sibling subtests still pass. Base: api.base.log. The check-cases control_case row for fault 2 (v-own-role.tsv line 13, the roles test's a_role_neither_the_plan_nor_the_repository_defines) does not prove this fault: that test builds its snapshot directly and never selects a plan, so a refusal of selection cannot turn it red.
-- 3: mutant in api authoredTask (task_plan.go): plan selection refuses a task whose model (its own or its role's) the deployment does not list. TestRegisterPlanWithholdsTokenShapedConfiguredModels (already a treatment row in the TSV; its plan gives prober the unlisted model m-missing) fails at its selected-plan assertion, plan_test.go:1919 requireRegisteredPlan (register version 1 = 409 PLAN_REFUSED). Base: api.base.log. The check-cases control_case row for fault 3 (v-own-role.tsv line 14, the roles test's a_plan_role_whose_model_the_deployment_does_not_list) does not prove this fault, for the same reason as fault 2: that test never selects a plan.
-
 ## Joined scenario test
 
 New file: packages/daemon/internal/daemon/own_role_plan_prober_test.go, test TestOwnRoleEachSelectedPlanStartsItsProberOrTellsTheArchitectWhy.
@@ -9,40 +5,64 @@ Each subtest is one run of the check on one issue with the real Dispatch (cmd/di
 Subtests: available (plan 1: prober defined, type testing, listed model, prompt), model_unavailable (plan 2: prober with an unlisted model), undefined (plan 3: no prober definition, no repository definition).
 Every subtest keeps one issue, one build attempt and its accepted report, one prober task, its attempt, launch, claim and session, and one architect through all its assertions.
 Identifiers carry the prefix ownRole. BUILD.bazel does not change (daemon_test globs *_test.go; every import is already a dep).
-tools/uncomment -check lists nothing; gofmt lists nothing; //:gazelle_test PASSED on the check-cases base probe ref 5d9233536c38 (build cluster).
-rows.OwnRoleJoined.tsv keeps the 13 rows of v-own-role.tsv unchanged and adds four on daemon_test_shard_22: the treatment, control_case 1 (undefined), control 2 (undefined, 2.patch) and control 3 (model_unavailable, 3.patch).
+tools/uncomment -check lists nothing; gofmt lists nothing; unquote finds no quote in the test, the notes or 1.patch.
+rows.OwnRoleJoined.tsv keeps the 13 rows of v-own-role.tsv at 549cb1b1b113 unchanged and has four rows on daemon_test_shard_22: the treatment, control 1 (available, 1.patch), control 2 (undefined, 2.patch) and control 3 (model_unavailable, 3.patch).
+Change in this round: control 1 replaces the earlier control_case 1 row, and the available run now waits until the daemon starts or refuses the prober before it applies the launch assertion, so a refused launch fails at that assertion's own message and not at a wait timeout. The four story-step functions no longer call t.Helper(), so each failure reports its assertion's own line.
 
 ## Words to assertions (file: packages/daemon/internal/daemon/own_role_plan_prober_test.go)
 
 | Words part, sentence | Assertion |
 | --- | --- |
-| text 1 (prober starts after the implementer, plan prompt, that model) | :92-94 no prober task or process while the implementer runs; :209 the prober's prompt arrives on its confirmed launch at the reported commit; :212 with :164 (attests the implementer's attempt), :172 (launch at the report's commit), :191 (process model is the listed model, prompt holds the plan prompt, role type testing), :195 (process claim is the saved launch) |
-| text 2 (task holds block text and implementer's report) | :137 selected task text is the block text; :202 the delivered task holds that text under the task instructions and the exact report lines of the accepted implementer receipt (task key, commit, summary, report id, attempt, launch) |
-| text 3 (attempt records type testing) | :167 attempt role type testing; :172 its launch role type testing; :217 that launch is the one the prober received (number, session, claim); :225 still testing after the pass settles |
-| text 4 (all three plans selected) | :81 register answers 200 for version 1 in each subtest; :120-144 Dispatch holds that exact artifact version with build and the prober task, needs and attests build, and the run's type, model and prompt |
-| text 5 (second launch fails, model unavailable) | model_unavailable: :248-250 the architect's notice arrives while no prober process starts; :270 claim of that attempt's launch exhausted as launch_refused naming the unlisted model; :276 no process, no bound session |
-| text 6 (run without definition selects, then fails to launch) | undefined: :81 and :120-144 with no type, model or prompt; then :270 launch_refused naming the undefined role for the issue; :276 no process |
-| text 7 (daemon keeps running) | :291-305 after each refusal the architect selects version 2 with a listed model and a later prober task, and that task starts on the same daemon with the listed model and the plan prompt (same launch assertion); :308 no further failure notice |
-| text 8 (architect receives each reason, R42) | :248 worker-died notice accepted on the issue architect's topic; :280 it names the task key, attempt and launch number of the refused launch, cause launch_refused and the reason; :270 the launch's team run is the team that took the task; :284 exactly one |
+| text 1 (prober starts after the implementer, plan prompt, that model) | :92-94 no prober task or process while the implementer runs; :207-217 the daemon starts or refuses the prober and its prompt arrives on its confirmed launch at the reported commit; :220 launch assertion (ownRoleLaunchProblems :149-204): :163 attests the implementer's attempt, :171 launch at the report's commit, :190 process model is the listed model, prompt holds the plan prompt, role type testing, :194 process claim is the saved launch |
+| text 2 (task holds block text and implementer's report) | :136 selected task text is the block text; :201 (through :220) the delivered task holds that text under the task instructions and the exact report lines of the accepted implementer receipt (task key, commit, summary, report id, attempt, launch) |
+| text 3 (attempt records type testing) | :166 attempt role type testing; :171 its launch role type testing; :225 that launch is the one the prober received (number, session, claim); :233 still testing after the pass settles |
+| text 4 (all three plans selected) | :81 register answers 200 for version 1 in each subtest; :119-143 Dispatch holds that exact artifact version with build and the prober task, needs and attests build, and the run's type, model and prompt |
+| text 5 (second launch fails, model unavailable) | model_unavailable: :255-257 the architect's notice arrives while no prober process starts; :277 claim of that attempt's launch exhausted as launch_refused naming the unlisted model; :283 no process, no bound session |
+| text 6 (run without definition selects, then fails to launch) | undefined: :81 and :119-143 with no type, model or prompt; then :277 launch_refused naming the undefined role for the issue; :283 no process |
+| text 7 (daemon keeps running) | :298-311 after each refusal the architect selects version 2 with a listed model and a later prober task, and that task starts on the same daemon with the listed model and the plan prompt (same launch assertion); :314 no further failure notice |
+| text 8 (architect receives each reason, R42) | :255 worker-died notice accepted on the issue architect's topic; :287 it names the task key, attempt and launch number of the refused launch, cause launch_refused and the reason; :277 the launch's team run is the team that took the task; :291 exactly one |
 | run 2 (launch preparation with test launcher and model list) | :68-71 rig with the fake runtime and Models holding the listed model only |
-| run 3, 4 (first plan: prober definition; implementation and prober tasks) | :55-65 plan text; :120-144 read back |
+| run 3, 4 (first plan: prober definition; implementation and prober tasks) | :55-65 plan text; :119-143 read back |
 | run 5, 6 (second and third plans) | subtest table :43-47 |
 | run 7 (read each selected plan before launch) | :83-85 read and check before the gate opens, task not started |
-| run 8 (trace when availability is checked) | :86-87 selection of the unlisted model or the undefined role starts nothing and tells nothing; the refusal comes only after the implementer's accepted report (:248) |
-| run 9 (read the attempt and the architect's notice after each failed launch) | :256-287 |
-| negative control 1, 2 (definition removed: launch assertion fails, plan still selected) | undefined: :81 and :120-144 pass; :287 requires the same launch assertion used at :212 and :305 (ownRoleLaunchProblems, :150-203) to report problems; row control_case 1 |
+| run 8 (trace when availability is checked) | :86-87 selection of the unlisted model or the undefined role starts nothing and tells nothing; the refusal comes only after the implementer's accepted report (:255) |
+| run 9 (read the attempt and the architect's notice after each failed launch) | :266-294 |
+| negative control 1, 2 (definition removed: launch assertion fails, plan still selected) | control 1: with 1.patch the available plan is selected and read back (:81, :119-143 pass) and the launch assertion fails at :220; undefined also requires the same assertion to report problems at :294 |
 | negative control 3, 4 (selection refused for missing role or unavailable model fails the selected-plan assertion) | :81; rows control 2 and control 3 |
 
 ## Controls
 
-- control_case 1 (subtest undefined): passes on the base refs, so the launch assertion fails for the plan without the definition while that plan is selected. Build cluster: check-cases base ref 5d9233536c38 run 20270102T112642Z-5d9233536c38-e106 (undefined 24.42 s); origin/main base ref a2e5b1e4fe77 run 20270102T112646Z-a2e5b1e4fe77-8a71 (undefined 27.38 s).
-- control 2 (2.patch, subtest undefined): red at :81 `register version 1 = 409 {"code":"PLAN_REFUSED","error":"Legion refused this plan and recorded nothing: a task names a role that neither the plan nor the deployment defines",...}`, matches Expect, first failing line. check-cases ref c12e1e56ac8c run 20270102T112640Z-c12e1e56ac8c-7085; origin/main ref 18ce2ec93db8 run 20270102T112645Z-18ce2ec93db8-eb32.
-- control 3 (3.patch, subtest model_unavailable): red at :81 `register version 1 = 409 {"code":"PLAN_REFUSED",...: a task uses a model the deployment does not list",...}`, matches Expect, first failing line. check-cases ref 192940023a83 run 20270102T112651Z-192940023a83-c59b; origin/main ref 28c68d97e1a7 run 20270102T112639Z-28c68d97e1a7-df59.
-- Treatment: daemon_test_shard_22 with -test.run naming the test PASSED in 27.1 s (check-cases) and 29.6 s (origin/main) under Bazel with -race; the three subtests run side by side in 23-27 s.
-- The probed file held four doc comments on unexported helpers that tools/uncomment removes; the final file is the same code without them. Line :81 is the same in both; lines after :116 moved up by 2 to 9.
-- check_targets.py with rows.OwnRoleJoined.tsv in place: no failing row of v-own-role.
+- control 1 (new 1.patch, subtest available): a product plant in the daemon's launch preparation (resolveTaskRole) that drops the selected plan's role definition, so the prober launches as if the plan had no prober definition. Dispatch still holds the definition, so selection and the read-back pass, and the launch is refused as an undefined role. A patch that removes the definition from the test's plan text fails first at the definition read-back (:143), before any launch, so it cannot show "selected, then the launch assertion fails". Expected first failing line: :220.
+- control 2 (2.patch, subtest undefined): red at :81 `register version 1 = 409 ... PLAN_REFUSED ... a task names a role that neither the plan nor the deployment defines`.
+- control 3 (3.patch, subtest model_unavailable): red at :81 `register version 1 = 409 ... PLAN_REFUSED ... a task uses a model the deployment does not list`.
+
+## Build-cluster results (final file; Bazel, -race, target daemon_test_shard_22; check-cases e85ed1b458bd and origin/main 91f4b529abbb)
+
+| Run | Probe ref | Build run | Result |
+| --- | --- | --- | --- |
+| treatment, check-cases | 439fa340225d | 20270102T132840Z-439fa340225d-0091 | PASSED 16.6 s; available 14.7 s, model_unavailable 15.1 s, undefined 15.3 s |
+| treatment, main | 47541d979eec | 20270102T132840Z-47541d979eec-293e | PASSED 16.6 s; available 14.6 s, undefined 15.1 s, model_unavailable 15.3 s |
+| control 1, check-cases (1.patch, available) | d2616a2a71a1 | 20270102T132840Z-d2616a2a71a1-64ae | red at :220, the launch assertion; gocases expect-match; problems listed: attempt role type empty, launch not bound, no prober process, task message missing |
+| control 1, main | 293dcf34d18e | 20270102T132839Z-293dcf34d18e-5706 | red at :220; expect-match |
+| control 2, check-cases (2.patch, undefined) | 9af5d70764a7 | 20270102T132840Z-9af5d70764a7-00a0 | red at :81 PLAN_REFUSED (role neither plan nor deployment defines); expect-match |
+| control 2, main | 52565b71c678 | 20270102T132840Z-52565b71c678-45c5 | red at :81; expect-match |
+| control 3, check-cases (3.patch, model_unavailable) | 5b72e3d5e286 | 20270102T132840Z-5b72e3d5e286-ca15 | red at :81 PLAN_REFUSED (model not listed); expect-match |
+| control 3, main | a8bb8f7cddb2 | 20270102T132839Z-a8bb8f7cddb2-9d98 | red at :81; expect-match |
+
+In each control run the first failing subtest line is the Expect line; the parent test fails only as the parent (no assertion of its own).
+//:gazelle_test PASSED on the check-cases probe of the first round (the BUILD file does not change); vetall on 1.patch: OK.
+
+Build run receipts. Artifact: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz; run, artifact sha256:
+- cc-base: 20270102T132840Z-439fa340225d-0091 224840471d349d0ca7eac852a3094d466e67ea2d30f72025fd881135f349587d
+- main-base: 20270102T132840Z-47541d979eec-293e 9678e2f846cbf457f5dacd414cbb67fbc18344764e47fb8d7c2c00942aa10997
+- cc-1: 20270102T132840Z-d2616a2a71a1-64ae bc7c199843fcaa98785d0825fb585790625534a3bd5898a32d63a71e5272e125
+- main-1: 20270102T132839Z-293dcf34d18e-5706 11af28d2c261d70f292e4e7bea60a9ee861a68944d5cec7c7dbc7abe36122e7d
+- cc-2: 20270102T132840Z-9af5d70764a7-00a0 ddc4ebe675c3400cfae86b26aa7964fa63e615b1ae81ac50540d1e1e1974c9ef
+- main-2: 20270102T132840Z-52565b71c678-45c5 4511eacbea7f398e520f710d3fe731e8ca6e1991eabf8d2c8486e940a11b5c2e
+- cc-3: 20270102T132840Z-5b72e3d5e286-ca15 4edbbb41883565d2bdecf50ed1119c16956adbb3358c52155810ecbfa21ec87e
+- main-3: 20270102T132839Z-a8bb8f7cddb2-9d98 1792cf427f03c8b93641976dbd4abdc7b64b651c9c5fd25b30e621643d0f13ed
 
 ## Finds
 
 - No product gap: every sentence holds on check-cases and origin/main.
-- Observation, not a gap (the words do not ask for it): in a local run (logs/joined.try2.log), selecting version 2 with the corrected prober definition did not start the refused task again within five minutes; its attempt stays with the exhausted claim. The test shows the running daemon with a later task instead, which the reader's list allows.
+- Observation, not a gap (the words do not ask for it): in a local run, selecting version 2 with the corrected prober definition did not start the refused task again within five minutes; its attempt stays with the exhausted claim. The test shows the running daemon with a later task instead, which the reader's list allows.
