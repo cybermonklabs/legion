@@ -31,6 +31,13 @@ const asInV1 = (event: DispatchEvent): unknown =>
       }
     : event;
 
+const asked: string[] = [];
+
+const watchedFetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+  asked.push(new URL(String(url)).pathname);
+  return fetch(url, init);
+}) as typeof fetch;
+
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real Dispatch", () => {
@@ -61,7 +68,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
   beforeAll(async () => {
     useRowGuard(600_000);
     stack = await startDispatchStack({ work: directories.stack });
-    client = new DispatchClient(stack.url, bearerCredential(stack.token));
+    client = new DispatchClient(stack.url, bearerCredential(stack.token), watchedFetch);
     await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Lamp project" });
     issue = await createIssue(PROJECT, "Light the astrolabe lamp");
     await createIssue(PROJECT, "Mend the astrolabe railing");
@@ -81,6 +88,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
   }, 60_000);
 
   test("each page of a log holds the events that the v1 route answers, and whether an issue is eligible", async () => {
+    asked.length = 0;
     for (const [path, read] of [
       [
         `issues/${issue.key}`,
@@ -110,9 +118,13 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
         );
       }
     }
+    expect(new Set(asked)).toEqual(
+      new Set([`/api/v2/issues/${issue.key}/events`, `/api/v2/artifacts/${document}/events`])
+    );
   });
 
   test("each search answers what the v1 route answers, and each refusal says the same", async () => {
+    asked.length = 0;
     const measured = { took_ms: 0, search_id: "", filters: {} };
     const addressOf = (query: string, options: SearchOptions): string => {
       const { kind = [], ...rest } = options;
@@ -140,6 +152,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
       const v1 = await asMachine<SearchResponse>("GET", addressOf(query, options));
       expect<unknown>({ ...found, ...measured }, query).toEqual({ ...v1, ...measured });
     }
+    expect(new Set(asked)).toEqual(new Set(["/api/v2/search-results"]));
 
     const refusalOf = (read: Promise<unknown>) =>
       read.then(
