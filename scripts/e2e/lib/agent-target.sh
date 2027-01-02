@@ -29,17 +29,20 @@ dispatch_as_run() (
   exec "$STAGING_RUN_DISPATCH_BIN" "$@" </dev/null
 )
 
-# can_stop says whether stop_as_person has what it needs.
+# can_stop and can_move_back say whether stop_as_person and back_as_person have what they need.
 can_stop() { on_copy || [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]]; }
+can_move_back() { on_copy || [[ ${STAGING_RUN_BACK_COMMAND:-} == /* && -x $STAGING_RUN_BACK_COMMAND ]]; }
 
-# stop_as_person ISSUE moves the issue to Backlog as the person, as it stands now.
-stop_as_person() {
+# stop_as_person ISSUE moves the issue to Backlog as the person, as it stands now, and back_as_person ISSUE to Todo.
+stop_as_person() { move_as_person "$1" backlog "${STAGING_RUN_STOP_COMMAND:-}"; }
+back_as_person() { move_as_person "$1" todo "${STAGING_RUN_BACK_COMMAND:-}"; }
+move_as_person() {
   local path=/api/v2/issues/$1 sequence
   sequence=$(dispatch_as_run api --path "$path" | jq -er .last_seq) || return 1
   if on_copy; then
     curl -fsS --max-time 60 --request PATCH --header 'X-Dispatch-User: staging-run-probe' --json \
-      "{\"status\": \"backlog\", \"expected_sequence\": $sequence}" "${STAGING_RUN_DISPATCH_URL%/}$path" >/dev/null
+      "{\"status\": \"$2\", \"expected_sequence\": $sequence}" "${STAGING_RUN_DISPATCH_URL%/}$path" >/dev/null
   else
-    "$STAGING_RUN_STOP_COMMAND" --issue "$1" --expected-sequence "$sequence"
+    env "$3" --issue "$1" --expected-sequence "$sequence"
   fi
 }
