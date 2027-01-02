@@ -353,6 +353,13 @@ Each listed role and the issue's hours cover all of their sessions.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
+The Timeline reads from now on the left: the newest bucket is at the left edge of the ruler and of every lane, and older time runs to the right, so the column a person reads first holds what is happening now.
+An issue row draws how many of its agents work in each bucket, not one solid bar, and a count chart above the rows gives the same shape for the whole scope.
+An agent's bar gets taller and shorter along its length with the number of subagents that agent runs in each bucket, which `/api/timeline/subagents` counts for one session.
+A compaction is a mark on the agent's own row, at the bucket it happened in.
+Issues whose status is done in the window do not take a row each: they fold into one row that says how many there are (`finishedIssues`), and that row opens the list, which the issues read serves with `finished=1`.
+The events of an issue or a session come newest first, each with its author (a person, or an agent and its role), and a filter narrows them to comments by people, status changes or asks.
+Each filter answers to the words it shows, so the way back to all events is always reachable by name.
 
 ## Add a surface
 

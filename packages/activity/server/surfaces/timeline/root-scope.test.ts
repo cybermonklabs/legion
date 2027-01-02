@@ -19,11 +19,13 @@ const cut = { from: start, to: end, observedAt: end + 1_000 };
 const root = "SAMPLE-1";
 const outsider = "SAMPLE-90";
 const child = (index: number) => `SAMPLE-${index + 100}`;
+// These tests read the issue rows of a root tree, so their issues are open: a done issue folds
+// into the finished row instead of taking one (`timeline.test.ts` covers that fold).
 const issue = (key: string, ancestors: string[] = []): IssueRecord => ({
   key,
   project: "SAMPLE",
   title: key,
-  status: "done",
+  status: "in_progress",
   ancestors,
 });
 
