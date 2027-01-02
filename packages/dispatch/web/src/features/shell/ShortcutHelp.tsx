@@ -3,7 +3,8 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import type { KeyBindingDescription, KeymapScope } from "../../hooks/keymap";
+import { SCOPES } from "../../contributions/ids.generated";
+import type { KeyBindingDescription } from "../../hooks/keymap";
 import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
@@ -11,40 +12,6 @@ import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
-
-const SCOPE_LABELS: Record<KeymapScope, string> = {
-  "agent-live": "Agent workspace",
-  agents: "Agents",
-  answers: "Answered by you",
-  architecture: "Architecture",
-  ask: "Ask card",
-  board: "Board",
-  dialog: "Dialog",
-  document: "Document",
-  global: "Global",
-  inbox: "Inbox",
-  issue: "Issue",
-  project: "Project",
-  threads: "Threads",
-  tree: "Tree",
-};
-
-const SCOPE_ORDER: readonly KeymapScope[] = [
-  "ask",
-  "global",
-  "project",
-  "architecture",
-  "board",
-  "issue",
-  "threads",
-  "document",
-  "inbox",
-  "agents",
-  "agent-live",
-  "answers",
-  "tree",
-  "dialog",
-];
 
 export const SHORTCUT_LIST = "Shortcut list";
 
@@ -219,7 +186,7 @@ function ShortcutList({
     `${entry.label} ${entry.keys.join(" ")} ${scope}`.toLowerCase().includes(needle);
   const keyed = snapshot.filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
-  const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
+  const scopes = SCOPES.filter(({ id }) => shown.some((entry) => entry.scope === id));
   const writing =
     needle === "" ? WRITING_KEYS : WRITING_KEYS.filter((entry) => matches(entry, WRITING_LABEL));
 
@@ -229,11 +196,11 @@ function ShortcutList({
         <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
       ) : (
         <>
-          {scopes.map((scope) => (
+          {scopes.map(({ id, label }) => (
             <ShortcutSection
-              key={scope}
-              label={SCOPE_LABELS[scope]}
-              rows={shown.filter((entry) => entry.scope === scope)}
+              key={id}
+              label={label}
+              rows={shown.filter((entry) => entry.scope === id)}
             />
           ))}
           {writing.length === 0 ? null : <ShortcutSection label={WRITING_LABEL} rows={writing} />}

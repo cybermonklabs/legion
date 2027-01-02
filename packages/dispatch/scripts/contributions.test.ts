@@ -16,6 +16,7 @@ import { type ContributionKind, stringField } from "../web/scripts/contributions
 import { kind as draftKind } from "../web/scripts/contributions/kinds/draft";
 import { kind as mountKind } from "../web/scripts/contributions/kinds/mount";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
+import { kind as scopeKind } from "../web/scripts/contributions/kinds/scope";
 import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
 import { kind as watchKind } from "../web/scripts/contributions/kinds/write-watch";
 import {
@@ -283,6 +284,21 @@ describe("the draft kind", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("web/src/features/a/drafts.ts");
     expect(errors[0]).toContain("web/src/features/b/lines.ts");
+  });
+});
+
+describe("the scope kind", () => {
+  test("lists every scope with its label by its order, whatever feature it is from", async () => {
+    const scope = (id: string, label: string, order: number) =>
+      `export const contribution = { id: "${id}", label: "${label}", order: ${order} } satisfies ShortcutScopeContribution;\n`;
+    const root = tree({
+      "web/src/features/a/tree.scope.ts": scope("tree", "Conversation tree", 20),
+      "web/src/features/b/ask.scope.ts": scope("ask", "Ask card", 10),
+    });
+    const { modules } = await renderIndex({ kinds: [scopeKind], packageDir: root });
+    expect(modules.get("web/src/contributions/ids.generated.ts")).toBe(
+      `${HEADER}\nexport const SCOPES = [\n  { id: "ask", label: "Ask card" },\n  { id: "tree", label: "Conversation tree" },\n] as const;\n\nexport type KeymapScope = (typeof SCOPES)[number]["id"];\n`
+    );
   });
 });
 

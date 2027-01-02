@@ -1,25 +1,12 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../components/panel-attribute";
+import type { KeymapScope } from "../contributions/ids.generated";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { valueStore } from "../lib/value-store";
 import { inputMethodKey } from "./inputMethodKey";
 
-export type KeymapScope =
-  | "global"
-  | "dialog"
-  | "inbox"
-  | "project"
-  | "architecture"
-  | "board"
-  | "issue"
-  | "document"
-  | "agents"
-  | "agent-live"
-  | "answers"
-  | "ask"
-  | "threads"
-  | "tree";
+export type { KeymapScope };
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
