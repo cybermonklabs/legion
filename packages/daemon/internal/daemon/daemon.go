@@ -345,6 +345,28 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			refresh()
 		})
 		log.Info(capacityHoldNoneAtStartLine, "project", cfg.Project)
+		if restored, err := store.ReadOnly(boot, st.Pool(), "read the capacity refusals of the last minute", func(ctx context.Context, tx pgx.Tx) ([]wakepace.CapacityRefusal, error) {
+			rows, err := tx.Query(ctx, `select claim_token, coalesce(record->'error'->>'code', ''), recorded_at
+				from taskway_turn_ends where recorded_at > $1 order by recorded_at`, wakeClock.Now().Add(-time.Minute))
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var refusals []wakepace.CapacityRefusal
+			for rows.Next() {
+				var token, code string
+				var at time.Time
+				if err := rows.Scan(&token, &code, &at); err != nil {
+					return nil, err
+				}
+				refusals = append(refusals, wakepace.CapacityRefusal{Claim: token, Status: capacityStatus(code), At: at})
+			}
+			return refusals, rows.Err()
+		}); err == nil {
+			for _, refusal := range restored {
+				wakePacer.ReportReceivedCapacityRefusal(refusal)
+			}
+		}
 	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
