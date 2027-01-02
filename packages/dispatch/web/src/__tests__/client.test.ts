@@ -2194,7 +2194,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(() => Response.json({ items: [], total: 0 }));
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
@@ -2216,7 +2216,7 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
-    "/api/v1/issues/CORE-1/comments?artifact=spec",
+    "/api/v2/issues/CORE-1/comments?artifact=spec&limit=5000&offset=0",
   ]);
 });
 
@@ -2300,7 +2300,9 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const stub = stubFetch((request) =>
     request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
       ? Response.json([])
-      : Response.json(request.path.endsWith("?include=blocks") ? { blocks: [] } : {})
+      : Response.json(
+          request.path.endsWith("?include=blocks") ? { blocks: [] } : { items: [], total: 0 }
+        )
   );
   const api = createApiClient(stub.fetch);
 
@@ -2337,7 +2339,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
-    ["GET", "/api/v1/artifacts/artifact-1/comments"],
+    ["GET", "/api/v2/artifacts/artifact-1/comments?limit=5000&offset=0"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
     ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],

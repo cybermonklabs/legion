@@ -2485,7 +2485,7 @@ test.describe("Spec refused reply recovery", () => {
       await linkThirdRequirement(key, spec);
       await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
       await refuseNestedOutlineReply(page, seed, words);
-      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const commentsPath = `/api/v2/issues/${key}/comments`;
       const traffic = watchApiRequests(page);
       const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
       try {
@@ -3759,7 +3759,7 @@ test("a message address whose turn lands after Tab keeps the focus on the reader
     const released = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seed.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${seed.key}/comments`,
       async (route) => {
         if (route.request().method() === "GET") {
           held += 1;

@@ -95,6 +95,7 @@ import { commentRead, commentThreadPage } from "./comment-pages";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyComment } from "./every-comment";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -2202,20 +2203,10 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  async listComments(
-    key: string,
-    artifact?: string,
-    press?: NamedPress
-  ): Promise<CommentWithTrees[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueComments,
-      { key },
-      { artifact },
-      press
+  listComments(key: string, artifact?: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page }, { signal })
     );
-    return Array.isArray(answer)
-      ? answer
-      : (answer.threads ?? []).flatMap(({ comment, replies }) => [comment, ...(replies ?? [])]);
   }
 
   async listCommentThreads(
@@ -2600,8 +2591,10 @@ export class DispatchApiClient {
     return this.post("/api/v1/artifacts/{id}/asks", { id }, input, bounds);
   }
 
-  listArtifactComments(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, { id }, undefined, press);
+  listArtifactComments(id: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.read("/api/v2/artifacts/{id}/comments", { id }, page, { signal })
+    );
   }
 
   createArtifactComment(

@@ -52,15 +52,15 @@ export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v2/comments/{id}",
-  issueComments: "/api/v1/issues/{key}/comments",
-  artifactComments: "/api/v1/artifacts/{id}/comments",
+  issueComments: "/api/v2/issues/{key}/comments",
+  artifactComments: "/api/v2/artifacts/{id}/comments",
   live: "/api/v2/agents/{session_id}/comments",
 } as const;
 
 export const DISPATCH_TIMING_POST_ROUTES = {
   live: DISPATCH_TIMING_GET_ROUTES.live,
   askAnswer: "/api/v1/asks/{id}/answer",
-  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+  issueComments: "/api/v1/issues/{key}/comments",
 } as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];

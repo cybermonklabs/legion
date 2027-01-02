@@ -378,20 +378,27 @@ const issueCommentThreads: Endpoint = {
 const issueComments: Endpoint = {
   answer: (world, ask) => {
     const issue = heldIssue(world, named(issueComments, ask).key);
-    if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
-    const listed: Result<"/api/v1/issues/{key}/comments", "get"> = world.threads
-      .filter((held) => held.issue.key === issue.key)
+    const limit = Number(singleQuery(ask, "limit") ?? "50");
+    const offset = Number(singleQuery(ask, "offset") ?? "0");
+    const onDocument = (singleQuery(ask, "artifact") ?? "").trim() !== "";
+    const listed = world.threads
+      .filter((held) => !onDocument && held.issue.key === issue.key)
       .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
       .sort(
         (left, right) =>
           compareTimestamps(left.created_at, right.created_at) ||
           (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
       );
-    return answers(listed);
+    return answers({
+      items: listed.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: listed.length,
+    } satisfies Result<"/api/v2/issues/{key}/comments", "get">);
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/comments",
-  queries: ["artifact"],
+  path: "/api/v2/issues/{key}/comments",
+  queries: ["artifact", "limit", "offset"],
 };
 
 export const threadEndpoints: readonly Endpoint[] = [

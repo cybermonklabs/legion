@@ -444,26 +444,35 @@ test("a reply on an ask is kept: the answer holds the contract, and the ask and 
 
 test("the issue's comments read back a posted reply with its ask's other replies, in the contract's form", async () => {
   const running = fake();
-  const path = "/api/v1/issues/CORE-12/comments";
-  const before = await read<{ body: string }[]>(running, path);
+  const path = "/api/v2/issues/CORE-12/comments";
+  const before = await read<{ items: { body: string }[] }>(running, path);
 
   const posted = await reply(running, { ask_id: LEASE_ASK, body: "Listed **after** posting." });
 
   const { id } = (await posted.json()) as { id: string };
-  const listed = await read<{ body: string }[]>(running, path);
+  const { items: listed } = await read<{ items: { body: string }[] }>(running, path);
   const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
-  expect(before.map(({ body }) => body)).not.toContain("Listed **after** posting.");
+  expect(before.items.map(({ body }) => body)).not.toContain("Listed **after** posting.");
   expect(listed.map(({ body }) => body)).toEqual(thread.replies.map(({ body }) => body));
   expect(listed.at(-1)).toMatchObject({ ask_id: LEASE_ASK, body: "Listed **after** posting.", id });
   expect(listed.at(-1)).not.toHaveProperty("body_tree");
-  expect(await read(running, `${path}?artifact=some-document`)).toEqual([]);
+  expect(await read(running, `${path}?limit=1&offset=${listed.length - 1}`)).toEqual({
+    items: listed.slice(-1),
+    limit: 1,
+    offset: listed.length - 1,
+    total: listed.length,
+  });
+  expect(await read(running, `${path}?artifact=some-document`)).toMatchObject({
+    items: [],
+    total: 0,
+  });
   expect(await read(running, "/api/v2/issues/CORE-12/comment-threads?limit=20&person=in")).toEqual({
     items: [],
     limit: 20,
     offset: 0,
     total: 0,
   });
-  expect(await report(running)).toMatchObject({ checked: 6, offContract: [], unanswered: [] });
+  expect(await report(running)).toMatchObject({ checked: 7, offContract: [], unanswered: [] });
 });
 
 test("a comment read by id answers a posted reply in the contract's form, and an ask's id is not found", async () => {
@@ -1159,9 +1168,9 @@ test("ask reads order posted and seeded replies, and issue counts include each a
     "/api/v1/issues/CORE-12?artifacts=documents&versions=latest&referenced_by_count=none"
   );
   expect(issue).toMatchObject({ comment_count: 4 });
-  const comments = await read<{ ask_id: string; created_at: string }[]>(
+  const { items: comments } = await read<{ items: { ask_id: string; created_at: string }[] }>(
     running,
-    "/api/v1/issues/CORE-12/comments"
+    "/api/v2/issues/CORE-12/comments"
   );
   const times = comments.map(({ created_at }) => Date.parse(created_at));
   expect(comments).toHaveLength(4);

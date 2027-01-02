@@ -216,15 +216,19 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
+const V1_COMMENT_READS = {
+  comment: "/api/v1/comments/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+} as const;
+
 const MESSAGE_ROUTES = {
   agent: "/api/v1/agents/{session_id}/messages",
   issue: "/api/v1/issues/{key}/messages",
   issueThread: "/api/v1/issues/{key}/messages/{id}",
 } as const;
 
-const V1_COMMENT_READ = "/api/v1/comments/{id}";
-
-function inboxOpenReading(...reads: readonly string[]) {
+function inboxOpenReading(reads: readonly string[]) {
   return {
     "inbox-open": {
       ...currentRule("inbox-open"),
@@ -235,14 +239,14 @@ function inboxOpenReading(...reads: readonly string[]) {
 
 function messageSteps(...threadReads: readonly string[]) {
   return {
-    ...inboxOpenReading(
+    ...inboxOpenReading([
       ROUTES.ask,
-      ROUTES.issueComments,
+      V1_COMMENT_READS.issueComments,
       MESSAGE_ROUTES.issue,
-      ROUTES.artifactComments,
+      V1_COMMENT_READS.artifactComments,
       MESSAGE_ROUTES.agent,
-      ...threadReads
-    ),
+      ...threadReads,
+    ]),
     "live-send": {
       ...currentRule("live-send"),
       serverParts: [`Server POST ${MESSAGE_ROUTES.agent}`],
@@ -256,23 +260,33 @@ const BEFORE_FOCUSED_COMMENT: RecordFormat = {
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(V1_COMMENT_READ) },
+  steps: { ...CURRENT.steps, ...messageSteps(V1_COMMENT_READS.comment) },
 };
 const BEFORE_DIRECT_POSTS: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(V1_COMMENT_READ, MESSAGE_ROUTES.issueThread) },
+  steps: {
+    ...CURRENT.steps,
+    ...messageSteps(V1_COMMENT_READS.comment, MESSAGE_ROUTES.issueThread),
+  },
 };
 const BEFORE_V2_COMMENT_READ: RecordFormat = {
   ...CURRENT,
   steps: {
     ...CURRENT.steps,
-    ...inboxOpenReading(
+    ...inboxOpenReading([ROUTES.ask, ...Object.values(V1_COMMENT_READS), ROUTES.live]),
+  },
+};
+const BEFORE_V2_COMMENT_LISTS: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    ...inboxOpenReading([
       ROUTES.ask,
-      V1_COMMENT_READ,
-      ROUTES.issueComments,
-      ROUTES.artifactComments,
-      ROUTES.live
-    ),
+      ROUTES.comment,
+      V1_COMMENT_READS.issueComments,
+      V1_COMMENT_READS.artifactComments,
+      ROUTES.live,
+    ]),
   },
 };
 
@@ -324,7 +338,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
   ["8", BEFORE_V2_COMMENT_READ],
-  ["9", CURRENT],
+  ["9", BEFORE_V2_COMMENT_LISTS],
+  ["10", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -584,7 +599,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 9.`;
+const FORMAT = `${FORMAT_PREFIX} 10.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
