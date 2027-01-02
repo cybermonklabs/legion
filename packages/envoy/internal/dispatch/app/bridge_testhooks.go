@@ -18,7 +18,7 @@ func MountForTest(mux api.RouteMux, lifetime context.Context, deps core.Deps) *a
 func (c Composition) MountForTest(mux api.RouteMux, lifetime context.Context) *api.ServerForTest {
 	var served *api.ServerForTest
 	c.mount(mux, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		served = api.RegisterForTest(mux, lifetime, deps)
+		served = api.RegisterWithForTest(mux, lifetime, deps, core.PackageRegistries())
 		return api.ServerBackgroundForTest(served)
 	})
 	return served
