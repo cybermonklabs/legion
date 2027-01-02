@@ -85,6 +85,7 @@ function publish(name: string, commit: string, digest: string): void {
   mkdirSync(join(files, "usr/local/bin"), { recursive: true });
   serverBinary(join(files, "usr/local/bin/envoy-dispatch"), `image ${name}`);
   serverBinary(join(files, "usr/local/bin/envoy-broker"), `broker ${name}`);
+  serverBinary(join(files, "usr/local/bin/envoy-listener"), `listener ${name}`);
   webDist(join(files, "srv/dispatch-web"), name);
   run(["tar", "-cf", join(root, "image.tar"), "-C", files, "usr", "srv"], fixtures);
   writeFileSync(join(root, "commit"), commit);

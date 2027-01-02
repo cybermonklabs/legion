@@ -48,6 +48,7 @@ if [[ -e "$out" || -L "$out" ]]; then
         -f "$out/COMMIT" && ! -L "$out/COMMIT" && "$(<"$out/COMMIT")" =~ ^[[:xdigit:]]{40}$ &&
         -f "$out/envoy-dispatch" && -s "$out/envoy-dispatch" && -x "$out/envoy-dispatch" && ! -L "$out/envoy-dispatch" &&
         -f "$out/envoy-broker" && -s "$out/envoy-broker" && -x "$out/envoy-broker" && ! -L "$out/envoy-broker" &&
+        -f "$out/envoy-listener" && -s "$out/envoy-listener" && -x "$out/envoy-listener" && ! -L "$out/envoy-listener" &&
         -f "$out/web/index.html" && -s "$out/web/index.html" && ! -L "$out/web" && ! -L "$out/web/index.html" ]]; then
     exit 0
   fi
@@ -90,23 +91,32 @@ case "$tool" in
       fail 'The image has no OCI revision label.'
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'
     mkdir -- "$scratch/rootfs"
+    set +e
     crane export ${platform[@]+"${platform[@]}"} "$image" - | tar -xf - -C "$scratch/rootfs" -- \
-      usr/local/bin/envoy-dispatch usr/local/bin/envoy-broker srv/dispatch-web
-    mv -- "$scratch/rootfs/usr/local/bin/envoy-dispatch" "$scratch/rootfs/usr/local/bin/envoy-broker" "$stage/"
+      usr/local/bin/envoy-dispatch usr/local/bin/envoy-broker usr/local/bin/envoy-listener srv/dispatch-web
+    exported=("${PIPESTATUS[@]}")
+    set -e
+    ((exported[0] == 0)) || fail "crane could not export $image (exit ${exported[0]})."
+    for part in envoy-dispatch envoy-broker envoy-listener; do
+      [[ -f "$scratch/rootfs/usr/local/bin/$part" ]] || fail "The image lacks /usr/local/bin/$part."
+      mv -- "$scratch/rootfs/usr/local/bin/$part" "$stage/"
+    done
+    [[ -d "$scratch/rootfs/srv/dispatch-web" ]] || fail 'The image lacks /srv/dispatch-web.'
     mv -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
     ;;
   docker)
     container=$(docker create ${platform[@]+"${platform[@]}"} --entrypoint /bin/false "$image")
     commit=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'
-    docker cp "$container:/usr/local/bin/envoy-dispatch" "$stage/envoy-dispatch"
-    docker cp "$container:/usr/local/bin/envoy-broker" "$stage/envoy-broker"
+    for part in envoy-dispatch envoy-broker envoy-listener; do
+      docker cp "$container:/usr/local/bin/$part" "$stage/$part" || fail "The image lacks /usr/local/bin/$part."
+    done
     mkdir -- "$stage/web"
     docker cp "$container:/srv/dispatch-web/." "$stage/web/"
     ;;
 esac
 
-for part in envoy-dispatch envoy-broker web/index.html; do
+for part in envoy-dispatch envoy-broker envoy-listener web/index.html; do
   [[ -f "$stage/$part" && -s "$stage/$part" && ! -L "$stage/$part" ]] ||
     fail "The image lacks a nonempty regular $part."
 done
@@ -115,8 +125,8 @@ printf '%s\n' "$digest" >"$stage/DIGEST"
 printf '%s\n' "$commit" >"$stage/COMMIT"
 printf '%s\n' "$platform_name" >"$stage/PLATFORM"
 mkdir -p -- "$out"
-cp -- "$stage/envoy-dispatch" "$stage/envoy-broker" "$out/"
-chmod 0755 "$out/envoy-dispatch" "$out/envoy-broker"
+cp -- "$stage/envoy-dispatch" "$stage/envoy-broker" "$stage/envoy-listener" "$out/"
+chmod 0755 "$out/envoy-dispatch" "$out/envoy-broker" "$out/envoy-listener"
 cp -R -- "$stage/web" "$out/web"
 cp -- "$stage/DIGEST" "$out/DIGEST"
 cp -- "$stage/COMMIT" "$out/COMMIT"
