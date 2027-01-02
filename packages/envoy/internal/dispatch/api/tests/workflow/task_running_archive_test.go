@@ -493,6 +493,57 @@ func checkCancellationKeepsBoundPull(t *testing.T, revisedRole string) {
 	t.Logf("Cancellation archived exact bound head %s at remote tag %s on task %s and replayed without another tag read", head, tag, slot.Key)
 }
 
+// TestCancellationArchiveOfABoundTaskMustNameItsHead cancels a task bound to an open pull before any
+// report, with a verified tag that reaches the pull's head but an archive that names an older commit.
+// Dispatch refuses the archive, names the head it must keep, and leaves the plan and the task as they were.
+func TestCancellationArchiveOfABoundTaskMustNameItsHead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, pull = apitest.DispositionRepo, 73
+	const head, older = apitest.LifecycleNextHead, apitest.TaskWorkflowHead
+	const tag = "cancelled-bound-pull"
+	rig.ServeTaskPullIdentity(repo, pull)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	apitest.WriteHead(t, rig.Database, repo, pull, head, "open", rig.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	const obsolete = "The change is now obsolete."
+	doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work role=\"implementer\"}\nComplete this open pull request.\n:::\n", obsolete)
+	path := "/plans/" + uuid.NewString()
+	apitest.WantStatus(t, "select the task bound to an open pull", rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc, "version": 1,
+		"tasks": []map[string]any{{"id": "work", "role": "implementer", "repository": repo, "pull_request": pull, "merges": false}},
+	}), http.StatusOK)
+	before := readTaskWorkflowOf(t, rig)
+	slot := apitest.TaskSlotIn(t, *before, "work")
+	reads := serveTaskArchiveTag(t, rig, repo, tag, head)
+	var comparisons atomic.Int32
+	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/compare/"+older+"..."+head, func(w http.ResponseWriter, _ *http.Request) {
+		comparisons.Add(1)
+		fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, older)
+	})
+	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
+	serveTaskArchivePullHead(rig, repo, pull, repositoryID, pullID, head)
+	answer := rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []any{},
+		"cancellations": []map[string]string{{"task": "work", "reason": obsolete}},
+		"archives":      []workflowstore.TaskArchive{{Task: slot.Key, Repository: repo, Tag: tag, Commit: older}},
+	})
+	if answer.Code != http.StatusBadRequest || reads.Load() != 1 || comparisons.Load() == 0 {
+		t.Fatalf("an archive of older commit %s must be refused for bound head %s after one tag read and a comparison: HTTP %d %s (%d tag reads, %d comparisons)",
+			older, head, answer.Code, answer.Body, reads.Load(), comparisons.Load())
+	}
+	if code, text := testserver.RefusalOf(t, answer); code != apicode.PlanInput.Name() ||
+		!strings.Contains(text, "exact bound revision") || !strings.Contains(text, head) {
+		t.Fatalf("archive refusal = %s %q, want PlanInput for an exact bound revision that names head %s", code, text, head)
+	}
+	after := readTaskWorkflowOf(t, rig)
+	if !reflect.DeepEqual(before.Plan, after.Plan) || !reflect.DeepEqual(before.Tasks, after.Tasks) ||
+		!reflect.DeepEqual(before.Attempts, after.Attempts) {
+		t.Fatalf("refusing the archive of an older commit changed the workflow: %+v", after)
+	}
+}
+
 func TestCancellationOfAnUnreportedBoundTaskNeedsDispositionBesideAnotherTask(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"open", "closed", "merged"} {
