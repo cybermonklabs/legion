@@ -57,8 +57,8 @@ func TestAReadEntrysRunMintsATokenThatOnlyReads(t *testing.T) {
 		name, scope, projectScope string
 	}{
 		{name: "a trade asking no scope", projectScope: oauthwire.ProjectScopeNone},
-		{name: "a trade asking the scope read", scope: oauthwire.ScopeRead, projectScope: oauthwire.ProjectScopeReadNone},
-		{name: "a trade asking the whole scope", scope: oauthwire.Scope, projectScope: oauthwire.ProjectScopeNone},
+		{name: "a trade asking the scope read", scope: "read", projectScope: "read-none"},
+		{name: "a trade asking the whole scope", scope: oauthwire.Scope, projectScope: "none"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			form := f.readRun(t, strings.ReplaceAll(c.name, " ", "-"), nil)
@@ -71,8 +71,10 @@ func TestAReadEntrysRunMintsATokenThatOnlyReads(t *testing.T) {
 				t.Errorf("exchange answered token_type %v, want DPoP", body["token_type"])
 			}
 			answer := f.introspected(t, token)
-			if !answer.Active || answer.Scope != oauthwire.ScopeRead || answer.ProjectScope != c.projectScope {
-				t.Fatalf("Introspect = %+v: want a live token of the OAuth scope %q alone and the project scope %q", answer, oauthwire.ScopeRead, c.projectScope)
+			// The wire's own words, not the constants that mint them: "read" is the one OAuth scope
+			// Dispatch serves a reader.
+			if !answer.Active || answer.Scope != "read" || answer.ProjectScope != c.projectScope {
+				t.Fatalf("Introspect = %+v: want a live token of the OAuth scope %q alone and the project scope %q", answer, "read", c.projectScope)
 			}
 			if answer.Person != "" || len(answer.Projects) != 0 || answer.CI != nil {
 				t.Fatalf("Introspect = %+v: want no person, no project and no run", answer)

@@ -182,17 +182,45 @@ func TestNewRefusesAReadEntryItCannotServe(t *testing.T) {
 	}
 }
 
+// The broker builds one exchange.Set from every provider's listings at start; a second identity
+// that fixes the read entry's session must be refused there, or either could hold the name.
 func TestTheReadEntryReservesItsSession(t *testing.T) {
-	p := reading(t)
-	for _, listing := range p.Listings() {
-		if listing.Principal == readPrincipal {
-			if listing.Session != exchange.FixedSessions(readSession) || listing.Service != readService || listing.Person != "" || listing.Project != "" {
-				t.Fatalf("the read entry's listing = %+v, want its session and service fixed and no person or project", listing)
-			}
-			return
-		}
+	if _, err := exchange.NewSet(reading(t).Listings()); err != nil {
+		t.Fatalf("exchange.NewSet of the read entry beside an ordinary entry: %v", err)
 	}
-	t.Fatalf("no listing names %s among %+v", readPrincipal, p.Listings())
+	p, err := github.New(github.Config{
+		Workflows: []github.WorkflowEntry{{Repository: repository, Workflow: nightly, Ref: ref, Project: project, Person: person, Session: readSession}},
+		Reads:     []github.ReadEntry{readEntry()},
+	})
+	if err == nil {
+		_, err = exchange.NewSet(p.Listings())
+	}
+	if err == nil || !strings.Contains(err.Error(), strconv.Quote(readSession)) || !strings.Contains(err.Error(), readSetting) {
+		t.Fatalf("start with an ordinary entry that fixes the read entry's session %q = %v; want a refusal naming the session and %s", readSession, err, readSetting)
+	}
+}
+
+// A read entry may list the workflow a result entry's recorder is called from: the recorder's job
+// is written in its own file, at its own ref, so the run is the result entry's, not the reader's.
+func TestAReadEntryLeavesTheResultRunsOfItsWorkflowToTheirEntry(t *testing.T) {
+	entry := readEntry()
+	entry.Workflow = resultsCaller
+	p, err := github.New(github.Config{Results: []github.ResultEntry{resultEntry(resultsPattern)}, Reads: []github.ReadEntry{entry}})
+	if err != nil {
+		t.Fatalf("github.New of a read entry of %s beside the result entry it calls: %v", resultsCaller, err)
+	}
+	const branch = "refs/heads/legion/ACME-1"
+	claims, err := decide(p, resultRunToken(branch), "", nil)
+	run := resultRun(branch)
+	want := exchange.Claims{Session: resultsSession, Person: person, Scope: exchange.ProjectScopeResults, Projects: []string{project}, Principal: resultsPrincipal, CI: &run}
+	if err != nil || !sameClaims(claims, want) {
+		t.Fatalf("Decide(a run of %s on %s whose job is written in %s) = %+v, %v; want the result entry's %+v", resultsCaller, branch, resultsWorkflow, claims, err, want)
+	}
+	other := resultRunToken(branch)
+	other["job_workflow_ref"] = repository + "/.github/workflows/other.yaml@" + ref
+	if _, err := decide(p, other, "", nil); !errors.Is(err, exchange.ErrNoEntry) {
+		t.Errorf("Decide(a run of %s whose job is written in a file no entry lists) = %v, want %v", resultsCaller, err, exchange.ErrNoEntry)
+	}
 }
 
 func TestLoadReadsTheReadWorkflows(t *testing.T) {
