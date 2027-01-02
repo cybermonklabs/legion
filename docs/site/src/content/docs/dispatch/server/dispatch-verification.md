@@ -22,11 +22,13 @@ An entry does not change the merge window's approval settings.
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request, and `dispatch verification --repo <owner/name> --pr <n>` prints it, with its `revision` on the first line.
 With no other key, the answer is the newest decision that the verification writer stored of the pull request, the one of the highest `revision`, as it was stored: its `head` is the head it was decided at, which can be an earlier head than the pull request's head now until the writer decides the new one.
 Where the writer stored no decision of the pull request, the route makes a decision for the read at the head that Dispatch stores for the pull request, and its `revision` is 0.
-`revision=<r>` (`--revision <r>`) answers the stored decision of that revision, and `404 NOT_FOUND` where that revision is no stored decision of this pull request.
+`revision=<r>` (`--revision <r>`) answers the stored decision of that revision whatever the pull request's state is now, closed included, so the link that a posted check run gives to it keeps answering.
+It answers `404 NOT_FOUND` only where no stored decision of this pull request has that revision, and it shows the stored decision as the caller may see that decision's own issue.
 `live=true` (`--live`) answers a decision made for the read, with `revision` 0, whatever the writer stored.
 A `revision` below 1, or `revision` beside `live=true`, answers `400 INVALID_QUERY`, and the command refuses both before it sends a request.
 Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived; the route stores nothing of it, so its next read decides again.
-The writer stores a decision only as the merge gate's rule for a write (`lockMergeEvidence`) holds it: it takes the locks of the owners of the decision's evidence, reads the workflow again under them, and writes only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+The writer takes no lock on the evidence of a decision: it decides each pull request at a head twice, in two separate reads, and where the two decisions differ it stores and posts nothing at that head.
+It keeps the marks of the head's issues and tries again later, after a wait that doubles with each failed try, up to five minutes.
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record, and no writer runs.
 Any other value refuses startup.
@@ -34,7 +36,7 @@ The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification
 
 The pull request's issue is the one that its stored head row names, else the least issue key of another repository that links the pull request, where that row was not read through another repository.
 The SQL function `verification_pr_issue(repo, number)` holds that rule, so each reader of the decision finds the same issue.
-A pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`, whether or not the writer stored a decision of it.
+A read with no `revision` of a pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`, whether or not the writer stored a decision of it.
 
 The decision passes when nothing is missing.
 Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
