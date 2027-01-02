@@ -86,9 +86,9 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
+  type ListedTopics,
   linesOfNames,
   linesOfWishes,
-  type ListedTopics,
   listOfLibraryAfter,
   lossNotice,
   lostProjectsNotice,
