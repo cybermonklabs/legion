@@ -1,6 +1,7 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
 import { nonInterruptingSublistJoin, opensWithSecondBlock } from "./empty-list-paragraph.js";
-import { engineReader, indexIn } from "./hard-break-before-html.js";
+import { engineReader } from "./engine-reader.js";
+import { indexIn } from "./hard-break-before-html.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -175,7 +176,7 @@ export function noteFootnotesThatSpaceItems<Root extends Parent>(
 function spelledIn(state: State, name: string): Spelled {
   const spelled = spelledByName.get(state)?.get(referringKey(name));
   if (spelled === undefined) {
-    throw new Error("A footnote is written before noteFootnoteReferences read its document");
+    throw new Error("The root handler noted no references: wrap it in preparedRoot");
   }
   return spelled;
 }

@@ -51,7 +51,11 @@ var plainBytes = func() (plain [256]bool) {
 }()
 
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !plainBytes[char]
+	return char < utf8.RuneSelf && !plainBytes[char] || codedBesideMark(char)
+}
+
+func codedBesideMark(char rune) bool {
+	return char != '\n' && char != '\v' && jsWhitespace(char)
 }
 
 func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
@@ -59,11 +63,10 @@ func needsInlineEscape(value string, offset int, char rune, context *escapeConte
 	switch char {
 	case '\\':
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\r' ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
-				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
+			offset+1 < len(value) && codedBesideMark(firstRune(value[offset+1:])) &&
+				needsInlineEscape(value, offset+1, firstRune(value[offset+1:]), context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
@@ -111,7 +114,7 @@ func needsInlineEscape(value string, offset int, char rune, context *escapeConte
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return false
+		return codedBesideMark(char) && (offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
 	}
 }
 
@@ -122,6 +125,9 @@ func escaped(char rune) string {
 	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
+		if codedBesideMark(char) {
+			return fmt.Sprintf("&#x%X;", char)
+		}
 		return "\\" + string(char)
 	}
 }
@@ -753,7 +759,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil, convert); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1
