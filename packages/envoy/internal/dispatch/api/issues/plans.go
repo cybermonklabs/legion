@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,7 +31,7 @@ import (
 )
 
 func (s *Server) authorizeStoredPlanEdit(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
-	input := core.PlanRecordInput(request.Body.(plans.PlanRecordInput))
+	input := core.PlanRecordInput(request.Body.(model.PlanRecordInput))
 	if input.PreviousVersion == nil {
 		return stored, nil
 	}
@@ -47,11 +46,10 @@ func (s *Server) authorizeStoredPlanEdit(ctx context.Context, request *routing.R
 			return nil, err
 		}
 	}
-	project, err := request.Callers.Project()
+	writer, err := core.WriterAs(request.Callers, caller, actor.Recorded())
 	if err != nil {
 		return nil, err
 	}
-	writer := core.IssueWriter{Actor: actor.Recorded(), Credential: caller.Credential, Caller: caller, CallerProject: project.(core.ProjectTie)}
 	key, tasks := request.PathValue("key"), input.StoreTasks()
 	_, taskForm := input.PlanForm(tasks)
 	if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {

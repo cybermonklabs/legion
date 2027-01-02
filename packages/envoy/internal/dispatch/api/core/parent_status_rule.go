@@ -87,14 +87,23 @@ func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (Issu
 	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
 }
 
-// WriterOf is RequestWriter for the handler of a module, which gets its caller from callers and no
-// request.
-func WriterOf(callers routing.Callers, supplied *model.Actor) (IssueWriter, error) {
-	caller, _, err := callers.Admitted()
+// WriterAs is IssueWriterAs for the handler of a module, which gets its caller from callers and no request.
+func WriterAs(callers routing.Callers, caller, actor model.Actor) (IssueWriter, error) {
+	project, err := callers.Project()
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	project, err := callers.Project()
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: project.(ProjectTie)}, nil
+}
+
+// WriterOf is RequestWriter for the handler of a module.
+func WriterOf(callers routing.Callers, supplied *model.Actor) (IssueWriter, error) {
+	admitted, _, err := callers.Admitted()
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	caller := admitted.(model.Actor)
+	writer, err := WriterAs(callers, caller, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
@@ -102,8 +111,8 @@ func WriterOf(callers routing.Callers, supplied *model.Actor) (IssueWriter, erro
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	actor := caller.(model.Actor)
-	return IssueWriter{Actor: recorded.(model.Actor), Credential: actor.Credential, Caller: actor, CallerProject: project.(ProjectTie)}, nil
+	writer.Actor = recorded.(model.Actor)
+	return writer, nil
 }
 
 type StatusChangeOptions struct {

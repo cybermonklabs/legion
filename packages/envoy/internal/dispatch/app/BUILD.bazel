@@ -14,8 +14,6 @@ go_library(
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",
-        "plans.go",
-        "priorities.go",
         "sets.go",
         "table_testhooks.go",
     ],

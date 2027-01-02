@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -21,7 +22,7 @@ func PlanOperations(server func() *core.Server) []routing.Binding {
 				return core.IssueProject(ctx, server().Database(), path.PathValue("key"))
 			},
 			KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
-				return routing.KeyedRule{Unkeyed: true, KeyedInInvocation: true}, request.Body.(plans.PlanRecordInput).PreviousVersion != nil
+				return routing.KeyedRule{Unkeyed: true, KeyedInInvocation: true}, request.Body.(model.PlanRecordInput).PreviousVersion != nil
 			},
 			AuthorizeStoredSuccess: func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 				return (&Server{Server: server()}).authorizeStoredPlanEdit(ctx, request, stored)

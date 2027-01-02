@@ -9,7 +9,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -72,7 +71,7 @@ var Write = routing.Declare(Operations, routing.Operation[WriteInput, WriteAnswe
 			"returns 409 RUN_REPORT_CONFLICT if the selected plan changed while the cancellation was being written. A " +
 			"positional plan cannot replace the selected task workflow (400 PLAN_INPUT). If dependencies changed during " +
 			"selection, read them again (409 RUN_REPORT_CONFLICT). " +
-			DependencyConflictText +
+			apicode.DependencyGraphMovedText +
 			"For a positional record, the actor must be session legion-daemon:<PROJECT> of the issue's project, or session " +
 			"legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that " +
 			"session (403 STEP_WRITER otherwise, or 403 ACTOR_SESSION_MISMATCH where the token proves another session). " +
@@ -124,19 +123,10 @@ type WriteInput struct {
 	routing.Chain
 	Issue string `path:"key"`
 	ID    string `path:"id"`
-	Body  PlanRecordInput
+	Body  model.PlanRecordInput
 }
 
 type WriteAnswer struct{ Body model.PlanRecord }
-
-type PlanRecordInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.PlanWrite
-}
-
-// QualifiedNeedReaderFloor is the lowest block schema whose processes read the needs of a plan into other
-// issues beside the links between issues (package legionkit, qualified_need_fleet.go).
-const QualifiedNeedReaderFloor = 25
 
 // QualifiedNeedText says when a plan write adds a need into another issue. The build's own gate,
 // pmdoc.CanIntroduceQualifiedPlanNeed, compares the block schema it runs with the
@@ -145,12 +135,7 @@ const QualifiedNeedReaderFloor = 25
 var QualifiedNeedText = fmt.Sprintf("A task can keep a need into another issue that it holds in the selected plan. "+
 	"Dispatch adds a new need into another issue, of a task or of a whole issue, only when the block schema it runs "+
 	"lets it write one. The deployment must also confirm that every Dispatch process that serves this database runs "+
-	"block schema %d or later. Otherwise the write is 400 PLAN_INPUT. ", QualifiedNeedReaderFloor)
-
-// DependencyConflictText says how a write of parents or dependencies ends that other writes keep
-// overtaking.
-const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
-	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
+	"block schema %d or later. Otherwise the write is 400 PLAN_INPUT. ", model.QualifiedNeedReaderFloor)
 
 // PlanEventText says what a plan write appends and publishes, and when a write sent again answers what the
 // first did.

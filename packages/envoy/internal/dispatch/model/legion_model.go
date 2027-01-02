@@ -231,6 +231,15 @@ type PlanAttester = report.PlanAttester
 // (both null for the source default, a plan the Legion daemon selected itself), and its tasks.
 type PlanRecord = report.PlanRecord
 
+type PlanRecordInput struct {
+	Actor *Actor `json:"actor"`
+	report.PlanWrite
+}
+
+// QualifiedNeedReaderFloor is the lowest block schema whose processes read the needs of a plan into other
+// issues beside the links between issues (package legionkit, qualified_need_fleet.go).
+const QualifiedNeedReaderFloor = 25
+
 // PlanAttemptSummary names the attempt of one plan task and whether it is running or waiting.
 type PlanAttemptSummary = report.PlanAttemptSummary
 
