@@ -646,22 +646,48 @@ func (p *pacedLaunchRig) theRootLeaves(leave rootLeave) {
 	}
 }
 
+func TestAPlansWorkerNamedLikeTheRetroStartsNoMoreOnceItsIssueCloses(t *testing.T) {
+	t.Parallel()
+	for role, spawns := range map[claim.Role]int{claim.RoleImplementer: 0, claim.RoleRetro: 1} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t, "")
+			worker, err := claim.AgentToken(p.project, p.issue, claim.Agent(taskSlotName(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0]))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.st.AdmitTaskClaim(p.ctx, supervise.Claim{Token: worker, Project: p.project, Issue: p.issue, Tree: p.issue,
+				Role: role, State: supervise.StateQueued}); err != nil {
+				t.Fatal(err)
+			}
+			p.closeTheIssue()
+			p.deliverSettled()
+			if got := len(p.rt.CallsOf("Spawn")); got != spawns {
+				t.Fatalf("after the close the stored %s with the retro's name got %d processes, want %d", role, got, spawns)
+			}
+		})
+	}
+}
+
 func TestAPlansWorkerKeyedLikeTheRetroIsAnotherAgent(t *testing.T) {
 	t.Parallel()
-	agent := func(task, role, key string) string {
-		return taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{ID: task, TaskKey: task,
-			Definition: dispatch.WorkflowTask{ID: task, Role: role, Agent: key}})
+	slot := func(task, role, key string) string {
+		return taskSlotName(taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{ID: task, TaskKey: task,
+			Definition: dispatch.WorkflowTask{ID: task, Role: role, Agent: key}}))
 	}
-	retro := agent("generated/retro/1/default/build", "retro", "")
-	worker := agent("default/build", "implementer", retro)
-	if worker == retro || worker == agent("default/build", "implementer", "") {
-		t.Fatalf("an implementer whose key is the retro's agent %s is the agent %s, want one of its own", retro, worker)
+	const task = "generated/retro/1/default/build"
+	retro := slot(task, "retro", "")
+	for name, key := range map[string]string{"the retro's agent": retro, "the key of the retro's task": task} {
+		worker := slot("default/build", "implementer", key)
+		if worker == retro || worker == slot("default/build", "implementer", "") {
+			t.Errorf("an implementer whose key is %s, %s, has the slot %s, want one of its own", name, key, worker)
+		}
+		if again := slot("default/repair", "implementer", key); again != worker {
+			t.Errorf("two tasks with the key %s have the slots %s and %s, want one agent", key, worker, again)
+		}
 	}
-	if again := agent("default/repair", "implementer", retro); again != worker {
-		t.Fatalf("two tasks with one key are the agents %s and %s, want one agent", worker, again)
-	}
-	if builder := agent("default/build", "implementer", "builder"); builder != "builder" {
-		t.Fatalf("an implementer with the key builder is the agent %s", builder)
+	if builder := slot("default/build", "implementer", "builder"); builder != "builder" {
+		t.Errorf("an implementer with the key builder has the slot %s", builder)
 	}
 }
 

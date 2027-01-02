@@ -297,7 +297,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		}
 	}
 	if err := q.work.letWithdrawnRetrosGo(ctx, snapshot); err != nil {
-		return err
+		return q.withUnstoredEvent(ctx, hint, events, err)
 	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })

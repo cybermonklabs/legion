@@ -699,7 +699,7 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
 }
 
-var taskDigestName = regexp.MustCompile(`^task-[0-9a-f]{24}$`)
+var generatedAgentKey = regexp.MustCompile(`^(task-[0-9a-f]{24}$|generated/)`)
 
 func taskDigest(of string) string {
 	sum := sha256.Sum256([]byte(of))
@@ -793,8 +793,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		return string(claim.RoleArchitect)
 	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
-	if taskDigestName.MatchString(key) {
-		key = taskDigest(key)
+	if generatedAgentKey.MatchString(key) {
+		key = taskDigest("agent/" + key)
 	}
 	for prior := attempt.Previous; prior != ""; {
 		a, found := taskAttemptOf(snapshot, prior)
