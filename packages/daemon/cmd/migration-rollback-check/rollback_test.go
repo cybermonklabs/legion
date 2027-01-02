@@ -3351,6 +3351,58 @@ func TestACheckAfterARefusedStatementRefusesOnItsOwn(t *testing.T) {
 	}
 }
 
+// TestARecordOfAStatementWhoseRefusalNamesACheckAfterADoBlockAcceptsIt runs check on a DO block and
+// then a statement that adds a CHECKed column. Under no record the check refuses; under a record of
+// each finding it prints, the check passes. The statement's refusal for another reason, ENABLE ROW
+// LEVEL SECURITY, names the CHECK after the DO block under the statement's finding, so it replaces
+// the evaluator's refusal of a CHECK it cannot decide, as it does where the statement refuses for
+// nothing else. The controls are a CHECK the evaluator passes, the statement without the other
+// reason, and the other reason with no DO block before it.
+func TestARecordOfAStatementWhoseRefusalNamesACheckAfterADoBlockAcceptsIt(t *testing.T) {
+	const do = "do $$ begin end $$;"
+	const undecided = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1)), enable row level security;"
+	const passes = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;"
+	const alone = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1));"
+	finding := regexp.MustCompile(`(?m)^record finding: (.+)$`)
+	doFinding := "DO sha256:" + fileSum(do)
+	for _, tc := range []struct {
+		name, before, alter string
+		want                []string
+	}{
+		{"an undecided CHECK after a DO block in a statement refused for another reason", do, undecided, []string{"ALTER TABLE sha256:" + fileSum(undecided), doFinding}},
+		{"control: a CHECK the evaluator passes after a DO block in a statement refused for another reason", do, passes, []string{"ALTER TABLE sha256:" + fileSum(passes), doFinding}},
+		{"control: an undecided CHECK after a DO block in a statement refused for nothing else", do, alone, []string{"ALTER TABLE sha256:" + fileSum(alone), doFinding}},
+		{"control: a statement refused for another reason with no DO block before it", "", passes, []string{"ALTER TABLE sha256:" + fileSum(passes)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := strings.TrimPrefix(tc.before+"\n"+tc.alter+"\n", "\n")
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if err == nil {
+				t.Fatalf("check under no record passed, want a refusal; output %q", out.String())
+			}
+			var got []string
+			for _, m := range finding.FindAllStringSubmatch(out.String()+"\n"+err.Error(), -1) {
+				if !slices.Contains(got, m[1]) {
+					got = append(got, m[1])
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("findings under no record = %q, want %q; refusal %v", got, tc.want, err)
+			}
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+				findings: got, reason: "the audit of the CHECK"})
+			out.Reset()
+			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
+				t.Errorf("check under a record of %q = %v, want no refusal; output %q", got, err, out.String())
+			}
+		})
+	}
+}
+
 // TestOnlyARefusedStatementThatCanOutlastItsMigrationReachesTheNext classifies one refused statement
 // of each kind. A SET or RESET ends with its migration, whose session ends with DISCARD ALL, and a
 // CREATE TRIGGER changes no type or operator, so none reaches a later migration. A DO block can.
