@@ -476,8 +476,15 @@ func main() {
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
 		Paths:            paths.inTokens(),
+
+		AgentTokenSessions: cfg.AgentTokenSessions,
 	}, oauthStore)
 	fatal(err)
+	if cfg.AgentTokenSessions {
+		slog.Info("tokens for sessions with an agent token", "state", "on", "detail", "BROKER_AGENT_TOKEN_SESSIONS is true: POST /v1/session-tokens gives a session a token of the hub for an agent token that Dispatch has checked")
+	} else {
+		slog.Info("tokens for sessions with an agent token", "state", "off", "detail", "BROKER_AGENT_TOKEN_SESSIONS is not true: POST /v1/session-tokens gives no session a token")
+	}
 	if provider.DeviceGrant() {
 		slog.Info("machine login device grant", "state", "on", "verification_uri", redact.URL(cfg.MachineLoginURL))
 	} else {

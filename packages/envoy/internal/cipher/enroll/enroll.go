@@ -121,6 +121,7 @@ const (
 type SessionBinder interface {
 	BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error)
 	PairedWith(principal string) []string
+	LockSessionName(ctx context.Context, session string) error
 	DeclaresHandover(session, from, to string) bool
 }
 
@@ -548,6 +549,11 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	origins, err := s.admitCreate(ctx, tx, cred, in)
 	if err != nil {
 		return Enrollment{}, false, err
+	}
+	if s.Sessions != nil && in.SessionID != nil && *in.SessionID != "" {
+		if err := s.Sessions.LockSessionName(oauthstore.WithTx(ctx, tx), *in.SessionID); err != nil {
+			return Enrollment{}, false, err
+		}
 	}
 	taken, err := s.bindSessionName(ctx, tx, in)
 	if err != nil {

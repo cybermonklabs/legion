@@ -492,6 +492,39 @@ either: its connections stay until their logins end, 10 minutes at most.
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
+**Tokens for sessions on a person's own machine** are off until `BROKER_AGENT_TOKEN_SESSIONS=true`.
+With it, Dispatch can ask at `POST /v1/session-tokens` for a token of the hub for a session that has shown Dispatch an agent token of its person.
+The token opens the hub and nothing else, is bound to the session's own key, and is good for an hour at most and never longer than the agent token.
+Off, which is the default, the route gives no token and spends no proof.
+It still answers 400 to a body that it cannot read and 403 for a person whom Dispatch holds, or 503 while it cannot find that out.
+Every other request gets `409 NATIVE_PATH_REQUIRED`, as on a stack that does not offer the native path.
+
+Before you turn it on, see that each of these holds:
+
+- Dispatch keeps a session's name for the person who used it first, whoever asks for it, also after the broker's own record of the name has expired.
+  So another person gets no token for that name, and none of the messages that wait for it.
+- Every broker of the stack runs this release before Dispatch tells it of an agent token that ends.
+  An older broker refuses such a loss, and every other loss in the same request with it.
+- Dispatch tells the broker of each agent token that ends, as a loss with `agent_token` at `POST /v1/access-losses`, and the losses arrive: `envoy_dispatch_access_loss_oldest_seconds` at Dispatch goes back to 0 after one.
+- The broker gives no new token for an agent token that has ended, also after a restart, since the end stands in its database.
+  A database that was restored from a backup does not know the ends since then, so Dispatch itself must still refuse an agent token that was revoked after the backup.
+  `envoy-broker after-restore` ends the access tokens and the read tokens in that database, and so each token that this route gave.
+  It leaves machine logins and refresh tokens, which the next step of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) ends.
+- The open connections of an agent token that is revoked close within 10 seconds on every server that takes connections: `BROKER_NATS_SERVER_NAMES` names all of them, and `BROKER_NATIVE_NATS_SERVER_NAMES` those of a second set.
+  On a server that the broker does not ask, a connection stays until its login ends, 15 minutes at most.
+- No broker that serves the stack, and none that you could go back to, opens a secret with such a token.
+
+To turn it on, set it on every broker of the stack and start each again.
+The broker refuses to start with it where `BROKER_PROJECT_ACCESS_URL` is not set.
+The start logs `tokens for sessions with an agent token state=on`.
+To turn it off, unset it and start each again: no session gets a new token, and those that were given run out within an hour.
+To end them at once, revoke their agent tokens in Dispatch.
+
+Once Dispatch tells of agent tokens that end, do not go back to a release from before this one: keep a broker that takes such a loss, and repair a fault in a newer release.
+An older broker starts on the migrated database, but it refuses each request that tells of such an end, with every other loss in it.
+Dispatch then tells all of them again, and until a broker takes them, the tokens of a person who lost a project stay good.
+Turning the setting off and waiting an hour does not make the way back safe, since Dispatch can still have such an end to tell.
+
 **To end one pod, or the tokens of a Google service account or an AWS role**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
@@ -2596,6 +2629,7 @@ These steps leave open:
 
 - a pod, a machine or a workflow run that trades its own identity under an entry that names the person, such as one of `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_WORKFLOWS`: stop it, or take the entry out;
 - the person's browser sessions and personal agent tokens in Dispatch, which count again when Dispatch is back: end them there;
+- a token of the hub that a session of theirs got for an agent token (`BROKER_AGENT_TOKEN_SESSIONS`), which opens the hub alone and runs out within an hour;
 - each secret value that a session of theirs has already read: change the secret.
 
 ## Accept an OIDC workload issuer
@@ -4462,7 +4496,7 @@ every request would leave no line at all.
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
-| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
+| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver`, `POST /v1/session-tokens` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/access-losses` | 15 seconds | 20 seconds: Dispatch, its one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and a watch's read of a grant's values ([The watch of carried calls](#the-watch-of-carried-calls)), whose read of the grant and hold check have 3 seconds | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
@@ -6141,7 +6175,7 @@ A restored Dispatch answers by the lists of its own backup, so it lets in again 
 The broker keeps each loss that Dispatch told it for 40 days, so read there who had lost what since the backup:
 
 ```sql
-select received_at, person, project, limited from access_losses
+select received_at, person, project, limited, agent_token from access_losses
 where received_at > '<time of the backup>' order by received_at;
 ```
 
@@ -6156,6 +6190,9 @@ So let each project's owner confirm the rows of their project before you take an
   Do not leave the answer to the old owner alone: find out who the new owner is, and set them again with `envoy-dispatch project-owner <KEY> <email>`.
   A change of owner has no row where the old owner still saw the project.
 - For a row with `limited`, make the person a restricted member again, unless they became a full member later.
+- For a row with `agent_token`, revoke the agent token with that id in Dispatch again.
+  Such a row names no person and no project.
+  The broker gives no session a token for that agent token any more, but the restored Dispatch takes it until you revoke it there.
 - A row with a project alone is a project that had turned private.
   Dispatch makes it private again by itself, from its list of private projects.
 
