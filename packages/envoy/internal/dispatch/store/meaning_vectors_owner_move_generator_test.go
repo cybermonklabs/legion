@@ -13,10 +13,10 @@ import (
 
 // TestAMoveGivesAnItemItsNewProjectInEachSearchTable moves a document, a comment, a question and a message by a statement
 // of their own, since no write of Dispatch moves them, and a file of an agent's conversation, with the posts on it, by a
-// new version. From the commit on, search_items and embeddings name the new project. The copy of a vector stands under
-// the old project, where the test of its owner hides it, until the owner repair moves it. A conversation's file and its
-// posts have no copy at any time. The switch of a project to private writes none of the three tables: each row goes on
-// naming the project, and the partition pass then moves the copies to the default partition.
+// new version. From the commit on, embeddings names the new project, and search_items does once the search worker has run.
+// The copy of a vector stands under the old project, where the test of its owner hides it, until the owner repair moves
+// it. A conversation's file and its posts have no copy at any time. The switch of a project to private writes none of the
+// three tables: each row goes on naming the project, and the partition pass then moves the copies to the default partition.
 func TestAMoveGivesAnItemItsNewProjectInEachSearchTable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -78,21 +78,21 @@ func TestAMoveGivesAnItemItsNewProjectInEachSearchTable(t *testing.T) {
 	require := func(stage, project, label, copied string) {
 		t.Helper()
 		for _, item := range items {
-			want := fmt.Sprintf("%s labelled %s | %s | %s", project, label, project, copied)
+			want := fmt.Sprintf("%s | %s | %s", label, project, copied)
 			switch {
 			case item.inConversation && item.id == file:
 				want = fmt.Sprintf("no row | %s | no copy", project)
 			case item.searched == "message":
 				want = fmt.Sprintf("no row | %s | %s", project, copied)
 			case item.inConversation:
-				want = fmt.Sprintf("%s labelled none | %s | no copy", project, project)
+				want = fmt.Sprintf("none | %s | no copy", project)
 			}
 			var held string
 			if err := db.Pool.QueryRow(ctx, itemProjects, item.kind, item.window, item.searched, item.id).Scan(&held); err != nil || held != want {
 				t.Errorf("%s: search_items | embeddings | meaning_vectors hold the %s %s as %q (%v), want %q", stage, item.searched, item.id, held, err, want)
 			}
 		}
-		requireRowSecurityExpectedKeys(t, db, []string{"artifacts", "asks", "comments", "embeddings", "messages", "search_items"})
+		requireRowSecurityExpectedKeys(t, db, []string{"artifacts", "asks", "comments", "embeddings", "messages"})
 	}
 	search()
 	changeRow(t, db, `delete from meaning_vectors_owner_repairs`)

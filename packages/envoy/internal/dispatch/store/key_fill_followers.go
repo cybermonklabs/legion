@@ -102,7 +102,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, guard *keyFillG
 		case rows > 1 || !onePage:
 			rows, onePage = max(rows/2, 1), true
 		case !tries.again(err):
-			return unfinishedRow(fill.table, s.rowWithID(ctx, fill.table, cmp.Or(page...)), 0, ran, err)
+			return unfinishedRow(fill.table, s.rowWithID(ctx, fill.table, cmp.Or(page...)), ran, err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 			return err
@@ -123,13 +123,10 @@ func (e *unfinishedRowError) Error() string {
 
 func (e *unfinishedRowError) Unwrap() error { return e.err }
 
-func unfinishedRow(table, row string, limit, ran time.Duration, err error) error {
+func unfinishedRow(table, row string, ran time.Duration, err error) error {
 	reason := "could not be filled"
 	if ReadSQLState(err).Is(pgerrcode.QueryCanceled, TransactionTimeout) {
 		reason = "could not finish within half the server's deadlock_timeout"
-		if limit != 0 {
-			reason = "could not finish within " + limit.String()
-		}
 	}
 	return &unfinishedRowError{table: table, row: row, reason: reason, ran: ran, err: err}
 }

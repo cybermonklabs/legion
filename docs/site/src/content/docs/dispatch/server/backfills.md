@@ -34,8 +34,6 @@ When one block does not fit, the fill takes it in row-offset parts, narrowing th
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
 After a completed block, the step grows toward 64 blocks only when the transaction used less than a third of its time limit, because a batch that took almost half of it would double into a cancellation again and again.
 When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
-One row of `search_items` gets more time, because a new key on a long text rebuilds the word indexes of the whole text: after its first try ran out of time, each later try has 5 seconds, with the same short wait for a lock, and the next row has the usual limit again.
-No other table has a longer limit, because a fill that asks for one more lock after such a long time could have a save that waits for the row cancelled as a deadlock, and the fill of `search_items` writes no other table than its progress.
 A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.

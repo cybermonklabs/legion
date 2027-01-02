@@ -441,7 +441,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"reference_excerpt_freshness_row_security_stamp":         {},
 	"reference_excerpt_owed_row_security_stamp":              {},
 	"request_keys_row_security_stamp":                        {},
-	"search_items_row_security_stamp":                        {},
 	"search_text_versions_row_security_stamp":                {},
 	"search_text_versions_spec_row_security_stamp":           {},
 	"session_owners_row_security_stamp":                      {},

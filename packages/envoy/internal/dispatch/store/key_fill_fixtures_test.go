@@ -347,8 +347,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"kind": `'message_block'`, "id": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`, "text_snapshot": keyFillWords}
 	case "embedding_window_states":
 		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
-	case "search_items":
-		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
 	case "search_text_versions":
 		fixture.dearest = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "1")}
 		fixture.sources = 2

@@ -80,6 +80,7 @@
 20270101183002_agreements_decisions.up.sql
 20270101190416_merge_bot_marks_first_group_at.up.sql
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
+20270102084100_search_items_unstamped.up.sql
 20270101222820_search_tables_closed.up.sql
 20270101230000_request_keys_closed.up.sql
 20270101230001_request_key_steps_closed.up.sql

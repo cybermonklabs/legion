@@ -18,13 +18,20 @@ func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
 	return classes
 }
 
+func backInKeyFill(name string, table RowSecurityTable) RowSecurityTable {
+	table.Leaving = ""
+	if name == "search_items" {
+		return withSearchItemKeys(table)
+	}
+	return table
+}
+
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
 		if table.Leaving > migration {
-			table.Leaving = ""
-			classes[name] = table
+			classes[name] = backInKeyFill(name, table)
 		}
 	}
 	return classes
@@ -59,13 +66,15 @@ func RowSecurityLeavingSQL(migration string) (string, error) {
 	var leaving, ends []string
 	for _, name := range slices.Sorted(maps.Keys(later)) {
 		if table := earlier[name]; table.Leaving == migration {
-			table.Leaving = ""
-			earlier[name] = table
+			earlier[name] = backInKeyFill(name, table)
 			leaving = append(leaving, name)
 			ends = append(ends, endKeyFillStep(name)+";\n")
 		}
 	}
 	changed, err := changedStatements(earlier, later)
+	if slices.Contains(leaving, "search_items") {
+		return "-- " + migration + searchItemsUnkeyedHead + changed, err
+	}
 	head := "-- " + migration + ".up.sql: the key fill walks no more, and no other table passes its keys on to: " + strings.Join(leaving, ", ") + `.
 -- A later release drops each of them. This file locks no table.
 --
