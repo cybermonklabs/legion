@@ -385,6 +385,24 @@ func fixedCases() []fixedCase {
 	for _, op := range []explore.Op{repositoryOp(0), x, repositoryOp(0), x} {
 		back.Release(back.Start(op))
 	}
+	// Review round 2, H1: R is held with a validator from the cache, X evicts R, and the 304 lands
+	// with a changed header. Main's identity check finds no entry in its cache and keeps X; the map
+	// takes the change, the cache does not, so X's reread is main's 304.
+	evicted := explore.NewBuilder(fixedConfig(explore.RoleAPI, 1, 1))
+	evicted.Release(evicted.Start(repositoryOp(0)))
+	pending := evicted.Start(repositoryOp(0))
+	evicted.Release(evicted.Start(x))
+	evicted.Apply(explore.Event{Kind: explore.Header})
+	evicted.Release(pending)
+	evicted.Release(evicted.Start(x))
+	cases = append(cases, fixedCase{
+		name:       "changed-304-after-eviction",
+		schedule:   evicted.Schedule(),
+		head:       map[int]string{0: "200", 1: "304", 2: "200", 3: "304"},
+		main:       map[int]string{0: "200", 1: "304", 2: "200", 3: "304"},
+		headCounts: map[string]string{"installation:7": "2/4"},
+		mainCounts: map[string]string{"installation:7": "2/4"},
+	})
 	cases = append(cases, fixedCase{
 		name:       "map-answer-returns",
 		schedule:   back.Schedule(),
@@ -394,21 +412,21 @@ func fixedCases() []fixedCase {
 		mainCounts: map[string]string{"installation:7": "4/4"},
 	})
 
-	// S2m, S2 on a repository key (the review's schedule): R's first read is held and will land
-	// untagged; a second read primes R; X evicts R from main's one-answer cache only; a read of R
-	// is held (304 here, 200 in main's); the untagged answer lands and drops R in both; the held
-	// answer lands, and only main's 200 stores R again; two reads of R at once then cost two
-	// charges that main's 304s do not: 5/6 against 4/6. At two answers X evicts nothing, and both
-	// pay 5/6.
+	// S2m on a repository key (the review's schedule): R's first read is held and will land
+	// untagged; a second read primes R; X evicts R from the one-answer cache; a read of R is held
+	// (the map's validator, 304 here; 200 in main's); the untagged answer lands and drops R in
+	// both; the held answer lands: the map stays without R, and the cache stores the answer as
+	// main's stores its 200, so the two reads of R after it are main's 304s (4/6 on both). At two
+	// answers X evicts nothing, and both pay 5/6.
 	cases = append(cases, fixedCase{
 		name:     "S2m",
 		schedule: s2mSchedule(1, x),
-		// Actors: 0 untagged R, 1 R, 2 X, 3 R held, 4 R, 5 R.
-		head:       map[int]string{0: "200", 1: "200", 2: "200", 3: "304", 4: "200", 5: "200"},
+		// Actors: 0 untagged R, 1 R, 2 X, 3 R held, 4 R, 5 R. The held 304 restores nothing in the
+		// map, but the cache stores its answer as main's stores its 200, so 4 and 5 are main's.
+		head:       map[int]string{0: "200", 1: "200", 2: "200", 3: "304", 4: "304", 5: "304"},
 		main:       map[int]string{0: "200", 1: "200", 2: "200", 3: "200", 4: "304", 5: "304"},
-		headCounts: map[string]string{"installation:7": "5/6"},
+		headCounts: map[string]string{"installation:7": "4/6"},
 		mainCounts: map[string]string{"installation:7": "4/6"},
-		s2:         2,
 	})
 	cases = append(cases, fixedCase{
 		name:       "S2m-two-slots",

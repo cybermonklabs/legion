@@ -138,19 +138,23 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 	repositories := r.repositoryMapOf(key)
 	r.mu.Lock()
 	value, held := r.kept.Get(key)
+	var mapValue []byte
 	mapped := false
 	if repositories != nil {
-		// kept's Get moved the key as main's does; the map holds the same bytes while kept holds
-		// the key, and the answer alone once kept evicted it.
-		mapped = !held
-		value, held = repositories.Get(key)
+		// kept answers while it holds the key, as main's cache does; the map answers only once
+		// kept evicted it. Each store's entry is remembered for its own identity check (replay).
+		var inMap bool
+		mapValue, inMap = repositories.Get(key)
+		if !held && inMap {
+			value, held, mapped = mapValue, true, true
+		}
 	}
 	if !held {
 		r.mu.Unlock()
 		return keptAnswer{}, false
 	}
 	answer, decoded := decodeAnswer(value)
-	answer.mapped = mapped
+	answer.mapped, answer.mapEncoded = mapped, mapValue
 	if !decoded {
 		r.kept.Delete(key)
 		if repositories != nil {
@@ -183,36 +187,32 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		changed = changed || held.etag != etag
 		held.etag = etag
 	}
-	replaced := false
-	if persist && changed {
+	repositories := r.repositoryMapOf(key)
+	if persist && changed || held.mapped {
 		value := encodeAnswer(held)
 		size := conditionalEntrySize(key, value)
-		repositories := r.repositoryMapOf(key)
 		r.mu.Lock()
-		current, exists := r.kept.Get(key)
-		if repositories != nil {
-			// The entry the request was sent against is the map's: kept may have evicted it.
-			current, exists = repositories.Get(key)
-		}
-		if exists && len(current) > 0 && &current[0] == &held.encoded[0] {
+		switch {
+		case held.mapped:
+			// kept had evicted the key when the request was sent, so main sent no validator and
+			// stored GitHub's 200 as a new entry: kept stores this answer as a new entry too,
+			// whatever the map holds now.
 			r.kept.Replace(key, value, size)
-			if repositories != nil {
-				repositories.Replace(key, value, size)
+		case persist && changed:
+			// Main's identity check, against kept's own entry.
+			if current, exists := r.kept.Get(key); exists && len(current) > 0 && &current[0] == &held.encoded[0] {
+				r.kept.Replace(key, value, size)
 			}
-			replaced = true
+		}
+		if persist && changed && repositories != nil && len(held.mapEncoded) > 0 {
+			// The map's own identity check: a 304 replaces only the map entry it was sent against
+			// and never restores one a drop removed.
+			if current, exists := repositories.Get(key); exists && len(current) > 0 && &current[0] == &held.mapEncoded[0] {
+				repositories.Replace(key, append([]byte(nil), value...), size)
+			}
 		}
 		r.mu.Unlock()
 		held.body = value[len(value)-len(held.body):]
-	}
-	if held.mapped && !replaced {
-		// kept had evicted the key when the request was sent, so main sent no validator and kept
-		// GitHub's 200: kept takes the map's entry for it, so its order and its evictions stay
-		// main's. A map that no longer holds the key gives kept nothing.
-		r.mu.Lock()
-		if current, exists := r.repositories.Get(key); exists {
-			r.kept.Replace(key, current, conditionalEntrySize(key, current))
-		}
-		r.mu.Unlock()
 	}
 	body := held.body
 	r.note(true)
@@ -339,8 +339,10 @@ type keptAnswer struct {
 	encoded      []byte
 	body         []byte
 	uncompressed bool
-	// mapped is an answer the repository map gave after kept had evicted the key (held).
-	mapped bool
+	// mapped is an answer the repository map gave after kept had evicted the key (held);
+	// mapEncoded is the map's entry when the request was sent, for the map's identity check.
+	mapped     bool
+	mapEncoded []byte
 }
 
 func encodeAnswer(answer keptAnswer) []byte {

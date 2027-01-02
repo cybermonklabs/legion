@@ -870,19 +870,25 @@ func TestAVanishedRepositoryEntryIsNotRestoredByA304(t *testing.T) {
 	if headStatuses[held] != "304" || mainStatuses[held] != "200" {
 		t.Errorf("the held read: %s here and %s in main's, want 304 and 200", headStatuses[held], mainStatuses[held])
 	}
+	// The held 304 restores nothing in the map, whose entry the drop removed; the
+	// least-recently-used cache stores its answer as main's stores main's 200, so the reads after
+	// it revalidate as main's do.
+	if entries, _ := mapped(reads); entries != 0 {
+		t.Errorf("the repository map holds %d entries after the drop and the held 304, want 0: a 304 restored the entry a drop removed", entries)
+	}
 	for _, read := range []int{f, g} {
-		if headStatuses[read] != "200" || mainStatuses[read] != "304" {
-			t.Errorf("read %d after the held 304 landed: %s here and %s in main's, want 200 and 304: a 304 stored the entry a drop removed",
+		if headStatuses[read] != "304" || mainStatuses[read] != "304" {
+			t.Errorf("read %d after the held 304 landed: %s here and %s in main's, want 304 on both: the cache did not take the held answer as main's takes its 200",
 				read, headStatuses[read], mainStatuses[read])
 		}
 	}
-	if got, want := explore.Counts(head)["installation:7"], "5/6"; got != want {
+	if got, want := explore.Counts(head)["installation:7"], "4/6"; got != want {
 		t.Errorf("charged/total here %s, want %s", got, want)
 	}
 	if got, want := explore.Counts(main)["installation:7"], "4/6"; got != want {
 		t.Errorf("charged/total in main's %s, want %s", got, want)
 	}
-	if tally.Matched[explore.ClassS2] != 2 || tally.MaxPerOccurrence != 1 {
-		t.Errorf("the excess matched %v at most %d per occurrence, want %s 2 at most 1", tally.Matched, tally.MaxPerOccurrence, explore.ClassS2)
+	if tally.Matched[explore.ClassS2] != 0 {
+		t.Errorf("the excess matched %v, want none", tally.Matched)
 	}
 }

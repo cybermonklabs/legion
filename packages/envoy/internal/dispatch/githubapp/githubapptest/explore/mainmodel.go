@@ -110,16 +110,28 @@ func (s *stores) apart(key string) bool {
 	return s.repositories != nil && designKeepsApart(key)
 }
 
-// get is the cache's Get, which moves a held key to the front; a key the map keeps is answered by
-// the map, which holds it also after the cache evicted it. mapped is such an answer where the
-// cache had evicted the key.
+// get is the cache's Get, which moves a held key to the front and answers while the cache holds
+// the key; for a key the map keeps, the map answers once the cache evicted it (mapped).
 func (s *stores) get(key string) (e *modelEntry, mapped bool) {
 	e = s.lru.get(key)
-	if s.apart(key) {
-		mapped = e == nil
+	if e == nil && s.apart(key) {
 		e = s.repositories[key]
+		mapped = e != nil
 	}
-	return e, mapped && e != nil
+	return e, mapped
+}
+
+// putLRU stores e in the cache alone, as a new entry; putMap stores e in the map alone.
+func (s *stores) putLRU(key string, e *modelEntry) {
+	s.ids++
+	e.id = s.ids
+	s.lru.replace(key, e)
+}
+
+func (s *stores) putMap(key string, e *modelEntry) {
+	s.ids++
+	e.id = s.ids
+	s.repositories[key] = e
 }
 
 func (s *stores) replace(key string, e *modelEntry) {
@@ -211,6 +223,7 @@ type modelActor struct {
 	conditional bool
 	held        *modelEntry
 	mapped      bool // the map answered after the cache evicted the key (stores.get)
+	mapHeldID   int  // the map's entry at the send, for the map's own identity check
 	request     int
 	pending     bool
 }
@@ -290,13 +303,16 @@ func (m *model) noteEviction() {
 // moves a held key to the front and touches no absent one.
 func (m *model) send(actor int, a *modelActor) {
 	a.key = a.scope + "\x00" + a.accept + "\x00" + a.target
-	a.validator, a.conditional, a.held, a.mapped = "", false, nil, false
+	a.validator, a.conditional, a.held, a.mapped, a.mapHeldID = "", false, nil, false, 0
 	if a.bypass {
 		if a.op.Kind == OpOwnValidator {
 			a.validator = a.op.ETag
 		}
 	} else if e, mapped := m.stores.get(a.key); e != nil {
 		a.validator, a.conditional, a.held, a.mapped = e.etag, true, e.clone(), mapped
+		if held := m.stores.repositories[a.key]; m.stores.apart(a.key) && held != nil {
+			a.mapHeldID = held.id
+		}
 	}
 	a.request = len(m.run.Requests)
 	a.pending = true
@@ -372,20 +388,27 @@ func (m *model) replay(a *modelActor, answer Answer) View {
 		changed = changed || held.etag != etag
 		held.etag = etag
 	}
-	replaced := false
-	if persist && changed {
-		if current, _ := m.stores.get(a.key); current != nil && current.id == held.id {
-			entry := &modelEntry{etag: held.etag, header: maps.Clone(held.header), body: held.body}
-			entry.size = EntrySize(a.key, entry.etag, entry.header, entry.body)
-			m.stores.replace(a.key, entry)
-			replaced = true
+	if persist && changed || a.mapped {
+		entry := &modelEntry{etag: held.etag, header: maps.Clone(held.header), body: held.body}
+		entry.size = EntrySize(a.key, entry.etag, entry.header, entry.body)
+		switch {
+		case a.mapped:
+			// The design: the map answered after the cache evicted the key, so main sent no
+			// validator and stored GitHub's 200 as a new entry; the cache stores this answer as a
+			// new entry too, whatever the map holds now (githubapp/conditional.go, replay).
+			m.stores.putLRU(a.key, entry)
+		default:
+			// Main's identity check, against the cache's own entry (a Get).
+			if current := m.stores.lru.get(a.key); current != nil && current.id == held.id {
+				m.stores.putLRU(a.key, entry)
+			}
 		}
-	}
-	// The design: where the map answered after the cache evicted the key, main sent no validator
-	// and kept GitHub's 200, so the cache takes the map's entry (githubapp/conditional.go, replay).
-	if a.mapped && !replaced {
-		if current := m.stores.repositories[a.key]; current != nil {
-			m.stores.lru.replace(a.key, current)
+		// The map's own identity check: it replaces only the entry the request was sent against
+		// and never restores one a drop removed.
+		if persist && changed && m.stores.apart(a.key) && a.mapHeldID != 0 {
+			if current := m.stores.repositories[a.key]; current != nil && current.id == a.mapHeldID {
+				m.stores.putMap(a.key, entry.clone())
+			}
 		}
 	}
 	return View{Status: http.StatusOK, Header: held.header, Body: held.body}

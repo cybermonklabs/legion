@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +63,12 @@ func newPagedGitHub(t *testing.T, reads *ConditionalReads) (*Client, *pagedGitHu
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(t, w, r)
 	})
-	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	// No Date header: the server's clock would change a 304's headers when a second passes, and a
+	// changed 304 replaces the entry by its own path, hiding whether the map's answer returned.
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["Date"] = nil
+		mux.ServeHTTP(w, r)
+	}})
 	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithConditionalReads(reads))
 	if err != nil {
@@ -118,7 +124,11 @@ func runPaged(t *testing.T, limit int64, keepRepositories, grow, refuse bool, st
 		switch step {
 		case listAnnotations:
 			items, err := linkAnnotations(t.Context(), client, token)
-			run.listings = append(run.listings, fmt.Sprintf("%d items, first %q, last %q, error %v", len(items), linkItem(items, 0), linkItem(items, len(items)-1), err))
+			first, last := "", ""
+			if len(items) > 0 {
+				first, last = items[0], items[len(items)-1]
+			}
+			run.listings = append(run.listings, fmt.Sprintf("%d items, first %q, last %q, error %v", len(items), first, last, err))
 		default:
 			if _, err := client.Repository(t.Context(), token, "acme", string(step)); err != nil {
 				t.Fatalf("read acme/%s: %v", step, err)
@@ -176,10 +186,26 @@ func comparePaged(t *testing.T, head, main pagedRun, flipped ...int) {
 var pagedSeconds = []struct {
 	name         string
 	grow, refuse bool
+	// items is what main's last listing returns: a fresh first page ends it unless GitHub links
+	// a second.
+	items int
 }{
-	{name: "empty second page"},
-	{name: "second page gained an annotation", grow: true},
-	{name: "second page refused", refuse: true},
+	{name: "empty second page", items: 100},
+	{name: "second page gained an annotation", grow: true, items: 101},
+	{name: "second page refused", refuse: true, items: 100},
+}
+
+// mainListed checks main's last listing on its own, so that the comparison with main cannot pass
+// on a run that listed nothing.
+func mainListed(t *testing.T, main pagedRun, items int) {
+	t.Helper()
+	last := main.listings[len(main.listings)-1]
+	if !strings.HasPrefix(last, fmt.Sprintf("%d items,", items)) || !strings.HasSuffix(last, "error <nil>") {
+		t.Fatalf("main's last listing returned %s, want %d items and no error", last, items)
+	}
+	if len(main.steps[len(main.steps)-1]) == 0 {
+		t.Fatalf("main's last listing sent no request")
+	}
 }
 
 // TestARepositoryAnswerEvictsTheListingMainsEvicts pairs a cache with the repository map against
@@ -205,6 +231,7 @@ func TestARepositoryAnswerEvictsTheListingMainsEvicts(t *testing.T) {
 			t.Parallel()
 			head := runPaged(t, limit, true, second.grow, second.refuse, steps...)
 			main := runPaged(t, limit, false, second.grow, second.refuse, steps...)
+			mainListed(t, main, second.items)
 			if head.entries != 1 {
 				t.Errorf("the repository map holds %d entries after the repository read, want 1: the read was not in the map", head.entries)
 			}
@@ -241,6 +268,7 @@ func TestARepositoryAnswerTheMapKeptReturnsToTheCacheAsMainsDoes(t *testing.T) {
 			if got, want := wire(main.steps[reread]), []string{"repository validator=false status=200"}; !slices.Equal(got, want) {
 				t.Fatalf("the reread of acme/widgets: GitHub saw %q from main's cache, want %q: main's cache still held it", got, want)
 			}
+			mainListed(t, main, second.items)
 			for _, request := range main.steps[relist] {
 				if request.ifNoneMatch != "" {
 					t.Fatalf("main's cache sent %q for the listing after the reread, want no If-None-Match: it still held the listing", wire(main.steps[relist]))
