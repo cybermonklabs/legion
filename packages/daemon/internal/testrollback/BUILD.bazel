@@ -7,3 +7,8 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/store/migrations"],
 )
+
+exports_files(
+    ["rollback.go"],
+    visibility = ["//packages/daemon/cmd/migration-rollback-check:__pkg__"],
+)

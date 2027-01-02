@@ -336,7 +336,7 @@ var taskPullEvidenceQuery = `
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and (h.state = 'merged' and (not c.joined_withdrawn or c.landed_sha = h.merge_commit_sha)
-	                 or h.state = 'open' and not c.joined_withdrawn and ` + store.RepositoryDefaultBranch + ` = h.base_ref and c.base_sha = r.base_sha
+	                 or h.state = 'open' and not c.joined_withdrawn and ` + store.RepositoryDefaultBranch + ` = h.base_ref and c.base_sha = ` + store.RecordedDefaultBranchTip + `
 	                   and not exists (
 	                     select from workflow_task_carried_heads pending
 	                     where (pending.issue_key, pending.repository, pending.pull_request, pending.base_ref, pending.head_sha, pending.base_sha) =
@@ -354,7 +354,7 @@ var taskPullEvidenceQuery = `
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.carry_kept
-	               and h.state = 'open' and c.base_sha = r.base_sha),
+	               and h.state = 'open' and c.base_sha = ` + store.RecordedDefaultBranchTip + `),
 	       array(select distinct proved.receipt_id::text from workflow_task_carried_heads proved
 	             where proved.issue_key = $1 and proved.repository = lower(h.repo) and proved.pull_request = h.number
 	               and proof.own and h.state = 'merged' and proved.base_ref = h.base_ref and proved.head_sha = h.head_sha

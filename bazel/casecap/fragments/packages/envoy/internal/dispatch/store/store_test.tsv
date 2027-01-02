@@ -191,7 +191,6 @@
 ["TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords"]	1800
 ["TestMigrateWidensAnIntegerVersionColumnAndRecordsATimestamp"]	1800
 ["TestMigrateWithNoTimestampedMigrationKeepsThePreviousReleasesHealthProbeAnswering"]	1800
-["TestMigrationSetTakesNumbersThenTimestamps"]	1800
 ["TestMigrationTakesAnXIDBeforeItsFirstWrite"]	1800
 ["TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt"]	1800
 ["TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne"]	1800
@@ -243,7 +242,6 @@
 ["TestTextVersionsUnwrittenQueryMatchesMain"]	1800
 ["TestTheBlockIndexTriggersOweWhatAnyBuildWrites"]	1800
 ["TestTheDownFileTestFindsAColumnItsDownFileLeaves"]	1800
-["TestTheEmbeddedMigrationsPassEveryCheckLoadMakes"]	1800
 ["TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes"]	1800
 ["TestTheFirstLockAuditRefusesATableTheFirstLockMisses"]	1800
 ["TestTheFirstLockCheckRunsNoBaseline"]	1800
@@ -292,7 +290,6 @@
 ["TestTheVersionTextFunctionsAreParallelSafe"]	1800
 ["TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts"]	1800
 ["TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation"]	1800
-["TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates"]	1800
 ["TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld"]	1800
 ["TestTwoBootsOnAnEmptyTableRunTheBaselineOnce"]	1800
 ["TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit"]	1800
