@@ -15,8 +15,8 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 	for _, items := range []int{1000, 5000} {
 		t.Run(fmt.Sprintf("items=%d", items), func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, "f860341")
-			fillFixtureExec(t, db, `begin;
-				set local session_replication_role=replica;
+			if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(), `set local session_replication_role=replica;
 				insert into public.issues(key,project_key,number,title,created_by,rank,created_at)
 				select 'FILL-'||n,'FILL',n,'orchard survey','{"kind":"user","id":"fixture@example.invalid"}',lpad(n::text,8,'0'),'2026-12-01' from generate_series(3,$1::int) n;
 				insert into public.artifacts(id,issue_key,project_key,slug,name,kind,is_primary,created_by,ref_key)
@@ -30,8 +30,11 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 				insert into public.asks(id,issue_key,author,question)
 				select md5('ask'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','orchard question' from generate_series(3,$1::int) n;
 				insert into public.messages(id,issue_key,author,body)
-				select md5('message'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','violin message' from generate_series(3,$1::int) n;
-				commit`, pgx.QueryExecModeSimpleProtocol, items/5)
+				select md5('message'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','violin message' from generate_series(3,$1::int) n`, pgx.QueryExecModeSimpleProtocol, items/5)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 			prepareFillFixture(t, db)
 			baseline := fmt.Sprintf(`{"multiple":1,"search_sources":{"issue":%d,"document":%d,"comment":%d,"ask":%d,"message":%d}}`, items/5, items/5, items/5, items/5, items/5)
 			fillFixtureExec(t, db, `update public.loadtest_copy_progress set record=$1 where copy_id='fixture' and step='census'`, baseline)

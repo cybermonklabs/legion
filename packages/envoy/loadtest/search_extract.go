@@ -27,7 +27,7 @@ var searchExtractValues = map[string][]string{
 		"meaning-every", "meaning-scoped", "meaning-joined", "meaning-as-of", "meaning-as-of-scoped",
 		"meaning-every" + searchVectorsMark, "meaning-scoped" + searchVectorsMark, "meaning-joined" + searchVectorsMark,
 		"meaning-as-of" + searchVectorsMark, "meaning-as-of-scoped" + searchVectorsMark},
-	searchFallbackField: {"keyword", "keyword-cancelled"},
+	searchFallbackField: {"keyword"},
 }
 
 type searchExtracts struct {

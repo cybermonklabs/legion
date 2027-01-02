@@ -534,8 +534,8 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		read        bool
 		listed      []struct{ method, pattern string }
 	}{
-		{"resultsRoutes", "core.Server.ReadIssueChecksView", true, resultsRoutes},
-		{"deployRoutes", "api.server.recordDeploy", false, deployRoutes},
+		{"resultsRoutes", "api/core/checkkit.Server.ReadIssueChecksView", true, resultsRoutes},
+		{"deployRoutes", "api/delivery.Server.recordDeploy", false, deployRoutes},
 	} {
 		callers := map[string]bool{family.reads: true}
 		pending := []string{family.reads}
@@ -551,12 +551,12 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		}
 		want := map[string]bool{}
 		for _, name := range sortedKeys(declarations) {
-			if decl := declarations[name]; workload[name] && (decl.method == http.MethodGet) == family.read && callers[decl.handler] {
+			if workload[name] && strings.HasPrefix(name, http.MethodGet+" ") == family.read && callers[name] {
 				want[name] = true
 			}
 		}
 		if len(want) == 0 {
-			t.Fatalf("UNKNOWN: no handler of a workload route calls %s through its helpers", family.reads)
+			t.Fatalf("UNKNOWN: no workload route calls %s through its handler", family.reads)
 		}
 		got := map[string]bool{}
 		for _, r := range family.listed {
@@ -564,11 +564,11 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		}
 		for name := range want {
 			if !got[name] {
-				t.Errorf("%s's handler %s calls %s through its helpers, and %s does not list it", name, declarations[name].handler, family.reads, family.name)
+				t.Errorf("%s calls %s through its handler, and %s does not list it", name, family.reads, family.name)
 			}
 		}
 		for name := range got {
-			if !want[name] {
+			if !want[name] && !movedTo(declarations, name, func(to string) bool { return want[to] && got[to] }) {
 				t.Errorf("%s lists %s, whose handler does not call %s through its helpers as a matching read or write", family.name, name, family.reads)
 			}
 		}

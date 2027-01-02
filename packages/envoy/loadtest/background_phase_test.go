@@ -149,8 +149,13 @@ func documentCompactionReads(t *testing.T) []string {
 	t.Helper()
 	var patterns []string
 	for _, decl := range serverAPISource(t).declarations {
-		if decl.compacts && decl.method == http.MethodGet {
-			patterns = append(patterns, decl.patterns...)
+		if !decl.compacts {
+			continue
+		}
+		for _, route := range decl.routes {
+			if pattern, ok := strings.CutPrefix(route, http.MethodGet+" "); ok {
+				patterns = append(patterns, pattern)
+			}
 		}
 	}
 	return patterns

@@ -229,10 +229,10 @@ func TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 // read from the server's code, and nothing else, each with the store call that handler makes.
 func TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes(t *testing.T) {
 	t.Parallel()
-	reach := apiClientReach(t, "Files", "files.Store", map[string]map[string]bool{"Get": {stubFileStoreMedia: true}, "Put": {stubFileStoreUpload: true}})
+	reach := apiClientReach(t, "files.Store", map[string]map[string]bool{"Get": {stubFileStoreMedia: true}, "Put": {stubFileStoreUpload: true}})
 	derived := map[string]map[string]bool{}
-	for route, decl := range serverDeclarations(t) {
-		if calls := reach(decl.handler); len(calls) > 0 {
+	for route := range serverDeclarations(t) {
+		if calls := reach(route); len(calls) > 0 {
 			derived[route] = calls
 		}
 	}

@@ -282,6 +282,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		req.eventPoll, query = polls.draw(r)
 	}
 	if form := e.drawForm(r, req.browser); form != "" {
+		query = referencesInForm(query, form)
 		if query != "" {
 			query += "&"
 		}

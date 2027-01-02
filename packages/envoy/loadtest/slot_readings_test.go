@@ -2,7 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"go/ast"
+	"go/constant"
+	"go/types"
 	"maps"
 	"math"
 	"os"
@@ -514,20 +515,20 @@ func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 	t.Parallel()
 	src := serverAPISource(t)
 	limit, steps := "", []string{}
-	for _, full := range slices.Sorted(maps.Keys(src.values)) {
-		value := src.values[full]
-		_, name, _ := strings.Cut(full, ".")
-		switch {
-		case name == "meaningSearchLimit" || name == "DefaultMeaningSlots":
-			if lit, ok := value.expr.(*ast.BasicLit); ok {
-				limit = lit.Value
+	for _, path := range slices.Sorted(maps.Keys(src.packages)) {
+		scope := src.packages[path].types.Scope()
+		for _, name := range scope.Names() {
+			held, ok := scope.Lookup(name).(*types.Const)
+			switch {
+			case !ok:
+			case name == "meaningSearchLimit" || name == "DefaultMeaningSlots":
+				limit = held.Val().ExactString()
+			case strings.HasPrefix(name, "searchStep") || strings.HasPrefix(name, "SearchStep"):
+				if held.Val().Kind() != constant.String {
+					t.Fatalf("UNKNOWN: the server's step %s of %s is no string", name, path)
+				}
+				steps = append(steps, constant.StringVal(held.Val()))
 			}
-		case value.constant && (strings.HasPrefix(name, "searchStep") || strings.HasPrefix(name, "SearchStep")):
-			step, ok := src.str(value)
-			if !ok {
-				t.Fatalf("UNKNOWN: the server's step %s is written as no string that this reading finds", full)
-			}
-			steps = append(steps, step)
 		}
 	}
 	if limit != strconv.Itoa(defaultMeaningSlots) {

@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	drawReference       mixQueryDraw = "{reference}"
-	mixReferencedIssue               = "issue"
-	mixReferencedIssues              = "child_of,blocked_by"
+	drawReference           mixQueryDraw = "{reference}"
+	mixReferencedIssue                   = "issue"
+	mixReferencedIssueKinds              = "&kind=child_of%2Cblocked_by"
 )
 
 type mixReferencedRead struct {
@@ -219,7 +219,14 @@ func (s *mixSetup) referenceQuery(r *rand.Rand) string {
 	}
 	query := "to=" + node
 	if of.kind == mixReferencedIssue {
-		query += "&kind=" + url.QueryEscape(mixReferencedIssues)
+		query += mixReferencedIssueKinds
+	}
+	return query
+}
+
+func referencesInForm(query, form string) string {
+	if strings.HasPrefix(form, "view=") {
+		return strings.TrimSuffix(query, mixReferencedIssueKinds)
 	}
 	return query
 }

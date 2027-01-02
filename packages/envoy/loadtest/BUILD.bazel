@@ -3992,8 +3992,10 @@ go_tagged_test(
 )
 
 # keep
+# SLOW(>=35s): its fill sends 3,852 issues through each trigger that the server has on them.
 go_test_part(
     name = "loadtest_search_mix_test",
+    size = "medium",
     of = "loadtest_mix_test",
     args = [
         "-test.run",
@@ -4310,7 +4312,6 @@ go_test(
         "//packages/envoy/loadtest/githubfake",
         "//packages/envoy/loadtest/signin",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testopen",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

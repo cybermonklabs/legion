@@ -279,108 +279,34 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 	}
 }
 
-func apiClientReach(t *testing.T, field, typeName string, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
+// apiClientReach gives what a route asks of a client through its handler, from what each method of the client asks.
+// client is the client's type as the reading names it.
+func apiClientReach(t *testing.T, client string, clientMethods map[string]map[string]bool) func(route string) map[string]bool {
 	t.Helper()
 	src := serverAPISource(t)
-	isType := func(expr ast.Expr) bool {
-		if star, ok := expr.(*ast.StarExpr); ok {
-			expr = star.X
-		}
-		return exprName(expr) == typeName
-	}
-	clientAt := map[string]int{}
-	for name, fn := range src.funcs {
-		if fn.decl.Type.Results == nil {
-			continue
-		}
-		place := 0
-		for _, result := range fn.decl.Type.Results.List {
-			if isType(result.Type) {
-				clientAt[name] = place
-			}
-			place += max(len(result.Names), 1)
-		}
-	}
-	direct := map[string]map[string]bool{}
-	for name, fn := range src.funcs {
-		clients := map[string]bool{}
-		for _, param := range fn.decl.Type.Params.List {
-			if isType(param.Type) {
-				for _, name := range param.Names {
-					clients[name.Name] = true
-				}
+	return func(route string) map[string]bool {
+		asked := map[string]bool{}
+		for name := range src.reachedFrom(route, func(name string) bool { return strings.HasPrefix(name, client+".") }) {
+			if method, ok := strings.CutPrefix(name, client+"."); ok {
+				maps.Copy(asked, clientMethods[method])
 			}
 		}
-		isClient := func(expr ast.Expr) bool {
-			switch e := expr.(type) {
-			case *ast.Ident:
-				return clients[e.Name]
-			case *ast.SelectorExpr:
-				return e.Sel.Name == field
-			}
-			return false
-		}
-		direct[name] = map[string]bool{}
-		src.inspect(fn, func(scope apiScope, n ast.Node) {
-			switch n := n.(type) {
-			case *ast.AssignStmt:
-				if len(n.Rhs) != 1 {
-					break
-				}
-				place := -1
-				if isClient(n.Rhs[0]) {
-					place = 0
-				} else if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
-					callee, err := src.function(scope, call.Fun)
-					if err != nil {
-						t.Fatalf("UNKNOWN: %v", err)
-					}
-					if at, ok := clientAt[callee]; ok {
-						place = at
-					}
-				}
-				if place >= 0 && place < len(n.Lhs) {
-					if id, ok := n.Lhs[place].(*ast.Ident); ok {
-						clients[id.Name] = true
-					}
-				}
-			case *ast.SelectorExpr:
-				if _, ok := clientMethods[n.Sel.Name]; ok && isClient(n.X) {
-					direct[name][n.Sel.Name] = true
-				}
-			}
-		})
-	}
-	return func(handler string) map[string]bool {
-		reached, seen := map[string]bool{}, map[string]bool{}
-		var walk func(string)
-		walk = func(fn string) {
-			if seen[fn] {
-				return
-			}
-			seen[fn] = true
-			for method := range direct[fn] {
-				maps.Copy(reached, clientMethods[method])
-			}
-			for callee := range src.calls[fn] {
-				walk(callee)
-			}
-		}
-		walk(handler)
-		return reached
+		return asked
 	}
 }
 
 // TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls: stubBrokerDispatchRoutes names
 // each of Dispatch's routes whose handler reaches the broker client, read from the server's
-// code, and nothing else, each with a broker route that handler calls; so a sample's line of that
-// route times an answer of a broker route it calls.
+// code, and nothing else but a retired route that the replay sends as one of them. Each has a broker
+// route that the handler calls, so a sample's line of that route times an answer of a broker route it
+// calls.
 func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T) {
 	t.Parallel()
-	reach := apiClientReach(t, "AgentSecrets", "cipher.Client", brokerClientRoutes(t))
+	reach := apiClientReach(t, "cipher.Client", brokerClientRoutes(t))
+	declarations := serverDeclarations(t)
 	derived := map[string]map[string]bool{}
-	for route, decl := range serverDeclarations(t) {
-		if routes := reach(decl.handler); len(routes) > 0 {
+	for route := range declarations {
+		if routes := reach(route); len(routes) > 0 {
 			derived[route] = routes
 		}
 	}
@@ -397,7 +323,10 @@ func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T)
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(stubBrokerDispatchRoutes)) {
-		if derived[route] == nil {
+		sameCall := func(to string) bool {
+			return derived[to] != nil && stubBrokerDispatchRoutes[to] == stubBrokerDispatchRoutes[route]
+		}
+		if derived[route] == nil && !movedTo(declarations, route, sameCall) {
 			t.Errorf("stubBrokerDispatchRoutes names %s, which calls no broker route", route)
 		}
 	}

@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -22,635 +24,552 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// apiPackage is one package that the server's routes, their queries and their handlers are written in,
-// by the name its own files give it. server is its type of the server, whose methods the handlers are,
-// and empty for a package that has none.
-type apiPackage struct{ name, dir, server string }
+const apiModule = "github.com/sjawhar/envoy"
 
-var (
-	apiPackages = []apiPackage{
-		{name: "api", dir: "../internal/dispatch/api", server: "server"},
-		{name: "core", dir: "../internal/dispatch/api/core", server: "Server"},
-		{name: "github", dir: "../internal/dispatch/api/github", server: "Server"},
-		{name: "routes", dir: "../internal/dispatch/asks/routes", server: "Routes"},
-		{name: "asking", dir: "../internal/dispatch/usecases/asking", server: "Asks"},
-		{name: "routing", dir: "../internal/dispatch/platform/routing"},
-	}
-	// apiServers are the types whose methods the reading follows: the server of each package, and the
-	// types through which the packages of the asks call it.
-	apiServers = append(slices.Clone(apiPackages),
-		apiPackage{name: "api", server: "askKit"},
-		apiPackage{name: "core", server: "AskKit"},
-		apiPackage{name: "core", server: "askServer"},
-		apiPackage{name: "routes", server: "Written"},
-	)
-)
-
-// apiFile is one file of a package of apiPackages. imports gives the package of apiPackages that a
-// name stands for in it, so that a name another package or a variable has there is never read as one.
-type apiFile struct {
-	apiPackage
-	syntax  *ast.File
-	imports map[string]string
+// apiPackage is one package of this module that the server's API is built of, type-checked. A package from
+// outside the module is left empty, so an expression of its types has no type and its names stand for nothing.
+type apiPackage struct {
+	files []*ast.File
+	types *types.Package
+	info  types.Info
 }
 
 type apiValue struct {
-	file     *apiFile
-	expr     ast.Expr
-	constant bool
+	pkg  *apiPackage
+	expr ast.Expr
 }
 
-type apiFunction struct {
-	file *apiFile
-	decl *ast.FuncDecl
-}
-
-// apiScope is what a stretch of the source can name: its file, and its variables of a server's type,
-// each with the package of that type.
-type apiScope struct {
-	file    *apiFile
-	servers map[string]apiPackage
-}
-
+// apiDeclaration is one route that the server's source declares, at each address that the server serves it at:
+// GET /api/v2/asks/{id}.
 type apiDeclaration struct {
-	method   string
-	patterns []string
-	handler  string
+	routes   []string
 	idKind   string
 	compacts bool
 	at       string
 }
 
-// apiSource is the source of apiPackages, read as one. Each name in it has its package before it, and
-// a method or a field of a server that server's type too: core.AsOfParameter, core.Server.GetArtifact.
-// calls holds what each function calls, and what each field that holds a function is set to. holds gives
-// the server that a field of another holds, and embeds the servers whose methods another has as its own.
+// apiSource is the source of package api and of each package of this module that it imports, at any depth. Each
+// name in it has the directory of its package before it, and a method the type that declares it too:
+// api/core.Server.GetArtifact. calls holds the functions that each function names, to call them or to pass
+// them on. An interface's method names each method that implements it, a field or a variable of a package the
+// functions that it is set to, and a route the functions of its declaration.
 type apiSource struct {
 	fset         *token.FileSet
-	files        []*apiFile
-	values       map[string]apiValue
-	types        map[string]ast.Expr
-	funcs        map[string]apiFunction
-	fields       map[string]bool
-	holds        map[string]apiPackage
-	embeds       map[apiPackage][]apiPackage
-	declarations []apiDeclaration
+	packages     map[string]*apiPackage
+	values       map[types.Object]apiValue
+	returns      map[types.Object]apiValue
+	having       map[string][]*types.MethodSet
 	calls        map[string]map[string]bool
+	declarations []apiDeclaration
 	modifiers    map[string]string
+	unread       []error
 }
 
 var theAPISource = sync.OnceValues(readAPISource)
 
 func readAPISource() (*apiSource, error) {
-	src := &apiSource{fset: token.NewFileSet(), values: map[string]apiValue{}, types: map[string]ast.Expr{}, funcs: map[string]apiFunction{},
-		fields: map[string]bool{}, holds: map[string]apiPackage{}, embeds: map[apiPackage][]apiPackage{}, calls: map[string]map[string]bool{}, modifiers: map[string]string{}}
-	for _, pkg := range apiPackages {
-		files, err := gosource.ParseDir(src.fset, pkg.dir, gosource.AllNonTest)
-		if err != nil {
-			return nil, err
+	src := &apiSource{fset: token.NewFileSet(), packages: map[string]*apiPackage{}, values: map[types.Object]apiValue{}, returns: map[types.Object]apiValue{},
+		having: map[string][]*types.MethodSet{}, calls: map[string]map[string]bool{}, modifiers: map[string]string{}}
+	if _, err := src.Import(apiModule + "/internal/dispatch/api"); err != nil {
+		return nil, err
+	}
+	packages := make([]*apiPackage, 0, len(src.packages))
+	for _, path := range slices.Sorted(maps.Keys(src.packages)) {
+		packages = append(packages, src.packages[path])
+	}
+	for _, pkg := range packages {
+		src.readMethodSets(pkg)
+		for _, file := range pkg.files {
+			src.readFile(pkg, file)
 		}
-		for _, syntax := range files {
-			file, err := newAPIFile(pkg, syntax)
-			if err != nil {
-				return nil, err
+	}
+	for _, pkg := range packages {
+		for _, obj := range pkg.info.Uses {
+			if method, ok := obj.(*types.Func); ok {
+				src.readImplementers(method.Origin())
 			}
-			src.files = append(src.files, file)
-			src.declare(file)
 		}
 	}
-	for _, server := range apiServers {
-		src.readFields(server, server.server)
+	for _, pkg := range packages {
+		src.readQueryModifiers(pkg)
+		for _, file := range pkg.files {
+			ast.Inspect(file, func(node ast.Node) bool {
+				if call, row := src.declares(pkg, node); call != nil {
+					if err := src.readDeclaration(pkg, call, row); err != nil {
+						src.unread = append(src.unread, err)
+					}
+				}
+				return true
+			})
+		}
 	}
-	for _, file := range src.files {
-		src.readHeld(file)
-	}
-	var unread []error
-	for _, name := range slices.Sorted(maps.Keys(src.funcs)) {
-		unread = append(unread, src.readCalls(name))
-	}
-	if asOf, ok := src.str(src.values["core.AsOfParameter"]); ok {
-		src.modifiers[asOf] = "reads at a past time (AsOfParameter)"
-	}
-	for _, file := range src.files {
-		ast.Inspect(file.syntax, func(node ast.Node) bool {
-			if call, ok := node.(*ast.CallExpr); ok && len(call.Args) == 1 {
-				unread = append(unread, src.readDeclaration(file, call))
-			}
-			return true
-		})
-	}
-	return src, errors.Join(unread...)
+	return src, errors.Join(src.unread...)
 }
 
-func newAPIFile(pkg apiPackage, syntax *ast.File) (*apiFile, error) {
-	file := &apiFile{apiPackage: pkg, syntax: syntax, imports: map[string]string{}}
-	for _, spec := range syntax.Imports {
-		path, err := strconv.Unquote(spec.Path.Value)
-		if err != nil {
-			return nil, err
+// Import reads the package at path while the type checker checks a package that imports it.
+func (src *apiSource) Import(path string) (*types.Package, error) {
+	if !strings.HasPrefix(path, apiModule+"/") {
+		outside := types.NewPackage(path, path[strings.LastIndex(path, "/")+1:])
+		outside.MarkComplete()
+		return outside, nil
+	}
+	if pkg := src.packages[path]; pkg != nil {
+		return pkg.types, nil
+	}
+	files, err := gosource.ParseDir(src.fset, filepath.Join("..", strings.TrimPrefix(path, apiModule+"/")), gosource.BuildSelected)
+	if err == nil && len(files) == 0 {
+		err = fmt.Errorf("%s holds no Go that this platform builds", path)
+	}
+	if err != nil {
+		src.unread = append(src.unread, err)
+		return nil, err
+	}
+	pkg := &apiPackage{files: files, types: types.NewPackage(path, files[0].Name.Name), info: types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+	}}
+	src.packages[path] = pkg
+	// The checker reports each name of a package from outside the module, and reads on.
+	config := types.Config{Importer: src, Error: func(error) {}}
+	_ = types.NewChecker(&config, src.fset, pkg.types, &pkg.info).Files(files)
+	return pkg.types, nil
+}
+
+// name is obj's name in calls, and "" for an object that is no function and holds none past the function that
+// it is in.
+func (src *apiSource) name(obj types.Object) string {
+	if obj == nil || obj.Pkg() == nil || src.packages[obj.Pkg().Path()] == nil {
+		return ""
+	}
+	dir := strings.TrimPrefix(strings.TrimPrefix(obj.Pkg().Path(), apiModule+"/"), "internal/dispatch/")
+	switch held := obj.(type) {
+	case *types.Func:
+		obj = held.Origin()
+		receiver := obj.Type().(*types.Signature).Recv()
+		if receiver == nil {
+			return dir + "." + obj.Name()
 		}
-		for _, imported := range apiPackages {
-			if !strings.HasSuffix(path, strings.TrimPrefix(imported.dir, "..")) {
+		if named := namedType(receiver.Type()); named != nil {
+			return dir + "." + named.Obj().Name() + "." + obj.Name()
+		}
+	case *types.Var:
+		if held.Parent() == held.Pkg().Scope() {
+			return dir + "." + obj.Name()
+		}
+		if !held.IsField() {
+			return ""
+		}
+		obj = held.Origin()
+	default:
+		return ""
+	}
+	return fmt.Sprintf("%s.%s of %s", dir, obj.Name(), src.fset.Position(obj.Pos()))
+}
+
+func namedType(t types.Type) *types.Named {
+	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, _ := types.Unalias(t).(*types.Named)
+	return named
+}
+
+func (pkg *apiPackage) object(expr ast.Expr) types.Object {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return pkg.info.Uses[expr]
+	case *ast.SelectorExpr:
+		return pkg.info.Uses[expr.Sel]
+	}
+	return nil
+}
+
+func (pkg *apiPackage) text(expr ast.Expr) (string, bool) {
+	value := pkg.info.Types[expr].Value
+	if value == nil || value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(value), true
+}
+
+// readCalls adds each function, field and variable that node names to the calls of caller. It leaves out a
+// route that is declared inside node, which calls what its declaration names as the route, not as caller, and the
+// field that a key of a literal sets, which holds other functions in other literals.
+func (src *apiSource) readCalls(caller string, pkg *apiPackage, node ast.Node) {
+	if src.calls[caller] == nil {
+		src.calls[caller] = map[string]bool{}
+	}
+	var read func(ast.Node) bool
+	read = func(node ast.Node) bool {
+		if call, _ := src.declares(pkg, node); call != nil {
+			return false
+		}
+		switch node := node.(type) {
+		case *ast.KeyValueExpr:
+			if field, ok := pkg.object(node.Key).(*types.Var); ok && field.IsField() {
+				ast.Inspect(node.Value, read)
+				return false
+			}
+		case *ast.Ident:
+			if name := src.name(pkg.info.Uses[node]); name != "" {
+				src.calls[caller][name] = true
+			}
+		}
+		return true
+	}
+	ast.Inspect(node, read)
+}
+
+func (src *apiSource) readFile(pkg *apiPackage, file *ast.File) {
+	for _, decl := range file.Decls {
+		switch decl := decl.(type) {
+		case *ast.FuncDecl:
+			fn := pkg.info.Defs[decl.Name]
+			if fn == nil || decl.Body == nil {
 				continue
 			}
-			name := imported.name
-			if spec.Name != nil {
-				name = spec.Name.Name
+			src.readCalls(src.name(fn), pkg, decl.Body)
+			for _, stmt := range decl.Body.List {
+				if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+					src.returns[fn] = apiValue{pkg, ret.Results[0]}
+				}
 			}
-			file.imports[name] = imported.name
-		}
-	}
-	return file, nil
-}
-
-func (src *apiSource) declare(file *apiFile) {
-	for _, decl := range file.syntax.Decls {
-		switch decl := decl.(type) {
 		case *ast.GenDecl:
 			for _, spec := range decl.Specs {
-				switch spec := spec.(type) {
-				case *ast.ValueSpec:
-					for i, name := range spec.Names {
-						value := apiValue{file: file, constant: decl.Tok == token.CONST}
-						if i < len(spec.Values) {
-							value.expr = spec.Values[i]
-						}
-						src.values[file.name+"."+name.Name] = value
+				values, ok := spec.(*ast.ValueSpec)
+				if !ok || decl.Tok != token.VAR || len(values.Values) == 0 {
+					continue
+				}
+				for i, id := range values.Names {
+					variable, value := pkg.info.Defs[id], values.Values[min(i, len(values.Values)-1)]
+					if name := src.name(variable); name != "" {
+						src.values[variable] = apiValue{pkg, value}
+						src.readCalls(name, pkg, value)
 					}
-				case *ast.TypeSpec:
-					src.types[file.name+"."+spec.Name.Name] = spec.Type
-					src.readQueryModifiers(file, spec)
 				}
 			}
-		case *ast.FuncDecl:
-			name := file.name + "." + decl.Name.Name
-			if decl.Recv != nil {
-				server, ok := src.serverType(file, decl.Recv.List[0].Type)
-				if !ok {
-					continue
-				}
-				name = server.member(decl.Name.Name)
-			}
-			src.funcs[name] = apiFunction{file: file, decl: decl}
 		}
 	}
-}
-
-func (pkg apiPackage) member(name string) string { return pkg.name + "." + pkg.server + "." + name }
-
-func (src *apiSource) readFields(server apiPackage, typeName string) {
-	structure, ok := src.types[server.name+"."+typeName].(*ast.StructType)
-	if !ok {
-		return
-	}
-	for _, field := range structure.Fields.List {
-		for _, name := range field.Names {
-			src.fields[server.member(name.Name)] = true
+	ast.Inspect(file, func(node ast.Node) bool {
+		if call, _ := src.declares(pkg, node); call != nil {
+			return false
 		}
-		if embedded, ok := field.Type.(*ast.Ident); ok && len(field.Names) == 0 {
-			src.readFields(server, embedded.Name)
-		}
-	}
-}
-
-// readHeld reads which server each field of a server holds: from the field's type, or from the
-// literal that fills it where that type is an interface.
-func (src *apiSource) readHeld(file *apiFile) {
-	ast.Inspect(file.syntax, func(node ast.Node) bool {
 		switch node := node.(type) {
-		case *ast.TypeSpec:
-			holder, ok := src.serverType(file, node.Name)
-			structure, isStruct := node.Type.(*ast.StructType)
-			if !ok || !isStruct {
-				break
-			}
-			for _, field := range structure.Fields.List {
-				held, ok := src.serverType(file, field.Type)
-				if !ok {
-					continue
-				}
-				for _, name := range field.Names {
-					src.holds[holder.member(name.Name)] = held
-				}
-				if len(field.Names) == 0 {
-					src.holds[holder.member(held.server)] = held
-					src.embeds[holder] = append(src.embeds[holder], held)
-				}
-			}
-		case *ast.CompositeLit:
-			holder, ok := src.serverType(file, node.Type)
-			if !ok {
-				break
-			}
-			for _, elt := range node.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				field, named := kv.Key.(*ast.Ident)
-				if held, ok := src.server(apiScope{file: file}, kv.Value); ok && named {
-					src.holds[holder.member(field.Name)] = held
-				}
+		case *ast.KeyValueExpr:
+			src.readHeld(pkg, node.Key, node.Value)
+		case *ast.AssignStmt:
+			for i, held := range node.Lhs {
+				src.readHeld(pkg, held, node.Rhs[min(i, len(node.Rhs)-1)])
 			}
 		}
 		return true
 	})
 }
 
-// promoted is server, then the servers it embeds, in the order in which Go looks a member up.
-func (src *apiSource) promoted(server apiPackage) []apiPackage {
-	servers := []apiPackage{server}
-	for i := 0; i < len(servers); i++ {
-		servers = append(servers, src.embeds[servers[i]]...)
+func (src *apiSource) readHeld(pkg *apiPackage, holder, value ast.Expr) {
+	if name := src.name(pkg.object(holder)); name != "" && pkg.holdsFunction(value) {
+		src.readCalls(name, pkg, value)
 	}
-	return servers
 }
 
-func (src *apiSource) readQueryModifiers(file *apiFile, spec *ast.TypeSpec) {
-	structure, ok := spec.Type.(*ast.StructType)
+// holdsFunction is whether expr is a function, a list or a map of functions, or a function that a package from
+// outside the module has converted or wrapped.
+func (pkg *apiPackage) holdsFunction(expr ast.Expr) bool {
+	expr = ast.Unparen(expr)
+	t := pkg.info.Types[expr].Type
+	known := t != nil && t != types.Typ[types.Invalid]
+	switch expr := expr.(type) {
+	case *ast.KeyValueExpr:
+		return pkg.holdsFunction(expr.Value)
+	case *ast.CompositeLit:
+		if known {
+			if _, isStruct := t.Underlying().(*types.Struct); isStruct {
+				return false
+			}
+		}
+		return slices.ContainsFunc(expr.Elts, pkg.holdsFunction)
+	case *ast.CallExpr:
+		if !known {
+			return slices.ContainsFunc(expr.Args, pkg.holdsFunction)
+		}
+	}
+	if !known {
+		return false
+	}
+	_, isFunction := t.Underlying().(*types.Signature)
+	return isFunction
+}
+
+func (src *apiSource) readMethodSets(pkg *apiPackage) {
+	for _, obj := range pkg.info.Defs {
+		declared, ok := obj.(*types.TypeName)
+		if !ok || declared.IsAlias() || types.IsInterface(declared.Type()) {
+			continue
+		}
+		if _, named := declared.Type().(*types.Named); !named {
+			continue
+		}
+		methods := types.NewMethodSet(types.NewPointer(declared.Type()))
+		for method := range methods.Methods() {
+			name := method.Obj().Name()
+			src.having[name] = append(src.having[name], methods)
+		}
+	}
+}
+
+// readImplementers adds to the calls of method, where it is an interface's, the same method of each type that
+// has every method of the interface.
+func (src *apiSource) readImplementers(method *types.Func) {
+	name := src.name(method)
+	receiver := method.Type().(*types.Signature).Recv()
+	if name == "" || receiver == nil || src.calls[name] != nil {
+		return
+	}
+	iface, ok := receiver.Type().Underlying().(*types.Interface)
 	if !ok {
 		return
 	}
-	for _, field := range structure.Fields.List {
-		if field.Tag == nil {
+	src.calls[name] = map[string]bool{}
+	for _, methods := range src.having[method.Name()] {
+		implements := true
+		for wanted := range iface.Methods() {
+			held := methods.Lookup(wanted.Pkg(), wanted.Name())
+			implements = implements && held != nil && sameSignature(held.Obj(), wanted)
+		}
+		if !implements {
 			continue
 		}
-		tag, err := strconv.Unquote(field.Tag.Value)
-		if err != nil {
-			continue
-		}
-		key, _, _ := strings.Cut(reflect.StructTag(tag).Get("query"), ",")
-		switch {
-		case key == "":
-		case src.name(file, spec.Name) == "routing.PageQuery":
-			src.modifiers[key] = "pages a list (PageQuery)"
-		case src.name(file, field.Type) == "core.QuerySort", src.name(file, field.Type) == "routing.QuerySort":
-			src.modifiers[key] = "orders a list (QuerySort)"
+		if held, ok := methods.Lookup(method.Pkg(), method.Name()).Obj().(*types.Func); ok {
+			src.calls[name][src.name(held)] = true
+			src.readImplementers(held.Origin())
 		}
 	}
 }
 
-// name is the name in the source of the identifier that expr is, and "" where it is one of no package
-// of apiPackages.
-func (src *apiSource) name(file *apiFile, expr ast.Expr) string {
-	switch expr := expr.(type) {
-	case *ast.Ident:
-		return file.name + "." + expr.Name
-	case *ast.SelectorExpr:
-		if x, ok := expr.X.(*ast.Ident); ok && file.imports[x.Name] != "" {
-			return file.imports[x.Name] + "." + expr.Sel.Name
-		}
+// sameSignature takes every type from outside the module as one type, since none is read. A method of a generic
+// type is compared by the number of what it takes and answers: its type parameters are those of no other type.
+func sameSignature(a, b types.Object) bool {
+	left, right := a.Type().(*types.Signature), b.Type().(*types.Signature)
+	if ofGeneric(left) || ofGeneric(right) {
+		return left.Params().Len() == right.Params().Len() && left.Results().Len() == right.Results().Len()
 	}
-	return ""
+	return types.Identical(left, right)
 }
 
-func (src *apiSource) serverType(file *apiFile, expr ast.Expr) (apiPackage, bool) {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
-	}
-	name := src.name(file, expr)
-	for _, server := range apiServers {
-		if name == server.name+"."+server.server {
-			return server, true
-		}
-	}
-	return apiPackage{}, false
+func ofGeneric(method *types.Signature) bool {
+	named := namedType(method.Recv().Type())
+	return named != nil && named.TypeParams().Len() > 0
 }
 
-// server is the server that expr is: a variable of one, one built in place, the type of one before a
-// method's name, one that a field of another holds, or one that a function of the source returns.
-func (src *apiSource) server(scope apiScope, expr ast.Expr) (apiPackage, bool) {
-	switch expr := expr.(type) {
-	case *ast.ParenExpr:
-		return src.server(scope, expr.X)
-	case *ast.UnaryExpr:
-		return src.server(scope, expr.X)
-	case *ast.StarExpr:
-		return src.serverType(scope.file, expr)
-	case *ast.CompositeLit:
-		return src.serverType(scope.file, expr.Type)
-	case *ast.Ident:
-		server, ok := scope.servers[expr.Name]
-		return server, ok
-	case *ast.SelectorExpr:
-		if holder, ok := src.server(scope, expr.X); ok {
-			for _, server := range src.promoted(holder) {
-				if held, ok := src.holds[server.member(expr.Sel.Name)]; ok {
-					return held, true
-				}
+func (src *apiSource) readQueryModifiers(pkg *apiPackage) {
+	for _, obj := range pkg.info.Defs {
+		switch obj := obj.(type) {
+		case *types.Const:
+			if obj.Name() == "AsOfParameter" && obj.Val().Kind() == constant.String {
+				src.modifiers[constant.StringVal(obj.Val())] = "reads at a past time (AsOfParameter)"
 			}
-		}
-	case *ast.CallExpr:
-		if name, err := src.function(scope, expr.Fun); err == nil {
-			if made := src.funcs[name]; made.decl != nil && made.decl.Type.Results != nil {
-				return src.serverType(made.file, made.decl.Type.Results.List[0].Type)
-			}
-		}
-	}
-	return apiPackage{}, false
-}
-
-// function is the name of the function that expr is, and "" where it is none of the source's: a
-// variable, a type, or one of another package. A member no server has, or a name its package does not
-// declare, is an error.
-func (src *apiSource) function(scope apiScope, expr ast.Expr) (string, error) {
-	switch expr := expr.(type) {
-	case *ast.ParenExpr:
-		return src.function(scope, expr.X)
-	case *ast.IndexExpr:
-		return src.function(scope, expr.X)
-	case *ast.IndexListExpr:
-		return src.function(scope, expr.X)
-	case *ast.Ident:
-		if name := src.name(scope.file, expr); src.funcs[name].decl != nil {
-			return name, nil
-		}
-	case *ast.SelectorExpr:
-		if server, ok := src.server(scope, expr.X); ok {
-			for _, holder := range src.promoted(server) {
-				if name := holder.member(expr.Sel.Name); src.funcs[name].decl != nil || src.fields[name] {
-					return name, nil
-				}
-			}
-			return "", fmt.Errorf("%s: %s.%s has no method or field %s", src.fset.Position(expr.Pos()), server.name, server.server, expr.Sel.Name)
-		}
-		name := src.name(scope.file, expr)
-		if name == "" {
-			return "", nil
-		}
-		if src.funcs[name].decl != nil {
-			return name, nil
-		}
-		_, value := src.values[name]
-		if _, typed := src.types[name]; !value && !typed {
-			return "", fmt.Errorf("%s: no file declares %s", src.fset.Position(expr.Pos()), name)
-		}
-	}
-	return "", nil
-}
-
-func (src *apiSource) within(outer apiScope, lists ...*ast.FieldList) apiScope {
-	inner := apiScope{file: outer.file, servers: map[string]apiPackage{}}
-	maps.Copy(inner.servers, outer.servers)
-	for _, list := range lists {
-		if list == nil {
-			continue
-		}
-		for _, field := range list.List {
-			server, ok := src.serverType(outer.file, field.Type)
-			for _, name := range field.Names {
-				delete(inner.servers, name.Name)
-				if ok {
-					inner.servers[name.Name] = server
-				}
-			}
-		}
-	}
-	return inner
-}
-
-// inspect visits each node of a function's body with the scope it is in: a variable that a server is
-// put in is of that server from there on, and a function literal's parameters are in its body's scope.
-func (src *apiSource) inspect(fn apiFunction, visit func(scope apiScope, node ast.Node)) {
-	var walk func(scope apiScope, body *ast.BlockStmt)
-	walk = func(scope apiScope, body *ast.BlockStmt) {
-		if body == nil {
-			return
-		}
-		ast.Inspect(body, func(node ast.Node) bool {
-			if literal, ok := node.(*ast.FuncLit); ok {
-				walk(src.within(scope, literal.Type.Params), literal.Body)
-				return false
-			}
-			if assigned, ok := node.(*ast.AssignStmt); ok && len(assigned.Lhs) == 1 && len(assigned.Rhs) == 1 {
-				if variable, ok := assigned.Lhs[0].(*ast.Ident); ok {
-					if server, ok := src.server(scope, assigned.Rhs[0]); ok {
-						scope.servers[variable.Name] = server
-					}
-				}
-			}
-			visit(scope, node)
-			return true
-		})
-	}
-	walk(src.within(apiScope{file: fn.file}, fn.decl.Recv, fn.decl.Type.Params), fn.decl.Body)
-}
-
-func (src *apiSource) readCalls(function string) error {
-	var unread []error
-	called := map[string]bool{}
-	src.calls[function] = called
-	src.inspect(src.funcs[function], func(scope apiScope, node ast.Node) {
-		switch node := node.(type) {
-		case *ast.CallExpr:
-			callee, err := src.function(scope, node.Fun)
-			if unread = append(unread, err); callee != "" {
-				called[callee] = true
-			}
-		case *ast.AssignStmt:
-			if len(node.Lhs) != 1 || len(node.Rhs) != 1 {
-				return
-			}
-			field, ok := node.Lhs[0].(*ast.SelectorExpr)
+		case *types.TypeName:
+			structure, ok := obj.Type().Underlying().(*types.Struct)
 			if !ok {
-				return
+				continue
 			}
-			if _, ok := src.server(scope, field.X); !ok {
-				return
-			}
-			name, err := src.function(scope, field)
-			held, heldErr := src.function(scope, node.Rhs[0])
-			if unread = append(unread, err, heldErr); name == "" || held == "" {
-				return
-			}
-			if src.calls[name] == nil {
-				src.calls[name] = map[string]bool{}
-			}
-			src.calls[name][held] = true
-		}
-	})
-	return errors.Join(unread...)
-}
-
-// readDeclaration reads the route that call declares, where it declares one. A part of the
-// declaration that it cannot read is an error, never an empty part.
-func (src *apiSource) readDeclaration(file *apiFile, call *ast.CallExpr) error {
-	var row *ast.CompositeLit
-	scope, versions := apiScope{file: file}, []string{""}
-	switch src.name(file, call.Fun) {
-	case "core.DeclareRoute":
-		row, _ = call.Args[0].(*ast.CompositeLit)
-	case "core.DeclareRow":
-		versions = []string{"/api/v1", "/api/v2"}
-		build, ok := call.Args[0].(*ast.FuncLit)
-		if !ok {
-			break
-		}
-		scope = src.within(scope, build.Type.Params)
-		ast.Inspect(build.Body, func(node ast.Node) bool {
-			if ret, ok := node.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				if lit, ok := ret.Results[0].(*ast.CompositeLit); ok && src.name(file, lit.Type) == "core.RouteRow" {
-					row = lit
+			for i := range structure.NumFields() {
+				key, _, _ := strings.Cut(reflect.StructTag(structure.Tag(i)).Get("query"), ",")
+				held := namedType(structure.Field(i).Type())
+				switch {
+				case key == "":
+				case obj.Name() == "PageQuery":
+					src.modifiers[key] = "pages a list (PageQuery)"
+				case held != nil && held.Obj().Name() == "QuerySort":
+					src.modifiers[key] = "orders a list (QuerySort)"
 				}
 			}
-			return row == nil
-		})
-	default:
-		return nil
+		}
 	}
+}
+
+// declares is node as the call that declares a route, and whether it declares a row, which has an address in
+// each version of the API.
+func (src *apiSource) declares(pkg *apiPackage, node ast.Node) (declaration *ast.CallExpr, row bool) {
+	call, ok := node.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil, false
+	}
+	switch src.name(pkg.object(call.Fun)) {
+	case "api/core.DeclareRoute":
+		return call, false
+	case "api/core.DeclareRow":
+		return call, true
+	}
+	return nil, false
+}
+
+// readDeclaration reads the route that call declares. A part of the declaration that it cannot read is an
+// error, never an empty part.
+func (src *apiSource) readDeclaration(pkg *apiPackage, call *ast.CallExpr, row bool) error {
 	decl := apiDeclaration{at: src.fset.Position(call.Pos()).String()}
-	if row == nil {
+	var literal *ast.CompositeLit
+	ast.Inspect(call.Args[0], func(node ast.Node) bool {
+		if lit, ok := node.(*ast.CompositeLit); ok && literal == nil {
+			if named := namedType(pkg.info.Types[lit].Type); named != nil && (named.Obj().Name() == "RouteRow" || named.Obj().Name() == "RouteDecl") {
+				literal = lit
+			}
+		}
+		return literal == nil
+	})
+	if literal == nil {
 		return fmt.Errorf("%s: the route is declared by no literal of its row", decl.at)
 	}
-	var pattern string
-	var patterned bool
+	fields := pkg.fields(literal)
+	method, pattern := pkg.method(fields["Method"]), ""
 	var unread []error
-	for _, elt := range row.Elts {
-		kv, ok := elt.(*ast.KeyValueExpr)
-		if !ok {
-			continue
-		}
-		var err error
-		switch key, _ := kv.Key.(*ast.Ident); {
-		case key == nil:
-		case key.Name == "Method":
-			decl.method = src.method(file, kv.Value)
-		case key.Name == "Pattern":
-			pattern, patterned = src.str(apiValue{file: file, expr: kv.Value})
-		case key.Name == "Handler":
-			decl.handler, err = src.handler(scope, kv.Value)
-		case key.Name == "ID" || key.Name == "IDs":
-			decl.idKind, err = src.idKind(apiValue{file: file, expr: kv.Value})
-		case key.Name == "Read":
-			ast.Inspect(kv.Value, func(node ast.Node) bool {
-				if expr, ok := node.(ast.Expr); ok && src.name(file, expr) == "core.DocsCompactionNote" {
-					decl.compacts = true
-				}
-				return !decl.compacts
-			})
-		case key.Name == "Versions":
-			if versions = []string{"/api/v2"}; src.origin(file, kv.Value) != "core.OnlyV2" {
-				err = errors.New("its versions are not core.OnlyV2")
-			}
-		}
-		unread = append(unread, err)
-	}
-	if decl.method == "" {
-		unread = append(unread, errors.New("its method is written as this reading does not read"))
-	}
-	if !patterned {
+	if text, ok := pkg.text(fields["Pattern"]); ok {
+		pattern = text
+	} else {
 		unread = append(unread, errors.New("its pattern is written as this reading does not read"))
 	}
-	if src.calls[decl.handler] == nil {
-		unread = append(unread, fmt.Errorf("its handler reads as %q, no function of the source", decl.handler))
+	if method == "" {
+		unread = append(unread, errors.New("its method is written as this reading does not read"))
+	}
+	if fields["Handler"] == nil && fields["Recovery"] == nil && fields["Cases"] == nil {
+		unread = append(unread, errors.New("it names no handler"))
+	}
+	if !row {
+		decl.routes = []string{method + " " + pattern}
+	} else {
+		var err error
+		decl.routes, err = src.addresses(pkg, fields, method, pattern)
+		unread = append(unread, err)
+	}
+	if id := cmp.Or(fields["ID"], fields["IDs"]); id != nil {
+		var err error
+		decl.idKind, err = src.idKind(apiValue{pkg, id})
+		unread = append(unread, err)
+	}
+	if fields["Read"] != nil {
+		decl.compacts = src.notesCompaction(apiValue{pkg, fields["Read"]})
 	}
 	if err := errors.Join(unread...); err != nil {
-		return fmt.Errorf("%s: the route %s %s: %w", decl.at, decl.method, pattern, err)
+		return fmt.Errorf("%s: the route %s %s: %w", decl.at, method, pattern, err)
 	}
-	for _, prefix := range versions {
-		decl.patterns = append(decl.patterns, prefix+pattern)
+	for _, route := range decl.routes {
+		src.readCalls(route, pkg, call.Args[0])
 	}
 	src.declarations = append(src.declarations, decl)
 	return nil
 }
 
-// handler is the function that serves a route: the one expr names, the one a function literal's
-// single statement calls, or the one expr gives to a function of the source that adapts it, whose own
-// calls are then the handler's too.
-func (src *apiSource) handler(scope apiScope, expr ast.Expr) (string, error) {
-	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
-		adapter, err := src.function(scope, call.Fun)
-		if adapter == "" {
-			return "", err
-		}
-		adapted, err := src.function(scope, call.Args[0])
-		if calls := src.calls[adapted]; calls != nil {
-			calls[adapter] = true
-		}
-		return adapted, err
-	}
-	if literal, ok := expr.(*ast.FuncLit); ok && len(literal.Body.List) == 1 {
-		if stmt, ok := literal.Body.List[0].(*ast.ExprStmt); ok {
-			if call, ok := stmt.X.(*ast.CallExpr); ok {
-				return src.function(src.within(scope, literal.Type.Params), call.Fun)
+func (pkg *apiPackage) fields(literal *ast.CompositeLit) map[string]ast.Expr {
+	fields := map[string]ast.Expr{}
+	for _, elt := range literal.Elts {
+		if pair, ok := elt.(*ast.KeyValueExpr); ok {
+			if key, ok := pair.Key.(*ast.Ident); ok {
+				fields[key.Name] = pair.Value
 			}
 		}
 	}
-	return src.function(scope, expr)
+	return fields
 }
 
-// origin is the name that expr stands for once each constant that only renames another is followed.
-func (src *apiSource) origin(file *apiFile, expr ast.Expr) string {
-	name := src.name(file, expr)
-	value := src.values[name]
-	if value.expr == nil {
-		return name
-	}
-	if _, renamed := src.values[src.name(value.file, value.expr)]; !renamed {
-		return name
-	}
-	return src.origin(value.file, value.expr)
-}
-
-func (src *apiSource) str(value apiValue) (string, bool) {
-	switch expr := value.expr.(type) {
-	case *ast.BasicLit:
-		s, err := strconv.Unquote(expr.Value)
-		return s, err == nil
-	case *ast.Ident, *ast.SelectorExpr:
-		return src.str(src.values[src.name(value.file, expr)])
-	case *ast.BinaryExpr:
-		x, okX := src.str(apiValue{file: value.file, expr: expr.X})
-		y, okY := src.str(apiValue{file: value.file, expr: expr.Y})
-		return x + y, okX && okY && expr.Op == token.ADD
-	case *ast.ParenExpr:
-		return src.str(apiValue{file: value.file, expr: expr.X})
-	}
-	return "", false
-}
-
-func (src *apiSource) method(file *apiFile, expr ast.Expr) string {
+func (pkg *apiPackage) method(expr ast.Expr) string {
 	if sel, ok := expr.(*ast.SelectorExpr); ok && isIdent(sel.X, "http") {
 		return strings.ToUpper(strings.TrimPrefix(sel.Sel.Name, "Method"))
 	}
-	method, _ := src.str(apiValue{file: file, expr: expr})
+	method, _ := pkg.text(expr)
 	return method
+}
+
+// addresses are the routes of a row: under /api/v1 and /api/v2, unless its versions say otherwise, and under
+// /api/internal where they or an address of its own there say so.
+func (src *apiSource) addresses(pkg *apiPackage, fields map[string]ast.Expr, method, pattern string) ([]string, error) {
+	v1, v2, internal := true, true, false
+	if fields["Versions"] != nil {
+		stated := pkg.info.Types[fields["Versions"]].Value
+		is := func(name string) bool {
+			routing := src.packages[apiModule+"/internal/dispatch/platform/routing"]
+			if routing == nil || stated == nil {
+				return false
+			}
+			version, ok := routing.types.Scope().Lookup(name).(*types.Const)
+			return ok && constant.Compare(stated, token.EQL, version.Val())
+		}
+		switch {
+		case is("OnlyV2"):
+			v1 = false
+		case is("OnlyInternal"):
+			v1, v2, internal = false, false, true
+		default:
+			return nil, errors.New("its versions are neither routing.OnlyV2 nor routing.OnlyInternal")
+		}
+	}
+	internalMethod, internalPattern := method, pattern
+	if fields["Internal"] != nil {
+		address, ok := fields["Internal"].(*ast.CompositeLit)
+		if !ok {
+			return nil, errors.New("its internal address is no literal")
+		}
+		internal = true
+		own := pkg.fields(address)
+		if own["Method"] != nil {
+			internalMethod = pkg.method(own["Method"])
+		}
+		if own["Pattern"] != nil {
+			internalPattern, _ = pkg.text(own["Pattern"])
+		}
+		if internalMethod == "" || internalPattern == "" {
+			return nil, errors.New("its internal address is written as this reading does not read")
+		}
+	}
+	var routes []string
+	if v1 {
+		routes = append(routes, method+" /api/v1"+pattern)
+	}
+	if v2 {
+		routes = append(routes, method+" /api/v2"+pattern)
+	}
+	if internal {
+		routes = append(routes, internalMethod+" /api/internal"+internalPattern)
+	}
+	return routes, nil
+}
+
+// notesCompaction is whether value, a route's read class, holds core.DocsCompactionNote.
+func (src *apiSource) notesCompaction(value apiValue) bool {
+	noted := false
+	ast.Inspect(value.expr, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			obj := value.pkg.info.Uses[id]
+			if _, isConst := obj.(*types.Const); isConst && obj.Name() == "DocsCompactionNote" {
+				noted = true
+			} else if held, ok := src.values[obj]; ok {
+				noted = noted || src.notesCompaction(held)
+			}
+		}
+		return !noted
+	})
+	return noted
 }
 
 // idKind is the kind of row that a route's {id} names, and "" where the route gives a reason that it
 // names none.
 func (src *apiSource) idKind(value apiValue) (string, error) {
-	switch expr := value.expr.(type) {
+	switch expr := ast.Unparen(value.expr).(type) {
 	case *ast.UnaryExpr:
-		return src.idKind(apiValue{file: value.file, expr: expr.X})
+		return src.idKind(apiValue{value.pkg, expr.X})
 	case *ast.CompositeLit:
-		reasoned := false
-		for _, elt := range expr.Elts {
-			kv, ok := elt.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			if isIdent(kv.Key, "Kind") {
-				if kind, ok := src.str(apiValue{file: value.file, expr: kv.Value}); ok {
-					return kind, nil
-				}
-			}
-			reasoned = reasoned || isIdent(kv.Key, "Reason")
+		fields := value.pkg.fields(expr)
+		if kind, ok := value.pkg.text(fields["Kind"]); ok {
+			return kind, nil
 		}
-		if reasoned {
+		if fields["Kind"] == nil && fields["Reason"] != nil {
 			return "", nil
 		}
 	case *ast.Ident, *ast.SelectorExpr:
-		if named := src.values[src.name(value.file, expr)]; named.expr != nil {
-			return src.idKind(named)
+		if held, ok := src.values[value.pkg.object(expr)]; ok {
+			return src.idKind(held)
 		}
 	case *ast.CallExpr:
-		if fn := src.funcs[src.name(value.file, expr.Fun)]; fn.decl != nil && fn.decl.Body != nil {
-			for _, stmt := range fn.decl.Body.List {
-				if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-					return src.idKind(apiValue{file: fn.file, expr: ret.Results[0]})
-				}
-			}
+		if returned, ok := src.returns[value.pkg.object(expr.Fun)]; ok {
+			return src.idKind(returned)
 		}
 	}
 	return "", errors.New("its id states neither a kind nor a reason that this reading finds")
@@ -684,8 +603,7 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	src := serverAPISource(t)
 	out := map[string]apiDeclaration{}
 	for _, decl := range src.declarations {
-		for _, pattern := range decl.patterns {
-			name := decl.method + " " + pattern
+		for _, name := range decl.routes {
 			if _, twice := out[name]; twice {
 				t.Fatalf("UNKNOWN: %s is declared twice in the server's source (%s): the reading is wrong", name, decl.at)
 			}
@@ -730,37 +648,53 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	return out
 }
 
+// movedTo is whether the server no longer declares route, and the replay sends it as a route that takes holds for.
+// A table keeps the row of such a route for the lines of a recorded day.
+func movedTo(declarations map[string]apiDeclaration, route string, takes func(string) bool) bool {
+	if _, declared := declarations[route]; declared {
+		return false
+	}
+	return slices.ContainsFunc(mixAddresses[route], func(successor mixSuccessor) bool { return takes(successor.To) })
+}
+
+// reachedFrom is caller and each name that the calls lead to from it. It goes no further from a name that ends holds for.
+func (src *apiSource) reachedFrom(caller string, ends func(string) bool) map[string]bool {
+	reached, pending := map[string]bool{caller: true}, []string{caller}
+	for len(pending) > 0 {
+		next := pending[0]
+		pending = pending[1:]
+		if ends(next) {
+			continue
+		}
+		for callee := range src.calls[next] {
+			if !reached[callee] {
+				reached[callee] = true
+				pending = append(pending, callee)
+			}
+		}
+	}
+	return reached
+}
+
 // TestTheReadingFollowsAnAskRouteIntoTheServer: the handlers of the asks are in a package of their
 // own, which calls the server through interfaces, from its handlers and from its use cases. A call
 // that the reading loses is no error of it, and a test of which routes reach the broker or the file
 // store would then pass for a route it never followed.
 func TestTheReadingFollowsAnAskRouteIntoTheServer(t *testing.T) {
 	t.Parallel()
-	declarations, calls := serverDeclarations(t), serverAPISource(t).calls
+	declarations, src := serverDeclarations(t), serverAPISource(t)
 	for _, c := range []struct{ route, handler, reaches string }{
-		{"GET /api/v1/asks/open", "routes.Routes.ListOpen", "core.Server.ReadDisplayTrees"},
-		{"POST /api/v1/asks/{id}/answer", "routes.Routes.Answer", "core.askServer.HoldAsk"},
-		{"PUT /api/v2/asks/{id}/state", "routes.Routes.PutStateV2", "core.askServer.HoldAsk"},
-		{"POST /api/v2/asks/{id}/rewrites", "routes.Routes.Rewrite", "api.server.runAskRewrite"},
-		{"POST /api/v1/issues/{key}/asks", "api.server.openIssueAsk", "core.askServer.HoldOwner"},
+		{"GET /api/v1/asks/open", "asks/routes.Routes.ListOpen", "api/core.Server.ReadDisplayTrees"},
+		{"POST /api/v1/asks/{id}/answer", "asks/routes.Routes.Answer", "api/core/conversationkit.askServer.HoldAsk"},
+		{"PUT /api/v2/asks/{id}/state", "asks/routes.Routes.PutStateV2", "api/core/conversationkit.askServer.HoldAsk"},
+		{"POST /api/v2/asks/{id}/rewrites", "asks/routes.Routes.Rewrite", "api/asks.Server.runAskRewrite"},
+		{"POST /api/v1/issues/{key}/asks", "api/asks.Server.openIssueAsk", "api/core/conversationkit.askServer.HoldOwner"},
 	} {
-		decl := declarations[c.route]
-		if decl.handler != c.handler {
-			t.Errorf("the handler of %s (%s) reads as %q, want %s", c.route, decl.at, decl.handler, c.handler)
-		}
-		reached, pending := map[string]bool{decl.handler: true}, []string{decl.handler}
-		for len(pending) > 0 {
-			caller := pending[0]
-			pending = pending[1:]
-			for callee := range calls[caller] {
-				if !reached[callee] {
-					reached[callee] = true
-					pending = append(pending, callee)
-				}
+		reached := src.reachedFrom(c.route, func(string) bool { return false })
+		for _, want := range []string{c.handler, c.reaches} {
+			if !reached[want] {
+				t.Errorf("%s (%s) reads as calling %v, and never %s", c.route, declarations[c.route].at, slices.Sorted(maps.Keys(reached)), want)
 			}
-		}
-		if !reached[c.reaches] {
-			t.Errorf("the handler of %s reads as calling %v, and never %s", c.route, slices.Sorted(maps.Keys(reached)), c.reaches)
 		}
 	}
 }
