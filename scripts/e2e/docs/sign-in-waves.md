@@ -1,6 +1,6 @@
 # sign-in-waves.sh
 
-Tools: `go`, `git`, `python3`, `tar`, `sha256sum`, and with `--commit-us` also `cc`, `curl` and `taskset`.
+Tools: `go`, `git`, `python3`, `tar`, `sha256sum`, and with `--commit-us` also `cc` and `taskset`, and `curl` where `PGBIN` is not set.
 
 After a restart of the NATS hub, every agent session signs in again at once.
 This script measures such a wave: how late the last session is in, and how many the auth service (`cipherd`) refuses at first.
@@ -42,6 +42,7 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   The pools for the hold and for the ended rights keep their own sizes.
   With `--processors` the default is 8, which is what a pool takes by itself on a machine with eight processors.
   A limit on a process's processors does not change that number.
+  The run ends before the first wave where all processes together can open more connections than the PostgreSQL server takes.
 
 - `--commit-us` is how many microseconds one commit takes on production's database server, or 0 where nobody knows it.
   Measure it as the driver does: the middle one of 1,000 inserts of one row, one after another.
@@ -87,6 +88,7 @@ With `--commit-us` the script starts a PostgreSQL server of its own, in which on
   A write that takes longer waits no more.
 
 - The shortest time is not lowered where the disk itself is slower than that, since it can be fast again in the same round.
+  It is always so long that a commit takes the named time also where the disk ends its write at once.
 
 - The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
   So the time holds where the disk gets a little faster during a round.
@@ -235,9 +237,9 @@ Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, a
 
 - `--commit-us` named production's time.
 
-- A commit was measured before each round and at the end, and none took less than the wanted time, at the start or the end of a round.
+- A commit was measured before each round and at the end, each round has its shortest time of a write, and none took less than the wanted time, at the start or the end of a round.
 
-- The shortest time that was set for a write is long enough for that, also where the disk was slower at that moment.
+- That shortest time and the rest of a commit beside its write (`beside_us`) are together no less than the wanted time, also where the disk was slower at that moment.
 
 Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 
@@ -264,7 +266,8 @@ It writes the verdict into the second file, prints the table and each missed lim
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
-  With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit and the write in it take since (`one_commit_us`, `write_us`).
+  With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).
+  The rest is the average commit less the average write in each 20 commits, and the middle one of these differences.
   `settled` says whether that is 30 to 90 µs more than wanted.
   Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
   The last one stands at the end of the run.

@@ -219,17 +219,19 @@ func (s *wavesServer) podTime() *int64 {
 	return &used
 }
 
+// podProcessors is how many processors the driver, the hubs and the processes have together. Beside a server of the
+// script's own they run on whole ones of theirs (_waves_processors), and the limit of the pod can hold a part more.
 func (s *wavesServer) podProcessors() float64 {
-	own := 0
+	visible, own := float64(runtime.NumCPU()), 0
 	if s.disk != nil {
 		own = s.disk.processors
 	}
 	var quota, period float64
 	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
 	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
-		return quota/period - float64(own)
+		return min(quota/period-float64(own), visible)
 	}
-	return float64(runtime.NumCPU())
+	return visible
 }
 
 // wavesCut counts the connections that got in and no longer stand.
@@ -480,6 +482,6 @@ func (s *wavesServer) requireDurableCommits(t *testing.T) {
 			t.Fatalf("PostgreSQL runs with %s = %s: its commits do not wait for the disk", name, value)
 		}
 	}
-	commit, _ := s.oneCommit(t)
-	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": commit.Microseconds()})
+	commit := s.oneCommit(t)
+	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": commit.all.Microseconds()})
 }

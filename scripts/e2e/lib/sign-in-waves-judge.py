@@ -17,7 +17,6 @@ BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
 SHORTEST_SECOND_MS = 500
 SHORTEST_COMMIT_US = 600
-LATE_US = 30
 
 
 def ratios(waves, legacy, calm=False):
@@ -182,11 +181,11 @@ def use(configuration, events):
                 if used is None or not limit or not length:
                     continue
                 key = {"wave": event["wave"], "hang_ms": event["hang_ms"], "side": event["side"], "process": process}
-                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "highest": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
+                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
                 row["seconds"] += length / 1000
                 share = used / (length * limit)
                 if length >= SHORTEST_SECOND_MS:
-                    row["highest"] = max(row["highest"], share)
+                    row["highest"] = max(row.get("highest", 0), share)
                 name = "full" if share >= BUSY_SHARE else "idle" if share < IDLE_SHARE else None
                 if name:
                     row[f"{name}_s"] += length / 1000
@@ -198,20 +197,20 @@ def commits(configuration, events):
     """Why the run says nothing about production for the time that its commits took, and a line about that time."""
     rows = [event for event in events if event["kind"] == "commit"]
     took = [event["one_commit_us"] for event in rows] + [event["before_us"] for event in rows[1:] if "before_us" in event]
-    took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
     production, reasons = configuration.get("commit_us"), []
     target = max(SHORTEST_COMMIT_US, production or 0)
     if not production:
         reasons.append("nobody named how long a commit of production takes (--commit-us)")
     else:
-        measured = {event["when"] for event in rows}
+        measured = {event["when"] for event in rows if event["when"] == "end" or {"floor_us", "beside_us"} <= event.keys()}
         missing = [when for when in [f"round {turn}" for turn in range(configuration["rounds"])] + ["end"] if when not in measured]
-        reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
+        reasons += [f"no commit with a shortest time of its write was measured for {', '.join(missing)}"] if missing else []
     if took and min(took) < target:
         reasons.append(f"a commit took {min(took)} us, under {target}")
-    held = [event["floor_us"] + event["one_commit_us"] - event["write_us"] for event in rows if "floor_us" in event]
-    if held and min(held) + LATE_US < target:
+    held = [event["floor_us"] + event["beside_us"] for event in rows if {"floor_us", "beside_us"} <= event.keys()]
+    if held and min(held) < target:
         reasons.append(f"the shortest time of a write lets a commit take {min(held)} us, under {target}")
+    took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
     return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted" if took else None
 
 

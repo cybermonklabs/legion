@@ -50,6 +50,29 @@ func (size wavesSize) database(t *testing.T, url string) string {
 	return at.String()
 }
 
+// wavesPoolsBeside are the connections that a process holds beside the three pools that --pool-connections sizes: two
+// for the hold and three for the ended rights. wavesOwnConnections are enough for the driver.
+const (
+	wavesPoolsBeside    = 5
+	wavesOwnConnections = 20
+)
+
+// requireRoom ends the test before the first side where the processes of all sides can open more connections than
+// the server takes: one that it refuses in the middle of a wave would void the run.
+func (size wavesSize) requireRoom(t *testing.T, server *wavesServer, sides int) {
+	t.Helper()
+	if size.pool == 0 {
+		return
+	}
+	var room int
+	if err := server.control.QueryRow(t.Context(), `select current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int`).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+	if most := sides*size.copies*(3*size.pool+wavesPoolsBeside) + wavesOwnConnections; most > room {
+		t.Fatalf("%d sides of %d processes with pools of %d can open %d connections, and the server takes %d: name fewer with --pool-connections or --copies", sides, size.copies, size.pool, most, room)
+	}
+}
+
 // wavesQueueMost is how many connections may wait at a process until it takes them. The kernel drops those over the
 // length of its queue, which is 1,024 or more.
 const wavesQueueMost = 256

@@ -178,7 +178,7 @@ func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.
 			due = now.Add(wavesRedials.one(tries))
 		}
 		if token != "" {
-			connection, err := s.signInWith(ctx, session, latest)
+			connection, err := s.signInWith(ctx, session.key, latest)
 			if tally.answered(err) {
 				return connection
 			}
