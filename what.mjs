@@ -1,0 +1,7 @@
+import { end, open, origin } from "./rigp.mjs";
+const { context, page } = await open(1440); await page.goto(`${origin}/projects/INFRA/issues?view=done`); await page.locator("tr[data-issue-row]").first().waitFor({ timeout: 45000 }); await page.waitForTimeout(2500);
+const list = (sel) => page.locator(sel).evaluateAll((a) => a.map((b) => `${b.tagName.toLowerCase()}${b.getAttribute("role") ? `[${b.getAttribute("role")}]` : ""} "${(b.getAttribute("aria-label") ?? b.innerText).replace(/\s+/g, " ").trim().slice(0, 50)}"`));
+console.log("head:", (await list("thead button")).join(", ")); console.log("above:", (await list("main button, main select, main [role=combobox], main [role=tab]")).filter((t) => !/INFRA-|filter/i.test(t)).slice(0, 30).join(", "));
+await page.getByRole("button", { name: "View", exact: true }).first().click(); await page.waitForTimeout(700); console.log("View:", (await page.locator("[role=dialog],[role=menu],[popover]:popover-open").allInnerTexts()).join(" | ").replace(/\s+/g, " ").slice(0, 400)); await page.keyboard.press("Escape");
+const f = page.getByRole("button", { name: /^Filter Closed/ }).first(); console.log("Filter Closed there:", await f.count()); if (await f.count()) { await f.click(); await page.waitForTimeout(900); console.log("its choices:", (await list("[role=option], [role=dialog] button, [role=menuitemradio], [role=radio], [role=dialog] input")).join(", ").slice(0, 600)); }
+await context.close(); await end();

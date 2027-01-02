@@ -40,6 +40,7 @@ The scripts hold no answers of a server and no pictures; each run reads what it 
 | `l20.mjs`, `l22.mjs` | taps above, on and below a parent's key, and on the title's first line over it |
 | `l9n.mjs` | an empty Done whose projects could not be read: an outage, a refusal |
 | `l24.mjs`, `l24.sh`, `l24cmp.py` | who takes a press at each point of a title's box, one build against another; run the older build first, and delete `l24-anchors-*.json` before a new pair |
+| `edges.mjs` | the four edges of a parent's press area, in half pixels, one build against another |
 | `cells.mjs`, `cellsdiff.py`, `engines.sh` | each cell, one engine or build against another |
 
 ## The running server
@@ -56,6 +57,10 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `names.mjs` | the labels and the names on page `PAGE`, and each raw session id |
 | `order.mjs` | Done by Title against the table library's own order, `PAGES` pages |
 | `press.mjs` | a press on a plan and on a rating, against the answer; the labels of the issues in `KEYS` |
+| `acts.mjs` | the columns against the answer; opening an issue and going back; the filters Closed and Labels; the oldest first; 100 rows; the mark of an ended agent on the done issues in `MARKS`, which their own pages must show |
+| `foot.mjs` | whether only the list scrolls, in Done and Open |
+| `asks.mjs` | every read the page makes when Done is ordered by Title |
+| `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |
 | `full.mjs`, `rig.mjs` | Chromium alone: each drawn fact against the answer, two pages, the order by Title, the address of Finished; `EMPTY=<project key>:<why>,...` adds projects with no done issue |
 | `facts-both.py` | no browser, `python3 -I facts-both.py <offset>:<count> ...`: the list's facts against the route behind Finished |
 

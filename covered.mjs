@@ -1,0 +1,9 @@
+// Production's Open at 390 px, read only: what lies over the first letters of the titles of KEYS. ENGINE.
+import { end, open, origin, picture } from "./rigp.mjs";
+const ROW = "tr[data-issue-row]"; const { context, page } = await open(390); await page.goto(`${origin}/projects/INFRA/issues`); await page.locator(ROW).first().waitFor({ timeout: 45_000 }); await page.waitForTimeout(2500);
+for (const key of process.env.KEYS.split(",")) {
+  const row = page.locator(`${ROW}[data-issue-row="${key}"]`); for (let y = 0; y < 9000 && !(await row.count()); y += 300) { await page.evaluate(([r, top]) => { let b = document.querySelector(r).closest("table").parentElement; while (b && !(/auto|scroll/.test(getComputedStyle(b).overflowY) && b.scrollHeight > b.clientHeight + 1)) b = b.parentElement; (b ?? document.scrollingElement).scrollTop = top; }, [ROW, y]); await page.waitForTimeout(120); }
+  if (!(await row.count())) { console.log(`@@ ${key}: not on the first page now`); continue; } await row.evaluate((t) => t.scrollIntoView({ block: "center" })); await page.waitForTimeout(500);
+  console.log(`@@ ${process.env.ENGINE} ${key}: ${JSON.stringify(await row.evaluate((tr) => { const a = tr.querySelector("[data-issue-link]"); const r = document.createRange(); r.selectNodeContents(a); const q = [...r.getClientRects()].filter((x) => x.width > 1)[0]; const at = document.elementFromPoint(q.left + 12, q.top + q.height / 2); return { h: Math.round(tr.getBoundingClientRect().height), firstLineAt: [q.left, q.top, q.width, q.height].map(Math.round), there: at && `${at.tagName} ${at.closest("a") === a ? "the title's own link" : (at.closest("a,button")?.getAttribute("aria-label") ?? at.className).slice(0, 80)}` }; }))}`); await picture(page, `covered-${process.env.ENGINE}-${key}`);
+}
+await context.close(); await end();
