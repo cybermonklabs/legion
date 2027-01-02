@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's rollback floor rises to legion-envoy-v107.0.0 (856ecea9a76b). A new database runs the new migration baseline in place of the files that it covers, and a build before that release holds no file of some of them. The two-build tests run this floor beside this tree, and `build-dispatch-build.sh` builds no earlier release.
+time: 2027-01-02T14:00:00Z
+custom:
+  Issue: INFRA-10598
