@@ -75,7 +75,9 @@ const doc = z.object({
 });
 
 async function readVersion(id: string, version: number) {
-  const answer = await board.readRoute(versionRoute(id, version));
+  const answer = await board.readRoute(
+    `/api/v2/artifacts/${id}/versions/${version}?include=blocks`
+  );
   if (!("payload" in answer)) throw new Error(`setup: ${id} v${version} did not answer JSON`);
   const versioned = doc.parse(answer.payload);
   assert.equal(versioned.number, version, `setup: Dispatch must serve ${id} v${version}`);
@@ -83,7 +85,7 @@ async function readVersion(id: string, version: number) {
 }
 
 async function readSlug(id: string): Promise<string> {
-  const answer = await board.readRoute(`/api/v1/artifacts/${id}`);
+  const answer = await board.readRoute(`/api/v2/artifacts/${id}`);
   if (!("payload" in answer)) throw new Error(`setup: ${id} did not answer a document`);
   return z.object({ slug: z.string().min(1) }).parse(answer.payload).slug;
 }
