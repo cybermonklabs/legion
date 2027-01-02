@@ -64,7 +64,7 @@ If the route that takes its place does not exist yet, your feature is its first 
 
    - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 
-   - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
+   - a change of one thing: `api/issues/route_api_v2_issues_{key}+patch.go`
 
    The file declares the route as one `core.RouteRow`, called its row in this page.
    It says who may call (`Caller`), what a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).

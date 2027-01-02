@@ -53,14 +53,15 @@ var Rename = routing.Declare(Operations, routing.Operation[RenameInput, Artifact
 			"document 400 ARTIFACT_KIND_MISMATCH, a name that is empty or too long 400 INVALID_ARTIFACT, a closed issue's " +
 			"document 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
 	},
-	Policy: writes(routing.CallerSignedIn,
-		missing, issueClosed, deleted, ownerBusy,
+	Policy: document(routing.CallerSignedIn).WriteOne(
+		issueClosed, deleted, ownerBusy,
 		apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName},
 		apicode.Refusal{Condition: apicode.ArtifactNameHeld, Code: apicode.ArtifactNameTaken},
 		apicode.Refusal{Condition: apicode.SpecRenamed, Code: apicode.ArtifactPrimary},
 		apicode.Refusal{Condition: apicode.RenamedNotDocument, Code: apicode.ArtifactKindMismatch},
 		apicode.Refusal{Condition: apicode.ArtifactNameInvalid, Code: apicode.InvalidArtifact},
 		apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes},
+		valueInvalid,
 	),
 })
 
@@ -84,26 +85,26 @@ var Remove = routing.Declare(Operations, routing.Operation[RemoveInput, struct{}
 			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is " +
 			"safe. 404 ARTIFACT_NOT_FOUND.",
 	},
-	Policy: writes(routing.CallerPerson,
-		missing, issueClosed, ownerBusy,
+	Policy: document(routing.CallerPerson).WriteOne(
+		issueClosed, ownerBusy,
 		apicode.Refusal{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 		apicode.Refusal{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
 		apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout},
 		apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown},
+		valueInvalid,
 	),
 })
 
-func writes(caller routing.CallerKind, refusals ...apicode.Refusal) routing.Policy {
-	return routing.Policy{
-		Versions: routing.OnlyV2,
-		Caller:   routing.Caller{Kind: caller},
-		Sight:    routing.SightPath,
-		Scope:    routing.ScopeProject,
-		Resource: "artifacts",
-		Kind:     routing.KindItem,
-		Key:      "{id}",
-		IDs:      &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals: append(refusals, valueInvalid),
+func document(caller routing.CallerKind) resource.Kind {
+	return resource.Kind{
+		Policy: routing.Policy{
+			Resource: "artifacts",
+			Caller:   routing.Caller{Kind: caller},
+			Sight:    routing.SightPath,
+			Scope:    routing.ScopeProject,
+			IDs:      &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+		},
+		Missing: missing,
 	}
 }
 
