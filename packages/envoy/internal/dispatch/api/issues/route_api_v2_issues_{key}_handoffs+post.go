@@ -9,13 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true, OwnerRules: []ownerrule.Rule{store.OwnerNumbersHandoffs},
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+

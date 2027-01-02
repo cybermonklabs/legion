@@ -36,6 +36,10 @@ const OwnerReadsProjectRankOrder ownerrule.Rule = "read an admitted project's co
 // writer does not see too. The order goes into that project's own event, and the writer's answer names no such project.
 const OwnerPublishesRankOrders ownerrule.Rule = "publish the delivery-rank orders that a write moves"
 
+// OwnerNumbersHandoffs reads only the largest version of an issue's handoffs of one phase, so that a handoff which its writer
+// may not see keeps its number.
+const OwnerNumbersHandoffs ownerrule.Rule = "number an issue's next handoff of a phase"
+
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a visible issue"
 

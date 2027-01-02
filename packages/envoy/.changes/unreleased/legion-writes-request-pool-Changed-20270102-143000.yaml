@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A handoff (`POST /api/v1/issues/{key}/handoffs/{phase}` and `POST /api/v2/issues/{key}/handoffs`) and the Legion daemon of a project (`PUT` and `DELETE /api/v2/projects/{key}/legion/daemon`, and their `/api/v1` addresses) are written on the server's request pool. While row security is on or a member is limited, the row policies hold what these writes read and store. A handoff still gets the next number of its phase, whoever may see the ones before it. No answer changes.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-7284

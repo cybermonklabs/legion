@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
@@ -70,6 +71,9 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	handoff, err := s.recordHandoff(r.Context(), key, phase, text, actor, stepSession)
+	if core.RequestAPIVersion(r) == core.ApiV2 {
+		err = core.IssueNotFoundOf(err, key)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -146,11 +150,16 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
+	var version int
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerNumbersHandoffs, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select coalesce(max(version), 0) + 1 from handoffs where issue_key = $1 and phase = $2`, issueKey, phase).Scan(&version)
+	}); err != nil {
+		return model.HandoffSummary{}, fmt.Errorf("number the %s handoff of %s: %w", phase, issueKey, err)
+	}
 	return legionkit.ScanHandoff(tx.QueryRow(ctx, `
 		insert into handoffs (issue_key, phase, version, body, author, step_session)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
-		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+legionkit.HandoffColumns, issueKey, phase, body, author, stepSession))
+		values ($1, $2, $3, $4, $5, $6)
+		returning `+legionkit.HandoffColumns, issueKey, phase, version, body, author, stepSession))
 }
 
 func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {

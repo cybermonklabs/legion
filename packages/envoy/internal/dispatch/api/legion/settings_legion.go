@@ -57,7 +57,7 @@ func (s *Server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settings, err := legion.PutSettings(r.Context(), s.Deps.Store.Pool, project, stateURL, actor)
+	settings, err := legion.PutSettings(r.Context(), s.StoreOf(r.Context()).Pool, project, stateURL, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -95,7 +95,7 @@ func (s *Server) DeleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	deleted, err := legion.DeleteSettings(r.Context(), s.Deps.Store.Pool, project)
+	deleted, err := legion.DeleteSettings(r.Context(), s.StoreOf(r.Context()).Pool, project)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
