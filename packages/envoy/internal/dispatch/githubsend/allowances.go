@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Share is one allowance of requests to GitHub. Key names it. Take adds a use only where the share's
@@ -72,10 +74,7 @@ func check(shares []Share) error {
 // Lock takes the locks of keys in tx, held until tx ends, in the order of their hashes, the same in
 // every process. A transaction that writes more than once passes every key it will write in one call.
 func Lock(ctx context.Context, tx pgx.Tx, keys ...string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
-		from (select distinct hashtext(k) as h from unnest($1::text[]) as k order by h) as locks
-	`, keys); err != nil {
+	if _, err := advisorystore.LockGitHubSendAllowances(keys).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the GitHub send shares %s: %w", strings.Join(keys, ", "), err)
 	}
 	return nil

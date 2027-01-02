@@ -1034,7 +1034,7 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's GitHub snippet cache, its GitHub send allowances and the delivery repair that moves a pull request's deploy attribution take their advisory locks through the lock registry (`store/advisorystore`), each with the key, mode and place in the lock order that the running release takes. `/metrics` now times the waits and holds of the `github-snippet-cache` and `github-send-allowances` locks (`envoy_dispatch_advisory_lock_wait_seconds`, `envoy_dispatch_advisory_lock_hold_seconds`).
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-7303
