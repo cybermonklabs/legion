@@ -471,6 +471,15 @@ func StoredAt(ctx context.Context, js jetstream.JetStream, stream string, seq ui
 	return raw.Time, nil
 }
 
+// MessageAt reads message seq at the log's leader, as a Reader gives it. It needs no reader.
+func MessageAt(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) (route.Message, error) {
+	m, err := (&Reader{js: js, stream: stream}).Get(ctx, seq)
+	if err == nil && m.Seq != seq {
+		return route.Message{}, fmt.Errorf("%w: the read of message %d gave message %d", bus.ErrOtherAnswer, seq, m.Seq)
+	}
+	return m, err
+}
+
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	body := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
 	subject := r.api("STREAM.MSG.GET." + r.stream)
