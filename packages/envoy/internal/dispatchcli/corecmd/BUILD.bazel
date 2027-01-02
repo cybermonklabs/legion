@@ -6,11 +6,13 @@ go_library(
         "api.go",
         "api_run.go",
         "auth_view_run.go",
+        "route_check_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/corecmd",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "@com_github_spf13_cobra//:cobra",
     ],
@@ -21,11 +23,13 @@ go_test(
     srcs = [
         "api_test.go",
         "auth_view_test.go",
+        "route_check_test.go",
     ],
     embed = [":corecmd"],
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
     ],
