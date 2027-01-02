@@ -1,0 +1,6 @@
+packages/claude-envoy/hooks/card-keeper.ts
+packages/claude-envoy/hooks/mod.ts
+packages/claude-envoy/hooks/mod-writer.ts
+packages/claude-envoy/tests/card-keeper.test.ts
+packages/claude-envoy/tests/mod.test.ts
+packages/claude-envoy/ARCHITECTURE.md
