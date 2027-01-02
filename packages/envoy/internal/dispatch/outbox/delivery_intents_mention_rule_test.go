@@ -643,8 +643,8 @@ func setDeliberateDebtSubjects(t *testing.T, stream sessionOrderRig, faultPrefix
 		t.Fatal(err)
 	}
 	config := notifications.CachedInfo().Config
-	if !config.AllowAtomicPublish {
-		t.Fatal("UNKNOWN: the stream lost atomic publishing before the subject update")
+	if config.AllowAtomicPublish {
+		t.Fatal("UNKNOWN: the stream took atomic batches before the subject update")
 	}
 	config.Subjects = slices.Clone(stream.capturing)
 	if faultPrefix != "" {
@@ -659,8 +659,8 @@ func setDeliberateDebtSubjects(t *testing.T, stream sessionOrderRig, faultPrefix
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !updated.CachedInfo().Config.AllowAtomicPublish {
-		t.Fatal("UNKNOWN: the stream lost atomic publishing during the subject update")
+	if updated.CachedInfo().Config.AllowAtomicPublish {
+		t.Fatal("UNKNOWN: the stream took atomic batches after the subject update")
 	}
 }
 

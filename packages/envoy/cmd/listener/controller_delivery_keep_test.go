@@ -340,7 +340,7 @@ func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 				js, err := jetstream.New(reader.Conn)
 				require.NoError(t, err)
 				config := jetstream.StreamConfig{
-					Name: bus.Stream, Storage: jetstream.MemoryStorage, AllowAtomicPublish: true,
+					Name: bus.Stream, Storage: jetstream.MemoryStorage,
 					Subjects: []string{lane.subject(), lane.cursorSubject(), ordinary.subject(),
 						ordinary.cursorSubject(), expirySubject, subject, recoveredSubject, successorSubject,
 						bus.ControllerDeliveryPermits + ">", bus.ControllerDeliveryDuplicates + ">"},
@@ -1207,7 +1207,7 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 			require.NoError(t, err)
 			_, err = js.CreateStream(ctx, jetstream.StreamConfig{
 				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
-				Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+				Retention: jetstream.LimitsPolicy,
 			})
 			require.NoError(t, err)
 			serveControllerAuthority(t, reader, gate)
