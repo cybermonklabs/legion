@@ -2,12 +2,13 @@ import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   parseAsOfAbsent,
 } from "../../packages/contracts/src/dispatch-api-limits";
+import { listWaitingAsks, readEventPage } from "./dispatch-source.ts";
 import {
   type Actor,
   type Cursor,
   compareTime,
   type DispatchKind,
-  dispatchInbox,
+  dispatchIdentity,
   dispatchKinds,
   dispatchLog,
   type EvidenceItem,
@@ -68,7 +69,10 @@ function itemOf(ask: Row, target: string): EvidenceItem {
       revision = rows(approval.documents, "approval documents")
         .map(
           (doc) =>
-            `${required(doc.artifact_id, "approval artifact")}:${id(doc.version, "approval version")}`
+            `${required(doc.artifact_id, "approval artifact")}:${id(
+              doc.requested_version ?? doc.version,
+              "approval version"
+            )}`
         )
         .sort()
         .join(",");
@@ -93,48 +97,42 @@ export class DispatchRecorder {
   }
 
   async checkIdentity(): Promise<void> {
-    const identity = object((await this.client.get("/api/v1/whoami")).body, "Dispatch identity");
-    const login =
-      identity.kind === "user" ? identity.login : identity.kind === "agent" ? identity.owner : null;
-    if (!matching(login, this.config.owner)) throw new SourceError("Dispatch owner mismatch");
-    if (identity.cut != null)
-      throw new SourceError("Dispatch identity is restricted to a historical cut");
+    const identity = object((await this.client.get(dispatchIdentity)).body, "Dispatch identity");
+    if (
+      (identity.kind !== "user" && identity.kind !== "agent") ||
+      !matching(identity.person, this.config.owner)
+    ) {
+      throw new SourceError("Dispatch owner mismatch");
+    }
+    if (identity.cut !== null)
+      throw new SourceError("Dispatch identity did not confirm unrestricted current reads");
   }
 
   async waiting(cut?: string): Promise<Snapshot> {
     const waiting: Snapshot = Object.fromEntries(dispatchKinds.map((kind) => [kind, []]));
-    for (const ask of rows((await this.client.get(dispatchInbox, cut)).body, "Dispatch Inbox")) {
-      const kind = kindOf(ask.kind);
-      if (!matching(ask.waiting_on_person, this.config.owner))
-        throw new SourceError("Dispatch Inbox returned a row without the requested owner");
-      if (ask.state !== "open" || (ask.waiting_on !== "human" && ask.waiting_on !== "agent")) {
-        throw new SourceError(
-          "Dispatch Inbox returned a row without its open state and waiting turn"
-        );
+    const { items: asks } = await listWaitingAsks(this.client.get.bind(this.client), {
+      waitingOn: this.config.owner,
+      asOf: cut,
+    });
+    for (const ask of asks) {
+      if (ask.waiting_on === "human") {
+        waiting[kindOf(ask.kind)]?.push({
+          ...itemOf(ask, this.config.owner),
+          last_reply_at: ask.last_reply?.created_at ?? null,
+        });
       }
-      if (ask.waiting_on === "human") waiting[kind]?.push(itemOf(ask, this.config.owner));
     }
     return waiting;
   }
 
   async anchor(cut: string): Promise<DispatchEvent | undefined> {
-    let [newest] = await this.page(0, 1, cut);
-    if (newest === undefined) return undefined;
-    let upper = newest.id;
-    for (;;) {
-      const [next] = await this.page(upper, 1, cut);
-      if (next === undefined) break;
-      newest = next;
-      upper = Math.max(next.id, upper * 2);
-      if (!Number.isSafeInteger(upper))
-        throw new SourceError("Dispatch initial cursor exceeds the safe integer bound");
-    }
-    while (upper > newest.id) {
-      const [next] = await this.page(Math.floor((newest.id + upper) / 2), 1, cut);
-      if (next === undefined) upper = Math.floor((newest.id + upper) / 2);
-      else newest = next;
-    }
-    return newest;
+    const { items } = await readEventPage(this.client.get.bind(this.client), {
+      sort: "-id",
+      limit: 1,
+      asOf: cut,
+    });
+    const [row] = items;
+    return row ? { id: row.id, type: row.type, at: row.created_at, row } : undefined;
   }
 
   async poll(
@@ -149,9 +147,14 @@ export class DispatchRecorder {
     let through = cursor.dispatch_at;
     let count = 0;
     for (;;) {
-      const page = await this.page(after, pageSize);
-      count += page.length;
-      for (const event of page) {
+      const page = await readEventPage(this.client.get.bind(this.client), {
+        after,
+        limit: pageSize,
+      });
+      const requestedAfter = after;
+      count += page.items.length;
+      for (const row of page.items) {
+        const event = { id: row.id, type: row.type, at: row.created_at, row };
         after = event.id;
         if (through === null || compareTime(event.at, through) > 0) through = event.at;
         if (compareTime(event.at, start) <= 0 || (end !== null && compareTime(event.at, end) > 0))
@@ -163,28 +166,16 @@ export class DispatchRecorder {
           else waiting.delete(normalized.item);
         }
       }
-      if (page.length < pageSize) return { events, count, after, through };
+      if (page.next === null) {
+        if (page.items.length < pageSize) return { events, count, after, through };
+      } else {
+        const values = new URLSearchParams(page.next.slice(dispatchLog.length + 1)).getAll("after");
+        const next = values.length === 1 && /^[0-9]+$/.test(values[0]) ? Number(values[0]) : NaN;
+        if (!Number.isSafeInteger(next) || next < after || next <= requestedAfter)
+          throw new SourceError("Dispatch event continuation did not advance");
+        after = next;
+      }
     }
-  }
-
-  private async page(after: number, limit: number, cut?: string): Promise<DispatchEvent[]> {
-    const { body } = await this.client.get(`${dispatchLog}?after=${after}&limit=${limit}`, cut);
-    const page = rows(body, "Dispatch event page");
-    if (page.length > limit)
-      throw new SourceError("Dispatch event page exceeded its requested limit");
-    let previous = after;
-    return page.map((row) => {
-      const event = {
-        id: id(row.id, "Dispatch event id"),
-        type: required(row.type, "Dispatch event type"),
-        at: time(row.created_at, "Dispatch event time"),
-        row,
-      };
-      if (event.id <= previous)
-        throw new SourceError("Dispatch event ids did not advance in source order");
-      previous = event.id;
-      return event;
-    });
   }
 
   private async lifecycle(

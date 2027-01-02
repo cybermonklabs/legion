@@ -19,7 +19,8 @@ import {
 import {
   type Cursor,
   compareTime,
-  dispatchInbox,
+  dispatchAsks,
+  dispatchIdentity,
   dispatchKinds,
   dispatchLog,
   type EvidenceItem,
@@ -256,7 +257,7 @@ class Recorder {
       this.journal,
       "dispatch",
       this.dispatchOwner,
-      "/api/v1/whoami",
+      dispatchIdentity,
       async () => {
         await this.dispatch.checkIdentity();
         return true;
@@ -267,7 +268,7 @@ class Recorder {
       return true;
     });
     for (const [source, valid, scope, transport] of [
-      ["dispatch", dispatch, this.dispatchOwner, "/api/v1/whoami"],
+      ["dispatch", dispatch, this.dispatchOwner, dispatchIdentity],
       ["github", github, this.config.owner, "/user"],
     ] as const) {
       if (valid) this.journal.append(diagnostic(source, scope, transport, "ok", 1));
@@ -287,7 +288,7 @@ class Recorder {
         this.journal,
         "dispatch",
         this.dispatchOwner,
-        dispatchInbox,
+        dispatchAsks,
         async () => this.dispatch.waiting(dispatchCut)
       );
       if (inbox !== undefined) {
@@ -297,7 +298,7 @@ class Recorder {
             snapshotRow(
               "dispatch",
               this.dispatchOwner,
-              dispatchInbox,
+              dispatchAsks,
               kind,
               phase,
               label,

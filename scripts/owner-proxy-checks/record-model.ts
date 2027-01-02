@@ -5,8 +5,9 @@ export type GitHubKind = (typeof githubKinds)[number];
 export type Kind = DispatchKind | GitHubKind;
 export type Source = "dispatch" | "github";
 export type Row = Record<string, unknown>;
-export const dispatchLog = "/api/v1/events/log";
-export const dispatchInbox = "/api/v1/inbox?assignee=me";
+export const dispatchLog = "/api/v2/events";
+export const dispatchAsks = "/api/v2/asks";
+export const dispatchIdentity = "/api/v2/me";
 export const githubHistory = "github-app-deliveries";
 export const githubLists = "github-rest-waiting";
 
@@ -29,6 +30,7 @@ export interface EvidenceItem {
   source_at: string | null;
   target: string | null;
   event_id: string | null;
+  last_reply_at?: string | null;
   partition?: string;
 }
 

@@ -3,7 +3,9 @@ import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync 
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { listWaitingAsks, readEventPage } from "./dispatch-source.ts";
 import { runRecordCommand } from "./record.ts";
+import { DispatchRecorder } from "./record-dispatch.ts";
 
 const repo = "example/widget";
 const owner = "owner@example.invalid";
@@ -46,31 +48,61 @@ function fixture(signal?: AbortSignal) {
       if (request.method !== "GET" || request.headers.get("Authorization") !== "Bearer fixture") {
         return new Response(null, { status: 401 });
       }
+      if (url.pathname.startsWith("/api/v1/")) return new Response(null, { status: 410 });
       switch (url.pathname) {
-        case "/api/v1/whoami":
-          return Response.json({ kind: "agent", owner: dispatchOwner });
-        case "/api/v1/inbox":
-          return params.get("assignee") === "me"
-            ? Response.json(inbox(asOf), { headers })
-            : new Response(null, { status: 400 });
-        case "/api/v1/events/log":
+        case "/api/v2/me":
+          return Response.json({ kind: "agent", person: dispatchOwner, cut: null });
+        case "/api/v2/asks": {
+          if (
+            params.get("state") !== "open" ||
+            params.get("waiting_on") !== owner ||
+            params.get("sort") !== "created_at"
+          ) {
+            return new Response(null, { status: 400 });
+          }
+          const items = inbox(asOf);
+          const limit = Number(params.get("limit"));
+          const offset = Number(params.get("offset") ?? "0");
+          return Response.json(
+            {
+              items: items.slice(offset, offset + limit),
+              total: items.length,
+              count: items.length,
+              limit,
+              offset,
+              as_of: asOf ?? new Date().toISOString(),
+            },
+            { headers }
+          );
+        }
+        case "/api/v2/events": {
           if (failLog) return new Response(null, { status: 503 });
           if (asOf && onAnchor) {
             const prepare = onAnchor;
             onAnchor = undefined;
             prepare(asOf);
           }
+          const after = Number(params.get("after") ?? "0");
+          const limit = Number(params.get("limit"));
+          const visible = events.filter(
+            (e) =>
+              e.id > after &&
+              (!asOf ||
+                e.created_at.slice(0, -1).padEnd(29, "0") <= asOf.slice(0, -1).padEnd(29, "0"))
+          );
+          if (params.get("sort") === "-id") visible.reverse();
           return Response.json(
-            events
-              .filter(
-                (e) =>
-                  e.id > Number(params.get("after")) &&
-                  (!asOf ||
-                    e.created_at.slice(0, -1).padEnd(29, "0") <= asOf.slice(0, -1).padEnd(29, "0"))
-              )
-              .slice(0, Number(params.get("limit"))),
+            {
+              items: visible.slice(0, limit),
+              total: null,
+              next:
+                visible.length > limit
+                  ? `/api/v2/events?after=${visible[limit - 1].id}&limit=${limit}`
+                  : null,
+            },
             { headers }
           );
+        }
         case "/api/v2/asks/ask-a":
         case "/api/v2/asks/ask-b":
         case "/api/v2/asks/other": {
@@ -234,6 +266,7 @@ function fixture(signal?: AbortSignal) {
     setInbox: (read: (cut: string | null) => object[]) => {
       inbox = read;
     },
+    waiting: (cut?: string) => new DispatchRecorder(config.dispatch).waiting(cut),
     setHistoricalAsk: (item: string, at: string, ask: object) => {
       historical.set(`${item}:${at}`, ask);
     },
@@ -887,6 +920,7 @@ test("Dispatch history supplies an arrival visible in the Inbox after the start 
       opened_event_id: 12,
       waiting_on: "human",
       waiting_on_person: owner,
+      last_reply: null,
     };
     const late = { ...boundary, id: "ask-b", created_at: lateAt, opened_event_id: 14 };
     f.dispatch(12, "ask.opened", boundary, asker, cut);
@@ -916,9 +950,9 @@ test("Dispatch history supplies an arrival visible in the Inbox after the start 
       .filter((row) => row.type === "event")
       .map((row) => [row.event_id, row.item, row.action, row.revision, row.transport])
   ).toEqual([
-    ["14", "ask-b", "arrival", "1", "/api/v1/events/log"],
-    ["18", "ask-a", "close", "1", "/api/v1/events/log"],
-    ["21", "ask-b", "close", "1", "/api/v1/events/log"],
+    ["14", "ask-b", "arrival", "1", "/api/v2/events"],
+    ["18", "ask-a", "close", "1", "/api/v2/events"],
+    ["21", "ask-b", "close", "1", "/api/v2/events"],
   ]);
   expect(evidence.find((row) => row.type === "snapshot" && row.kind === "questions")).toMatchObject(
     {
@@ -971,4 +1005,85 @@ test("Dispatch history records the revision that an edited question answers", as
     ["14", "ask.edited", "arrival", "2"],
     ["16", "ask.answered", "close", "2"],
   ]);
+});
+
+test("Dispatch waiting snapshots page all asks and retain the reply to the same approval version", async () => {
+  const f = fixture();
+  const common = {
+    state: "open",
+    waiting_on: "human",
+    waiting_on_person: owner,
+    created_at: old,
+    last_reply: null,
+  };
+  const questions = Array.from({ length: 200 }, (_, index) => ({
+    ...common,
+    id: `question-${index}`,
+    kind: "question",
+  }));
+  const approval = {
+    ...common,
+    id: "approval-a",
+    kind: "approval",
+    approval: {
+      documents: [
+        { artifact_id: "spec", version: 9, requested_version: 3 },
+        { artifact_id: "verification", version: 5, requested_version: 4 },
+      ],
+    },
+  };
+  f.setInbox(() => [...questions, approval]);
+  const first = await f.waiting();
+  expect(first.questions).toHaveLength(200);
+  expect(first.approvals).toMatchObject([
+    { item: "approval-a", revision: "spec:3,verification:4", last_reply_at: null },
+  ]);
+  f.setInbox(() => [...questions, { ...approval, last_reply: { created_at: old } }]);
+  const reasked = await f.waiting(old);
+  expect(reasked.approvals).toMatchObject([
+    { item: "approval-a", revision: "spec:3,verification:4", last_reply_at: old },
+  ]);
+});
+
+test("Dispatch list readers refuse an old array, incomplete population, or unproved cutoff", async () => {
+  const last = "2020-01-02T00:00:00.000Z";
+  const headers = new Headers({ "Dispatch-As-Of": old });
+  const eventPage = { items: [], total: null, next: null };
+  const askPage = { items: [], total: 0, count: 0, offset: 0, limit: 200, as_of: old };
+  expect(
+    await listWaitingAsks(async () => ({ body: askPage, headers }), { waitingOn: owner, asOf: old })
+  ).toMatchObject({ items: [], total: 0 });
+  await expect(
+    listWaitingAsks(async () => ({ body: [], headers }), { waitingOn: owner, asOf: old })
+  ).rejects.toThrow("did not contain an object");
+  await expect(
+    listWaitingAsks(async () => ({ body: { ...askPage, total: 1, count: 1 }, headers }), {
+      waitingOn: owner,
+      asOf: old,
+    })
+  ).rejects.toThrow("did not enumerate");
+  await expect(
+    listWaitingAsks(async () => ({ body: { ...askPage, as_of: last }, headers }), {
+      waitingOn: owner,
+      asOf: old,
+    })
+  ).rejects.toThrow("did not match the requested cut");
+  await expect(
+    listWaitingAsks(
+      async () => ({
+        body: askPage,
+        headers: new Headers({
+          "Dispatch-As-Of": old,
+          "Dispatch-As-Of-Absent": "/items/*/waiting_on_person",
+        }),
+      }),
+      { waitingOn: owner, asOf: old }
+    )
+  ).rejects.toThrow("omitted /items/*/waiting_on_person");
+  await expect(
+    readEventPage(async () => ({ body: eventPage, headers }), { limit: 1, asOf: last })
+  ).rejects.toThrow("did not confirm the historical cut");
+  await expect(
+    readEventPage(async () => ({ body: [], headers }), { limit: 1, asOf: old })
+  ).rejects.toThrow("did not contain an object");
 });

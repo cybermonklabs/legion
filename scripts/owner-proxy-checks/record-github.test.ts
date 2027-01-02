@@ -74,18 +74,42 @@ async function runRecorder({
       }
       const url = new URL(request.url);
       const { pathname, searchParams } = url;
+      if (pathname.startsWith("/api/v1/")) return new Response(null, { status: 410 });
       switch (pathname) {
-        case "/api/v1/whoami":
-          return Response.json({ kind: "agent", owner: dispatchOwner });
-        case "/api/v1/inbox":
-        case "/api/v1/events/log": {
-          const cut = searchParams.get("as_of");
-          if (cut === null) {
-            if (pathname === "/api/v1/inbox" || at === undefined) return Response.json([]);
-            return Response.json(reply(pathname, at, url) ?? []);
+        case "/api/v2/me":
+          return Response.json({ kind: "agent", person: dispatchOwner, cut: null });
+        case "/api/v2/asks": {
+          if (
+            searchParams.get("state") !== "open" ||
+            searchParams.get("waiting_on") !== dispatchOwner ||
+            searchParams.get("sort") !== "created_at"
+          ) {
+            return new Response(null, { status: 400 });
           }
-          start = Date.parse(cut);
-          return Response.json([], { headers: { "Dispatch-As-Of": cut } });
+          const cut = searchParams.get("as_of");
+          return Response.json(
+            {
+              items: [],
+              total: 0,
+              count: 0,
+              limit: Number(searchParams.get("limit")),
+              offset: Number(searchParams.get("offset")),
+              as_of: cut ?? new Date().toISOString(),
+            },
+            { headers: cut ? { "Dispatch-As-Of": cut } : undefined }
+          );
+        }
+        case "/api/v2/events": {
+          const cut = searchParams.get("as_of");
+          if (cut !== null) start = Date.parse(cut);
+          return Response.json(
+            {
+              items: cut !== null || at === undefined ? [] : (reply(pathname, at, url) ?? []),
+              total: null,
+              next: null,
+            },
+            { headers: cut ? { "Dispatch-As-Of": cut } : undefined }
+          );
         }
         case `/repos/${repo}/pulls`:
           return Response.json(at === undefined ? [] : endPulls);
@@ -508,7 +532,7 @@ test("checks approval history for a run that started before the window", async (
       },
     ],
     reply: (path, at, url) => {
-      if (path === "/api/v1/events/log") {
+      if (path === "/api/v2/events") {
         const after = Number(url.searchParams.get("after"));
         return dispatchCoverageEvents(at).filter((event) => event.id > after);
       }
@@ -887,7 +911,7 @@ test("keeps deployment history unknown when a cancelled run's gate request was m
       },
     ],
     reply: (path, at, url) => {
-      if (path === "/api/v1/events/log") {
+      if (path === "/api/v2/events") {
         const after = Number(url.searchParams.get("after"));
         return dispatchCoverageEvents(at).filter((event) => event.id > after);
       }
@@ -935,7 +959,7 @@ test.each(["stable", "deleted", "created", "duplicate", "surplus duplicate"] as 
       environments: [deploymentEnvironment("staging", 9)],
       deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
@@ -1013,7 +1037,7 @@ test.each([
         },
       ],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
@@ -1109,7 +1133,7 @@ test.each([
             },
           ],
     reply: (path, at, url) => {
-      if (path === "/api/v1/events/log") {
+      if (path === "/api/v2/events") {
         const after = Number(url.searchParams.get("after"));
         return dispatchCoverageEvents(at).filter((event) => event.id > after);
       }
@@ -1272,7 +1296,7 @@ test.each([
           ? [{ ...startedRun(missedRun, at), status: "completed", conclusion: "success" }]
           : [],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
@@ -1494,7 +1518,7 @@ test.each([
         ...directReview(at),
       ],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
@@ -1539,7 +1563,7 @@ test.each([
         ...directReview(at),
       ],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
@@ -1570,7 +1594,7 @@ test.each([
       environments: [deploymentEnvironment("staging", 9)],
       deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
       reply: (path, at, url) => {
-        if (path === "/api/v1/events/log") {
+        if (path === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           return dispatchCoverageEvents(at).filter((event) => event.id > after);
         }
