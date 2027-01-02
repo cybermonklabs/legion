@@ -224,7 +224,7 @@ func (s *Service) countWait(wait *settlementWait) (waited func()) {
 	return sync.OnceFunc(func() { wait.left -= s.clock.Now().Sub(began) })
 }
 
-func (st *settlement) mayGoEarly() bool {
+func (st *settlement) isAwaited() bool {
 	return settlementWaitOf(st.parent) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
 }
 
@@ -324,7 +324,7 @@ func (st *settlement) mayTry(ctx context.Context) (settleStep, settleOutcome) {
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	if !st.mayGoEarly() && next.After(st.service.clock.Now()) {
+	if !st.isAwaited() && next.After(st.service.clock.Now()) {
 		return settleDone, settleOutcome{next: settleLater}
 	}
 	st.owed = st.owed || st.stops > 0
