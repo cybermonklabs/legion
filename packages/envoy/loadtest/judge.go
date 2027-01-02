@@ -2234,6 +2234,9 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	if r.Seed != "" {
+		fmt.Fprintf(&b, "The copy is of the seed %s.\n\n", r.Seed)
+	}
 	fmt.Fprintf(&b, "Harness image %s, commit %s.%s\n\n", cmp.Or(r.Run.HarnessImageRef, "absent"), cmp.Or(r.Run.HarnessCommit, "absent"), r.Run.harnessIdentityNote())
 	if s := r.Run.ListsS; s != nil {
 		fmt.Fprintf(&b, "The load began %.0f s after loadgen run started, once it had made its lists from the copy (meta.json lists_s).\n\n", *s)

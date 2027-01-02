@@ -82,7 +82,7 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 				steps = append(steps, string(sql))
 			}
 		}
-		want := []string{seedLiveChecksSQL}
+		want := []string{seedLiveChecksSQL, seedDerivedRowsSQL}
 		if j.Copy == tableCopyAPrime {
 			aprime, err := os.ReadFile(argAfter(start, "-aprime-sql"))
 			if err != nil {
@@ -91,7 +91,7 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 			want = append(want, string(aprime))
 		}
 		if !slices.Equal(steps, want) {
-			t.Errorf("the copy %s's prepare runs %d SQL files before its multiply, want %d: the seed's step first, and on the A' copy the A' SQL after it", j.Copy, len(steps), len(want))
+			t.Errorf("the copy %s's prepare runs %d SQL files before its multiply, want %d: the seed's steps first, and on the A' copy the A' SQL after them", j.Copy, len(steps), len(want))
 		}
 	}
 	slices.Sort(copies)

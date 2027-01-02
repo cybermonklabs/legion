@@ -43,6 +43,7 @@ type copyFacts struct {
 	Multiple         int                `json:"multiple"`
 	MultipleRule     string             `json:"multiple_rule,omitempty"`
 	SourceKind       string             `json:"source_kind,omitempty"`
+	SeedName         string             `json:"seed_name,omitempty"`
 	SnapshotTime     *time.Time         `json:"snapshot_time,omitempty"`
 	BuildStartedAt   *time.Time         `json:"build_started_at,omitempty"`
 	AcceptedDump     *acceptedDump      `json:"accepted_dump,omitempty"`

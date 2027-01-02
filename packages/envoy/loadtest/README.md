@@ -212,7 +212,15 @@ It takes such a seed only where a *replay-\*.json* file beside this one names it
 Give that prepare `--before-multiply-sql seed-live-checks.sql` too, or the copy holds no deploy of its held day and a live check on every worked issue.
 The file leaves a live check on 35 open issues and writes the 819 deploys, by 43 pairs of repository and program, that production recorded on 29 December 2026, so that a day's deploys tell about as many issues as production's did.
 It deletes and changes rows of `check_results`, adds rows to `deploys`, prints counts alone, and stops where the seed holds fewer than 35 such issues.
-A campaign on a seed gives it to each prepare itself.
+Give it `--before-multiply-sql seed-derived-rows.sql` as well, for every seed that a server migrated from before `legion-envoy-v51.5.9`: that server's one-time fills of older rows are gone, so the older documents stand in no keyword answer, and a meaning search reads past their blocks.
+The file writes what those fills wrote: the missing rows of `document_search`, `issue_sessions` and `session_titles`, and the missing project of rows of `embeddings` and `embedding_queue`.
+It also writes the node of each older comment in `graph_nodes`, with its rows of `graph_tuples` and its author's node, and the missing rows of `comment_watermarks`.
+Production holds three of these tables in part, so the file writes the newest rows up to the share of production's dump of 31 December 2026: a row of `question_version_revisions` for 44.46 percent of the versions, one of `comment_list_marks` for 28.56 percent of the comments, and one of `question_owner_revisions` for 25.12 percent of the issues with a document.
+It leaves `question_document_revisions`, which the server writes when it indexes a document.
+`issue_facts` and `issue_filings` stay empty: the server keeps them only for a project that Legion works in, and a seed has none, where production holds them for a third and for nearly half of its issues.
+It prints counts, and gives the repaired seed a name of its own, *replay-2026-12-31+rows1* for the manifest *replay-2026-12-31.json*, in `loadtest_restore.source`.
+*copy.json* (`source.seed_name`), *report.json* (`seed`) and the second paragraph of *REPORT.md* give that name; a run on the seed as it was dumped gives the manifest's name alone.
+A campaign on a seed gives both files to each prepare itself.
 `loadgen` carries those files, so add a new seed's manifest here, run `bazel run //:gazelle`, and build the loadtest image from that commit.
 
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.
