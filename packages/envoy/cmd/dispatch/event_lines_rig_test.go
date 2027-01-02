@@ -154,6 +154,9 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	rig.listener = newEventLinesListener(t)
 	env := githubAppEnv(t, github.URL)
 	env["ENVOY_URL"] = rig.listener.url
+	// With the gate off, Dispatch withholds a routine role copy (outbox
+	// TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy), so the routes run with it on.
+	env[envoybustest.ControllerDeliveryGateEnvVar] = "on"
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL:       proxy.URL(),
 		SkipProvision: true,
@@ -451,10 +454,15 @@ func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *n
 	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("confirm the subscription to %s: %v", subject, err)
 	}
-	restore = sync.OnceFunc(func() {
-		_ = sub.Unsubscribe()
-		envoybustest.SetStreamSubjects(t, js, before.Subjects)
-	})
+	// sync.Once and not sync.OnceFunc: a give-up in the restore ends the test with t.FailNow, and
+	// sync.OnceFunc turns that runtime.Goexit into panic(nil), which stops the whole test binary.
+	var once sync.Once
+	restore = func() {
+		once.Do(func() {
+			_ = sub.Unsubscribe()
+			envoybustest.SetStreamSubjects(t, js, before.Subjects)
+		})
+	}
 	t.Cleanup(restore)
 	return taken, restore
 }
