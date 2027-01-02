@@ -1,4 +1,4 @@
--- 20270103000000_text_links_held.up.sql — what a save reads before it writes the links of a text.
+-- 20270102050000_text_links_held.up.sql — what a save reads before it writes the links of a text.
 --
 -- From this release on a save writes the links of a text into text_links itself. It plans what to write from what
 -- the text holds, so the rows have to be right when it reads them. A server of the release before can have left

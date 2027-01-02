@@ -476,8 +476,8 @@ func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 	early := three.earlyBatches(t, 3, func(batch int, event int64) { committed(fmt.Sprintf("%d. early", batch), event) })
 	last := three.lastBatch(t, three.prepare(t))
 	committed("last", last)
-	if early != 4 || len(events) != 4 {
-		t.Errorf("the pass wrote %d early batches and appended %d events; want 4 batches, of which the first three need an event, as the last one does", early, len(events))
+	if early != 3 || len(events) != 4 {
+		t.Errorf("the pass wrote %d early batches and appended %d events; want 3 batches, each of which needs an event, as the last one does", early, len(events))
 	}
 
 	target := " -> " + ask
@@ -791,8 +791,6 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		return linkKey{document.artifact, pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID}
 	}
 	controls := map[string]struct{ mode, name, locator string }{
-		"many blocks to one target/stamp": {"force_generic_plan", "the locator of six plain equalities", `r.from_kind = p.from_kind and r.from_id = p.from_id
-			and r.block_id = p.block_id and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id`},
 		"many targets in one block/stamp": {"force_custom_plan", "the locator with no equality on the target", `r.from_kind = p.from_kind and r.from_id = p.from_id
 			and r.block_id = p.block_id
 			and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id)

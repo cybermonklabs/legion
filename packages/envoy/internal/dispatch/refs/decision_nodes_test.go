@@ -514,8 +514,8 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	first := document.writeVersion(t, 1, decided.markdown, alice)
 	ask := answeredAsk(t, document, "a1", first.at)
 	indexWhole(t, database, document, 1, decided, first)
-	if got, want := shapedRows(), []string{"a1 -> " + to + " on :"}; !slices.Equal(got, want) {
-		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: a row naming no node", got, want)
+	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + BlockNodeKind + ":" + document.address("a1")}; !slices.Equal(got, want) {
+		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: the decision's block, although its address is no node", got, want)
 	}
 	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)

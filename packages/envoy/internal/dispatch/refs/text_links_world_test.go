@@ -31,6 +31,7 @@ type linkWorld struct {
 	texts    []linkedText
 	refKeys  map[string]string
 	events   []int64
+	ownNodes bool
 }
 
 var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"}}
@@ -118,6 +119,27 @@ func (w *linkWorld) exec(t *testing.T, q interface {
 func (w *linkWorld) save(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	w.exec(t, w.database.Pool, statement, args...)
+}
+
+const writesAsACopy = `select set_config('dispatch.copy_mirrors', 'on', true)`
+
+func (w *linkWorld) spoil(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	tx := w.begin(t)
+	w.exec(t, tx, writesAsACopy)
+	w.exec(t, tx, statement, args...)
+	w.commit(t, tx)
+}
+
+func requireBothAlike(t *testing.T, tx pgx.Tx, when, kind, id string) {
+	t.Helper()
+	differs, err := differencesOf(t.Context(), tx, store.OpenTableCopyItem{Kind: kind, ID: id})
+	if err != nil {
+		t.Fatalf("%s, compare the %s %s: %v", when, kind, id, err)
+	}
+	if len(differs) > 0 {
+		t.Errorf("%s, text_links and the old tables hold different links of the %s: %+v", when, kind, differs)
+	}
 }
 
 func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
@@ -238,7 +260,10 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 			return err
 		}
 		var nodeKind, nodeAddress any
-		if random.IntN(3) > 0 {
+		if w.ownNodes {
+			node = w.refKeys[text.ID] + "#" + block
+		}
+		if block != "b4" && random.IntN(3) > 0 || !w.ownNodes && random.IntN(3) > 0 {
 			nodeKind, nodeAddress = "block", node
 		}
 		inserted, err := tx.Exec(ctx, `insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_at, created_version, node_kind, node_address) values ($1, $2, '', $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
@@ -267,7 +292,11 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 			_, err := tx.Exec(ctx, `update `+source.links+` set created_at = $3`+one, text.ID, pick, at)
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update block_refs set node_kind = 'block', node_address = $3`+one, text.ID, pick, node); err != nil {
+		if w.ownNodes {
+			one += ` and block_id <> 'b4'`
+		}
+		if _, err := tx.Exec(ctx, `update block_refs set node_kind = 'block', node_address = case when $4 then $5 || '#' || block_id else $3 end`+one,
+			text.ID, pick, node, w.ownNodes, w.refKeys[text.ID]); err != nil {
 			return err
 		}
 		if err := state(event, event, random.IntN(3) > 0); err != nil {

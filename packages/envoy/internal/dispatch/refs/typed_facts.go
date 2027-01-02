@@ -148,8 +148,11 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	}
 	kept := make([]blockPair, 0, len(pairs)+len(f.decidedBy))
 	for _, pair := range pairs {
-		if ask, onAsk := f.askBlocks[pair.blockID]; pair.kind == graphstore.LinkShaped && onAsk && ask == "" {
-			continue
+		if ask, onAsk := f.askBlocks[pair.blockID]; pair.kind == graphstore.LinkShaped && onAsk {
+			if ask == "" {
+				continue
+			}
+			pair.ofQuestion = true
 		}
 		kept = append(kept, pair)
 	}

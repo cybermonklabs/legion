@@ -173,11 +173,10 @@ func TestATransactionMarksATextOnce(t *testing.T) {
 	}
 }
 
-// A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
-// same text at once. A save between two steps changes what is left to do.
+// A step takes the next 2,000 links at most, and the mark of the text says where it stopped. A save between two steps
+// takes the place away, so the walk begins again and sees the links that it has passed.
 //
-// Control: without the limit, the first step does the whole text, and with one limit for the changes and another for the
-// additions it writes 6,000 rows.
+// Control: a walk that goes on from its place leaves the ten links that the save changed behind it.
 func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
@@ -188,40 +187,39 @@ func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	w.save(t, `delete from refs where from_id = $1`, document.ID)
 	w.linkWholeText(t, document, "NEW", 1, 6000)
 	job := w.newJob()
-	step := func(old, written int, want ...string) {
+	step := func() (added, removed int) {
 		t.Helper()
+		oldBefore, newBefore := w.copiedRows(t, document, "OLD"), w.copiedRows(t, document, "NEW")
 		if more, err := job.Step(t.Context()); err != nil || !more {
 			t.Fatalf("a step of the job ended with %t, %v", more, err)
 		}
-		if gotOld, gotNew, open := w.copiedRows(t, document, "OLD"), w.copiedRows(t, document, "NEW"), w.open(t); gotOld != old || gotNew != written || !slices.Equal(open, want) {
-			t.Errorf("text_links holds %d old and %d new rows, and table_copy_open %q, want %d, %d and %q", gotOld, gotNew, open, old, written, want)
+		added, removed = w.copiedRows(t, document, "NEW")-newBefore, oldBefore-w.copiedRows(t, document, "OLD")
+		if added+removed > 2000 {
+			t.Errorf("a step added %d rows and removed %d, want 2,000 at most", added, removed)
 		}
+		return added, removed
 	}
-	mark := "artifact " + document.ID + " to_build large"
-	step(1000, 5000, mark)
-	w.save(t, `delete from refs where from_id = $1 and to_id in (select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' limit 10)`, document.ID)
-	step(0, 5990)
-	w.requireEqual(t, "after both parts")
-
-	w.save(t, `update refs set created_at = '2026-10-01Z' where from_id = $1 and to_id in (select to_id from refs where from_id = $1 order by to_id limit 3000)`, document.ID)
-	w.linkWholeText(t, document, "MORE", 1, 3000)
-	job = w.newJob()
-	for _, want := range []struct {
-		written int
-		open    []string
-	}{{5000, []string{mark}}, {6000, nil}} {
-		if more, err := job.Step(t.Context()); err != nil || !more {
-			t.Fatalf("a step of the job ended with %t, %v", more, err)
-		}
-		var changed int
-		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from text_links where from_id = $1 and created_at = '2026-10-01Z'`, document.ID).Scan(&changed); err != nil {
-			t.Fatal(err)
-		}
-		if added, open := w.copiedRows(t, document, "MORE"), w.open(t); changed+added != want.written || !slices.Equal(open, want.open) {
-			t.Errorf("text_links holds %d changed and %d added rows, and table_copy_open %q, want %d together and %q", changed, added, open, want.written, want.open)
-		}
+	added := 0
+	for range 3 {
+		part, _ := step()
+		added += part
 	}
-	w.requireEqual(t, "after links changed and others came")
+	mark := "artifact " + document.ID + " to_build "
+	if open := w.open(t); added != 2000 || len(open) != 1 || !strings.HasPrefix(open[0], mark+"walk {") {
+		t.Fatalf("after three steps the job added %d rows, and table_copy_open holds %q, want 2,000 rows and the place of the walk", added, open)
+	}
+	const passed = `(select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' order by to_id limit 10)`
+	w.save(t, `update refs set created_at = '2026-10-01Z' where from_id = $1::text and to_id in `+passed, document.ID)
+	if open := w.open(t); !slices.Equal(open, []string{mark + "large"}) {
+		t.Errorf("after a save between two steps table_copy_open holds %q, want no place of a walk", open)
+	}
+	for steps := 0; len(w.open(t)) > 0; steps++ {
+		if steps > 12 {
+			t.Fatalf("after %d more steps table_copy_open still holds %q", steps, w.open(t))
+		}
+		step()
+	}
+	w.requireEqual(t, "after the last part")
 }
 
 // PostgreSQL takes the text for a small one here, because it read the tables while they were empty or has

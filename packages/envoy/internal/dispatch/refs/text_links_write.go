@@ -59,12 +59,22 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 			delete from text_links r using (select distinct from_kind, from_id, to_kind, to_id from p) p
 			where `+isWholeTextLink+`
 			returning r.to_kind, r.to_id, r.created_at, r.source_seq, r.source_event
+		),
+		dated as (
+			select b.*, max(b.created_at) filter (where b.taken) over target as taken_at, max(b.source_seq) filter (where b.taken) over target as taken_seq,
+			       max(b.source_event) filter (where b.taken) over target as taken_event
+			from (
+				select false as taken, p.* from p
+				union all
+				select true, $1, $2, '', 'mentions', w.to_kind, w.to_id, w.created_at, w.source_seq, w.source_event from whole w where $11::boolean
+			) b
+			window target as (partition by b.to_kind, b.to_id)
 		)
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at, source_seq, source_event)
 		select p.from_kind, p.from_id, p.block_id, p.kind, p.to_kind, p.to_id, $10,
-		       coalesce(w.created_at, p.created_at), coalesce(w.source_seq, p.source_seq), coalesce(w.source_event, p.source_event)
-		from p left join whole w on $11::boolean and w.to_kind = p.to_kind and w.to_id = p.to_id
-		where not exists (select from text_links r where `+isNamedTextLink+`)
+		       coalesce(p.taken_at, p.created_at), coalesce(p.taken_seq, p.source_seq), coalesce(p.taken_event, p.source_event)
+		from dated p
+		where not p.taken and not exists (select from text_links r where `+isNamedTextLink+`)
 		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do nothing
 	`, kind, id, blockIDs, kinds, toKinds, toIDs, createdAts, sourceSeqs, sourceEvents, version, inherits)
 }

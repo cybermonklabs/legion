@@ -163,11 +163,12 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 // each of its decisions, which only the graph states.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select l.block_id, l.kind, l.to_kind, l.to_id, l.created_at, l.source_seq, l.source_event
+		select l.block_id, l.kind, l.to_kind, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
 		from text_links_held('artifact', $1::uuid, $2::text[]) l
+		`+linkSources+`
 		where l.block_id <> ''
 		union all
-		select substr(decided.from_id, length(a.ref_key) + 2), decided.kind, decided.to_kind, decided.to_id, decided.at, decided.legacy_source_seq, null
+		select substr(decided.from_id, length(a.ref_key) + 2), decided.kind, decided.to_kind, decided.to_id, false, decided.at, decided.legacy_source_seq, null
 		from artifacts a cross join lateral (`+decidedBlocks("a.ref_key")+`) decided
 		where a.id = $1::uuid
 	`, artifactID, kinds)
@@ -179,7 +180,7 @@ func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds 
 	for rows.Next() {
 		var link indexedLink
 		var kind string
-		if err := rows.Scan(&link.blockID, &kind, &link.target.Kind, &link.target.ID, &link.createdAt, &link.sourceSeq, &link.sourceEvent); err != nil {
+		if err := rows.Scan(&link.blockID, &kind, &link.target.Kind, &link.target.ID, &link.ofQuestion, &link.createdAt, &link.sourceSeq, &link.sourceEvent); err != nil {
 			return nil, fmt.Errorf("scan a link of a block of %s: %w", artifactID, err)
 		}
 		link.kind = graphstore.SchemaLink(kind)
@@ -1879,6 +1880,8 @@ type blockPair struct {
 	blockID string
 	kind    graphstore.LinkKind
 	target  Target
+	// ofQuestion says that a shaped link is a tie of the question that the block asks, and not of the block.
+	ofQuestion bool
 }
 
 // pairScope is the links of a document that one reconcile may delete (planBlockRefs): those of the kinds

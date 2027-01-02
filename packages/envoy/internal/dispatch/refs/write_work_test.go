@@ -61,7 +61,7 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 				sent  []explaintest.Statement
 				lists int
 			}{
-				{"the index of a document", write.documentIndex(t, ctx), 7},
+				{"the index of a document", write.documentIndex(t, ctx), 4},
 				{"the references of a document", write.references(t, ctx), 5},
 				{"the index of a comment", write.commentIndex(t, ctx), 5},
 			} {
