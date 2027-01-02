@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The reads of Activity stand in the order of Dispatch's subjects: checks/subject-order/depguard.yml
+  puts internal/dispatch/activity and internal/dispatch/activitystuck in usecases, since they read
+  several subjects for the API, and every lower subject's rule refuses them. An issue row's state in
+  GET /api/v2/activity lists the issue statuses in the OpenAPI document, and the route says why a
+  restricted member may call it: it answers only the issues that the caller may read.
+time: 2027-01-02T08:24:41Z
+custom:
+    Issue: INFRA-9398
