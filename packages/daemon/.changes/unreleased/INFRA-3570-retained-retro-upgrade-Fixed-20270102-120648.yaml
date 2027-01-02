@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  An upgrade keeps an open retrospective with its original merge and attempt.
+  A running worker can finish the attempt, and a replacement can continue it
+  without making the issue wait to close.
+time: 2027-01-02T12:06:48Z
+custom:
+  Issue: INFRA-3570

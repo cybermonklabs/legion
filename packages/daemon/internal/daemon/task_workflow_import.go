@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -239,15 +240,52 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue 
 		launch := slices.IndexFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool {
 			return l.Number == queued.Launch && l.Session == queued.Session
 		})
-		if launch < 0 {
-			return fmt.Errorf("report of %s attempt %s has no imported launch %d", issue, queued.Attempt, queued.Launch)
+		var binding string
+		if launch >= 0 {
+			binding = attempt.Launches[launch].BindingID
+		} else {
+			original, found, err := w.sealedRetrospective(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if !found || original.Launch != queued.Launch || original.Worker.Session != queued.Session {
+				return fmt.Errorf("report of %s attempt %s has no original launch %d", issue, queued.Attempt, queued.Launch)
+			}
+			workflow, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+			if !ok {
+				return fmt.Errorf("cannot confirm the original retrospective of %s", issue)
+			}
+			snapshot, err := workflow.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				return err
+			}
+			active, found := taskAttemptOf(snapshot, attempt.ID)
+			i := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Attempt == attempt.ID })
+			if !found || i < 0 {
+				continue
+			}
+			bound, err := w.confirmSealedRetrospective(ctx, workflow, snapshot, snapshot.Tasks[i], active, original)
+			if errors.Is(err, store.ErrTaskCustodyChanged) || errors.Is(err, errTaskLaunchHeld) || taskCustodyRefusal(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !bound {
+				continue
+			}
+			binding = original.BindingID
 		}
 		facts, err := importedLegacyReportFacts(input.Attempts, *attempt, queued.Facts)
 		if err != nil {
 			return err
 		}
+		if attempt.LegacyPlace == 0 && attempt.LegacyTask != "" &&
+			(strings.HasPrefix(attempt.Task, claim.RetroTaskPrefix) || attempt.Task == "converted-"+importUUID(input.ID, "retro/"+attempt.LegacyTask)) {
+			facts.Commit = ""
+		}
 		write := report.Submission{
-			Launch: queued.Launch, BindingID: attempt.Launches[launch].BindingID, Session: queued.Session, Facts: facts,
+			Launch: queued.Launch, BindingID: binding, Session: queued.Session, Facts: facts,
 		}
 		receipt, err := client.SubmitRunReport(ctx, issue, queued.Attempt, write)
 		if err != nil {
@@ -433,7 +471,14 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 		return ""
 	}
+	if readSteps != nil {
+		readSteps = sync.OnceValues(readSteps)
+	}
 	normalized, err := source.WithDeliveredWork(issue, stage.Generation, selectedWork, readSteps, bindings, confirmedRename)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
+	normalized, err = normalized.WithRetrospectiveCompletions(issue, readSteps)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}
@@ -723,7 +768,7 @@ func originalRetroSource(retro *store.LegacyTaskRun, rows []importedTaskRun, att
 		if !run.CountedWorkStep() || run.Task != retro.Task || run.Generation != retro.Generation ||
 			retro.BlockID != "" && run.BlockID != retro.BlockID || run.Record.EndedAt == nil ||
 			retro.StartedAt != nil && run.Record.EndedAt.After(*retro.StartedAt) ||
-			bound == nil || a.Decision != string(report.TaskPass) || bound.Status != report.Applied ||
+			bound == nil || !originalRetroPass(a, run) || bound.Status != report.Applied ||
 			bound.Verdict != "pass" || bound.ReturnTo != nil || len(bound.FailedTasks) != 0 ||
 			!commitid.Valid(bound.Commit) || commitid.Zero(bound.Commit) || row.task.ChildIssue != "" ||
 			row.task.Merges != nil && !*row.task.Merges {
@@ -744,6 +789,13 @@ func originalRetroSource(retro *store.LegacyTaskRun, rows []importedTaskRun, att
 		return nil
 	}
 	return best
+}
+
+func originalRetroPass(attempt *dispatch.TaskImportAttempt, run *store.LegacyTaskRun) bool {
+	return attempt.Decision == string(report.TaskPass) ||
+		attempt.Decision == string(report.TaskStale) && !attempt.Current && !attempt.Result &&
+			run.Record.Result == "passed" && run.Record.Session != "" && run.Record.Session == attempt.Report.Session &&
+			cmp.Or(run.EndCommit, run.Record.EndCommit) == attempt.Report.Commit
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
@@ -1366,6 +1418,7 @@ func legacyResult(issue string, attempt dispatch.TaskImportAttempt, run store.Le
 		Facts: report.Facts{Verdict: verdict, Commit: cmp.Or(run.EndCommit, run.Record.EndCommit), ReturnTo: run.Record.ReturnTo,
 			Rating: run.Record.Rating, RatingReason: run.Record.RatingReason},
 	}
+	receipt.Rating, receipt.RatingReason = run.RetrospectiveRating, run.RetrospectiveRatingReason
 	if handoff, err := uuid.Parse(run.Record.Report); err == nil {
 		receipt.HandoffID = handoff.String()
 	}

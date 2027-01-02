@@ -585,6 +585,9 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 			s.binding.RoleType = taskBindingRoleType(d, roleType)
 		}
 	}
+	if !s.outside && importedRetroSlot(s.slot, s.attempt) {
+		s.binding.RoleType = ""
+	}
 	earlier, err := s.w.endEarlierTaskLaunches(ctx, s.attempt, s.launch, s.endedLaunch)
 	if earlier.Receipt != nil {
 		s.w.readTaskIssueAgain(s.snapshot.Issue)
@@ -930,7 +933,11 @@ func (s *taskStart) launchHold(ctx context.Context) error {
 // role that serves it.
 func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
 	actual, confirmed := s.binding, s.confirmed
-	actual.RoleType = taskBindingRoleType(s.attempt.Definition, roleType)
+	if !s.outside && importedRetroSlot(s.slot, s.attempt) {
+		actual.RoleType = ""
+	} else {
+		actual.RoleType = taskBindingRoleType(s.attempt.Definition, roleType)
+	}
 	current, err := confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, actual)
 	if err != nil {
 		return err
