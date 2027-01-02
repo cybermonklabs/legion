@@ -4,7 +4,6 @@ package records_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -31,10 +30,13 @@ import (
 type rig struct {
 	t      *testing.T
 	ctx    context.Context
+	conn   *nats.Conn
 	js     nats.JetStreamContext
+	conns  stores.Conns
 	store  *stores.Store
 	rows   *state.State
 	logID  string
+	cfg    records.Config
 	reader *records.Reader
 	of     map[string][]*stores.FinishedList
 }
@@ -49,6 +51,7 @@ func newRig(t *testing.T) *rig {
 	cluster.AwaitBucket(t, native.FanoutBucket)
 	conn := testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))
 	t.Cleanup(conn.Close)
+	r.conn = conn
 	config := topology.SessionRecords().Config()
 	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	testnats.CreateStreamOn(t, conn, config)
@@ -61,8 +64,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	places := stores.NewPlaces()
+	r.conns = stores.Conns{Log: conn, Native: conn}
 	open := func() (*stores.Store, error) {
-		return stores.New(stores.Conns{Log: conn, Native: conn}, places, stores.SignIn, new(bus.LeaderAsks))
+		return stores.New(r.conns, places, stores.SignIn, new(bus.LeaderAsks))
 	}
 	if r.store, err = open(); err != nil {
 		t.Fatal(err)
@@ -82,7 +86,8 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("the log's loss value: %+v %v", answer, err)
 	}
 	r.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
-	r.reader = records.New(records.Config{Records: open, LogLists: open, Log: log, State: kept})
+	r.cfg = records.Config{Records: open, LogLists: open, Log: log, State: kept}
+	r.reader = records.New(r.cfg)
 	return r
 }
 
@@ -204,10 +209,9 @@ func TestLiveASliceStartsFromTheEntriesDownToItsPlace(t *testing.T) {
 			t.Errorf("from place %d the slice starts from %v %v, want %v", place, got, err, want)
 		}
 	}
-	r.list(bare)
-	_, err := entries(seqs[3])
-	var unread *records.UnreadError
-	if !errors.As(err, &unread) || !slices.Equal(unread.Unread(), []string{bare}) {
-		t.Errorf("with a list in the log alone: %v, want %s as unread", err, bare)
+	want := []string{first, line(3), fmt.Sprintf("%s %d after 0", bare, r.list(bare))}
+	slices.Sort(want)
+	if got, err := entries(seqs[3]); err != nil || !slices.Equal(got, want) {
+		t.Errorf("with a list in the log alone the slice starts from %v %v, want %v", got, err, want)
 	}
 }

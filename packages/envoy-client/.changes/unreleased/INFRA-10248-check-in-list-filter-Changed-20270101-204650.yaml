@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `DispatchClient.sessionCheckIns` reads a session's check-ins from `GET /api/v2/issues?check_in=<session>&include=check_in`, every page, and gives each check-in the check-in clock of its own page (`now`).
+    A Dispatch that refuses `check_in` as an unknown query key (`400 QUERY_KEY_UNKNOWN`) is older than the filter: the client then reads `GET /api/v2/agents/{session_id}/check-ins`, as before.
+    `recordCheckInReminder` gives `refused` for every refusal that Dispatch keeps under the request key, whose answer echoes that key, not only for a fixed list of codes. A refusal without the echo, such as `403 READ_ONLY_TOKEN`, kept nothing and throws, as do a missing route, `401`, an outage and an answer without a message.
+    `DispatchServiceError.keptUnderKey` says whether Dispatch kept a write's refusal under the request key.
+time: 2027-01-01T20:46:50Z
+custom:
+    Issue: INFRA-10248
