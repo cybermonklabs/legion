@@ -9,8 +9,13 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
-import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AskRewriteAnswer,
+  IssuePatchAnswerWithWriteAdvice,
+  StatusChangeAnswer,
+} from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { type IssueStatus, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
 import {
@@ -364,6 +369,14 @@ function patch<P extends PathsOf<"patch">>(
   return send(pattern, "PATCH", args, options);
 }
 
+function patchAnswering<T, P extends PathsOf<"patch">>(
+  pattern: P,
+  args: CallArgs<P, "patch">,
+  options: ApiOptions
+): Promise<T> {
+  return send(pattern, "PATCH", args, options);
+}
+
 function del<P extends PathsOf<"delete">>(
   pattern: P,
   args: CallArgs<P, "delete">,
@@ -400,8 +413,8 @@ export function getDashboardBuilds(options: ApiOptions = {}) {
   return get("/api/v2/dashboard-builds", {}, options);
 }
 
-export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/projects", { body: input }, options);
+export function createProject(input: Body<"/api/v2/projects", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/projects", { body: input }, options);
 }
 
 export function setGatedSteps(
@@ -442,16 +455,88 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
   return minted.token;
 }
 
-export function getIssue(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}", { params: { key } }, options);
+const EVERY_ROW = { limit: 200 } as const;
+
+const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
+
+function counted<Page extends { total: number | null }>(page: Page): Page & { total: number } {
+  const total: number | null = page.total;
+  if (total === null) throw new Error("the page names no total of its list");
+  return { ...page, total };
 }
 
-export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
+type OpenAsk = NonNullable<Result<"/api/v2/issues/{key}", "get">["open_asks"]>[number];
+
+function openAskOf(ask: OpenAsk) {
+  const { multiple, options, question, urgency } = ask;
+  if (
+    multiple === undefined ||
+    options === undefined ||
+    question === undefined ||
+    urgency === undefined
+  ) {
+    throw new Error(`the read of ask ${ask.id} lacks its question, options, multiple or urgency`);
+  }
+  return { ...ask, multiple, options, question, urgency };
 }
 
-export function getIssueDecisions(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
+export async function getIssue(key: string, options: ApiOptions = {}) {
+  const { open_asks, progress, reach, ...issue } = await get(
+    "/api/v2/issues/{key}",
+    {
+      params: { key },
+      query: {
+        include: [
+          "approval_gate",
+          "blocks",
+          "children",
+          "comment_count",
+          "conversation_nodes",
+          "design_gates",
+          "open_asks",
+          "plan_needs",
+          "progress",
+          "pull_request",
+          "reach",
+          "referenced_by_count",
+        ],
+      },
+    },
+    options
+  );
+  if (open_asks === undefined || progress === undefined || reach === undefined) {
+    throw new Error(`${key}'s read lacks its open asks, its progress or its reach`);
+  }
+  return { ...issue, ...reach, open_asks: open_asks.map(openAskOf), progress };
+}
+
+export async function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
+  const { progress, ...issue } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { as_of: asOf, include: ["progress"] } },
+    options
+  );
+  if (progress === undefined) throw new Error(`${key}'s read at ${asOf} lacks its progress`);
+  return { ...issue, progress };
+}
+
+export async function getIssueDecisions(key: string, options: ApiOptions = {}) {
+  let read: Result<"/api/v2/issues/{key}/decisions", "get"> | undefined;
+  const decisions = await everyRow(
+    async (page) => {
+      read = await get(
+        "/api/v2/issues/{key}/decisions",
+        { params: { key }, query: { ...page, include: ["entries", "open_questions"] } },
+        options
+      );
+      return read;
+    },
+    (decision) => decision.ref,
+    LIST_KEPT_CHANGING
+  );
+  if (read?.entries === undefined) throw new Error(`${key}'s read lacks its decision entries`);
+  const { document, entries, index_owed, open_questions } = read;
+  return { decisions, document, entries, index_owed, open_questions };
 }
 
 export async function getIssueLegion(key: string, options: ApiOptions = {}) {
@@ -464,42 +549,103 @@ export async function getIssueLegion(key: string, options: ApiOptions = {}) {
   return legion;
 }
 
-export function getIssueEvents(
+export async function getIssueEvents(
   key: string,
-  page: Query<"/api/v1/issues/{key}/events", "get"> = {},
+  {
+    after,
+    before,
+    limit,
+    order,
+  }: { after?: number; before?: number; limit?: number; order?: "desc" } = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  return getAnswering<DispatchEvent[], "/api/v1/issues/{key}/events">(
-    "/api/v1/issues/{key}/events",
-    { params: { key }, query: page },
+  const { items } = await getAnswering<
+    { items: DispatchEvent[] | null },
+    "/api/v2/issues/{key}/events"
+  >(
+    "/api/v2/issues/{key}/events",
+    {
+      params: { key },
+      query: {
+        after: after?.toString(),
+        before: before?.toString(),
+        limit,
+        sort: order === "desc" ? "-seq" : undefined,
+      },
+    },
+    options
+  );
+  return items ?? [];
+}
+
+function issueStatus(status: string): IssueStatus {
+  if (!isIssueStatus(status)) throw new Error(`no issue has the status ${status}`);
+  return status;
+}
+
+type IssueChanges = Omit<
+  Body<"/api/v2/issues/{key}", "patch">,
+  | "check_in"
+  | "dry_run"
+  | "include_children"
+  | "include_parent"
+  | "milestones"
+  | "status"
+  | "unlink_children"
+>;
+
+export async function patchIssue(
+  key: string,
+  { status, ...changes }: IssueChanges & { status?: string },
+  options: ApiOptions = {}
+) {
+  const answer = await patchAnswering<IssuePatchAnswerWithWriteAdvice, "/api/v2/issues/{key}">(
+    "/api/v2/issues/{key}",
+    {
+      body: status === undefined ? changes : { ...changes, status: issueStatus(status) },
+      params: { key },
+    },
+    options
+  );
+  if (typeof changes.repo === "string") await recordRepositoryIds([changes.repo]);
+  return answer;
+}
+
+const RESUMING_STATUS_CHANGE = { include_parent: true } as const;
+
+export function changeIssueStatus(
+  key: string,
+  input: {
+    dry_run?: boolean;
+    include_children?: boolean;
+    status: string;
+    unlink_children?: boolean;
+  },
+  options: ApiOptions = {}
+) {
+  const { dry_run, include_children, status, unlink_children } = input;
+  return patchAnswering<StatusChangeAnswer, "/api/v2/issues/{key}">(
+    "/api/v2/issues/{key}",
+    {
+      body: {
+        ...RESUMING_STATUS_CHANGE,
+        dry_run,
+        include_children,
+        status: issueStatus(status),
+        unlink_children,
+      },
+      params: { key },
+    },
     options
   );
 }
 
-export async function patchIssue(
-  key: string,
-  input: Body<"/api/v1/issues/{key}", "patch">,
-  options: ApiOptions = {}
-) {
-  const answer = await patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
-  if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
-  return answer;
-}
-
-export function changeIssueStatus(
-  key: string,
-  input: Body<"/api/v1/issues/{key}/status-change", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/issues/{key}/status-change", { body: input, params: { key } }, options);
-}
-
 export function recordCheckResult(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/results", "post">,
+  input: Body<"/api/v2/issues/{key}/results", "post">,
   options: ApiOptions = { as: "agent" }
 ) {
-  return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
 export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
@@ -508,14 +654,23 @@ export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: Ap
 
 export function retractCheckResult(
   id: string,
-  input: Body<"/api/v1/results/{id}/retract", "post">,
+  { reason }: { reason: string },
   options: ApiOptions = { as: "agent" }
 ) {
-  return post("/api/v1/results/{id}/retract", { body: input, params: { id } }, options);
+  return put(
+    "/api/v2/results/{id}/state",
+    { body: { reason, state: "retracted" }, params: { id } },
+    options
+  );
 }
 
-export function getIssueResults(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/results", { params: { key: issue } }, options);
+export async function getIssueResults(issue: string, options: ApiOptions = {}) {
+  const checks = await everyRow(
+    (page) => get("/api/v2/issues/{key}/checks", { params: { key: issue }, query: page }, options),
+    (check) => check.block_id,
+    LIST_KEPT_CHANGING
+  );
+  return { checks };
 }
 
 export function setNewIssueSettings(
@@ -526,18 +681,17 @@ export function setNewIssueSettings(
 }
 
 export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/coverage", { params: { key: issue } }, options);
+  return get("/api/v2/issues/{key}/coverage", { params: { key: issue } }, options);
 }
 
-export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project: [project] } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
-  }
-  return answered;
+export function listIssues(project: string, options: ApiOptions = {}) {
+  return everyRow(
+    async (page) =>
+      counted(await get("/api/v2/issues", { query: { project: [project], ...page } }, options)),
+    (issue) => issue.key,
+    LIST_KEPT_CHANGING
+  );
 }
-
-const EVERY_ROW = { limit: 200 } as const;
 
 export async function listPriorities(options: ApiOptions = {}) {
   return (await get("/api/v2/priorities", { query: EVERY_ROW }, options)).items ?? [];
@@ -567,8 +721,16 @@ export async function listPriorityActs(id: string, options: ApiOptions = {}) {
   return (await get(route, { params: { id }, query: EVERY_ROW }, options)).items ?? [];
 }
 
-export function getInbox(options: ApiOptions = {}) {
-  return get("/api/v1/inbox", {}, options);
+export async function getInbox(options: ApiOptions = {}) {
+  const { items } = await get(
+    "/api/v2/me/inbox",
+    { query: { type: ["question", "decision", "approval"], waiting_on: "anyone" } },
+    options
+  );
+  return (items ?? []).map(({ ask, type }) => {
+    if (ask === undefined) throw new Error(`an Inbox entry of type ${type} carries no ask`);
+    return ask;
+  });
 }
 
 export function search(query: string, options: ApiOptions = {}) {
@@ -582,28 +744,109 @@ export function listMyAnswers(
   return get("/api/v1/me/answers", { query: page }, options);
 }
 
-export function listMyReplies(
-  page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
+export async function listMyReplies(
+  {
+    cursor,
+    issue,
+    kind,
+    limit,
+    state,
+  }: {
+    cursor?: string;
+    issue?: string;
     kind?: readonly InboxThreadKind[];
+    limit?: number;
+    state?: "dismissed" | "inbox" | "unread";
   } = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/replies", { query: { ...page, kind: page.kind?.join(",") } }, options);
+  const filters = {
+    before: cursor,
+    issue,
+    kind: kind === undefined ? undefined : [...kind],
+    state,
+  };
+  if (state === "dismissed") {
+    if (limit !== undefined) throw new Error("a read of dismissed threads takes no limit");
+    const { as_of, items } = await get(
+      "/api/v2/me/threads",
+      { query: { ...filters, ...EVERY_ROW } },
+      options
+    );
+    const rows = items ?? [];
+    const last = rows.length === EVERY_ROW.limit ? rows.at(-1) : undefined;
+    return {
+      as_of,
+      next_cursor: last === undefined ? undefined : `${last.dismissed_at},${last.thread_id}`,
+      rows,
+      total: rows.length,
+    };
+  }
+  if (limit !== undefined) {
+    const { as_of, items, total } = counted(
+      await get("/api/v2/me/threads", { query: { ...filters, limit } }, options)
+    );
+    return { as_of, next_cursor: undefined, rows: items ?? [], total };
+  }
+  let readAt = "";
+  const rows = await everyRow(
+    async (page) => {
+      const read = counted(
+        await get("/api/v2/me/threads", { query: { ...filters, ...page } }, options)
+      );
+      readAt = read.as_of;
+      return read;
+    },
+    (thread) => thread.thread_id,
+    LIST_KEPT_CHANGING
+  );
+  return { as_of: readAt, next_cursor: undefined, rows, total: rows.length };
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/threads/{id}/read",
-    { body: { read_through: readThrough }, params: { id: threadId } },
-    options
-  );
+  return patchMark("thread", threadId, { read_through: readThrough }, options);
 }
 
-export function dismissInbox(
-  body: Body<"/api/v1/me/inbox/dismiss", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/me/inbox/dismiss", { body }, options);
+type MarksPatch = Body<"/api/v2/me/marks", "patch">;
+
+type MarkItem = NonNullable<MarksPatch["items"]>[number] & { id: string };
+
+type InboxDismissal =
+  | { dismiss_through: string; issue?: string; kind?: InboxThreadKind[] }
+  | { restore: true; threads: readonly string[] }
+  | {
+      seen_replies: Readonly<Record<string, { version?: number }>>;
+      threads: readonly string[];
+    };
+
+function restoredMark(row: string): MarkItem {
+  const id = row.slice(row.indexOf(":") + 1);
+  if (row.startsWith("reply:")) return { dismissed: false, id, kind: "thread" };
+  if (row.startsWith("agent:")) return { dismissed: false, id, kind: "message" };
+  throw new Error(`${row} names no Inbox thread`);
+}
+
+function dismissedMark(row: string, version: number | undefined): MarkItem {
+  if (!row.startsWith("reply:") || version === undefined) {
+    throw new Error(`${row} names no Inbox thread at a version`);
+  }
+  return { dismissed: true, id: row.slice("reply:".length), kind: "thread", version };
+}
+
+function dismissalMarks(input: InboxDismissal): MarksPatch {
+  if ("dismiss_through" in input) {
+    const { dismiss_through, ...filter } = input;
+    return { filter, set: { dismissed_through: dismiss_through } };
+  }
+  if ("restore" in input) return { items: input.threads.map((row) => restoredMark(row)) };
+  return {
+    items: input.threads.map((row) => dismissedMark(row, input.seen_replies[row]?.version)),
+  };
+}
+
+export async function dismissInbox(input: InboxDismissal, options: ApiOptions = {}) {
+  const { updated } = await patch("/api/v2/me/marks", { body: dismissalMarks(input) }, options);
+  return { dismissed: updated };
 }
 
 export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
@@ -615,15 +858,25 @@ export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiO
 }
 
 export function listAgents(options: ApiOptions = {}) {
-  return get("/api/v1/agents", {}, options);
+  return everyRow(
+    (page) => get("/api/v2/agents", { query: { sort: "session_id", ...page } }, options),
+    (agent) => agent.session_id,
+    LIST_KEPT_CHANGING
+  );
 }
 
-export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/agents/{session_id}/messages",
-    { params: { session_id: sessionID } },
-    options
+export async function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
+  const threads = await everyRow(
+    (page) =>
+      get(
+        "/api/v2/agents/{session_id}/messages",
+        { params: { session_id: sessionID }, query: page },
+        options
+      ),
+    (thread) => thread.id,
+    LIST_KEPT_CHANGING
   );
+  return threads.map(({ replies, unread, ...message }) => ({ message, replies, unread }));
 }
 
 export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
@@ -649,12 +902,12 @@ export function createDirectPost(
 
 export function replyToDirectPost(
   commentID: string,
-  input: Body<"/api/v1/comments/{id}/direct-replies", "post">,
+  input: Body<"/api/v2/comments/{id}/direct-replies", "post">,
   actor: Actor,
   { followUp = false }: { followUp?: boolean } = {}
 ) {
   return post(
-    "/api/v1/comments/{id}/direct-replies",
+    "/api/v2/comments/{id}/direct-replies",
     { body: input, params: { id: commentID }, query: followUp ? { follow_up: true } : {} },
     { actor, as: "agent" }
   );
@@ -668,17 +921,18 @@ export function takeDirectPost(commentID: string, attempt: number, actor: Actor)
   );
 }
 
-export type SessionAnswersRead = Exclude<
-  Result<"/api/v1/agents/{session_id}/answers", "get">,
-  { changed: unknown }
->;
-
-export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
-  return getAnswering<SessionAnswersRead, "/api/v1/agents/{session_id}/answers">(
-    "/api/v1/agents/{session_id}/answers",
-    { params: { session_id: sessionID } },
-    options
+export async function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
+  const items = await everyRow(
+    (page) =>
+      get(
+        "/api/v2/agents/{session_id}/answers",
+        { params: { session_id: sessionID }, query: page },
+        options
+      ),
+    (item) => `${item.kind}:${item.id}`,
+    LIST_KEPT_CHANGING
   );
+  return { items };
 }
 
 export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
@@ -728,22 +982,29 @@ export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
 
 export function createProjectDocument(
   project: string,
-  input: Body<"/api/v1/projects/{key}/artifacts", "post">,
+  input: Body<"/api/v2/projects/{key}/artifacts", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/projects/{key}/artifacts",
+    "/api/v2/projects/{key}/artifacts",
     { body: input, params: { key: project } },
     options
   );
 }
 
-export function createIssueArtifact(
+export async function createIssueArtifact(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/artifacts", "post">,
+  input: Body<"/api/v2/issues/{key}/artifacts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/artifacts", { body: input, params: { key: issue } }, options);
+  const { artifact, ...uploaded } = await post(
+    "/api/v2/issues/{key}/artifacts",
+    { body: input, params: { key: issue } },
+    options
+  );
+  const versions =
+    artifact.version_count === 1 ? [uploaded.version] : await versionsOf(artifact.id, options);
+  return { ...uploaded, artifact: { ...artifact, versions } };
 }
 
 interface FileUpload {
@@ -775,11 +1036,11 @@ async function postFile<P extends PathsOf<"post">>(
 }
 
 export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
-  return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
+  return postFile("/api/v2/issues/{key}/artifacts", { key: issue }, input, login);
 }
 
 export function uploadAgentFile(sessionID: string, input: FileUpload, login = "alice") {
-  return postFile("/api/v1/agents/{session_id}/artifacts", { session_id: sessionID }, input, login);
+  return postFile("/api/v2/agents/{session_id}/artifacts", { session_id: sessionID }, input, login);
 }
 
 export async function uploadAgentPicture(sessionID: string, name: string): Promise<string> {
@@ -791,16 +1052,39 @@ export async function uploadAgentPicture(sessionID: string, name: string): Promi
   return uploaded.artifact.slug;
 }
 
-export function listIssueArtifacts(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/artifacts", { params: { key: issue } }, options);
+function versionsOf(artifactID: string, options: ApiOptions) {
+  return everyRow(
+    (page) =>
+      get("/api/v2/artifacts/{id}/versions", { params: { id: artifactID }, query: page }, options),
+    (version) => String(version.number),
+    LIST_KEPT_CHANGING
+  );
 }
 
-export function getProjectArtifact(project: string, slug: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/projects/{key}/artifacts/{slug}",
-    { params: { key: project, slug } },
+export async function listIssueArtifacts(issue: string, options: ApiOptions = {}) {
+  const artifacts = await everyRow(
+    (page) =>
+      get("/api/v2/issues/{key}/artifacts", { params: { key: issue }, query: page }, options),
+    (artifact) => artifact.id,
+    LIST_KEPT_CHANGING
+  );
+  return Promise.all(
+    artifacts.map(async (artifact) => ({
+      ...artifact,
+      versions: await versionsOf(artifact.id, options),
+    }))
+  );
+}
+
+export async function getProjectArtifact(project: string, slug: string, options: ApiOptions = {}) {
+  const { items } = await get(
+    "/api/v2/projects/{key}/artifacts",
+    { params: { key: project }, query: { issue: "none", slug } },
     options
   );
+  const artifact = items?.find((item) => item.slug === slug);
+  if (artifact === undefined) throw new Error(`${project} holds no artifact ${slug}`);
+  return { ...artifact, versions: await versionsOf(artifact.id, options) };
 }
 
 export function createArtifactAsk(
@@ -813,18 +1097,23 @@ export function createArtifactAsk(
 
 export function createArtifactComment(
   artifactID: string,
-  input: Body<"/api/v1/artifacts/{id}/comments", "post">,
+  input: Body<"/api/v2/artifacts/{id}/comments", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/artifacts/{id}/comments",
+    "/api/v2/artifacts/{id}/comments",
     { body: input, params: { id: artifactID } },
     options
   );
 }
 
 export function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/comments", { params: { id: artifactID } }, options);
+  return everyRow(
+    (page) =>
+      get("/api/v2/artifacts/{id}/comments", { params: { id: artifactID }, query: page }, options),
+    (comment) => comment.id,
+    LIST_KEPT_CHANGING
+  );
 }
 
 export function editAsk(
@@ -906,90 +1195,118 @@ export function declineAsk(
   return post("/api/v1/asks/{id}/decline", { body: input, params: { id } }, options);
 }
 
-export function keepDecision(
+export async function keepDecision(
   artifact: string,
   block: string,
   textSha256: string,
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v1/artifacts/{id}/blocks/{block_id}/keep",
-    { body: { text_sha256: textSha256 }, params: { block_id: block, id: artifact } },
+  const { issue_key } = await get("/api/v2/artifacts/{id}", { params: { id: artifact } }, options);
+  if (issue_key === null) throw new Error(`document ${artifact} belongs to no issue`);
+  return put(
+    "/api/v2/issues/{key}/decisions/{block_id}/state",
+    {
+      body: { state: "kept", text_sha256: textSha256 },
+      params: { block_id: block, key: issue_key },
+    },
     options
   );
 }
 
 export function createComment(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/comments", "post">,
+  input: Body<"/api/v2/issues/{key}/comments", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/comments", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/comments", { body: input, params: { key: issue } }, options);
 }
 
 export function acceptSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/accept", { body: {}, params: { id } }, options);
+  return put(
+    "/api/v2/comments/{id}/state",
+    { body: { state: "accepted" }, params: { id } },
+    options
+  );
 }
 
 export function rejectSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/reject", { body: {}, params: { id } }, options);
+  return put(
+    "/api/v2/comments/{id}/state",
+    { body: { state: "rejected" }, params: { id } },
+    options
+  );
 }
 
 export function resolveComment(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/resolve", { body: {}, params: { id } }, options);
+  return put(
+    "/api/v2/comments/{id}/state",
+    { body: { state: "resolved" }, params: { id } },
+    options
+  );
 }
 
 export function editComment(
   id: string,
-  input: Body<"/api/v1/comments/{id}", "patch">,
+  input: Body<"/api/v2/comments/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/comments/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/comments/{id}", { body: input, params: { id } }, options);
 }
 
 export function deleteComment(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/comments/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/comments/{id}", { body: {}, params: { id } }, options);
 }
 
 export function deleteArtifact(id: string, options: ApiOptions = {}) {
   return del("/api/v1/artifacts/{id}", { body: {}, params: { id } }, options);
 }
 
-export function getCommentHistory(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/comments/{id}/history", { params: { id } }, options);
+export async function getCommentHistory(id: string, options: ApiOptions = {}) {
+  const { deleted_at, deleted_by, items } = await get(
+    "/api/v2/comments/{id}/corrections",
+    { params: { id } },
+    options
+  );
+  return { deleted_at, deleted_by, entries: items };
 }
 
-export async function listComments(
+export function listComments(
   issue: string,
   artifact: string | undefined = undefined,
   options: ApiOptions = {}
 ) {
-  const answered = await get(
-    "/api/v1/issues/{key}/comments",
-    { params: { key: issue }, query: { artifact } },
+  return everyRow(
+    (page) =>
+      get(
+        "/api/v2/issues/{key}/comments",
+        { params: { key: issue }, query: { artifact, ...page } },
+        options
+      ),
+    (comment) => comment.id,
+    LIST_KEPT_CHANGING
+  );
+}
+
+export async function getComment(id: string, options: ApiOptions = {}) {
+  const { replies, ...comment } = await get("/api/v2/comments/{id}", { params: { id } }, options);
+  return { comment, replies };
+}
+
+export async function getCommentBlocks(id: string, options: ApiOptions = {}) {
+  const { blocks } = await get(
+    "/api/v2/comments/{id}",
+    { params: { id }, query: { include: ["blocks"] } },
     options
   );
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/comments answered a page where the whole list was asked for"
-    );
-  }
-  return answered;
-}
-
-export function getComment(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/comments/{id}", { params: { id } }, options);
-}
-
-export function getCommentBlocks(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/comments/{id}/blocks", { params: { id } }, options);
+  if (blocks === undefined) throw new Error(`the read of comment ${id} lacks its blocks`);
+  return blocks;
 }
 
 export function replyToCommentBlock(
   issue: string,
   comment: string,
   block: string,
-  input: Omit<Body<"/api/v1/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
+  input: Omit<Body<"/api/v2/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
   options: ApiOptions = {}
 ) {
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
@@ -1014,15 +1331,16 @@ export function getReaderWords(
   return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
-export function getEventLog(
-  query: Query<"/api/v1/events/log", "get"> = {},
+export async function getEventLog(
+  { after }: { after?: number } = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
-    "/api/v1/events/log",
-    { query },
+  const { items } = await getAnswering<{ items: DispatchEvent[] | null }, "/api/v2/events">(
+    "/api/v2/events",
+    { query: { after: after?.toString() } },
     options
   );
+  return items ?? [];
 }
 
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
@@ -1064,30 +1382,45 @@ export async function documentBase(
 }
 
 export function markdownRoundTrip(
-  input: Body<"/api/v1/markdown/round-trip", "post">,
+  input: Body<"/api/v2/markdown-round-trips", "post">,
   options: ApiOptions = { as: "agent" }
 ) {
-  return post("/api/v1/markdown/round-trip", { body: input }, options);
+  return post("/api/v2/markdown-round-trips", { body: input }, options);
 }
 
 export function getArtifactBlocks(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}/blocks", { params: { id } }, options);
 }
 
-export function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/references/questions",
-    { query: { id: artifactID, kind: "artifact" } },
-    options
+export async function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
+  const rows = await everyRow(
+    (page) =>
+      get("/api/v2/asks", { query: { source: `artifact:${artifactID}`, ...page } }, options),
+    (ask) => `${ask.id}:${ask.question_block_id}`,
+    LIST_KEPT_CHANGING
   );
+  const questions = rows.map(({ id, question_block_id, ref }) => {
+    if (question_block_id === undefined) {
+      throw new Error(`the question map of document ${artifactID} names no block for ask ${id}`);
+    }
+    return { ask: id, block_id: question_block_id, reference: ref };
+  });
+  return { questions };
 }
 
-export function getIssueArtifactText(issue: string, slug: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/issues/{key}/artifacts/{slug}/text",
-    { params: { key: issue, slug } },
+export async function getIssueArtifactText(issue: string, slug: string, options: ApiOptions = {}) {
+  const { items } = await get(
+    "/api/v2/issues/{key}/artifacts",
+    { params: { key: issue }, query: { include: ["text"], slug } },
     asTheDashboardReadsIt(options)
   );
+  const document = items?.find((item) => item.slug === slug);
+  if (document === undefined) throw new Error(`${issue} holds no artifact ${slug}`);
+  const { markdown, token } = document;
+  if (markdown === undefined || token === undefined) {
+    throw new Error(`the read of ${issue}'s artifact ${slug} lacks its markdown or its token`);
+  }
+  return { ...document, markdown, token };
 }
 
 export function getArtifact(id: string, options: ApiOptions = {}) {
@@ -1178,28 +1511,28 @@ export function editArtifact(
 }
 
 export function claimIssue(issue: string, options: ApiOptions = {}) {
-  return post("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+  return put("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }
 
 export function releaseClaim(issue: string, options: ApiOptions = {}) {
-  return del("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+  return del("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }
 
 export function createMessage(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/messages", "post">,
+  input: Body<"/api/v2/issues/{key}/messages", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/messages", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/messages", { body: input, params: { key: issue } }, options);
 }
 
 export function createAgentMessage(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  input: Body<"/api/v2/agents/{session_id}/messages", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/agents/{session_id}/messages",
+    "/api/v2/agents/{session_id}/messages",
     { body: input, params: { session_id: sessionID } },
     options
   );
@@ -1220,49 +1553,42 @@ export function getBroadcast(id: string, options: ApiOptions = {}) {
   return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
-export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues/{key}/messages", { params: { key: issue } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/messages answered a page where the whole list was asked for"
-    );
-  }
-  return answered;
-}
-
-export function getMessage(issue: string, messageID: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/issues/{key}/messages/{id}",
-    { params: { id: messageID, key: issue } },
+export async function getMessage(issue: string, messageID: string, options: ApiOptions = {}) {
+  const { replies, ...root } = await get(
+    "/api/v2/messages/{id}",
+    { params: { id: messageID } },
     options
   );
+  if (root.issue_key !== issue) throw new Error(`${issue} holds no message ${messageID}`);
+  if (root.id === messageID) return { message: root, replies };
+  const message = replies?.find((reply) => reply.id === messageID);
+  if (message === undefined) throw new Error(`the thread of message ${messageID} lacks it`);
+  const answered = new Set([messageID]);
+  const under = (replies ?? []).filter(({ id, in_reply_to }) => {
+    if (in_reply_to === null || !answered.has(in_reply_to)) return false;
+    answered.add(id);
+    return true;
+  });
+  return { message, replies: under };
 }
 
 export function editMessage(
   id: string,
-  input: Body<"/api/v1/messages/{id}", "patch">,
+  input: Body<"/api/v2/messages/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/messages/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/messages/{id}", { body: input, params: { id } }, options);
 }
 
 export function deleteMessage(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/messages/{id}", { body: {}, params: { id } }, options);
-}
-
-export function getMessageHistory(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/messages/{id}/history", { params: { id } }, options);
-}
-
-export function getMessageBlocks(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/messages/{id}/blocks", { params: { id } }, options);
+  return del("/api/v2/messages/{id}", { body: {}, params: { id } }, options);
 }
 
 export function replyToMessageBlock(
   issue: string,
   message: string,
   block: string,
-  input: Omit<Body<"/api/v1/issues/{key}/messages", "post">, "in_reply_to" | "in_reply_to_block">,
+  input: Omit<Body<"/api/v2/issues/{key}/messages", "post">, "in_reply_to" | "in_reply_to_block">,
   options: ApiOptions = {}
 ) {
   return createMessage(
@@ -1274,12 +1600,12 @@ export function replyToMessageBlock(
 
 export function replyToMessageDelivery(
   messageID: string,
-  input: Body<"/api/v1/messages/{id}/reply", "post">,
+  input: Body<"/api/v2/messages/{id}/replies", "post">,
   actor: Actor,
   { followUp = false }: { followUp?: boolean } = {}
 ) {
   return post(
-    "/api/v1/messages/{id}/reply",
+    "/api/v2/messages/{id}/replies",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
     { actor, as: "agent" }
   );
@@ -1295,20 +1621,20 @@ export function reportHeldMessages(actor: Actor, count: number, reason?: string)
 }
 
 export function acceptAgentDelivery(messageID: string, attempt: number, actor: Actor) {
-  return post(
-    "/api/v1/messages/{id}/deliveries/{attempt}/accept",
-    { body: {}, params: { attempt: String(attempt), id: messageID } },
+  return put(
+    "/api/v2/messages/{id}/deliveries/{attempt}/state",
+    { body: { state: "accepted" }, params: { attempt: String(attempt), id: messageID } },
     { actor, as: "agent" }
   );
 }
 
 export function replyToCommentDelivery(
   commentID: string,
-  input: Body<"/api/v1/comments/{id}/reply", "post">,
+  input: Body<"/api/v2/comments/{id}/replies", "post">,
   actor: Actor
 ) {
   return post(
-    "/api/v1/comments/{id}/reply",
+    "/api/v2/comments/{id}/replies",
     { body: input, params: { id: commentID } },
     { actor, as: "agent" }
   );
@@ -1321,10 +1647,10 @@ export function createHandoff(
   actor: Actor = seedActor
 ) {
   return post(
-    "/api/v1/issues/{key}/handoffs/{phase}",
+    "/api/v2/issues/{key}/handoffs",
     {
-      body: { body: typeof body === "string" ? body : JSON.stringify(body) },
-      params: { key: issue, phase },
+      body: { body: typeof body === "string" ? body : JSON.stringify(body), phase },
+      params: { key: issue },
     },
     { actor, as: "agent" }
   );
@@ -1337,10 +1663,10 @@ function legionDaemonOf(issue: string): Actor {
 export function putStep(
   issue: string,
   id: string,
-  input: Body<"/api/v1/issues/{key}/steps/{id}", "put">
+  input: Body<"/api/v2/issues/{key}/steps/{id}", "put">
 ) {
   return put(
-    "/api/v1/issues/{key}/steps/{id}",
+    "/api/v2/issues/{key}/steps/{id}",
     { body: input, params: { id, key: issue } },
     { actor: legionDaemonOf(issue), as: "agent" }
   );
@@ -1357,36 +1683,80 @@ export function putIssueRoleHolders(
   );
 }
 
-export function putAgentState(
-  sessionID: string,
-  input: Body<"/api/v1/me/agents/{session_id}/state", "put">,
-  options: ApiOptions = {}
+type MarkKind = "agent" | "document" | "issue" | "thread";
+
+function patchMark(
+  kind: MarkKind,
+  id: string,
+  body: Body<"/api/v2/me/marks/{kind}/{id}", "patch">,
+  options: ApiOptions
 ) {
-  return put(
-    "/api/v1/me/agents/{session_id}/state",
-    { body: input, params: { session_id: sessionID } },
-    options
+  return patch("/api/v2/me/marks/{kind}/{id}", { body, params: { id, kind } }, options);
+}
+
+function listMarks(kind: MarkKind, options: ApiOptions) {
+  return everyRow(
+    (page) => get("/api/v2/me/marks", { query: { kind, ...page } }, options),
+    (mark) => mark.id,
+    LIST_KEPT_CHANGING
   );
 }
 
-export function getAgentStates(options: ApiOptions = {}) {
-  return get("/api/v1/me/agents/state", {}, options);
+export function putAgentState(
+  sessionID: string,
+  input: {
+    cleared_before?: string;
+    pinned?: boolean;
+    read_replies?: string[];
+    read_through?: string;
+  },
+  options: ApiOptions = {}
+) {
+  return patchMark("agent", sessionID, input, options);
+}
+
+export async function getAgentStates(options: ApiOptions = {}) {
+  const marks = await listMarks("agent", options);
+  return Object.fromEntries(
+    marks.map(({ cleared_before, id, pinned_at, read_through, unread_replies }) => {
+      if (unread_replies === undefined) {
+        throw new Error(`the mark of agent ${id} lacks its count of unread replies`);
+      }
+      return [id, { cleared_before, pinned_at, read_through, unread_replies }];
+    })
+  );
 }
 
 export function putDocumentRead(id: string, version: number, options: ApiOptions = {}) {
-  return put("/api/v1/me/documents/{id}/read", { body: { version }, params: { id } }, options);
+  return patchMark("document", id, { read_version: version }, options);
 }
 
 export function putIssueState(
   key: string,
-  input: Body<"/api/v1/me/issues/{key}/state", "put">,
+  {
+    dismissed,
+    ...input
+  }: { dismissed?: string[]; last_read_seq?: number; pinned?: boolean; seq?: number },
   options: ApiOptions = {}
 ) {
-  return put("/api/v1/me/issues/{key}/state", { body: input, params: { key } }, options);
+  return patchMark("issue", key, { ...input, pinned_items: dismissed }, options);
 }
 
-export function getMyState(login = "alice") {
-  return get("/api/v1/me/state", {}, { login });
+export async function getMyState(login = "alice") {
+  const marks = await listMarks("issue", { login });
+  return Object.fromEntries(
+    marks.map(({ id, last_read_seq, pinned, pinned_items, seq }) => {
+      if (
+        last_read_seq === undefined ||
+        pinned === undefined ||
+        pinned_items === undefined ||
+        seq === undefined
+      ) {
+        throw new Error(`the mark of issue ${id} lacks its read position, its pin or its sequence`);
+      }
+      return [id, { dismissed: pinned_items, last_read_seq, pinned, seq }];
+    })
+  );
 }
 
 export function disconnectLiveSockets(options: ApiOptions = {}) {
@@ -1499,11 +1869,11 @@ export function getArchitecture(project: string, options: ApiOptions = {}) {
 
 export function retryCommentDelivery(
   comment: string,
-  input: Body<"/api/v1/comments/{id}/deliveries", "post">,
+  input: Body<"/api/v2/comments/{id}/deliveries", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/comments/{id}/deliveries",
+    "/api/v2/comments/{id}/deliveries",
     { body: input, params: { id: comment } },
     options
   );

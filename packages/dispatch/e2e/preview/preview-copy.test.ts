@@ -71,13 +71,13 @@ async function copy(
       const auth = request.headers.get("authorization") ?? request.headers.get("cookie") ?? "";
       calls.push({ auth, body, method: request.method, path: url.pathname });
       switch (`${request.method} ${url.pathname}`) {
-        case "POST /api/v1/projects":
-        case `PATCH /api/v1/issues/${KEY}`:
-        case "POST /api/v1/comments/comment-copy/resolve":
+        case "POST /api/v2/projects":
+        case `PATCH /api/v2/issues/${KEY}`:
+        case "PUT /api/v2/comments/comment-copy/state":
         case "POST /api/v1/asks/ask-copy/answer":
           return json({});
-        case "GET /api/v1/issues":
-          return json([]);
+        case "GET /api/v2/issues":
+          return json({ items: [], limit: 200, next: null, offset: 0, total: 0 });
         case "POST /api/v1/issues":
           return json({ key: KEY });
         case `POST /api/v1/issues/${KEY}/asks`:
@@ -87,7 +87,7 @@ async function copy(
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
         case "GET /api/v1/asks/ask-copy":
           return json({ ask: { answer: null, edited_at: null } });
-        case `POST /api/v1/issues/${KEY}/comments`:
+        case `POST /api/v2/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
       }
       return json({ code: "NO_STAND_IN" }, 404);
@@ -179,7 +179,14 @@ test("a resolved comment counts its resolution as copied", async () => {
     resolved_by: PERSON,
   };
   const { calls, tally } = await copy({ comments: [comment] });
-  expect(calls.some((c) => c.path === "/api/v1/comments/comment-copy/resolve")).toBe(true);
+  expect(
+    calls.some(
+      (c) =>
+        c.method === "PUT" &&
+        c.path === "/api/v2/comments/comment-copy/state" &&
+        c.body?.state === "resolved"
+    )
+  ).toBe(true);
   expect(tally.copied).toMatchObject({ comment: 1, "comment resolution": 1 });
   expect(tally.refused).toEqual([]);
 });
