@@ -48,7 +48,7 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	}
 
 	values := service.Values{LogURLs: s.Servers, TokenFile: s.FanOutToken, QuietCopies: 1}
-	fanout := service.New(values, logs(t, "fan-out"), clock.Real(), service.Copying(values))
+	fanout := service.New(values, slog.New(slog.NewJSONHandler(logged(t, "fan-out"), nil)), clock.Real(), service.Copying(values))
 	ownmail.Run(t, "fan-out", fanout.Run, fanout.Handler())
 	for slice := range native.FanoutSlices {
 		key, err := native.FanoutPlaceKey(slice)
@@ -66,18 +66,23 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 }
 
 // Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
+// It returns once the service reads old mail, which one that follows another does after 10 seconds: a session that asks
+// before gets a random wait of up to 30.
 func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
 	t.Helper()
-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, logs(t, "the read service"), c)
-	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+	log := logged(t, "the read service")
+	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
+	stop = ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+	logtest.AwaitLogged(t, log, "the read service to read old mail", `"duty":"backlog"`)
+	return stop
 }
 
-func logs(t testing.TB, who string) *slog.Logger {
+func logged(t testing.TB, who string) *logtest.Buffer {
 	log := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s logged:\n%s", who, log)
 		}
 	})
-	return slog.New(slog.NewJSONHandler(log, nil))
+	return log
 }
