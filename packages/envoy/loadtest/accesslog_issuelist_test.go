@@ -1119,7 +1119,9 @@ func TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan(t *testing.T) {
 // reading's autovacuum_count less the earlier's. Over readings of 4,000 of 10,000 pages after the
 // updates (40.00%), 9,000 of 10,000 at the start (90.00%) and 5,020 of 10,040 at the end (50.00%),
 // with autovacuum_count 0, 2 and then 5, the report gives the three rows, 2 runs before the window
-// and 3 in it; a reading of no page gives no share; readings without the reading after the updates
+// and 3 in it; over list_order readings of 10 and then 30 scans, 1,000 and 5,000 entries and 100
+// and 300 heap fetches, it gives 20 scans, 4,000 entries and 200 fetches (5.00%) of the two
+// indexes of the plain list; a reading of no page gives no share; readings without the reading after the updates
 // or the window's end, or with another reading than the three, are refused, naming it.
 func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
@@ -1128,8 +1130,8 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 	}
 	const (
 		updated = `{"reading": "after the updates", "at": "2026-12-14T09:58:10.250000+00:00", "relpages": 10000, "relallvisible": 4000, "autovacuum_count": 0, "tries": 1}`
-		start   = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 2, "tries": 1}`
-		end     = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 5, "tries": 1}`
+		start   = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 2, "tries": 1, "list_order": {"idx_scan": 10, "idx_tup_read": 1000, "idx_tup_fetch": 100}}`
+		end     = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 5, "tries": 1, "list_order": {"idx_scan": 30, "idx_tup_read": 5000, "idx_tup_fetch": 300}}`
 	)
 	readingsOf := func(t *testing.T, lines ...string) string {
 		t.Helper()
@@ -1166,6 +1168,8 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 			"| window end | 2026-12-14T10:35:00.48Z | 5020 | 10040 | 50.00% |",
 			"Autovacuum runs on `issues` from the reading after the updates to the window's start: 2 (its autovacuum_count 0 after the updates and 2 at the window's start).",
 			"Autovacuum runs on `issues` in the window: 3 (its autovacuum_count 2 at the window's start and 5 at its end).",
+			"Reads of `issues_list_order` and `issues_status_list_order` together in the window,",
+			": 20 scans, 4000 entries read, 200 of them fetched from the heap (5.00%),",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the report lacks %q:\n%s", want, text)

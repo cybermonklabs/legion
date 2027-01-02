@@ -201,7 +201,8 @@
 #                 over relpages of pg_class, each read just after an analyze (skip_locked) of
 #                 issues, asked again while an autovacuum holds the table) with its
 #                 autovacuum_count of pg_stat_user_tables, the tries its analyze took and the scans,
-#                 entries read and heap fetches of issues_list_order (pg_stat_user_indexes). Then
+#                 entries read and heap fetches of issues_list_order and issues_status_list_order
+#                 together (pg_stat_user_indexes). Then
 #                 loadgen accesslog -judge -v2-forms -group-warmup over the window with the step's
 #                 summary.json and samples.json and the three readings (-visibility; -expect-head on
 #                 the head side): for each /api/v2 route, filter and form, its offered and
@@ -359,7 +360,8 @@
 #                 base values, which allowance it took and each head run's value (a head run that
 #                 lacks such an index fails (c) and is not judged on its size); (c) its
 #                 indexes of issues the base's and issues_list_order, issues_project_list_order,
-#                 issues_claimed and issues_cross_parents and no other, and each index of issues the base lacks reported at both snapshots
+#                 issues_claimed, issues_cross_parents, issues_status_list_order, issues_project_status_list_order,
+#                 issues_created_order and issues_project_created_order and no other, and each index of issues the base lacks reported at both snapshots
 #                 and failed when its definition names a column the append writes (last_seq,
 #                 last_event_at, last_event_at_seq or updated_at); and (d) for each kind of the
 #                 kinds phase (append, create, status, rank), per write over the kind's range, as
@@ -2477,8 +2479,8 @@ v2_visibility_reading() {
   done
   stack_psql dispatch -c "select json_build_object('reading', '$reading', 'at', clock_timestamp(), 'relpages', c.relpages,
       'relallvisible', c.relallvisible, 'autovacuum_count', s.autovacuum_count, 'tries', $try,
-      'list_order', (select json_build_object('idx_scan', x.idx_scan, 'idx_tup_read', x.idx_tup_read, 'idx_tup_fetch', x.idx_tup_fetch)
-        from pg_stat_user_indexes x where x.indexrelname = 'issues_list_order'))
+      'list_order', (select json_build_object('idx_scan', sum(x.idx_scan), 'idx_tup_read', sum(x.idx_tup_read), 'idx_tup_fetch', sum(x.idx_tup_fetch))
+        from pg_stat_user_indexes x where x.indexrelname in ('issues_list_order', 'issues_status_list_order') having count(*) > 0))
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass" >>"$file"
 }
 
@@ -2763,7 +2765,7 @@ heap_only_lsn='
 heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
 
 
-heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed issues_cross_parents"
+heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed issues_cross_parents issues_status_list_order issues_project_status_list_order issues_created_order issues_project_created_order"
 
 
 

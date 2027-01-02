@@ -804,7 +804,7 @@ func (rep *issueListReport) writeVisibility(md *markdown) {
 		if read > 0 {
 			share = fmt.Sprintf("%.2f%%", 100*float64(fetched)/float64(read))
 		}
-		md.line("Reads of `issues_list_order` in the window, which the plain list and the Board's `q=`, `roots=` and `claim=` page through: %d scans, %d entries read, %d of them fetched from the heap (%s), where the visibility map did not hold the entry's page all-visible (`idx_scan`, `idx_tup_read` and `idx_tup_fetch` of `pg_stat_user_indexes`).",
+		md.line("Reads of `issues_list_order` and `issues_status_list_order` together in the window, which the plain list and the Board's `q=`, `roots=` and `claim=` page through: %d scans, %d entries read, %d of them fetched from the heap (%s), where the visibility map did not hold the entry's page all-visible (`idx_scan`, `idx_tup_read` and `idx_tup_fetch` of `pg_stat_user_indexes`).",
 			end.ListOrder.Scans-start.ListOrder.Scans, read, fetched, share)
 	}
 }
