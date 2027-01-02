@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -172,7 +170,7 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 	shown := rig.Post("/constraints", map[string]any{"standard": "A rule for all", "reference": "its page"}, "alice")
 	apitest.WantStatus(t, "write a constraint for all", shown, http.StatusCreated)
 	hidden, seen := apitest.DecodeBody[issues.ConstraintReadForTest](t, kept).Address, apitest.DecodeBody[issues.ConstraintReadForTest](t, shown).Address
-	missing := "dispatch://constraint/" + uuid.NewString()
+	missing := "dispatch://constraint/00000000-0000-4000-8000-000000000404"
 
 	read := func(reader string, addresses ...string) (items []json.RawMessage, page nodeListPage) {
 		t.Helper()
@@ -186,7 +184,7 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 		order = append(order, item.Ref)
 	}
 	if want := []string{seen, seen, hidden, missing}; page.Total != len(asked) || !slices.Equal(order, want) {
-		t.Fatalf("bob reads %d of %v, want one item for each address he sent, those that name nothing last, each kind in the order he sent them: %v", page.Total, order, want)
+		t.Fatalf("bob reads %d of %v, want one item for each address he sent, those that name nothing last: %v", page.Total, order, want)
 	}
 	idOf := func(address string) string { return address[strings.LastIndex(address, "/")+1:] }
 	if ofHidden := strings.ReplaceAll(string(items[2]), idOf(hidden), idOf(missing)); ofHidden != string(items[3]) || page.Items[2].State != graphstore.StateGone {
@@ -194,6 +192,33 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 	}
 	if _, own := read("alice", hidden); own.Items[0].State != graphstore.StateLive || own.Items[0].CreatedAt == nil {
 		t.Errorf("alice reads her own node as %+v, want it live", own.Items[0])
+	}
+
+	var paged []string
+	for address := "/api/v2/nodes?" + (url.Values{"ref": asked, "limit": {"1"}}).Encode(); address != ""; {
+		one := nodeListAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, address, nil, "bob"))
+		if len(one.Items) != 1 || one.Total != len(asked) || len(paged) == len(asked) {
+			t.Fatalf("after %v bob reads %s as %+v, want one item of %d", paged, address, one, len(asked))
+		}
+		paged, address = append(paged, one.Items[0].Ref), ""
+		if one.Next != nil {
+			address = *one.Next
+		}
+	}
+	if !slices.Equal(paged, order) {
+		t.Errorf("bob reads one address to a page as %v, want the order of the whole answer: %v", paged, order)
+	}
+
+	lensesOn := func(reader, address string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+url.Values{"on": {address}}.Encode(), nil, reader)
+	}
+	apitest.WantStatus(t, "alice asks for the lenses on her own node", lensesOn("alice", hidden), http.StatusOK)
+	ofHidden, ofMissing := lensesOn("bob", hidden), lensesOn("bob", missing)
+	apitest.RequireRefused(t, ofMissing, http.StatusNotFound, "NODE_NOT_FOUND", missing)
+	if want := strings.ReplaceAll(ofMissing.Body.String(), idOf(missing), idOf(hidden)); ofHidden.Code != ofMissing.Code || ofHidden.Body.String() != want {
+		t.Errorf("bob asks for the lenses on a node kept for alice: %d %s, want the answer of one that is not there: %d %s",
+			ofHidden.Code, ofHidden.Body.String(), ofMissing.Code, want)
 	}
 }
 

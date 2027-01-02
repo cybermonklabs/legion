@@ -173,7 +173,7 @@ func lensRowsStatement(source, narrow, order, gone, viewer string) string {
 
 var lensesOnNodeQuery = lensRowsStatement(`(
 		`+graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.to_kind, t.to_id, t.asserted`,
-	`t.to_kind = $1 and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
+	`t.to_kind = any($1) and t.to_id = any($2) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 	) placed
 	join graph_nodes held on held.kind = '`+graphstore.KindLens+`' and held.id = placed.from_id`,
@@ -314,7 +314,8 @@ func scanLensRows(rows pgx.Rows, err error) ([]lensRow, error) {
 		row.read.Address = graphkit.LensAddress(row.id)
 		row.read.CreatedAt = row.read.CreatedAt.UTC()
 		if parentKind != nil && parentID != nil {
-			row.placed, row.parent = true, graphkit.StoredEnd{Kind: *parentKind, Id: *parentID}
+			row.placed = true
+			row.parent.Kind, row.parent.Id = refs.MovedPostTarget(*parentKind, *parentID)
 		}
 		if kindID != nil && kindWords != nil {
 			row.read.Kind = &lensReadKind{ID: *kindID, Words: *kindWords}
@@ -522,11 +523,12 @@ func scanRisks(rows pgx.Rows, err error, each func(lens, id string, risk riskRea
 // LensesOn is the id of each lens that stands on the node at address, of those that who sees, and the
 // address that the node names itself by.
 func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (ids []string, named string, err error) {
-	node, on, err := nodeLensesStandOn(ctx, q, who, address)
+	node, on, err := nodeLensesStandOn(ctx, q, who, address, apicode.NodeNotFound)
 	if err != nil {
 		return nil, "", err
 	}
-	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.Kind, on.Id, graphstore.StateGone, refs.VisibilityArg(who)))
+	kinds, standing := refs.EndsAt(on.Kind, on.Id)
+	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, kinds, standing, graphstore.StateGone, refs.VisibilityArg(who)))
 	if err != nil {
 		return nil, "", err
 	}
@@ -537,8 +539,8 @@ func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address str
 	return ids, node.Ref, nil
 }
 
-func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (model.GraphNode, graphkit.StoredEnd, error) {
-	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
+func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string, missing apicode.Code) (model.GraphNode, graphkit.StoredEnd, error) {
+	notFound := core.Errorf(missing, "no node %q", address)
 	kind, id, ok := graphkit.DecodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
 		return model.GraphNode{}, graphkit.StoredEnd{}, notFound
@@ -559,7 +561,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	if kind, _, _ := graphkit.DecodeNodeAddress(address); wholeChain && kind != graphstore.KindLens {
 		return nodeLenses{}, notFound
 	}
-	node, on, err := nodeLensesStandOn(ctx, q, who, address)
+	node, on, err := nodeLensesStandOn(ctx, q, who, address, apicode.NotFound)
 	if err != nil {
 		return nodeLenses{}, err
 	}
@@ -576,7 +578,8 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, wholeChain: wholeChain}
 	var placed []lensRow
 	if !wholeChain {
-		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.Kind, on.Id, graphstore.StateGone, walk.viewer))
+		kinds, ids := refs.EndsAt(on.Kind, on.Id)
+		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, kinds, ids, graphstore.StateGone, walk.viewer))
 		if err != nil {
 			return nodeLenses{}, err
 		}
@@ -771,7 +774,7 @@ func (s *Server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.Deps.Store.Pool, who.Reader(), address, wholeChain)
+	answer, err := readLenses(r.Context(), s.Deps.Store.Pool, who, address, wholeChain)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
