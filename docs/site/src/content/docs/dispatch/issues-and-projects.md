@@ -400,7 +400,9 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+- **Subscribers** lists the agent sessions subscribed to the issue. When a line under the list says
+  that an agent may be missing, Envoy could not read what every agent follows, and the count reads
+  **N or more**, or **unknown** where no agent is listed. **Unsubscribe** asks one agent's
   program to end its subscription, after you confirm, and the program tells the agent. The agent
   moves to the front of the list and reads **Unsubscribe requested** until its program reports that
   it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request

@@ -141,7 +141,7 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
 }
 
 async function expectNoUnreachableWording(page: Page): Promise<void> {
-  await expect(page.getByText(/Envoy listener unreachable/)).toHaveCount(0);
+  await expect(page.getByText(/Envoy (listener unreachable|did not answer)/)).toHaveCount(0);
   await expect(page.getByText(/Could not (load|refresh) agents/)).toHaveCount(0);
   await expect(page.getByTestId("agent-list-unreachable")).toHaveCount(0);
   await expect(page.getByTestId("issue-route-unknown")).toHaveCount(0);
@@ -484,7 +484,7 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await openIssueConversation(page, fixture.issueKey);
     const issueSubscribers = page
       .getByRole("alert")
-      .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." });
+      .filter({ hasText: "Subscribed agents unavailable — Envoy did not answer." });
     await untilShown(issueSubscribers, "the issue says its subscribed agents are unavailable");
     await expect(issueSubscribers).toBeVisible();
     await expect(page.getByRole("button", { name: "Subscribers", exact: true })).toBeVisible();
@@ -504,7 +504,7 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await page.goto(documentPath);
     const documentSubscribers = page
       .getByRole("alert")
-      .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." });
+      .filter({ hasText: "Subscribed agents unavailable — Envoy did not answer." });
     await untilShown(
       documentSubscribers,
       "the document says its subscribed agents are unavailable"
@@ -517,7 +517,7 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     const recipients = await askRecipients(page, fixture.askId);
     const askSubscribers = recipients
       .getByRole("alert")
-      .filter({ hasText: "Subscribers unavailable — Envoy listener unreachable." });
+      .filter({ hasText: "Subscribers unavailable — Envoy did not answer." });
     await untilShown(askSubscribers, "the ask card says its subscribers are unavailable");
     await expect(askSubscribers).toBeVisible();
     await expect(

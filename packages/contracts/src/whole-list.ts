@@ -53,3 +53,18 @@ export async function everyRow<Row>(
   }
   throw new WholeListUnread(keptChanging);
 }
+
+export function newestHeartbeatFirst(
+  left: { readonly last_seen: number; readonly session_id: string },
+  right: { readonly last_seen: number; readonly session_id: string }
+): number {
+  return right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1);
+}
+
+export const AGENT_MAY_BE_MISSING =
+  "An agent may be missing from this list: Envoy could not read what every agent follows.";
+
+export function countOfAgents(listed: number, incomplete: boolean | undefined): string {
+  if (incomplete !== true) return String(listed);
+  return listed === 0 ? "unknown" : `${listed} or more`;
+}

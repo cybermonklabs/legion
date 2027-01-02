@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Where Envoy could not read what every agent follows, `dispatch followers --issue` says so. The count
+  reads `N or more`, and a last line says that an agent may be missing from the list. Where no agent
+  is listed, that line stands alone.
+time: 2027-01-01T22:20:00Z
+custom:
+  Issue: INFRA-9354

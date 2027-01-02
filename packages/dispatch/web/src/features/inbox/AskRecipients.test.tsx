@@ -35,6 +35,9 @@ import {
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 import { issueAsk } from "./inbox-fixture";
 
+const MAY_BE_MISSING =
+  "An agent may be missing from this list: Envoy could not read what every agent follows.";
+
 function agent(sessionId: string, title: string): Agent {
   return {
     capabilities: [],
@@ -981,7 +984,7 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   try {
     const section = screen.getByRole("region", { name: "Recipients" });
     const alert = await within(section).findByRole("alert");
-    expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
+    expect(alert).toHaveTextContent("Subscribers unavailable — Envoy did not answer.");
     expect(page.getIssueSubscribers).toHaveBeenCalledTimes(1);
 
     page.getIssueSubscribers.mockResolvedValue({
@@ -1069,15 +1072,15 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
 test.each<{ answer: Error; name: string; offers: string[]; want: string }>([
   {
     answer: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" }),
-    name: "a 503 that says the listener is unavailable",
+    name: "a 503 that says Envoy is unavailable",
     offers: ["Retry"],
-    want: "Subscribers unavailable — Envoy listener unreachable.",
+    want: "Subscribers unavailable — Envoy did not answer.",
   },
   {
     answer: new ApiError(502, { code: "BAD_GATEWAY", error: "Bad gateway" }),
     name: "a 502",
     offers: ["Retry"],
-    want: "Subscribers unavailable — Envoy listener unreachable.",
+    want: "Subscribers unavailable — Envoy did not answer.",
   },
   {
     answer: new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." }),
@@ -1223,6 +1226,74 @@ test("the card's closed Reaches reads the subscribers only for an ask the reader
   }
 });
 
+test("AskRecipients says below the issue's agents that one may be missing, and counts three or more", async () => {
+  const page = await renderRecipients({
+    incomplete: true,
+    props: { claimant: "a1a1a1a1a1a1a1a1" },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    expect(within(section).getByRole("heading").textContent).toBe("Reaches 4 or more");
+    const group = within(section).getByRole("list", { name: "Via issue subscription" });
+    expect(within(group).getAllByRole("listitem")).toHaveLength(1);
+    expect(group.nextElementSibling?.textContent).toBe(MAY_BE_MISSING);
+  } finally {
+    page.unmount();
+  }
+});
+
+test("an ask that reaches nobody Dispatch can name still says that an agent may be missing", async () => {
+  const page = await renderRecipients({
+    incomplete: true,
+    props: { disclosure: true, followers: [] },
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    await page.user.click(
+      within(section).getByRole("button", { expanded: false, name: "Reaches unknown" })
+    );
+    expect(within(section).queryAllByRole("listitem")).toEqual([]);
+    expect(within(section).getByText(MAY_BE_MISSING)).toBeVisible();
+  } finally {
+    page.unmount();
+  }
+});
+
+test.each([
+  { listed: 4, name: "Reaches 4 or more", phone: "4+", route: "known" },
+  { listed: 0, name: "Reaches unknown", phone: "?", route: "known" },
+  { listed: 4, name: "Reaches 4 or more + route (unknown)", phone: "4+", route: "unknown" },
+  { listed: 0, name: "Reaches unknown + route (unknown)", phone: "?", route: "unknown" },
+])(
+  "on a phone the card's closed Reaches with a gap, $listed listed and the route $route shows $phone and is named $name",
+  async ({ listed, name, phone, route }) => {
+    const page = await renderRecipients({
+      incomplete: true,
+      props: {
+        disclosure: true,
+        followers: listed === 0 ? [] : followers,
+        ...(route === "unknown" ? { route: "role:reviewer", routeStatus: "unknown" } : {}),
+      },
+      subscribers:
+        listed === 0
+          ? []
+          : [
+              subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
+              subscriber("c0c0c0c0c0c0c0c0", "Planner"),
+            ],
+    });
+    try {
+      const control = screen.getByRole("button", { expanded: false, name });
+      const shown = control.querySelector("[data-reach-count]");
+      expect(shown?.getAttribute("data-reach-count")).toBe(phone);
+      expect(shown?.nextElementSibling?.getAttribute("data-strip-size")).toBe(phone);
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
 test.each([
   {
     claimant: null,
@@ -1249,15 +1320,22 @@ test.each([
     list: "was read without that agent before it failed",
     want: "Its answer and replies will no longer reach them.",
   },
+  {
+    claimant: null,
+    list: "has a gap",
+    want: "Its answer and replies may still reach them: Envoy could not read what every agent follows.",
+  },
 ])(
   "the dialog that unfollows an agent, where the list of subscribers $list, claims no more than the page read",
   async ({ claimant, list, want }) => {
     const unread = new Error("listener unreachable");
+    const gap = list === "has a gap";
     const kept =
-      list === "was read without that agent before it failed"
+      gap || list === "was read without that agent before it failed"
         ? []
         : [subscriber("a1a1a1a1a1a1a1a1", "Wider", { via: "notifications.dispatch.>" })];
     const page = await renderRecipients({
+      incomplete: gap,
       props: {
         claimant,
         followers: [{ session_id: "a1a1a1a1a1a1a1a1", since: "2026-12-29T06:00:00Z" }],
@@ -1269,7 +1347,7 @@ test.each([
       if (list === "has no answer yet") {
         page.getIssueSubscribers.mockReturnValue(new Promise<never>(() => undefined));
         await act(async () => void page.queryClient.resetQueries({ queryKey: ["subscribers"] }));
-      } else if (list !== "failed") {
+      } else if (list !== "failed" && !gap) {
         page.getIssueSubscribers.mockRejectedValue(unread);
         await act(() => page.queryClient.refetchQueries({ queryKey: ["subscribers"] }));
       }

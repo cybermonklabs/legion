@@ -111,7 +111,6 @@ import {
   NODE_REFERENCES_WORDS,
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
-  STATE_LINES,
   sentenceCase,
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -371,6 +370,8 @@ function renderPeople() {
 
 const SUBSCRIBERS = new RegExp(`^${PROPERTY_LABELS.subscribers}`, "u");
 
+const SUBSCRIBERS_UNANSWERED = "Subscribed agents unavailable — Envoy did not answer.";
+
 function failRefreshThenFirstRead(
   client: QueryClient,
   getIssueSubscribers: Mock<typeof api.getIssueSubscribers>,
@@ -399,7 +400,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderPeople();
   try {
-    expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
+    expect((await screen.findByRole("alert")).textContent).toBe(SUBSCRIBERS_UNANSWERED);
     const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
     expect(subscribers.textContent).toBe(PROPERTY_LABELS.subscribers);
 
@@ -589,7 +590,7 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
 
     again.reject(refusal());
     await waitFor(() => expect(view.client.getQueryState(key)?.fetchStatus).toBe("idle"));
-    expect(screen.getByRole("alert").textContent).toBe(STATE_LINES.subscribers_unreadable);
+    expect(screen.getByRole("alert").textContent).toBe(SUBSCRIBERS_UNANSWERED);
     expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
     expect(
       document.activeElement,
@@ -646,7 +647,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
   const view = renderPeople();
   try {
     const failed = await screen.findByRole("alert");
-    expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
+    expect(failed.textContent).toBe(SUBSCRIBERS_UNANSWERED);
     const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     const again = Promise.withResolvers<SubscriberList>();
@@ -681,7 +682,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
       )
     );
     const failedAgain = screen.getByRole("alert");
-    expect(failedAgain.textContent).toBe(STATE_LINES.subscribers_unreadable);
+    expect(failedAgain.textContent).toBe(SUBSCRIBERS_UNANSWERED);
     expect(
       failedAgain,
       "the second failure was not drawn afresh, so a screen reader would not say it"
@@ -1017,6 +1018,38 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
   }
 });
 
+test.each([
+  { count: "25 or more", rows: 25, where: "below Show more" },
+  { count: "unknown", rows: 0, where: "alone where none is listed" },
+])("the subscribed agents say $where that one may be missing, and count $count", async (gap) => {
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    incomplete: true,
+    rows: subscribedAgents(gap.rows),
+  });
+  const view = renderPeople();
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() =>
+      expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:${gap.count}`)
+    );
+    await userEvent.click(subscribers);
+    const note = screen.getByText(
+      "An agent may be missing from this list: Envoy could not read what every agent follows."
+    );
+    const above = [
+      ...screen.queryAllByRole("listitem"),
+      ...screen.queryAllByRole("button", { name: SHOW_MORE }),
+    ];
+    expect(above).toHaveLength(gap.rows === 0 ? 0 : 21);
+    for (const one of above) {
+      expect(one.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
 test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of the agent drawn in its place", async () => {
   let subscribed = subscribedAgents(PAGE_SIZE + 5);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
@@ -1073,7 +1106,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
     .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderPeople();
   try {
-    expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
+    expect((await screen.findByRole("alert")).textContent).toBe(SUBSCRIBERS_UNANSWERED);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     act(() => retry.focus());
 
