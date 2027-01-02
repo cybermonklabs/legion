@@ -592,14 +592,14 @@ The six share one module, which pins their dependency versions, and one image; t
   The program learns head changes even from pull request events it does not show.
   It keeps up to 1,024 entries each for known heads, shown results, and suppressed settlements in memory.
   After it shows the close, it ends each of the session's follows that name the pull request, as it carries out a removal by Dispatch, so that a session does not collect the events of pull requests that have ended.
-  So that the close comes, a follow of a part of a pull request with a literal owner, repository and number (`….pr.<n>.…` or `….pr_workflow.<n>.…`) also registers `….pr.<n>`, as a follow of `<subject>.>` registers `<subject>`, and the answer to the follow lists it.
+  So that the close comes, a follow of a part of a pull request with a literal owner, repository and number (`….pr.<n>.…`, `….pr_workflow.<n>.…` or `….stream.<n>.…`) also registers `….pr.<n>`, as a follow of `<subject>.>` registers `<subject>`, and the answer to the follow lists it.
   A person's unsubscribe request from Dispatch reaches the program at each start, where it has 3 seconds to read all pages of the session's open requests (`GET /api/v2/agents/{session_id}/unsubscribe-requests`) before it registers the session's follows.
   If that read fails, the program registers the saved follows and retries the read in the background, with a wait that doubles from a minute to an hour, and carries out what it then reads.
   Requests also arrive in the mail as `subscription.remove_requested` events for the session.
   A message of such an event stays open, not confirmed, until the request is on the disk.
   The program ends only topics of Dispatch's issues, documents and projects and of pull requests, and only a topic that the request names as it is saved: a request for `….pr.<n>` keeps a saved `….pr.<n>.>` or `….pr.<n>.checks`, which keeps `….pr.<n>` registered.
   It keeps a topic that the session followed after the request, by the time of each follow that it saves.
-  For saved follows without a time, the program uses the saved file's modification time on its first read.
+  A request ends a saved follow that has no time, as the previous release saved each one: that release carried out no request of `subscription.remove_requested`.
   It reports each request (`PUT …/unsubscribe-requests/{event_id}/report`) only after the listener has left the topics, and keeps the report on disk until Dispatch answers 2xx, or 404 with the code `UNSUBSCRIBE_REQUEST_NOT_FOUND`, so a restart sends it again.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.

@@ -27,6 +27,7 @@ const (
 	removedIssue     = removedIssueBase + ".>"
 	keptIssueBase    = "notifications.dispatch.issue.INFRA-2"
 	keptIssue        = keptIssueBase + ".>"
+	removedPull      = "notifications.github.example.widgets.pr.12.>"
 )
 
 type unsubscribeRequests struct {
@@ -307,7 +308,7 @@ func TestASlowStartReadLetsRegistrationProceedAndRetriesTheRemoval(t *testing.T)
 	require.Equal(t, []string{team}, own.Topics)
 }
 
-func TestAnOldUnsubscribeRequestKeepsALegacyRefollow(t *testing.T) {
+func TestAnUnsubscribeRequestEndsAFollowSavedWithoutATime(t *testing.T) {
 	t.Parallel()
 	modified := time.Now().Add(-time.Minute).Truncate(time.Second)
 	requested := modified.Add(-5 * time.Second)
@@ -315,12 +316,11 @@ func TestAnOldUnsubscribeRequestKeepsALegacyRefollow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := &unsubscribeRequests{}
-			d.ask("dispatch-7", requested, keptIssue)
-			d.ask("dispatch-8", modified.Add(5*time.Second), removedIssue)
-			state := map[string]any{"topics": []string{team, keptIssue, removedIssue}}
-			since := modified.UnixMilli()
+			d.ask("dispatch-7", requested, removedIssue)
+			d.ask("dispatch-8", requested, removedPull)
+			state := map[string]any{"topics": []string{team, keptIssue, removedIssue, removedPull}}
+			since := modified.Add(-time.Hour).UnixMilli()
 			if name == "partial since" {
-				since = modified.Add(-time.Hour).UnixMilli()
 				state["since"] = map[string]int64{team: since}
 			}
 			p := newRemovalsPod(t, d, d.watch, state)
@@ -330,11 +330,8 @@ func TestAnOldUnsubscribeRequestKeepsALegacyRefollow(t *testing.T) {
 			d.await(t, "report dispatch-7")
 			d.await(t, "report dispatch-8")
 			require.ElementsMatch(t, []string{"notifications.agent." + hubSession, team, keptIssueBase, keptIssue}, p.registered(t).Topics)
-			raw, err := os.ReadFile(file)
-			require.NoError(t, err)
-			var own asked
-			require.NoError(t, json.Unmarshal(raw, &own))
-			require.Equal(t, map[string]int64{team: since, keptIssue: modified.UnixMilli()}, own.Since)
+			own, _ := p.saved(t)
+			require.ElementsMatch(t, []string{team, keptIssue}, own.Topics)
 		})
 	}
 }
