@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -136,6 +137,7 @@ func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
 	}
 	takes := policy
 	takes.Read.AsOf, takes.Read.AtACut = routing.AsOfAnswers, "At a cut the read answers what it answers now."
+	takes.AbsentFields = []asof.AbsentField{}
 	type answer struct{ Body struct{ Colour string } }
 	set := routing.NewSet("scratch", routing.Policy{})
 	refusing := routing.Declare(set, routing.Operation[struct{}, answer]{
@@ -148,7 +150,7 @@ func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
 		routing.Bind(refusing, func(context.Context, *struct{}) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
 		routing.Bind(taking, func(context.Context, *struct{ routing.PastTime }) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
 	)))
-	for path, want := range map[string][]string{"/scratch-present": nil, "/scratch-past": {"answered 200 ", "answered 400 " + `{"code":"INVALID_AS_OF"`}} {
+	for path, want := range map[string][]string{"/scratch-present": nil, "/scratch-past": {" answered 200 ", `"code":"INVALID_AS_OF"`}} {
 		faults := humaAsOfFaults(server.Mux, func(query string) *http.Request {
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v2"+path+"?"+query, nil)
 			request.Header.Set(identity.UserHeader, "alice")
