@@ -87,6 +87,7 @@ export async function matchesRetiredControllerNotice(
   try {
     const stored = await reader.read(key);
     return (
+      payload.kind !== "tick" &&
       envelope.payload_summary === `${payload.kind} on ${stored.issue}` &&
       Bun.deepEquals(payload, stored.notice)
     );
