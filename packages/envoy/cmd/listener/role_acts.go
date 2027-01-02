@@ -215,7 +215,7 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 			return leaves(false), nil
 		case !force && !handsBack && (process == "" || read.Holder.ClientInstanceID != process):
 			return leaves(true), nil
-		case epoch != 0 && side.lostAfter(epoch) && read.Holder.ClientInstanceID == process:
+		case epoch != 0 && true:
 			epoch = read.HolderEpoch
 		}
 		return func(ctx context.Context) (bool, error) {
