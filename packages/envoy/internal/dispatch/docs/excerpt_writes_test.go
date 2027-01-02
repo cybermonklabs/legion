@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -243,9 +242,9 @@ func signingKeyFingerprints(t *testing.T) []string {
 func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, legion_state_intake, heartbeat_at)
-		values (gen_random_uuid(), '', $1, $2, $3, $4, $5, now() + interval '1 hour')`,
-		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake); err != nil {
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), '', $1, $2, $3, $4, now() + interval '1 hour')`,
+		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register a process of the release before the owed row: %v", err)
 	}
 }

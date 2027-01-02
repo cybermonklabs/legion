@@ -804,10 +804,10 @@ func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, heartbeat_at, schema_version)
-			values (gen_random_uuid(), 'c1', 'build-c1', $1, $2, $3, now() - make_interval(secs => $4), 25)
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at, schema_version)
+			values (gen_random_uuid(), 'c1', 'build-c1', $1, $2, now() - make_interval(secs => $3), 25)
 			returning instance::text`,
-			fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake, age.Seconds()).Scan(&id); err != nil {
+			fingerprints(t, "K0"), store.OwnerLockProtocol, age.Seconds()).Scan(&id); err != nil {
 			t.Fatalf("insert %s: %v", what, err)
 		}
 		if thisBuild {
@@ -1586,22 +1586,6 @@ func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	}
 }
 
-// A process registers at this build's Legion state intake (LegionStateIntake), which no Instance
-// carries.
-func TestAProcessRegistersThisBuildsLegionStateIntake(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	registration := mustRegister(t, database, "c1", "K0")
-	var intake int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select legion_state_intake from server_processes where instance = $1`, registration.ID).Scan(&intake); err != nil {
-		t.Fatalf("read the registered row's Legion state intake: %v", err)
-	}
-	if intake != LegionStateIntake {
-		t.Errorf("the registered row's legion_state_intake is %d, want this build's %d", intake, LegionStateIntake)
-	}
-}
-
 // A process registers this build's VersionForms (2) in a row of its own in
 // server_process_version_forms, and registers it again each time it is admitted again: after its
 // heartbeat lapsed, over the row that is there, and after a prune, which deleted that row. A
@@ -1646,8 +1630,8 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	// table, so its process has no row in server_process_version_forms.
 	var earlierID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, 25)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 25)
 		returning instance::text`, fingerprints(t, "K0")).Scan(&earlierID); err != nil {
 		t.Fatalf("insert an earlier build's process row: %v", err)
 	}
@@ -1681,12 +1665,12 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 		t.Error("a fleet of this build alone holds a build that reads no narrowed keyword version, want none")
 	}
 
-	// A process of the build before this one: it writes the owner lock protocol and the Legion
-	// state intake, and no keyword registration row.
+	// A process of the build before this one: it writes the owner lock protocol, and no keyword
+	// registration row.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, 25)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 25)
 		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
 		t.Fatalf("insert a row as the build before this one writes it: %v", err)
 	}

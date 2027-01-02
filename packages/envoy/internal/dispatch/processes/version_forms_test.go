@@ -23,8 +23,8 @@ func TestLackingVersionFormsNamesEachLiveProcessOfAnEarlierBuild(t *testing.T) {
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
-			values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, 25)
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+			values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 25)
 			returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
 			t.Fatalf("insert %s: %v", what, err)
 		}

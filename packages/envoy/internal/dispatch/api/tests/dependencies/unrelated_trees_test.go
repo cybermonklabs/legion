@@ -132,8 +132,8 @@ func theRolloutPassesTheOldLock(t *testing.T, database *store.Store) {
 	serving := apitest.RegisterQualifiedNeedFixtureProcess(t, database, 25)
 	const register = `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake, heartbeat_at)
-		select gen_random_uuid(), 'old-lock', '', signing_keys, 24, 24, '', false, owner_lock_protocol, 1, clock_timestamp()
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, heartbeat_at)
+		select gen_random_uuid(), 'old-lock', '', signing_keys, 24, 24, '', false, owner_lock_protocol, clock_timestamp()
 		from server_processes where instance = $1`
 	hold(t, database, statement(oldDependencyLock))
 	ctx := testwait.Context(t)

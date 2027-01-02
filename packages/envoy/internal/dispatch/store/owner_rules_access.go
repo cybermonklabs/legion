@@ -2,7 +2,7 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
-// OwnerCreatesProject writes a new project, its delivery-rank setting and its event before the viewer can see it.
+// OwnerCreatesProject writes a new project and its event before the viewer can see it.
 const OwnerCreatesProject ownerrule.Rule = "create a project before its viewer sees it"
 
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.

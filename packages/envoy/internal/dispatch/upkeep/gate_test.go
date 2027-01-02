@@ -383,7 +383,7 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	admitEarlier := func(db executer) {
 		t.Helper()
 		exec(t, db, releaseBeforeAdmit, earlier, "release-before", "build-release-before", []string{"key"}, 25, 25, "", false,
-			store.OwnerLockProtocol, processes.LegionStateIntake, processes.KeywordSpecVectors)
+			store.OwnerLockProtocol, 1, processes.KeywordSpecVectors)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	admitEarlier(tx)
@@ -400,8 +400,8 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	turnOn()
 	mine := uuid.NewString()
 	tx = begin(t, f, pgx.ReadCommitted)
-	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, legion_state_intake, schema_version) values ($1, '{key}', $2, $3, 25)`,
-		mine, store.OwnerLockProtocol, processes.LegionStateIntake)
+	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version) values ($1, '{key}', $2, 25)`,
+		mine, store.OwnerLockProtocol)
 	exec(t, tx, `insert into server_process_search_upkeep (instance) values ($1)`, mine)
 	requireOffUnlessSwitched("(d) this build's two rows in two statements, the process row first", tx)
 }

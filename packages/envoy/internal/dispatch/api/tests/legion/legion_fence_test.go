@@ -968,8 +968,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("this build's fence registration beside a fence: %v", err)
 	}
 	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake, schema_version)
-		values ($1, 'c1', 1, 1, 25)`, checking); err != nil {
+		insert into server_processes (instance, commit, owner_lock_protocol, schema_version)
+		values ($1, 'c1', 1, 25)`, checking); err != nil {
 		_ = thisBuild.Rollback(ctx)
 		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
 	}
