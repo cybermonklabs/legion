@@ -168,7 +168,7 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 			return fmt.Errorf("record the scope: %w", err)
 		}
 		if changed {
-			if _, err := tx.Exec(ctx, oweIssues(""), repos); err != nil {
+			if _, err := tx.Exec(ctx, oweIssues(undecidedHead), repos, w.AppID, checknames.DispatchVerificationCheck); err != nil {
 				return fmt.Errorf("mark every open pull request of the scope owed: %w", err)
 			}
 			return nil
