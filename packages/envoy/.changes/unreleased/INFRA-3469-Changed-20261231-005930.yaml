@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `agent-secrets` names a session only when an agent harness (Oh My Pi, Claude Code or Codex) is an
+  ancestor of the process, or when the process tree cannot be read. The session comes from the new
+  `agentsession` package: `ENVOY_SESSION_ID`, then the nearest harness's own variables, then
+  `DISPATCH_SESSION_ID`. A value that is not a session id (UUID form) names no session. With
+  `ENVOY_AGENT_SOCKET` set, the socket's `GET /session` answer names the session, and a command that
+  needs it refuses, sending nothing, when the socket cannot be read.
+time: 2026-12-31T00:59:30Z
+custom:
+  Issue: INFRA-3469

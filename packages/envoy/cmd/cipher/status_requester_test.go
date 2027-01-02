@@ -2,34 +2,34 @@ package main
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
 func TestStatusSaysWhoseRequestItIs(t *testing.T) {
-	const legacy, displayed = "legacy\u200b", `"legacy\u200b"`
+	quoted := strconv.Quote(sessionA)
 	for _, c := range []struct {
 		name, session, state, display, label string
 		escaped                              bool
 	}{
-		{"this session's", "session-a", "pending", "session-a", "this session", false},
-		{"a different process id, pending", "session-b", "pending", "session-a", "differs from this process's session id", false},
-		{"a different process id, decided", "session-b", "granted", "session-a", "differs from this process's session id", false},
-		{"a process that names no session", "", "pending", "session-a", "this process names no session id", false},
-		{"literal id collides with display", displayed, "pending", displayed, "differs from this process's session id", true},
-		{"exact legacy id", legacy, "pending", displayed, "this session", true},
-		{"literal id stored as written", displayed, "pending", displayed, "this session", false},
-		{"malformed escaped id", "session-a", "pending", "session-a", "differs from this process's session id", true},
+		{"this session's", sessionA, "pending", sessionA, "this session", false},
+		{"a different process id, pending", sessionB, "pending", sessionA, "differs from this process's session id", false},
+		{"a different process id, decided", sessionB, "granted", sessionA, "differs from this process's session id", false},
+		{"a process that names no session", "", "pending", sessionA, "this process names no session id", false},
+		{"a value that is not a session id names no session", "session-a", "pending", "session-a", "this process names no session id", false},
+		{"an escaped id that decodes to this session", sessionA, "pending", quoted, "this session", true},
+		{"a literal id stored as written", sessionA, "pending", quoted, "differs from this process's session id", false},
+		{"malformed escaped id", sessionA, "pending", sessionA, "differs from this process's session id", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{
 				"state": c.state, "session_id": c.display, "session_id_escaped": c.escaped, "reason": "renew the approvals token",
 				"secrets": []any{map[string]any{"name": "GITHUB_TOKEN", "decision": "approval"}, map[string]any{"name": "AUTO_TOKEN", "decision": "automatic"}},
 			}})
-			t.Setenv("OMP_SESSION_ID", c.session)
-			for _, name := range []string{"ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"} {
-				t.Setenv(name, "")
-			}
+			useSession(t, map[string]string{"OMP_SESSION_ID": c.session}, agentsessiontest.Case{Processes: agentsessiontest.UnderOhMyPi}.Ancestry())
 			var stdout, stderr bytes.Buffer
 			if code := run([]string{"status", "req-1"}, &stdout, &stderr); code != 0 {
 				t.Fatalf("status = %d (stderr %q), want 0", code, stderr.String())

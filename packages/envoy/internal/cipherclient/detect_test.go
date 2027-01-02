@@ -251,7 +251,7 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		externalAccountFile(t, sts, impersonation)
 		metadata := startDetectMetadata(t)
 
-		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience)
+		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,7 +296,7 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", files.credential)
 			metadata := startDetectMetadata(t)
 
-			source, skipped, err := DetectMachineIdentity(context.Background(), testAudience)
+			source, skipped, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +335,7 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		}
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		metadata := startDetectMetadata(t)
-		source, _, err := DetectMachineIdentity(context.Background(), testAudience)
+		source, _, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 		if err == nil || source != nil || !strings.Contains(err.Error(), "GOOGLE_APPLICATION_CREDENTIALS") || strings.Contains(err.Error(), path) {
 			t.Fatalf("DetectMachineIdentity = %#v, %v; want an error naming GOOGLE_APPLICATION_CREDENTIALS, which is present but broken, and not its path", source, err)
 		}
@@ -347,7 +347,7 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 	t.Run("metadata server", func(t *testing.T) {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 		startDetectMetadata(t)
-		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience)
+		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +360,7 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 		t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 		start := time.Now()
-		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience)
+		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 		elapsed := time.Since(start)
 		if err != nil || source != nil {
 			t.Fatalf("DetectMachineIdentity = %#v, %v; want no identity and no error", source, err)

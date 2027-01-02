@@ -4,12 +4,14 @@ load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
+load(":envoy_strace.bzl", "envoy_strace")
 load(":quint_home.bzl", "quint_home")
 
 exports_files(
     [
         "alpine-tools.lock.json",
         "bun-checkout.sh",
+        "envoy-strace/source.json",
         "go-module-pinned.sh",
         "pins.yaml",
         "race_memory.py",
@@ -203,6 +205,22 @@ linux_tool(
     repository = "zig",
     row = False,
     target = "lib",
+)
+
+envoy_strace(
+    name = "envoy_strace",
+    patches = [
+        "envoy-strace/hex-table.patch",
+        "envoy-strace/ioctl-const.patch",
+        "envoy-strace/next-event.patch",
+        "envoy-strace/sched-attr.patch",
+        "envoy-strace/sigreturn-unused.patch",
+    ],
+    target = select({
+        "@rules_go//go/platform:linux_arm64": "aarch64-linux-gnu",
+        "//conditions:default": "x86_64-linux-gnu.2.28",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(

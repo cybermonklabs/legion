@@ -992,10 +992,22 @@ _LISTENER_BINARIES = [
     for name, defs in _OBSERVATION_DEFS.items()
 ]
 
-_ENVOY_TEST_BINARIES = json.encode({
-    "command": "envoy-listener",
-    "binaries": _LISTENER_BINARIES,
-})
+_ENVOY_TEST_BINARIES = json.encode([
+    {
+        "command": "envoy-listener",
+        "binaries": _LISTENER_BINARIES,
+    },
+    {
+        "command": "envoy",
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "testhooks",
+            ],
+            "path": "$(rlocationpath //packages/envoy/cmd/envoy:envoy_testhooks)",
+        }],
+    },
+])
 
 _LISTENER_TEST_ENV = {
     "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
@@ -1050,6 +1062,7 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_silent_cut",
     ":listener_test_store_wait",
     "//bazel/tools:duckdb",
+    "//packages/envoy/cmd/envoy:envoy_testhooks",
 ]
 
 # The fan-out cases call the handlers in process. An empty list makes a case that starts a program fail.
@@ -1205,6 +1218,9 @@ go_test(
         "edge_roles_test.go",
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
+        "envoy_command_client_test.go",
+        "envoy_command_credentials_test.go",
+        "envoy_command_reply_test.go",
         "event_lines_live_drive_test.go",
         "event_lines_live_run_test.go",
         "event_lines_live_test.go",
@@ -2014,6 +2030,7 @@ go_test(
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -2105,6 +2122,7 @@ go_test(
         "//packages/envoy/internal/webhook",
         "//packages/envoy/linequery",
         "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerclient/listenerclienttest",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

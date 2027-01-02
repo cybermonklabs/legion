@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -92,7 +93,9 @@ func (g *GoogleAccount) read() (string, error) {
 	}
 	read := g.metadataToken
 	if read == nil {
-		read = googleidentity.Token
+		read = func(ctx context.Context, audience string) (string, error) {
+			return googleidentity.TokenWithEnv(ctx, audience, os.Getenv)
+		}
 	}
 	token, err := read(context.Background(), g.Audience)
 	if err != nil {
@@ -156,7 +159,7 @@ func (g *GoogleAccount) generateIDToken() (string, error) {
 }
 
 func (g *GoogleAccount) accessToken(ctx context.Context) (string, error) {
-	g.accessOnce.Do(func() { g.access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()) })
+	g.accessOnce.Do(func() { g.access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSourceWithEnv(os.Getenv)) })
 	source := g.access
 	type answer struct {
 		token *oauth2.Token

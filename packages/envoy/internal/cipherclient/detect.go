@@ -43,11 +43,13 @@ type Skipped struct {
 	Source, Reason string
 }
 
-func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skipped, error) {
+// DetectMachineIdentity finds this machine's Google identity: the external account file that
+// GOOGLE_APPLICATION_CREDENTIALS names, else the metadata server. getenv reads those settings.
+func DetectMachineIdentity(ctx context.Context, audience string, getenv func(string) string) (Source, []Skipped, error) {
 	var skipped []Skipped
 	skip := func(source, reason string) { skipped = append(skipped, Skipped{Source: source, Reason: reason}) }
 
-	if found, reason, err := externalAccountFor(audience); err != nil {
+	if found, reason, err := externalAccountFor(audience, getenv); err != nil {
 		return nil, skipped, err
 	} else if found != nil {
 		return found, skipped, nil
@@ -55,17 +57,17 @@ func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skip
 		skip("credentials file", reason)
 	}
 
-	if _, err := googleidentity.Probe(ctx); errors.Is(err, googleidentity.ErrNoMetadataServer) {
+	if _, err := googleidentity.ProbeWithEnv(ctx, getenv); errors.Is(err, googleidentity.ErrNoMetadataServer) {
 		skip("metadata server", "no Google metadata server")
 		return nil, skipped, nil
 	} else if err != nil {
 		return nil, skipped, err
 	}
-	return &MetadataIdentity{Audience: audience, FromBroker: true}, skipped, nil
+	return &MetadataIdentity{Audience: audience, FromBroker: true, getenv: getenv}, skipped, nil
 }
 
-func externalAccountFor(audience string) (Source, string, error) {
-	file := os.Getenv(credentialsFileVar)
+func externalAccountFor(audience string, getenv func(string) string) (Source, string, error) {
+	file := getenv(credentialsFileVar)
 	if file == "" {
 		return nil, credentialsFileVar + " is unset", nil
 	}

@@ -1,0 +1,20 @@
+# c-socket part (1) and c-writes part (2), the socket that never answers, on each socket kind: a
+# fake socket that closes each connection before it reads a byte. The command dials again about
+# every 50 ms, exits 1 with not_connected after the 10 s bound and before 12 s, and sends nothing:
+# the socket records many connections and no request, and the listener and the broker none. These
+# dials are the wait for the socket, no write attempts.
+env ENVOY_TEST_ANCESTRY=omp
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-start listener ENVOY_URL
+fake-refuse socket 1000000
+
+envoy-timed 10000 12000 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"not_connected"'
+stderr '"applied":"no"'
+fake-contacts socket 50 400
+fake-contact-gaps socket 40 120 mean
+fake-count socket GET /session 0
+fake-count socket POST /subscribe 0
+fake-idle listener
+broker-trades none

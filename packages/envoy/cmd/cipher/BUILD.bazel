@@ -26,6 +26,7 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy",
     "TestGitHubSessionRenewalDropsTheAnswerForAReplacedGrant",
     "TestGitHubSessionRenewalStartsNoTryOnceClosed",
     "TestGitHubSessionRenewalTakesAnUnknownGrantNearItsEndAsItsEnd",
@@ -35,6 +36,7 @@ GITHUB_SESSION = [
     "TestGitHubSessionRequestEvidence",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
     "TestGitHubSessionStockCLI",
+    "TestGitHubSessionWithASocketThatNamesNoSessionGoesOnWithNoSession",
 ]
 
 # keep
@@ -60,6 +62,8 @@ _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryA
 _AIRLOCK_TLS = "TestACommandReachesAnOriginThroughTheAirlocksTLSPort"
 
 _FILE_CAPABILITY = "TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled"
+
+_PROMPT_NAMESPACE = "TestThePromptsProcessChecksReadThisProcessInAPIDNamespaceOfItsOwn"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -130,6 +134,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/cipher",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
@@ -373,9 +379,9 @@ go_test(
         "github_session_stock_test.go",
         "github_session_test.go",
         "grant_test.go",
+        "harness_linux_test.go",
         "hostmode_linux_test.go",
         "hostmode_test.go",
-        "identity_harness_test.go",
         "identity_version_test.go",
         "keydir_printed_test.go",
         "lifetime_bound_test.go",
@@ -455,6 +461,7 @@ go_test(
         "secret_project_guard_test.go",
         "secret_project_test.go",
         "secret_prompt_clock_linux_test.go",
+        "secret_prompt_linux_test.go",
         "secret_prompt_other_test.go",
         "secret_prompt_reader_test.go",
         "secret_proxy_tags_test.go",
@@ -470,6 +477,7 @@ go_test(
         "secret_value_refused_test.go",
         "session_cancel_linux_test.go",
         "session_key_test.go",
+        "session_predicate_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
@@ -501,6 +509,7 @@ go_test(
             _AIRLOCK_TLS,
             _POD_KEY_RETRY,
             _FILE_CAPABILITY,
+            _PROMPT_NAMESPACE,
         ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
@@ -515,6 +524,9 @@ go_test(
         "jq",
     ],  # keep
     deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -818,6 +830,21 @@ go_test_part(
         "git",
         "jq",
     ],
+)
+
+# keep
+go_test_part(
+    name = "cipher_prompt_namespace_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_PROMPT_NAMESPACE]),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = ["requires-userns"],
 )
 
 # keep

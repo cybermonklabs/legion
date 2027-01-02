@@ -313,7 +313,7 @@ func (c *client) createRequest(ctx context.Context, signer Signer, names []strin
 		signed.Request = requestObject
 		return json.Marshal(signed)
 	}
-	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
+	raw, err := cipherclient.RetryPolicyStale(ctx, os.Getenv, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
 		return raw, err
 	})
@@ -492,7 +492,7 @@ func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string,
 		body = encoded
 	}
 	path := "/v1/grants/" + grantID + "/values"
-	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "release a grant", func(ctx context.Context) ([]byte, error) {
+	raw, err := cipherclient.RetryPolicyStale(ctx, os.Getenv, nil, "release a grant", func(ctx context.Context) ([]byte, error) {
 		raw, err := c.doProof(ctx, signer, http.MethodPost, path, body)
 		if body != nil && callRefused(err) {
 			body = nil
