@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,7 +261,7 @@ func TestACloseRefusesACommentItCannotPost(t *testing.T) {
 	}
 }
 
-func TestTheNearestTaskArchitectIsTheNewestProvenOneOfTheTree(t *testing.T) {
+func TestTheTreeArchitectsAreTheNewestProvenOnesNearestFirst(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
 	const childArchitect = "ses-architect-of-the-child"
@@ -272,23 +273,25 @@ func TestTheNearestTaskArchitectIsTheNewestProvenOneOfTheTree(t *testing.T) {
 	bare := rig.Issue(t, nil, "", "in_progress")
 	rig.PublishRoles(t, bare, issues.IssueRoleHolderForTest{Role: "implementer", Session: "ses-implementer"})
 
-	requireNearest := func(what, key, session, holder string) {
+	requireArchitects := func(what, key string, want ...core.TreeArchitect) {
 		t.Helper()
-		gotSession, gotHolder, err := core.NearestTaskArchitect(t.Context(), rig.Database.Pool, key)
-		if err != nil || gotSession != session || gotHolder != holder {
-			t.Fatalf("%s: the nearest architect of %s is %q on %q (%v), want %q on %q", what, key, gotSession, gotHolder, err, session, holder)
+		got, err := core.ReadTreeArchitects(t.Context(), rig.Database.Pool, key)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s: the architects of %s and above it are %+v (%v), want %+v", what, key, got, err, want)
 		}
 	}
-	requireNearest("the root", root, apitest.ChildStatusArchitect, root)
-	requireNearest("a child with its own architect", child, childArchitect, child)
-	requireNearest("a waiting issue below it", waiting, childArchitect, child)
-	requireNearest("an issue that no architect leads", bare, "", "")
+	ofRoot := core.TreeArchitect{Issue: root, Session: apitest.ChildStatusArchitect}
+	ofChild := core.TreeArchitect{Issue: child, Session: childArchitect}
+	requireArchitects("the root", root, ofRoot)
+	requireArchitects("a child with its own architect", child, ofChild, ofRoot)
+	requireArchitects("a waiting issue below it", waiting, ofChild, ofRoot)
+	requireArchitects("an issue that no architect leads", bare)
 
 	apitest.SeedExec(t, rig.Database, "a newer architect of the child that the daemon has not proven",
 		`insert into issue_role_session_holders (issue_key, role, session, recorded_at, daemon_proven)
 		values ($1, 'architect', 'ses-unproven', now() + interval '1 minute', false)`, child)
-	requireNearest("a child whose newest architect is not proven", waiting, apitest.ChildStatusArchitect, root)
+	requireArchitects("a child whose newest architect is not proven", waiting, ofRoot)
 
 	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, child, legion.FieldTree, fmt.Sprintf("%q", child), time.Now())
-	requireNearest("a child that reports itself as its tree's root", waiting, "", "")
+	requireArchitects("a child that reports itself as its tree's root", waiting)
 }

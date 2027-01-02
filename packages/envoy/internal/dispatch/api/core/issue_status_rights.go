@@ -149,17 +149,6 @@ func ReadTreeArchitects(ctx context.Context, q Queryer, issue string) ([]TreeArc
 	return architects, nil
 }
 
-// NearestTaskArchitect reads the current proven architect of issue or, where issue has none, of the
-// nearest issue above it in its Legion tree that has one. holderIssue is the issue that session
-// leads. Both are empty where no issue of the walk has a proven architect.
-func NearestTaskArchitect(ctx context.Context, q Queryer, issue string) (session, holderIssue string, err error) {
-	architects, err := ReadTreeArchitects(ctx, q, issue)
-	if err != nil || len(architects) == 0 {
-		return "", "", err
-	}
-	return architects[0].Session, architects[0].Issue, nil
-}
-
 type treeCloseBounds struct {
 	nearest, parentOutside bool
 }
