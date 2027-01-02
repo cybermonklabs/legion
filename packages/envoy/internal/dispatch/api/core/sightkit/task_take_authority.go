@@ -107,7 +107,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	}
 	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
 	if err != nil {
-		return nil, err
+		return nil, SelectedPlanFault(ctx, q, document, err)
 	}
 	cited := make(map[string][]text.Ref)
 	for _, block := range blocks {
