@@ -53,7 +53,7 @@ const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, a GET whose path is /assets/<name>.js.map, and a POST to /api/v2/issues/<key>/comments or /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, a GET whose path is /assets/<name>.js.map, and a POST to /api/v2/comments, /api/v2/issues/<key>/comments or /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -77,7 +77,7 @@ const NOT_COPIED = new Set([
   "content-length",
 ]);
 
-const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;
+const COMMENT_PATH = /^\/api\/(?:v2\/comments|v[12]\/issues\/[^/]+\/comments)$/;
 
 const SOURCE_MAP_PATH = /^\/assets\/[A-Za-z0-9._-]+\.js\.map$/;
 
