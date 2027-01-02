@@ -1140,7 +1140,9 @@ func TestUnsubscribeSessionWithNoSubjectsRefusesARequest(t *testing.T) {
 	place := rig.removals[0]
 	const session = "ses_no_issue_subjects"
 	viewer := core.WithHeldViewer(t.Context(), *model.ServerViewer)
-	request := httptest.NewRequestWithContext(viewer, http.MethodDelete, place.removePath+"/"+session, nil)
+	mount := core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &place.removal})
+	ctx := context.WithValue(viewer, core.MountKey{}, mount)
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, place.removePath+"/"+session, nil)
 	request.SetPathValue("session_id", session)
 	response := httptest.NewRecorder()
 	conversationkit.Of(testserver.DirectServer(rig.deps).Server).UnsubscribeSession(response, request, model.Actor{Kind: "user", ID: "alice"}, place.own)
