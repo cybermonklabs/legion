@@ -6,6 +6,6 @@ args=(); for n in 1 2 3 4 5 6 7 8; do args+=(--bazel "//packages/daemon/internal
 "$LEGION_REMOTE_TEST" --ref "$ref" "${args[@]}" --test-arg "-test.run=^$test\$" --test-arg "-test.count=$count" > "$log" 2>&1
 echo "$name exit $?"
 full=$(grep -oE 'full log: [^ ]+' "$log" | cut -d' ' -f3)
-echo "runs that failed: $(grep -cE "^\s*--- FAIL: $test " "${full:-$log}"), that passed in a red target: $(grep -cE "^\s*--- PASS: $test " "${full:-$log}")"
+echo "runs that failed: $(grep -caE -- "--- FAIL: $test " "${full:-$log}"), that passed in a red target: $(grep -caE -- "--- PASS: $test " "${full:-$log}")"
 grep -E '^//.* (PASSED|FAILED|TIMEOUT)' "$log" | cut -c1-120 | sort -u
 grep -hoE 'received [0-9]+ notices, want [0-9]+|deadline exceeded|test timed out.{0,40}' "${full:-$log}" | sort | uniq -c
