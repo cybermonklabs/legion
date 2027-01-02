@@ -165,6 +165,7 @@ go_test(
         "own_wakes_external_test.go",
         "own_wakes_test.go",
         "own_write_asker_test.go",
+        "owned_failure_notice_test.go",
         "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
