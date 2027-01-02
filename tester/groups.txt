@@ -1,0 +1,9 @@
+d1: handoff_migration milestone_none node_copy node_none node_own pair_migration plan_type_gone seven_no_kind 
+d2: left_block_step left_handoff_type left_step_plan left_step_step pair_left pair_left_own reports_none table_copies_none 
+d3: graph_link_none graph_node_none graph_own pair_declared pair_declared_type pair_line pair_no_kind_line pair_own 
+d4: command_alone command_copy command_milestone_none command_none command_own help_cut link_copy link_none link_own 
+d5: left_by_a_small_test left_in_database left_pair sensor_unplugged store_unplugged type_gone_migration view_fixed_none 
+d6: table_agreements_none table_with_kinds view_case_none view_column_none view_columns_own view_end_from_kind view_fixed_own view_kind_from_end 
+d7: kindstest_forgets_a_table left_in_database_own node_alone pair_left_invented schema_link_declared schema_link_none table_pending_none table_refusals_none 
+d8: handoff_migration left_block_step left_handoff_type left_step_plan left_step_step milestone_none node_none node_own plan_type_gone seven_no_kind 
+d9: architect_own cli_branch command_none eighth_near_login eighth_own eighth_replaces_ended eighth_replaces_ended_copy near_close 

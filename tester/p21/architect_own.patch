@@ -1,0 +1,22 @@
+diff --git a/packages/envoy-client/src/dispatch-architect-command-list.ts b/packages/envoy-client/src/dispatch-architect-command-list.ts
+index 9e2731b49e..ea8a658698 100644
+--- a/packages/envoy-client/src/dispatch-architect-command-list.ts
++++ b/packages/envoy-client/src/dispatch-architect-command-list.ts
+@@ -24,4 +24,5 @@ export const ARCHITECT_COMMANDS = [
+     help: () =>
+       `dispatch issue close --issue <key> --reason <text> [--dry-run]\n\nAsk for the verified close of an issue that you own, a root or a child. Dispatch closes the issue when its work is merged, its checks passed and nothing of it is open. Otherwise you get the reason as a message.\n\nOnly the issue's own architect, or one of an issue above it, can do this.\n${NEEDS}`,
+   },
++  { name: "hush", sentence: "Silence every thread for an hour", help: () => "dispatch hush\n\nSilence every thread for an hour.\n", nearest: { name: "task take", why: "it ends one thing, and hush keeps them all" } },
+ ] as const;
+diff --git a/packages/envoy-client/src/dispatch-architect-commands.ts b/packages/envoy-client/src/dispatch-architect-commands.ts
+index 3e15147c2c..18307184b8 100644
+--- a/packages/envoy-client/src/dispatch-architect-commands.ts
++++ b/packages/envoy-client/src/dispatch-architect-commands.ts
+@@ -55,6 +55,7 @@ const FLAGS: Readonly<
+     required: ["issue", "document", "version"],
+     optional: ["cancellations", "transfers", "archives"],
+   },
++  hush: { required: [], optional: [] },
+   [TASK_TAKE_COMMAND]: { required: ["issue", "task"], optional: [] },
+   [ISSUE_CLOSE_COMMAND]: { required: ["issue", "reason"], optional: [] },
+ };

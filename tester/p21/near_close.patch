@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/dispatch-command.ts b/packages/envoy-client/src/dispatch-command.ts
+index 6d2ac892be..2e70b5318a 100644
+--- a/packages/envoy-client/src/dispatch-command.ts
++++ b/packages/envoy-client/src/dispatch-command.ts
+@@ -56,6 +56,7 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
+   },
+   ...LAUNCHER_COMMANDS,
+   ...ARCHITECT_COMMANDS,
++  { name: "hush", sentence: "Silence every thread for an hour", help: () => "dispatch hush\n\nSilence every thread for an hour.\n", nearest: { name: "issue close", why: "it ends one thing, and hush keeps them all" } },
+ ];
+ 
+ const PREFIXED_FLAGS = [

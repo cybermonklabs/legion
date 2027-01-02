@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go b/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
+index 2a6988c2d5..d3aa18c184 100644
+--- a/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
++++ b/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
+@@ -592,3 +592,18 @@ func requireRepeatProbedThrough(t *testing.T, ctx context.Context, database *sto
+ 		}
+ 	}
+ }
++
++func TestTheEscortIsStored(t *testing.T) {
++	t.Parallel()
++	database := storetest.Open(t)
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
++		values ('courier', 'one', 'issue', 'project', 'live', now(), '{"kind": "system", "id": "test"}', 0)`); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
++		values ('issue', 'A-1', 'escorted_by', 'session', 's', now(), '{"kind": "system", "id": "test"}', 0, null, true)`); err != nil {
++		t.Fatal(err)
++	}
++}

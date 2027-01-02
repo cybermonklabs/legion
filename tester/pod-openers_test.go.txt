@@ -1,0 +1,20 @@
+package store
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const leaves = `create table graph_nodes (id int, kind text, supertag text); insert into graph_nodes values (1, 'courier', 'courier')`
+
+func leave(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.Pool.Exec(t.Context(), leaves); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlantEmpty(t *testing.T)    { leave(t, openEmptyTestStore(t)) }
+func TestPlantIsolated(t *testing.T) { leave(t, openIsolatedStoreWithPool(t, func(*pgxpool.Config) {})) }
+func TestPlantStep(t *testing.T)     { s, _ := openStepTestStore(t); leave(t, s) }

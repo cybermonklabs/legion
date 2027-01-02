@@ -1,0 +1,7 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101235973_gone_type.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101235973_gone_type.up.sql
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101235973_gone_type.up.sql
+@@ -0,0 +1,2 @@
++delete from graph_tuples where from_kind = 'supertag' and from_id = 'callout';
++delete from graph_nodes where kind = 'supertag' and id = 'callout';

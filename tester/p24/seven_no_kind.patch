@@ -1,0 +1,41 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -84,8 +84,8 @@
+ link/triggered_by link | an analysis was made because of an earlier one
+ node/ask text | a question to a person, with its options, its answer and its state | kind ask
+ node/ask_block text | one part of a question: its words, an option or the answer | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
+-node/attestation judgement | the newest word of a task that checks another task's work, for the work as a whole: pass, fail or only read | kind attestation
+-node/attestation_run judgement | the word that one run gave about another task's work, kept after later runs gave theirs | kind attestation_run
++node/attestation judgement | the newest word of a task that checks another task's work, for the work as a whole: pass, fail or only read
++node/attestation_run judgement | the word that one run gave about another task's work, kept after later runs gave theirs
+ node/attribute node | one field that the nodes of a type can have, with the form of its values | kind attribute
+ node/block text | one part of a document, such as a paragraph, a heading or a table | kind block
+ node/callout text | a part of a document that stands out as a note or a warning | kind block
+@@ -108,21 +108,21 @@
+ node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail | kind lens_kind
+ node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-10495 deletes it | into node/comment | kind message
+ node/message_block text | one part of a message | until the messages are comments, then INFRA-10495 deletes it | into node/block
+-node/milestone node | something that a person can use or see once a part of an issue's work is done, with its tasks and the deadline that a person gave | kind milestone | nearest node/plan_task: it is one piece of the work, and not what a person gets from several pieces
++node/milestone node | something that a person can use or see once a part of an issue's work is done, with its tasks and the deadline that a person gave | nearest node/plan_task: it is one piece of the work, and not what a person gets from several pieces
+ node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session | kind page
+ node/person actor | a person who can sign in | kind person
+-node/plan text | the plan of an issue as the Legion daemon took it, from which the runs of its steps come | kind plan
++node/plan text | the plan of an issue as the Legion daemon took it, from which the runs of its steps come
+ node/plan_role setting | a role that the plan of an issue defines for its tasks, with its model and its instructions | kind block
+ node/plan_task duty | one piece of work in the plan of an issue, and what it waits for | kind block
+-node/priority node | a goal of the company that issues can bring forward | kind priority
++node/priority node | a goal of the company that issues can bring forward
+ node/project node | a body of work with a key of its own, its members, and whether others may see it
+-node/pull_request_attestation judgement | the newest word of a task that checks another task's work, for one pull request: pass, fail or only read | kind pull_request_attestation
++node/pull_request_attestation judgement | the newest word of a task that checks another task's work, for one pull request: pass, fail or only read
+ node/reading judgement | what an agent took the answer of a person to mean | kind block
+ node/requirement text | one thing that must be true of what an issue builds | kind requirement
+ node/result judgement | what came out when somebody did a check, at which commit, and what they saw | kind result
+ node/risk judgement | one way in which a plan can fail, with its first sign and how to prevent it | kind risk
+ node/role actor | a name to which work and messages can be sent, whichever session has it at the time | kind role
+ node/session actor | one agent at work, from its start to its end | kind session
+-node/step event | one run of an agent on a step of a task, with its state and its report | kind step
++node/step event | one run of an agent on a step of a task, with its state and its report
+ node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts | kind supersession
+ node/supertag node | a type of node, which says what fields and what content its nodes have | kind supertag

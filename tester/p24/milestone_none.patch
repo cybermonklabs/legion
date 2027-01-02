@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -108,7 +108,6 @@
+ node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail | kind lens_kind
+ node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-10495 deletes it | into node/comment | kind message
+ node/message_block text | one part of a message | until the messages are comments, then INFRA-10495 deletes it | into node/block
+-node/milestone node | something that a person can use or see once a part of an issue's work is done, with its tasks and the deadline that a person gave | kind milestone | nearest node/plan_task: it is one piece of the work, and not what a person gets from several pieces
+ node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session | kind page
+ node/person actor | a person who can sign in | kind person
+ node/plan text | the plan of an issue as the Legion daemon took it, from which the runs of its steps come | kind plan

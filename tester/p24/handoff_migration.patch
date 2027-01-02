@@ -1,0 +1,8 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101235972_borrowed_type.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101235972_borrowed_type.up.sql
+new file mode 100644
+index 0000000000..97ca95a0a5
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101235972_borrowed_type.up.sql
+@@ -0,0 +1,2 @@
++insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values ('supertag', 'handoff', 'supertag', 'project', 'live', '{}', '2027-01-01 14:00:00+00', '{"id": "x", "kind": "system"}', 0);
++insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted) values ('supertag', 'handoff', 'state', 'value', 'live', '2027-01-01 14:00:00+00', '{"id": "x", "kind": "system"}', 0, null, true), ('supertag', 'handoff', 'visibility', 'value', 'project', '2027-01-01 14:00:00+00', '{"id": "x", "kind": "system"}', 0, null, true);

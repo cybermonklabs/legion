@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/blockwire/blockwire.go b/packages/envoy/internal/dispatch/blockwire/blockwire.go
+index 78082e250e..94799ba05c 100644
+--- a/packages/envoy/internal/dispatch/blockwire/blockwire.go
++++ b/packages/envoy/internal/dispatch/blockwire/blockwire.go
+@@ -64,4 +64,4 @@ func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
+ }
+ 
+ var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
+-	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by", "needs"}
++	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by", "needs", "escorted_by"}
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+index 58c3899dbe..6d6460186d 100644
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -60,6 +60,7 @@ link/copied_from link | a question in a document has its words from a question t
+ link/decided_by link | a question or a decision was settled by this person or session
+ link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
+ link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
++link/escorted_by link | an issue has this session walk beside it | nearest link/followed_by: that one is for the news of a question
+ link/followed_by link | a question, or the thread of a comment, sends its news to this session
+ link/from_ask link | a decision came out of the answer to this question
+ link/has_kind link | an analysis is of this kind of analysis

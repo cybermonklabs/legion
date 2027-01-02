@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+index 58c3899dbe..fef1de469a 100644
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -96,7 +96,7 @@ node/component node | one part of the architecture of a repository, with the pat
+ node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
+ node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
+ node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
+-node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
++node/decision judgement | what was decided for an issue and why, and what it took the place of | kind page
+ node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt
+ node/document node | a document or a file, with the issue, project or session that it belongs to | kind artifact
+ node/document version text | the words of a document as they stood after one saved change | kind document version

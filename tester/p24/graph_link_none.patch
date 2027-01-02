@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/kinds.go b/packages/envoy/internal/dispatch/graphstore/kinds.go
+index f877be4..1ccb828 100644
+--- a/packages/envoy/internal/dispatch/graphstore/kinds.go
++++ b/packages/envoy/internal/dispatch/graphstore/kinds.go
+@@ -55,6 +55,7 @@ var (
+ 	LinkCopiedFrom    = declareLink(TupleCopiedFrom)
+ 	LinkDecidedBy     = declareLink(TupleDecidedBy)
+ 	LinkDeliveredTo   = declareLink(TupleDeliveredTo)
++	LinkEscortedBy    = declareLink("escorted_by")
+ 	LinkFollowedBy    = declareLink(TupleFollowedBy)
+ 	LinkFromAsk       = declareLink(TupleFromAsk)
+ 	LinkHasKind       = declareLink(TupleHasKind)

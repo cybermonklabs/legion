@@ -1,0 +1,8 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -126,3 +126,4 @@
+ node/step event | one run of an agent on a step of a task, with its state and its report | kind step
+ node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts | kind supersession
+ node/supertag node | a type of node, which says what fields and what content its nodes have | kind supertag
++node/waybill text | the list of what one bag holds | kind satchel | nearest node/session: a session carries nothing

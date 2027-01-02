@@ -1,0 +1,9 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/kinds.go b/packages/envoy/internal/dispatch/graphstore/kinds.go
+--- a/packages/envoy/internal/dispatch/graphstore/kinds.go
++++ b/packages/envoy/internal/dispatch/graphstore/kinds.go
+@@ -194,3 +194,5 @@
+ 	}
+ 	return nil
+ }
++
++var _ = declareType(blockKind, "artifact")
