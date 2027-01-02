@@ -1,5 +1,5 @@
 Fault: The launch confirmation skips the input recheck on a first launch, so a start is confirmed after the required pass stops counting.
-Expect: Dispatch answered HTTP 200 after losing standing-pass, want 409
+Expect: tasks_attestation_test\.go:165: Dispatch answered HTTP 200 after losing standing-pass, want 409
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launches.go b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
 index 3bf102eca33c..655c8fc38fa5 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_launches.go

@@ -1,5 +1,5 @@
 Fault: The launch confirmation no longer checks that the taking team still holds its authority.
-Expect: Dispatch answered HTTP 200 after losing team-authority, want 409
+Expect: tasks_attestation_test\.go:165: Dispatch answered HTTP 200 after losing team-authority, want 409
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
 index 18e37811cdc1..13c9a30097a3 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
