@@ -1,0 +1,782 @@
+[
+ {
+  "name": "ok",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "ok-google-subject",
+  "subject": {
+   "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+  },
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:envoy:params:oauth:token-type:google-identity\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "ok-account-escaped",
+  "serviceAccount": "a b/c!*'()$&+:=@x~-._%",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/a%20b%2Fc%21%2A%27%28%29$&+:=@x~-._%25:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "ok-iam-trailing-slash",
+  "iam": "${ORIGIN}/",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "ok-audience-text",
+  "audience": "pool \"a\"\n é",
+  "tokenAudience": "aud ience",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for the audience AGENT_SECRETS_MACHINE_AUDIENCE names minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"pool \\\"a\\\"\\n é\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"aud ience\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "subject-fails",
+  "subject": {
+   "error": "read the projected token: ENOENT"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "read the credential the workload identity pool federates: read the projected token: ENOENT"
+   },
+   "requests": []
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-400-code",
+  "stsReply": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\",\"error_description\":\"x\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 400 invalid_grant"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-403-status",
+  "stsReply": {
+   "status": 403,
+   "body": "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\"}}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 403 PERMISSION_DENIED"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-400-code-digits",
+  "stsReply": {
+   "status": 400,
+   "body": "{\"error\":\"bad1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 400"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-400-code-long",
+  "stsReply": {
+   "status": 400,
+   "body": "{\"error\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 400"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-500-text",
+  "stsReply": {
+   "status": 500,
+   "contentType": "text/plain",
+   "body": "oops"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 500"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-400-array",
+  "stsReply": {
+   "status": 400,
+   "body": "[{\"error\":\"x\"}]"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 400"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-302",
+  "stsReply": {
+   "status": 302,
+   "headers": {
+    "location": "/elsewhere"
+   },
+   "body": ""
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 302"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-not-json",
+  "stsReply": {
+   "contentType": "text/html",
+   "body": "<html>"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 200: the answer is not JSON"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-empty",
+  "stsReply": {
+   "body": ""
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 200: the answer is not JSON"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-no-token",
+  "stsReply": {
+   "body": "{}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "the security token service ${ORIGIN}/v1/token answered no access_token"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-token-number",
+  "stsReply": {
+   "body": "{\"access_token\":5}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "the security token service ${ORIGIN}/v1/token answered no access_token"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-array",
+  "stsReply": {
+   "body": "[]"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "the security token service ${ORIGIN}/v1/token answered no access_token"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-null",
+  "stsReply": {
+   "body": "null"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "the security token service ${ORIGIN}/v1/token answered no access_token"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-200-bom",
+  "stsReply": {
+   "body": "﻿{\"access_token\":\"federated-1\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${ORIGIN}/v1/token: HTTP 200: the answer is not JSON"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-unreachable",
+  "sts": "${DEAD}/v1/token",
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service ${DEAD}/v1/token: no answer: ECONNREFUSED"
+   },
+   "requests": []
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-not-clean",
+  "sts": "${ORIGIN}/v1/token?key=1",
+  "stsReply": {
+   "status": 401,
+   "body": "{}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "trade this machine's credential at the security token service securityTokenServiceUrl (not printed: it carries a credential or is not a plain http(s) URL): HTTP 401"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token?key=1",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "sts-userinfo",
+  "sts": "http://user:pw@${HOSTPORT}/v1/token",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"id-token-1\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "token": "id-token-1",
+    "tokenType": "urn:envoy:params:oauth:token-type:google-identity"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Basic dXNlcjpwdw=="
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "mint-403",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "status": 403,
+   "body": "{\"error\":{\"status\":\"PERMISSION_DENIED\"}}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "mint this machine's identity token at ${ORIGIN}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: HTTP 403 PERMISSION_DENIED"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "mint-no-token",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{\"token\":\"\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "generateIdToken at ${ORIGIN}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken answered no token"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "mint-not-json",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "body": "{"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "mint this machine's identity token at ${ORIGIN}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: HTTP 200: the answer is not JSON"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "mint-unreachable",
+  "iam": "${DEAD}",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "mint this machine's identity token at ${DEAD}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken: no answer: ECONNREFUSED"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ },
+ {
+  "name": "mint-iam-not-clean",
+  "iam": "${ORIGIN}/?x=1",
+  "stsReply": {
+   "body": "{\"access_token\":\"federated-1\",\"token_type\":\"Bearer\"}"
+  },
+  "mintReply": {
+   "status": 404,
+   "body": "{}"
+  },
+  "describe": "a Google identity token for https://broker.example minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names",
+  "want": {
+   "result": {
+    "error": "mint this machine's identity token at iamCredentialsUrl (not printed: it carries a credential or is not a plain http(s) URL): HTTP 404"
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/v1/token",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "body": "{\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k\",\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"subject-token-1\"}"
+    },
+    {
+     "method": "POST",
+     "path": "/?x=1/v1/projects/-/serviceAccounts/svc@proj.iam.gserviceaccount.com:generateIdToken",
+     "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer federated-1"
+     },
+     "body": "{\"audience\":\"https://broker.example\",\"includeEmail\":true}"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/pool-identity.ts poolIdentity"
+ }
+]
