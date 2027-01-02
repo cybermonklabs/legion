@@ -4,14 +4,10 @@ The script shows on staging that Legion notices by itself when an agent is stuck
 It judges what the store refused, what happened to the pod or to the call and which notices the daemon wrote, and never what an agent answers.
 
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
-For `save-failure`, `FILE` asks for work that keeps the implementer busy for at least 15 minutes.
-In the other cases, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
+Each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
 
-In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
-It does so for 30 seconds, and nobody may be told of that.
-It then does so for 3 minutes.
-Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
-No second notice may come, and nobody else may be told.
+In the case `save-failure`, the store that keeps the conversations outside their pods refuses the agents of an issue while they work.
+It has two runs, `save-fails` and `six-saves-fail`, and [`lib/agent-restart-save.md`](lib/agent-restart-save.md) says what each one wants.
 
 The case `frozen-pod` has eight runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
@@ -69,21 +65,18 @@ In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The case does not show the other groups of the check `c-daemon-restart`: a daemon that is down for an hour, a lost acknowledgement, a lost disk, a process that is killed after each write, and a suspended pod.
 
-Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
+Every case needs `--program omp` or `--program claude-code`, because only their conversations can be read.
 On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-omp.json` has the steps of each role in that run.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
-On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those six.
+On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets a plan when it is made, `agent-restart-texts/plan-RUN.md` where that file is there and `plan.md` in each other run, so its architect only registers it.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run on pods but `architect-hangs`, one run a line, and `alone` in front of those six.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
-
-For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
-It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
 It exits 3 when the project cannot show the run, or any run of the case, and says why.
-At the end of a run of any other case than `save-failure` on staging, it prints the readings that the judge had, or the last ones of a run that ended before the judge.
+At the end of a run on staging, it prints the readings that the judge had, or the last ones of a run that ended before the judge.
 It also prints the last messages that the daemon sent, each with the answer of Envoy: a notice that Envoy refused is not in the judge's readings.
 `scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
 Each run starts with the same check.
