@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The issue write routes in `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and the
+  `dispatch_issue_update` tool, now say that a managing architect can move an active child to
+  `backlog` and move it back to `todo`, in place of a word that named no status. What the routes and
+  the tool do is unchanged.
+time: 2027-01-02T13:23:33Z
+custom:
+  Issue: INFRA-6331
