@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -188,10 +189,11 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 		Project: testpg.Project, Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	owners := actorOwners{st: q.st, project: testpg.Project}
 	name := strings.ToLower(issue) + "-aaaaaaaa"
-	if _, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
+	requestID := uuid.NewString()
+	if _, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, RequestID: requestID, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
 		q.t.Fatal(err)
 	}
-	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue")
+	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue", requestID)
 	if err != nil {
 		q.t.Fatal(err)
 	}
