@@ -289,6 +289,7 @@
       "packages/envoy/internal/dispatch/text/",
       "packages/envoy/internal/dispatch/text/nuljson/",
       "packages/envoy/internal/dpopproof/",
+      "packages/envoy/internal/fileowner/",
       "packages/envoy/internal/fold/",
       "packages/envoy/internal/frameprojects/",
       "packages/envoy/internal/googleidentity/",

@@ -3,7 +3,6 @@ package cipherclient
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -80,7 +79,7 @@ func (m *MetadataIdentity) environment() func(string) string {
 	if m.getenv != nil {
 		return m.getenv
 	}
-	return os.Getenv
+	return func(string) string { return "" }
 }
 
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {

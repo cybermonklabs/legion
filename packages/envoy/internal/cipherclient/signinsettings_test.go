@@ -240,7 +240,7 @@ func fileSettingRows() []fileSettingRow {
 			externalAccountFile(t, sts, impersonation)
 			metadata := startDetectMetadata(t)
 			return fileSettingCase{path: os.Getenv(credentialsFileVar), call: func(ctx context.Context) error {
-				source, _, err := DetectMachineIdentity(ctx, testAudience)
+				source, _, err := DetectMachineIdentity(ctx, testAudience, os.Getenv)
 				if err != nil {
 					return err
 				}

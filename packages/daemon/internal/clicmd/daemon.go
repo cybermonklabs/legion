@@ -37,7 +37,7 @@ var (
 // start.
 func TLSTimeoutRecorder(client string, stderr io.Writer) *tlstimeout.Recorder {
 	return &tlstimeout.Recorder{
-		Client: client, Stderr: stderr, Start: procgroup.NoReaper,
+		Client: client, Stderr: stderr, Start: procgroup.NoReaper, Environ: os.Environ,
 		Curl: TLSTimeoutCurl, StampDir: TLSTimeoutStampDir, Bound: TLSTimeoutBound,
 	}
 }
