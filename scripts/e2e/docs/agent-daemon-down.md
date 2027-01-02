@@ -17,7 +17,7 @@ With [`agent-restart.sh --case daemon-restart`](agent-restart.md), [`agent-recov
 |`lost-answer`|The implementer ends two turns without a report. The daemon stores the second end, and the launcher never gets the answer. Then the daemon is killed, and a new one starts.|The launcher sends the end again, and the architect still gets one message|
 |`hour-report`|The daemon is down for an hour. Meanwhile the implementer reports its task as done.|The implementer gets no message, and the architect gets none that it stopped or stalled|
 |`hour-silent`|The daemon is down for an hour. Meanwhile the implementer ends two turns without a report.|The architect gets one message|
-|`hour-errors`|The daemon is down for an hour. Meanwhile each call of the implementer's model fails, until the launcher tries no more.|The architect gets one message|
+|`hour-errors`|The daemon is down for an hour, and longer where the launcher still tries then. Meanwhile each call of the implementer's model fails, until the launcher tries no more.|The architect gets one message|
 
 In `lost-answer` and `hour-silent` the implementer must be asked for its report once, and not again after the daemon came back.
 In each case the launcher must have the daemon's answer about the end of the turn within 15 minutes after the daemon came back.
