@@ -16,17 +16,14 @@ import type { DispatchClientOptions } from "../dispatch-http";
 import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
+import { hasLost } from "../native/lost-projects";
 import type { TopicChange } from "../native/session-news";
 import {
   type AnswerDebt,
   type AnswerKind,
-  answerEnd,
-  type DispatchAnswerEnd,
-  dispatchAnswer,
   isAnswerOwed,
   type OwedAnswer,
   owedAnswer,
-  sendDispatchAnswer,
 } from "./dispatch-answer";
 import { isOtherSessionsSubject, isOwnSubject } from "./follows";
 import { frameIdentity } from "./frame-identity";
@@ -43,6 +40,7 @@ import {
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
 import { createNativeRemovals, type NativeRemovalHost } from "./native-removals";
+import { answerKindOf, createOwedAnswers, NOT_RUN_NOW, STOPPED } from "./owed-answers";
 import {
   type BeginCommand,
   bound,
@@ -112,6 +110,7 @@ import {
   roleGapWords,
   startOf,
   statusWords,
+  tellsLoss,
   unreadableRoleWords,
   unreadableWords,
 } from "./session-mail-words";
@@ -121,7 +120,7 @@ import { createSessionRoles } from "./session-roles";
 const PERSON_WAIT_MS = 60_000;
 const AGAIN_MS = 5_000;
 const NEXT_SAVE_WITHIN_MS = 1_000;
-const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
+export const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
 const STOP_LEARNS_WITHIN_MS = STOP_SAVES_WITHIN_MS - 1_500;
 const CLOCK_MARGIN_MS = 5 * 60_000;
 
@@ -209,6 +208,7 @@ export interface SessionMailHarness {
   ): Promise<void>;
   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
+  isUnread?(line: DurableEffect): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
 }
 
@@ -249,6 +249,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly mailTimes: () => MailTimes | undefined;
   readonly takes: () => readonly DeliveryCapability[];
   readonly opening: AbortSignal;
+  readonly listStands: Promise<void>;
   readonly turnAdmission?:
     | { readonly closed: boolean; enter(): Promise<void> | undefined }
     | undefined;
@@ -395,14 +396,10 @@ const LATE = { kind: "late" } as const;
 const INVALID_DELIVERY = "Invalid Dispatch targeted delivery frame";
 const CLOSED = "the session's mail host is closed";
 const EARLIER_FIRST = "an earlier message has to come first";
-const STOPPED = "a person stopped the session before the agent had this message";
-const WITHDRAWN: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: STOPPED };
-const STOP_ENDS: readonly StopEnd[] = ["not-run", "not-known"];
 const BEFORE_START = "before this start";
 const LINE_DIGEST = digestOfWords("a line of the host");
 const NOT_SENT: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, command_outcome: "not_sent" };
 const NOT_IN_TIME: DeliveryReplyArgs = { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" };
-const NOT_RUN_NOW: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, followUp: true };
 
 const stays = (carried: Carried): void => {
   carried.isPutOff = false;
@@ -817,67 +814,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   let lane: Promise<void> = Promise.resolve();
   let checked: Promise<void> = Promise.resolve();
 
-  const stopEndOf = ({ error }: DeliveryReplyArgs): StopEnd | undefined =>
-    STOP_ENDS.find((end) => harness.stopWords[end] === error);
-  const stoppedAs = (end: StopEnd, person: DispatchDelivery): ConfirmedOutcome =>
-    end === "not-run"
-      ? WITHDRAWN
-      : {
-          kind: "stop-not-known",
-          shown: false,
-          answer: dispatchAnswer(sessionId, person, now()),
-        };
-  const send = async (
-    delivery: DispatchDelivery,
-    result: DeliveryReplyArgs,
-    wasSent: boolean
-  ): Promise<DispatchAnswerEnd> => {
-    let mayBeStored = wasSent;
-    for (;;) {
-      try {
-        return await sendDispatchAnswer({
-          delivery,
-          result,
-          mayBeStored,
-          isStopEnd: stopEndOf(result) !== undefined,
-          signal: closing.signal,
-          log,
-          now,
-          pause,
-          post: (client) => harness.post(delivery, result, client),
-          async tell({ id, text }) {
-            await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
-            await drain();
-            await showing.get(id)?.shown;
-          },
-        });
-      } catch (error) {
-        closing.signal.throwIfAborted();
-        failed(`the answer to ${delivery.resource} ${delivery.id} is not settled`, error);
-        mayBeStored = true;
-        await pause(AGAIN_MS, closing.signal);
-      }
-    }
-  };
-  const pay = async (
-    identity: HandledIdentity,
-    delivery: DispatchDelivery,
-    { key, reply }: AnswerDebt,
-    kind: AnswerKind,
-    wasSent: boolean
-  ): Promise<ConfirmedOutcome> => {
-    const end = await send(delivery, { ...reply, key }, wasSent);
-    if (reply.error !== undefined && identity.person === undefined) return refusedFor(reply.error);
-    const stopEnd = stopEndOf(reply);
-    if (stopEnd !== undefined) return stoppedAs(stopEnd, delivery);
-    return answerEnd(
-      kind,
-      reply,
-      end.kind === "refused"
-        ? { refused: messageFor(end.error) }
-        : dispatchAnswer(sessionId, delivery, now())
-    );
-  };
+  const { stoppedAs, pay } = createOwedAnswers({
+    sessionId,
+    harness,
+    signal: closing.signal,
+    now,
+    pause,
+    log,
+    async tell({ id, text }) {
+      await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
+      await drain();
+      await showing.get(id)?.shown;
+    },
+  });
 
   const savedAnswers = new WeakMap<SettledWork, SavedAnswer>();
   const savedAnswer = (work: SettledWork): SavedAnswer => {
@@ -937,7 +886,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
   const payAgain = (owed: OwedAnswer, delivery: DispatchDelivery): void => {
     const { identity, debt } = owed;
-    const kind = delivery.mode === "btw" ? "answered-side-question" : "answered-command";
+    const kind = answerKindOf(delivery);
     const again = async (): Promise<ConfirmedOutcome> => {
       const outcome = await pay(identity, delivery, debt, kind, true);
       if (kind === "answered-side-question" || debt.reply.command_outcome === "ran") return outcome;
@@ -1207,6 +1156,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     effect.promise.catch(() => undefined);
     const end = (outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>): void => {
       admitted.resolve();
+      void Promise.resolve(outcome).catch(() => undefined);
       effect.resolve(outcome);
     };
     const fail = (error: unknown): void => {
@@ -1313,6 +1263,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
                 entry.running === undefined ? recover(entry, person) : atOnce(entry.running),
               tellHidden: () => saveAndSend(entry, person, { error: SHOWN_BEFORE_UPDATE_REFUSAL }),
             }),
+        ...(person !== undefined && entry.mail.elsewhere === "yes" && isCommand(entry)
+          ? { tellFound: () => saveAndSend(entry, person, NOT_RUN_NOW) }
+          : {}),
         facts: () => {
           entry.isSaved = true;
           return factsOf(entry);
@@ -1607,12 +1560,26 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     open.add(entry);
     return entry;
   };
-  const showSaved = async (mail: Mail, identity: HandledIdentity): Promise<void> => {
+  const listStands = ({ signal }: OpenMail): Promise<boolean> =>
+    bound(setup.listStands, AbortSignal.any([signal, leaving.signal])).then(
+      () => true,
+      () => false
+    );
+  const showSaved = async (
+    mail: Mail,
+    identity: HandledIdentity,
+    wasNamed = false
+  ): Promise<void> => {
     for (;;) {
       const entry = openMail(mail, identity);
       entry.lines = [...daemonLines(mail.subject), HANDLED_ELSEWHERE];
       entry.mayHaveBeenSeen = true;
       try {
+        if (!(await listStands(entry)) || entry.stopped !== undefined) return;
+        if (hasLost((await view()).native.projectRecord, undefined, mail.project, wasNamed)) {
+          await append({ kind: "owed", payload: { identity, debt: { kind: "none" } } });
+          return;
+        }
         await deliver(
           entry,
           (begin) => handOver(entry, begin),
@@ -1629,12 +1596,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     }
   };
 
-  const showOwedCard = async (saved: OwedPayload): Promise<void> => {
-    const card = savedCardOf(saved);
+  const showOwedCard = async (owed: OwedPayload): Promise<void> => {
+    const card = savedCardOf(owed);
     if (card === undefined) return;
-    const { identity, ...mail } = card;
-    const isOwnMailbox = mail.from === undefined;
-    await showSaved({ ...mail, isOwnMailbox, elsewhere: "yes", isMarkedRepeat: false }, identity);
+    const { identity, wasNamed, ...saved } = card;
+    const isOwnMailbox = saved.from === undefined;
+    const mail: Mail = { ...saved, isOwnMailbox, elsewhere: "yes", isMarkedRepeat: false };
+    await showSaved(mail, identity, wasNamed);
   };
 
   const message = async (
@@ -1795,6 +1763,30 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (gaps.some(({ gapId }) => gapId === gap.gapId)) return true;
     return takeLineBack(told, () => gaps.push(gap), "a further loss belongs into this line");
   };
+  const linesToCome = new Set<{ readonly words: string }>();
+  const isLossTold = async (
+    { native }: RecordView,
+    words: string,
+    toCome: Iterable<{ readonly words: string }> = []
+  ): Promise<boolean> => {
+    const owed = [...native.notices.values()].filter(({ gapId }) => gapId !== undefined);
+    const told = [...owed.map(({ text }) => text), ...[...toCome].map((line) => line.words)];
+    if (told.some((line) => tellsLoss(line, words))) return true;
+    const { shownGap } = native;
+    if (shownGap === undefined || !tellsLoss(shownGap.detail, words)) return false;
+    return (await harness.isUnread?.(shownGap.effect).catch(() => false)) === true;
+  };
+  const lossToCome = async (gap: Gap): Promise<"told" | (() => void)> => {
+    const current = await view();
+    const words = gapText([gap], current);
+    if (await isLossTold(current, words)) {
+      await append({ kind: "native-session", payload: { gaps: [gap.gapId] } });
+      return "told";
+    }
+    const line = { words };
+    linesToCome.add(line);
+    return () => linesToCome.delete(line);
+  };
   const untold = new Map<string, GapLine>();
   const arriving = createTurns();
   const hasGap = ({ gaps, native }: RecordView, { gapId }: Gap): boolean =>
@@ -1828,6 +1820,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         stays(carried);
         return earlier;
       }
+      const coming = "role" in given ? undefined : await inOrder(() => lossToCome(gap));
+      if (coming === "told") return undefined;
       const { off } = carried;
       const told: GapLine = {
         gaps: [gap],
@@ -1839,6 +1833,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       carried.takeBack = () => takeLineBack(told, putOffLine, EARLIER_FIRST);
       if (key !== undefined) untold.set(key, told);
       told.saved = tellGaps(told, turn).finally(() => {
+        coming?.();
         if (key !== undefined && untold.get(key) === told) untold.delete(key);
       });
       told.saved.catch(() => undefined);
@@ -1950,7 +1945,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     late: Promise<undefined>
   ): Promise<readonly StoppedMessage[]> => {
     const { identity } = entry;
-    const standing = await Promise.race([standingOf(entry), late]);
+    const standing = entry.isOwed ? undefined : await Promise.race([standingOf(entry), late]);
     if (standing?.by !== undefined) return [];
     const word = (await entry.waiting?.takeBack(true)) ?? "taken";
     if (word === "seen") return [{ delivery: person, end: "not-known" }];
@@ -2169,16 +2164,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
-        const step = stepOfNews(current, saved, {
-          newId,
-          wordsOfGap: (gap) =>
-            sessionGapText(
-              gap,
-              [lossOf(gap, gap.followsSlept, current)],
-              current,
-              saved.list?.topics ?? slept
-            ),
-        });
+        const { gap } = saved;
+        const words =
+          gap &&
+          sessionGapText(
+            gap,
+            [lossOf(gap, gap.followsSlept, current)],
+            current,
+            saved.list?.topics ?? slept
+          );
+        const isTold = words !== undefined && (await isLossTold(current, words, linesToCome));
+        const step = stepOfNews(current, saved, { newId, gapText: isTold ? undefined : words });
         if (step !== undefined) await keep(step);
       });
       if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();

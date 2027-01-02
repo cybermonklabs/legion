@@ -547,6 +547,22 @@ test.each(["card", "person's message"] as const)(
   },
 )
 
+test("a card whose row ended with a hundred others before the mod's answer came is taken", async () => {
+  const session: ModSession = modSession({
+    link: {
+      connected: () => true,
+      async request() {
+        const uuids = ["row-1", ...Array.from({ length: 99 }, () => randomUUID())]
+        session.observe({ kind: "rows-read", uuids })
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe("taken")
+})
+
 test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
   const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
   const asked: ModCallArguments["session.take-back"][] = []

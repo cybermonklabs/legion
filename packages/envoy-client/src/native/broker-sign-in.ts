@@ -297,6 +297,10 @@ function dialClock(clock: NativeClock): NatsDialClock {
   };
 }
 
+/** @internal */
+export const scopeOf = (token: NatsToken | undefined): CanonicalScope | undefined =>
+  rightsOf(token)?.scope;
+
 function rightsOf(snapshot: NatsToken | undefined): Rights | undefined {
   if (snapshot?.token.authority == null) return undefined;
   try {

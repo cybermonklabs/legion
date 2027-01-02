@@ -2058,6 +2058,10 @@ test.each(["the native path", "the relay"])(
       await relayOpens(envoy)
     }
     await process.change(ELSEWHERE, "clear")
+    if (path === "the native path") {
+      await until("the next session's path to open", () => envoy.library !== old)
+      envoy.library.listStored()
+    }
     line.letIn()
 
     const saved = async (session: string): Promise<readonly string[]> =>
@@ -2145,6 +2149,29 @@ test.each([
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", raw)).toBe(word)
   expect(await machine.shown(wordsOf("card-1"))).toBe(isAnswered ? 1 : 2)
+})
+
+test.each([
+  { state: "has not read", isAnswered: false, lines: 1 },
+  { state: "has read", isAnswered: true, lines: 2 },
+])("one loss that Envoy tells twice is told $lines times to an agent that $state the first line", async ({
+  isAnswered,
+  lines,
+}) => {
+  const { envoy, machine } = await startNative()
+  const since = Date.now() - 60 * 60_000
+  const tell = (gap_id: string) => {
+    const word = Promise.withResolvers<unknown>()
+    const gap = { gap_id, kind: "lost", session: SESSION, mailbox_id: "mailbox-a", since } as const
+    envoy.library.options.host.give({ kind: "gap", gap, answer: word.resolve })
+    return word.promise
+  }
+  expect(await tell("a".repeat(32))).toBe("handled")
+  const rows = (await readFile(machine.transcript(SESSION), "utf8")).trimEnd().split("\n")
+  const { uuid } = JSON.parse(rows.at(-1) ?? "") as { readonly uuid: string }
+  if (isAnswered) await appendRow(machine, { type: "assistant", uuid: "answer", parentUuid: uuid })
+  expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled")
+  expect(await machine.shown("may be missing")).toBe(lines)
 })
 
 test("a repeat in a mode that this session does not take is refused and not shown", async () => {

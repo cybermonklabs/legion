@@ -50,6 +50,7 @@ This package has no `AGENTS.md`.
   As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
+  It also ends each saved card of a person that has not shown yet (`openSavedCards`).
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -87,6 +88,8 @@ This package has no `AGENTS.md`.
   The library also gets back the newest record of projects that the host saved, and `lost` only where the host has none.
   If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+  Envoy can tell one loss twice, in a page and with a list.
+  The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
@@ -1838,6 +1841,10 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A copy that the relay brings waits for it.
   The debt itself holds the message's id, its time and the session that it was for, so that a `/clear` of Claude Code can hand it on.
   It ends once it has shown, with a Stop, or with its project.
+  The session can lose the project while its program does not run.
+  So the card waits for the session's list on the native path, and for the token's rights on the relay, and ends unseen where its project is gone (`hasLost`).
+  After a `/clear` the new session's record does not name the projects of the one before, so the debt says whether that one had this project by name (`wasNamed`).
+  A saved command does not run: the card shows it, and its sender hears that from an answer that the record owes, also where the program stops between the two.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
   It gives `undefined` for mail that is the session's alone.
