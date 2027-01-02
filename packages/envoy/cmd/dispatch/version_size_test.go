@@ -34,7 +34,8 @@ const (
 	largeEdits         = 10
 	equalVersions      = 300
 
-	wholeTextsForOneOfDeltas = 20
+	largeTextsForOneStored = 20
+	smallTextsForOneStored = 5
 )
 
 func TestASaveAfterEdits1To10OfALargeDocumentStoresNoSecondBody(t *testing.T) {
@@ -92,7 +93,7 @@ func TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody(t *testing.T) {
 	rig := newVersionSizeRig(t)
 	spec := rig.createIssue(t, versionSizeProse(1, versionSizeKnob(t, versionSizeBytesEnv, smallDocumentBytes, 1_000)))
 	rig.await(t, spec, 1)
-	saveAfterEditsStoresNoSecondBody(t, rig, spec, 1, 0, smallEdits)
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, 1, 0, smallEdits, smallTextsForOneStored)
 }
 
 // saveAfterLargeEditsStoresNoSecondBody edits a small document before it grows, so that the versions
@@ -108,7 +109,7 @@ func saveAfterLargeEditsStoresNoSecondBody(t *testing.T, from int) {
 	newest++
 	rig.await(t, spec, newest)
 	t.Logf("version %d, of %d bytes, and its writers took %v", newest, len(rig.text(t, spec).Markdown), time.Since(began).Round(time.Millisecond))
-	saveAfterEditsStoresNoSecondBody(t, rig, spec, newest, from, from+largeEdits)
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, newest, from, from+largeEdits, largeTextsForOneStored)
 }
 
 // The ten TestASaveAfterEdits… tests share the 100 places in a document of 1,000,000 bytes at which
@@ -124,8 +125,10 @@ func saveAfterLargeEditsStoresNoSecondBody(t *testing.T, from int) {
 // VACUUM FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each
 // measure first runs VACUUM FULL. The stop before it can cut off the keyword fill while that narrows
 // the replaced versions, so the figures of search_text_versions differ from run to run. One size
-// fails the test: the deltas of these edits may take a twentieth of as many whole texts.
-func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec string, newest, from, to int) {
+// fails the test: the whole texts and the deltas that these edits add may take a twentieth of as
+// many whole texts in the large document. In the small one they may take a fifth, since a delta is
+// as long there, and a chain of deltas begins with a whole text every few versions.
+func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec string, newest, from, to int, textsForOneStored int64) {
 	t.Helper()
 	before := rig.measure(t, "before")
 	rig.start(t)
@@ -147,10 +150,10 @@ func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec st
 	texts := int64(to-from+1) * int64(len(rig.text(t, spec).Markdown))
 	after := rig.measure(t, "after")
 	rig.compare(t, before, after)
-	deltas := after.delta - before.delta
-	t.Logf("version size: the deltas of %d small edits and a save take %d bytes, and as many whole texts are %d bytes", to-from, deltas, texts)
-	if deltas*wholeTextsForOneOfDeltas > texts {
-		t.Errorf("the deltas of %d small edits and a save take %d bytes, want at most a twentieth of the %d bytes of as many whole texts", to-from, deltas, texts)
+	stored := after.markdown + after.delta - before.markdown - before.delta
+	t.Logf("version size: %d small edits and a save add %d bytes of whole texts and deltas, and as many whole texts are %d bytes", to-from, stored, texts)
+	if stored*textsForOneStored > texts {
+		t.Errorf("%d small edits and a save add %d bytes of whole texts and deltas, want at most one %dth of the %d bytes of as many whole texts", to-from, stored, textsForOneStored, texts)
 	}
 }
 
