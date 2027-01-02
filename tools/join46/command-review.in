@@ -32,7 +32,7 @@ stage build go build -gcflags=-e ./internal/dispatch/docs ./cmd/dispatch || fini
 stage vet go vet -tags testhooks ./internal/dispatch/docs || finish
 stage vet-plain go vet ./internal/dispatch/docs
 stage marks go test -tags testhooks -count=1 -skip 'Linear|HeavyBodies|NLogN|Quickly|BoundedTime|Counted' ./internal/dispatch/pmdoc
-stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|TestARefusalThatFollows|Resync|Deletion' ./internal/dispatch/docs
+stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestASmallEditThatMakes|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|TestARefusalThatFollows|Resync|Deletion' ./internal/dispatch/docs
 shipped() {
 	sed -i 's/service.recordsMessageFacts = true/service.recordsMessageFacts = false/' internal/dispatch/docs/service_test.go internal/dispatch/docs/settlement_credit_test.go
 	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestARefusalThatFollows|TestAPagesLongEdits' -skip 'TestAPageWithoutItsProject/a_block' ./internal/dispatch/docs; local rc=$?
@@ -343,7 +343,11 @@ stage control-once control once TestEachOfMany 3 guarded_refusals.go 'waiting []
 	}'
 rm internal/dispatch/docs/zz_loops_test.go
 stage control-after control after TestEachOfMany 3 guarded_refusals.go 'clockFrom(ranges, item.Client, item.Clock)' 'clockFrom(guardedRangesOf(idsForRanges(ranges)), item.Client, item.Clock)'
+stage control-drop control drop TestEachOfMany 2 waiting_messages.go 'rangesBefore(from, message.ranges)' 'withoutRanges(message.ranges, refusedRanges(from))'
+stage control-beside control beside TestEachOfMany 2 guarded_markers.go 'for _, own := range ranges {' 'for client := range refused {
+		own := guardedRange{client: client}'
 LIMIT=10m
+stage control-small control small TestASmallEditThatMakes 3 page_update_size.go ' || typedNearTheLimit(prior, shown)' ''
 stage control-bytes control bytes 'TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect' 5 inserted_content.go 'return len(kind.NodeName)@@return unmeasuredName@@	case *crdt.ContentDeleted:
 		return size@@!linked(view, node)' 'return 0 * len(kind.NodeName)@@return 0@@	case *crdt.ContentDeleted:
 		return 0@@false'
