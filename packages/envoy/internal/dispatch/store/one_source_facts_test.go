@@ -509,9 +509,6 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 	}
 }
 
-// TestAShortAnswerWithoutWordsGetsTheSameRowKeys compares the row that a server of the release before
-// writes with the row of this release, which repeats neither the words nor the times. Its control
-// makes one key from the words.
 func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

@@ -97,8 +97,8 @@ func withNoTrigger(t *testing.T, database *store.Store, statements ...statement)
 
 var (
 	wrongFacts = []statement{
-		{`select by_hand.write_answer(id::text, case state when 'open' then 'answered' else state end,
-			case when state <> 'resolved' then $1::jsonb end, resolution) from asks`, []any{wrongAnswer}},
+		{`select by_hand.write_answer(ask.id::text, case ask.state when 'open' then 'answered' else ask.state end,
+			case when ask.state <> 'resolved' then $1::jsonb end, held.resolution) from asks ask left join ask_answers held on held.ask_id = ask.id`, []any{wrongAnswer}},
 		{`select by_hand.unfollow(id, $1) from asks`, []any{followsMarshlantern}},
 		{`select by_hand.follow(id, $1) from asks`, []any{followsByAWrongFact}},
 		{`update graph_tuples set at = $1::text::timestamptz where from_kind = 'ask' and kind in ('answer_state', 'followed_by')`, []any{wrongAt}},

@@ -3,11 +3,15 @@
 package store
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const deletedCopiesStand = 20270102095900
@@ -63,6 +67,38 @@ func TestNoCopyIsDeletedThatTheGraphLacks(t *testing.T) {
 				t.Errorf("the refused migrations left\n%s\nwant\n%s", after, before)
 			}
 		})
+	}
+}
+
+func TestTheCheckBeforeTheDeletionsSaysHowManyRowsItRead(t *testing.T) {
+	t.Parallel()
+	database := openWithCopies(t)
+	execFixture(t, t.Context(), database, "add followers that the graph lacks", `set local session_replication_role = replica;
+		insert into ask_followers (ask_id, session_id) select '`+factsAnsweredAsk+`', 'reader-' || n from generate_series(1, 7) n;
+		delete from going_events`)
+	var asks, followers, requests int
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from asks where answer is not null or resolution is not null),
+		(select count(*) from ask_followers), (select count(*) from going_requests)`).Scan(&asks, &followers, &requests); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	config := database.Pool.Config().ConnConfig
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		said = append(said, notice.SeverityUnlocalized+" "+notice.Message)
+	}
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	_, err = conn.Exec(t.Context(), readMigrationText(t, "20270102095900_deleted_copies_stand_in_the_graph.up.sql"))
+	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("the check answers %v, want it to stop for the seven followers", err)
+	}
+	want := fmt.Sprintf("WARNING deleted_copies_stand_in_the_graph: compared %d rows of asks, %d of ask_followers, %d of going_requests and 0 of going_events with the graph",
+		asks, followers, requests)
+	if asks == 0 || requests == 0 || !slices.Equal(said, []string{want}) {
+		t.Errorf("the check says %q, want %q with questions and short answers in it", said, want)
 	}
 }
 

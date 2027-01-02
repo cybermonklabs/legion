@@ -18,7 +18,10 @@ _BY_SERVICE = {
     ),
     "postgres_autovacuum": (
         "store_autovacuum_test",
-        ["TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum"],
+        [
+            "TestTheDownFileOfTheNodeKeyOutwaitsARoutineAutovacuum",
+            "TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum",
+        ],
     ),
     "postgres17": (
         "store_builtin_ranker_test",
