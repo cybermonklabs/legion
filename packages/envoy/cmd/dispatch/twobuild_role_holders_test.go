@@ -4,26 +4,14 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func roleHolderAgent() http.Header {
-	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
-}
-
-func roleHolderBody(t *testing.T, session string, body map[string]any) string {
-	t.Helper()
-	named := map[string]any{"actor": map[string]string{"kind": "session", "id": session}}
-	for key, value := range body {
-		named[key] = value
-	}
-	return jsonBody(t, named)
-}
 
 func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) string {
 	t.Helper()
@@ -40,149 +28,202 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-type roleHolderPair struct {
-	Role    string `json:"role"`
-	Session string `json:"session"`
+const readerComment = "Written under a read-only token."
+
+type readerWorld struct {
+	builds *twoBuilds
+	issue  string
 }
 
-type storedRoleHolderState struct {
-	rows, event      string
-	revision, events int64
-}
-
-func readRoleHolderState(t *testing.T, database *store.Store, issue string) storedRoleHolderState {
+func (w *readerWorld) mint(t *testing.T, build *dispatchProcess, name string) twobuildToken {
 	t.Helper()
-	var state storedRoleHolderState
-	if err := database.Pool.QueryRow(t.Context(), `
-		select coalesce((select jsonb_agg(to_jsonb(h) order by h.role, h.session)::text from issue_role_session_holders h where h.issue_key = $1), '[]'),
-		       coalesce((select e.payload::text from events e where e.issue_key = $1 and e.type = 'issue.role_holders_changed' order by e.id desc limit 1), '{}'),
-		       coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = $1), 0),
-		       (select count(*) from events e where e.issue_key = $1 and e.type = 'issue.role_holders_changed')
-	`, issue).Scan(&state.rows, &state.event, &state.revision, &state.events); err != nil {
-		t.Fatalf("read the stored role holders of %s: %v", issue, err)
+	var minted struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
 	}
-	return state
+	answer := build.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		jsonBody(t, map[string]any{"name": name, "scopes": []string{model.ScopeRead, model.ScopePerson}}), http.StatusCreated)
+	if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
+		t.Fatalf("decode the token that the %s minted: %v: %s", w.builds.buildName(build), err, answer)
+	}
+	return twobuildToken{name: name, id: minted.ID, token: minted.Token}
 }
 
-func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue string, holders []roleHolderPair) {
+func (w *readerWorld) places(t *testing.T, token twobuildToken) [2]int {
 	t.Helper()
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the older rows of %s: %v", issue, err)
+	return [2]int{
+		migrateRead[int](t, w.builds.database, `select count(*) from agent_tokens where id = $1`, token.id),
+		migrateRead[int](t, w.builds.database, `select count(*) from agent_read_tokens where id = $1`, token.id),
 	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if _, err := tx.Exec(t.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
-		t.Fatalf("keep the older rows of %s from the triggers: %v", issue, err)
+}
+
+func (w *readerWorld) row(t *testing.T, token twobuildToken) string {
+	t.Helper()
+	return migrateRead[string](t, w.builds.database, `select (to_jsonb(t) - 'last_used_at')::text from agent_tokens t where id = $1`, token.id)
+}
+
+func (w *readerWorld) ask(t *testing.T, build *dispatchProcess, token twobuildToken) httpAnswer {
+	t.Helper()
+	return build.send(t, http.MethodGet, "/api/v1/whoami", "", http.Header{"Authorization": {"Bearer " + token.token}})
+}
+
+func (w *readerWorld) requireReadsOnly(t *testing.T, build *dispatchProcess, token twobuildToken) {
+	t.Helper()
+	name, bearer := w.builds.buildName(build), http.Header{"Authorization": {"Bearer " + token.token}}
+	migrateSQL(t, w.builds.database, `update agent_tokens set last_used_at = null where id = $1`, token.id)
+	var who struct {
+		Scopes []string `json:"scopes"`
 	}
-	if _, err := tx.Exec(t.Context(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
-		t.Fatalf("clear the older rows of %s: %v", issue, err)
+	if answer := w.ask(t, build, token); answer.status != http.StatusOK || json.Unmarshal(answer.body, &who) != nil || !slices.Contains(who.Scopes, model.ScopeRead) {
+		t.Errorf("the %s answers the whoami of the token %q %s, want 200 naming read", name, token.name, answer)
 	}
-	for _, holder := range holders {
-		if _, err := tx.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, holder.Role, holder.Session); err != nil {
-			t.Fatalf("store the older row of %s %s on %s: %v", holder.Role, holder.Session, issue, err)
+	if !migrateRead[bool](t, w.builds.database, `select coalesce((select last_used_at is not null from agent_tokens where id = $1), false)`, token.id) {
+		t.Errorf("the %s records no use of the token %q in agent_tokens", name, token.name)
+	}
+	if answer := build.send(t, http.MethodGet, "/api/v1/issues/"+w.issue, "", bearer); answer.status != http.StatusOK {
+		t.Errorf("the %s answers a read with the token %q %d, want 200", name, token.name, answer.status)
+	}
+	answer := build.send(t, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", jsonBody(t, map[string]any{
+		"body": readerComment, "actor": map[string]string{"kind": "session", "id": "twobuild-reader"},
+	}), bearer)
+	if answer.status != http.StatusForbidden || answer.code() != contracts.DispatchReadOnlyToken {
+		t.Errorf("the %s answers a comment with the token %q %d %s, want 403 %s", name, token.name, answer.status, answer.code(), contracts.DispatchReadOnlyToken)
+	}
+	answer = build.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.id, jsonBody(t, map[string]any{"scopes": []string{model.ScopePerson}}), asUser(dispatchTestLogin))
+	if answer.status != http.StatusBadRequest || answer.code() != "TOKEN_SCOPES_INPUT" {
+		t.Errorf("the %s answers a change of the scopes of the token %q %s, want 400 TOKEN_SCOPES_INPUT", name, token.name, answer)
+	}
+}
+
+func (w *readerWorld) requireListedOnce(t *testing.T, build *dispatchProcess, tokens ...twobuildToken) {
+	t.Helper()
+	var listed []struct {
+		ID     string   `json:"id"`
+		Scopes []string `json:"scopes"`
+	}
+	getJSON(t, build, "/api/v1/me/agent-tokens", &listed)
+	for _, token := range tokens {
+		times := 0
+		for _, item := range listed {
+			if item.ID == token.id && slices.Contains(item.Scopes, model.ScopeRead) {
+				times++
+			}
+		}
+		if times != 1 {
+			t.Errorf("the %s lists the token %q %d times as one that reads, want once", w.builds.buildName(build), token.name, times)
 		}
 	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit the older rows of %s: %v", issue, err)
+}
+
+func (w *readerWorld) revoke(t *testing.T, build *dispatchProcess, token twobuildToken) {
+	t.Helper()
+	if answer := build.send(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.id, "", asUser(dispatchTestLogin)); answer.status != http.StatusNoContent {
+		t.Errorf("the %s answers the end of the token %q %s, want 204", w.builds.buildName(build), token.name, answer)
 	}
 }
 
-// Each build replaces an issue's role holders after the other build did, on each route that publishes
-// them. The publications run once with rows in the older table issue_role_holders that match no
-// published set, and once with the rows the two builds leave there: the set the previous build
-// published last, which it then publishes again after the current build replaced it. A changed set
-// raises the revision by one, appends one event that names the set before it, and both builds read it;
-// a repeated set changes no row, no revision and no event. The per-role set is read at /api/v1 too.
+func (w *readerWorld) requireRevoked(t *testing.T, build *dispatchProcess, token twobuildToken) {
+	t.Helper()
+	testwait.Until(t, "the "+w.builds.buildName(build)+" to refuse the revoked token "+token.name, func() (string, bool) {
+		answer := w.ask(t, build, token)
+		return answer.String(), answer.status == http.StatusUnauthorized && answer.code() == "TOKEN_REVOKED"
+	})
+}
+
+// The earlier build makes read-only tokens before the migration and beside this build, and this build
+// makes some too. Each stands in agent_tokens alone, reads and never writes through either build, is
+// listed once by both, and is ended by either. The earlier build alone then finds every write. With
+// the trigger off, this build misses a token of the earlier one.
 func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
-	project := uniqueProjectKey(t, "RHM")
-	current.createProject(t, project, "A project the previous build publishes to")
-	outOfDate := []roleHolderPair{{"architect", "ses-2"}, {"tester", "ses-1"}, {"reviewer", "ses-out-of-date"}}
-	first := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-2"}}
-	second := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-3"}}
-	swapped := []roleHolderPair{{"architect", "ses-3"}, {"tester", "ses-1"}}
-	none := []roleHolderPair{}
-	for _, route := range []struct {
-		put   string
-		reads []string
-	}{
-		{"/api/v2/issues/%s/role-holder-set", []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set"}},
-		{"/api/v2/issues/%s/role-holder-session-set", []string{"/api/v2/issues/%s/role-holder-session-set"}},
-	} {
-		for _, planted := range []bool{true, false} {
-			name := route.put + " with the older rows the builds leave"
-			if planted {
-				name = route.put + " with older rows of no published set"
-			}
-			t.Run(name, func(t *testing.T) {
-				issue := createLegionIssue(t, current, project, "R of "+name)
-				stored, before := none, readRoleHolderState(t, builds.database, issue)
-				for step, publication := range []struct {
-					build *dispatchProcess
-					set   []roleHolderPair
-				}{
-					{previous, first},
-					{current, second},
-					{previous, second},
-					{previous, swapped},
-					{current, swapped},
-					{current, second},
-					{previous, swapped},
-					{previous, none},
-					{current, none},
-					{current, first},
-					{previous, first},
-				} {
-					what := fmt.Sprintf("publication %d, of %v by the %s", step+1, publication.set, builds.buildName(publication.build))
-					if planted {
-						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
-					}
-					answer := publication.build.send(t, http.MethodPut, fmt.Sprintf(route.put, issue),
-						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": publication.set}), roleHolderAgent())
-					if answer.status != http.StatusOK {
-						t.Fatalf("%s: %s", what, answer)
-					}
-					answers := map[string][]byte{"its answer": answer.body}
-					for _, read := range route.reads {
-						path := fmt.Sprintf(read, issue)
-						for _, build := range []*dispatchProcess{previous, current} {
-							answers["a read of "+path+" from the "+builds.buildName(build)] = build.call(t, http.MethodGet, path, "", http.StatusOK)
-						}
-					}
-					for reader, body := range answers {
-						var read struct {
-							Holders []roleHolderPair `json:"holders"`
-						}
-						if err := json.Unmarshal(body, &read); err != nil || !slices.Equal(read.Holders, publication.set) {
-							t.Errorf("%s: %s names %s (%v), want %v", what, reader, body, err, publication.set)
-						}
-					}
-					after := readRoleHolderState(t, builds.database, issue)
-					if slices.Equal(publication.set, stored) {
-						if after != before {
-							t.Errorf("%s, the stored set, changed %+v to %+v", what, before, after)
-						}
-					} else {
-						if after.revision != before.revision+1 || after.events != before.events+1 {
-							t.Errorf("%s moved the revision from %d to %d and the events from %d to %d, want one more of each",
-								what, before.revision, after.revision, before.events, after.events)
-						}
-						var event struct {
-							Holders         []roleHolderPair `json:"holders"`
-							PreviousHolders []roleHolderPair `json:"previous_holders"`
-						}
-						if err := json.Unmarshal([]byte(after.event), &event); err != nil ||
-							!slices.Equal(event.Holders, publication.set) || !slices.Equal(event.PreviousHolders, stored) {
-							t.Errorf("%s appended %s (%v), want %v after %v", what, after.event, err, publication.set, stored)
-						}
-					}
-					stored, before = publication.set, after
-				}
-			})
+	project := uniqueProjectKey(t, "RDT")
+	previous.createProject(t, project, "Read-only tokens")
+	w := &readerWorld{builds: builds}
+	w.issue, _ = previous.createIssueIn(t, project, "An issue a read-only token reads", "A spec to read.")
+
+	var tokens []twobuildToken
+	for _, name := range []string{"before 1", "before 2", "before 3"} {
+		token := w.mint(t, previous, name)
+		if at := w.places(t, token); at != [2]int{0, 1} {
+			t.Fatalf("before the migration the token %q stands %v times in agent_tokens and agent_read_tokens, want [0 1]", name, at)
 		}
+		tokens = append(tokens, token)
+	}
+	builds.migrateLane(t, builds.executable)
+	current := builds.startCurrent(t, nil)
+	both := []*dispatchProcess{previous, current}
+	for _, name := range []string{"older 1", "older 2", "older 3"} {
+		tokens = append(tokens, w.mint(t, previous, name))
+	}
+	for _, name := range []string{"newer 1", "newer 2", "newer 3"} {
+		tokens = append(tokens, w.mint(t, current, name))
+	}
+	for _, token := range tokens {
+		if at := w.places(t, token); at != [2]int{1, 0} {
+			t.Errorf("the token %q stands %v times in agent_tokens and agent_read_tokens, want [1 0]", token.name, at)
+		}
+		for _, build := range both {
+			w.requireReadsOnly(t, build, token)
+		}
+	}
+	for _, build := range both {
+		w.requireListedOnce(t, build, tokens...)
+	}
+	if t.Failed() {
+		t.Fatal("a build misses a write of the other, or writes with a token that only reads")
+	}
+	t.Logf("%d tokens, of the %s before and after the migration and of the %s: each stands in agent_tokens alone; both builds record its use, read with it, refuse its write, keep its scopes and list it once", len(tokens), builds.previousName(), builds.currentName())
+
+	var live, ended []twobuildToken
+	for at, token := range tokens {
+		if at%3 == 2 {
+			live = append(live, token)
+			continue
+		}
+		first, second := both[at%3], both[1-at%3]
+		w.revoke(t, first, token)
+		row := w.row(t, token)
+		w.revoke(t, second, token)
+		if again := w.row(t, token); again != row {
+			t.Errorf("the second end of the token %q, by the %s, changes its row from\n%s\nto\n%s", token.name, builds.buildName(second), row, again)
+		}
+		for _, build := range both {
+			w.requireRevoked(t, build, token)
+		}
+		ended = append(ended, token)
+	}
+	t.Logf("%d tokens, half ended by each build first: both builds refuse each 401 TOKEN_REVOKED, and a second end by the other build changes nothing", len(ended))
+
+	migrateSQL(t, builds.database, `alter table agent_read_tokens disable trigger agent_read_tokens_move`)
+	missed := w.mint(t, previous, "without the trigger")
+	at, answer := w.places(t, missed), w.ask(t, current, missed)
+	if at != [2]int{0, 1} || answer.status != http.StatusUnauthorized {
+		t.Errorf("without the trigger the token stands %v and the %s answers it %s, want [0 1] and 401", at, builds.currentName(), answer)
+	}
+	t.Logf("negative control, without the trigger: the token that the %s makes stands %v times in the two tables, and the %s answers it %s", builds.previousName(), at, builds.currentName(), answer)
+	migrateSQL(t, builds.database, `alter table agent_read_tokens enable trigger agent_read_tokens_move`)
+	migrateSQL(t, builds.database, `delete from agent_read_tokens where id = $1`, missed.id)
+
+	stop(t, previous, current)
+	alone := builds.startPrevious(t, nil)
+	late := w.mint(t, alone, "older alone")
+	if at := w.places(t, late); at != [2]int{1, 0} {
+		t.Errorf("the token that the %s makes alone stands %v times in the two tables, want [1 0]", builds.previousName(), at)
+	}
+	live = append(live, late)
+	for _, token := range live {
+		w.requireReadsOnly(t, alone, token)
+	}
+	for _, token := range ended {
+		w.requireRevoked(t, alone, token)
+	}
+	w.requireListedOnce(t, alone, append(slices.Clone(live), ended...)...)
+	t.Logf("the %s alone reads with %d tokens, refuses their writes, refuses the %d ended ones and lists each once", builds.previousName(), len(live), len(ended))
+
+	if comments := migrateRead[int](t, builds.database, `select count(*) from comments where body = $1`, readerComment); comments != 0 {
+		t.Errorf("%d comments were written with tokens that only read, want none", comments)
 	}
 }
