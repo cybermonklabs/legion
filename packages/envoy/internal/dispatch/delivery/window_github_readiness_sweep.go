@@ -121,6 +121,8 @@ func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string
 	var open int64
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
 		repo).Scan(&open); err != nil {
+		r.logger.Warn("dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound",
+			"repo", repo, "error", err, "bound", windowReadinessSweepTimeout)
 		return windowReadinessSweepTimeout
 	}
 	return windowReadinessSweepTimeout + time.Duration(open)*windowReadinessSweepPullTime
@@ -191,21 +193,22 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if census.multiplePages {
 		membershipConfirmed, again, err = r.confirmReadinessMembership(ctx, scope, census, uncovered, readBatch, cost)
 	}
-	if err != nil {
-		membershipConfirmed = false
-	}
 	unheld := r.readUnheldReadinessSubjects(ctx, repo, again, cost)
-	write := ctx
 	if ctx.Err() != nil {
 		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return errors.Join(err, unheld, ctx.Err())
 		}
-		var cancel context.CancelFunc
-		write, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
-		defer cancel()
 		err = fmt.Errorf("%w: the read ended at its bound after its full read: %w", errReadinessIncomplete, errors.Join(err, unheld, context.Cause(ctx)))
 		unheld = nil
 	}
+	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
+	defer cancelWrite()
+	stopWrite := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			cancelWrite()
+		}
+	})
+	defer stopWrite()
 	var numbers []int
 	if membershipConfirmed {
 		numbers = append([]int{}, slices.Sorted(maps.Keys(uncovered))...)
@@ -239,11 +242,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	case stampErr == nil && invalidated > 0:
 		_, stampErr = r.pool.Exec(write, `select pg_notify($1, '')`, MergeWindowRefreshChannel)
 	}
-	var membership error
-	if !membershipConfirmed && err == nil {
-		membership = fmt.Errorf("%w: open pull request membership changed during each of %d confirming reads", errReadinessIncomplete, windowReadinessConfirmations)
-	}
-	return errors.Join(err, membership, readinessCoverageError(uncovered), unheld, stampErr)
+	return errors.Join(err, readinessCoverageError(uncovered), unheld, stampErr)
 }
 
 func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope windowReadinessRepo, census windowReadinessCensus,
@@ -253,12 +252,11 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 		identity += " " + windowReadinessPullIDs
 	}
 	var confirmed windowReadinessCensus
-	var err error
+	var failed []error
 	listed := false
 	again := map[int]bool{}
 	for confirmation := 1; ; confirmation++ {
-		var next windowReadinessCensus
-		next, err = r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
+		next, err := r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
 			for _, p := range pulls {
 				head := scope.censusHead(p)
 				if head.head == "" || head.baseRef == "" {
@@ -270,15 +268,18 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 			}
 			return nil
 		})
-		if err == nil {
+		if err != nil {
+			failed = append(failed, fmt.Errorf("confirming read %d of %d: %w", confirmation, windowReadinessConfirmations, err))
+		} else {
 			confirmed, listed = next, true
 		}
 		if err == nil && !next.countChanged || ctx.Err() != nil || confirmation == windowReadinessConfirmations {
 			break
 		}
 	}
+	listErr := errors.Join(failed...)
 	if !listed {
-		return false, again, err
+		return false, again, listErr
 	}
 	candidates := slices.Sorted(maps.Keys(again))
 	if confirmed.countChanged {
@@ -299,10 +300,13 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 			delete(uncovered, number)
 		}
 		if err := readBatch(batch, confirmed.heads); err != nil {
-			return false, again, err
+			return false, again, errors.Join(listErr, err)
 		}
 	}
-	return !confirmed.countChanged, again, nil
+	if confirmed.countChanged {
+		listErr = errors.Join(listErr, fmt.Errorf("%w: open pull request membership changed during the last confirming read GitHub answered", errReadinessIncomplete))
+	}
+	return !confirmed.countChanged, again, listErr
 }
 
 func (r *WindowReconcile) readUnheldReadinessSubjects(ctx context.Context, repo windowRepo, again map[int]bool, cost *windowPassCost) error {
@@ -462,7 +466,8 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft ||
+		(review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -476,7 +481,7 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 func (repo windowReadinessRepo) readsReviewCheckPolicy(p windowGitHubPull) bool {
 	task, ok := repo.taskSubjects[p.Number]
 	repositoryID, pullID := p.readinessPullIDs()
-	return ok && p.State == "OPEN" && p.Mergeable != "CONFLICTING" &&
+	return ok && p.State == "OPEN" &&
 		windowReviewDecision(p.ReviewDecision) == "REVIEW_REQUIRED" && windowReadinessRulesRef(p) != "" &&
 		task.head == p.Head && task.base == p.BaseRef &&
 		repositoryID > 0 && pullID > 0 && task.repositoryID == repositoryID && task.pullID == pullID
@@ -915,10 +920,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		wait := windowReadinessRetry
 		if pending {
 			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || held.Conflict != "UNKNOWN" {
-				fence.Retries = 0
-			}
 		}
+		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base || held.Conflict != "UNKNOWN" ||
+			invalidated != nil && !invalidated.Before(held.ReadAt)) {
+			fence.Retries = 0
+		}
+		fence.Pending = pending
 		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++
@@ -928,7 +935,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	if p.State == "OPEN" && o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+		moved, err := RecordTaskBaseTip(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
 		if err != nil {
 			return false, err
 		}

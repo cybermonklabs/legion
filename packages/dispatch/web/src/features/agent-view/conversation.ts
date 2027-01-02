@@ -37,8 +37,8 @@ import {
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
   readAgentStreamToolCallView,
-  readAgentStreamToolEnd,
   readAgentStreamToolKind,
+  readAgentStreamToolResultStatus,
   readAgentStreamToolResultView,
   readAgentStreamToolStatus,
   readAgentStreamToolTime,
@@ -598,11 +598,15 @@ function toolFields(
   const ended =
     result === undefined
       ? undefined
-      : (readAgentStreamToolEnd(result.status) ?? (result.isError ? "failed" : "completed"));
+      : (readAgentStreamToolResultStatus(result.status) ??
+        (result.isError ? "failed" : "completed"));
   const call = readAgentStreamToolCallView(part.view);
   const shown = result === undefined ? undefined : readAgentStreamToolResultView(result.view);
   const startedAt = readAgentStreamToolTime(part.startedAt);
-  const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
+  const endedAt =
+    result === undefined || ended === "in_progress"
+      ? undefined
+      : readAgentStreamToolTime(result.endedAt);
   const open = readAgentStreamToolStatus(part.status) ?? "in_progress";
   return {
     ...(kind === undefined ? {} : { kind }),

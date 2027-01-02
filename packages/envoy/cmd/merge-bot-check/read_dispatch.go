@@ -26,6 +26,7 @@ type dispatchStaging struct {
 	Tree      string                  `json:"tree"`
 	StartedAt time.Time               `json:"started_at"`
 	EndedAt   *time.Time              `json:"ended_at"`
+	TestedAt  *time.Time              `json:"tested_at"`
 	Verdict   string                  `json:"verdict"`
 	Members   []dispatchStagingMember `json:"members"`
 	Pushes    []dispatchStagingPush   `json:"pushes"`
@@ -34,6 +35,17 @@ type dispatchStaging struct {
 	Left      []dispatchStagingLeft   `json:"left"`
 	Tester    string                  `json:"tester" enum:"github|build"`
 	MainRuns  []dispatchMainRun       `json:"main_runs,omitempty"`
+
+	LandingFailure string               `json:"landing_failure,omitempty"`
+	DiscardReason  string               `json:"discard_reason,omitempty"`
+	LandingWait    *dispatchLandingWait `json:"landing_wait,omitempty"`
+}
+
+type dispatchLandingWait struct {
+	closedObject
+	Reason string    `json:"reason"`
+	Member *int      `json:"member"`
+	Since  time.Time `json:"since"`
 }
 
 type dispatchStagingMember struct {
@@ -72,16 +84,37 @@ type dispatchRankBase struct {
 
 type dispatchStagingPush struct {
 	closedObject
-	N          int                 `json:"n"`
-	Ref        string              `json:"ref"`
-	Reason     string              `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
-	IntendedAt time.Time           `json:"intended_at"`
-	SentAt     *time.Time          `json:"sent_at"`
-	Run        int64               `json:"run"`
-	RunURL     string              `json:"run_url"`
-	Retry      []dispatchRetryPair `json:"retry"`
-	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
-	Build      *dispatchBuildRun   `json:"build,omitempty"`
+	N           int                        `json:"n"`
+	Ref         string                     `json:"ref"`
+	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
+	IntendedAt  time.Time                  `json:"intended_at"`
+	SentAt      *time.Time                 `json:"sent_at"`
+	CompletedAt *time.Time                 `json:"completed_at"`
+	Run         int64                      `json:"run"`
+	RunURL      string                     `json:"run_url"`
+	Retry       []dispatchRetryPair        `json:"retry"`
+	BaseRuns    []dispatchBaseRun          `json:"base_runs"`
+	TimedOut    []string                   `json:"timed_out"`
+	Cancel      *dispatchStagingPushCancel `json:"cancel"`
+	Build       *dispatchBuildRun          `json:"build,omitempty"`
+}
+
+// A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push
+// after it, the pull requests its departures name, and each lost work, ordered by work. The reason
+// and the names are as stored: null where an earlier build stored the lost work without them (not
+// known), and an empty Named list where the bot stored no names (names none).
+type dispatchStagingPushCancel struct {
+	closedObject
+	Reason *string                         `json:"reason"`
+	Named  *[]int                          `json:"named"`
+	Works  []dispatchStagingPushCancelWork `json:"works"`
+}
+
+type dispatchStagingPushCancelWork struct {
+	closedObject
+	Work       string    `json:"work"`
+	Run        int64     `json:"run"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type dispatchMainRun struct {

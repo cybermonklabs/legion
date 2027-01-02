@@ -169,6 +169,7 @@ After a push to the default branch, the last read of a pull request into it coun
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
 GitHub's own conflict result (`mergeable`) decides nothing, whatever it answers: Dispatch's git worker answers each head's conflict with the head of the default branch, and the window asks it again at each new head of the default branch, so an answer at an older head counts for nothing.
 A Legion task's pull request is the exception: its native readiness still takes GitHub's `MERGEABLE`, and GitHub computes the result only once asked, so a read that gets `UNKNOWN` for a task's open pull request that could land is read again after 5 seconds, and later after each such read in a row at the same base, at most at the sweep's interval.
+For such a pull request, a new head or base commit, and an event that makes its facts unread again, as a title edit or a review request does, start the questions again at 5 seconds.
 A required check counts only at the head, never at GitHub's test merge, which GitHub can keep on an older base for hours after another pull request merges.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
@@ -215,6 +216,7 @@ A sweep that leaves a retry mark wakes the readiness repair, which can run in an
 Where GitHub fails a batch of the readiness repair's reads, the repair still reads the repository's other batches, unless GitHub refused the batch for its rate limit or the run is out of time.
 It then runs again within a minute: the failure also takes away the run after 2 seconds that a member of a landing in that repository asks for.
 A read that succeeds and still keeps facts unread marks the pull request for the readiness repair to read again, at a time it records: a minute later, and after each such read in a row twice as long, at most an hour.
+Those recorded times and the ones of the questions for a Legion task's conflict result count apart: the first such read after a run of conflict questions records a minute, and the first conflict question after such a read records 5 seconds.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 
@@ -286,6 +288,15 @@ The check reports `action_required` for the unread judgment, which the queue cap
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
+The conflict verdict does not wait for unread facts of a higher-ranked pull request that no read can make a holder.
+Such a pull request is one that the merge bot refuses on its own facts, whose head the bot excluded, or that the bot answered it does not take, or a stack layer above one of those, since the bot takes the layers of a stack from the lowest one up.
+The merge queue still lands such a pull request, and so does a group that the bot tests or merges: where the queue holds it or may hold it, or it is in such a group, the verdict still waits.
+The window can still ask about a conflict with such a pull request for the check's information section.
+While the bot's answer for a lower layer is unread, or the bot was not asked about that layer because a read of its readiness or of its queue place is out, a layer above it may still hold, so a verdict that such a layer decides waits for that fact, also where the bot has not answered for that upper layer yet; the replay of unread facts tries the bot's answer for the lower layer beside the upper layer's.
+A lower layer that the merge queue holds, or that is in a group that the bot tests or merges, lands whatever the bot answers, so it adds no such wait, also where the bot's last answer for it refused it.
+A lower layer that the bot leaves out but whose queue place is unread may still land through the queue, so the layers above it wait on that queue place, and the replay tries it in the queue and outside it; where the queue has that layer at an older commit, the replay cannot try that place, so the line keeps naming it, with the layer above as the pull request it may make hold this one.
+Where only the queue can land a lower layer, as where GitHub's facts as read refuse it outside the queue whatever answer GitHub still owes, the replay tries only its queue place for it, and no answer of the bot.
+A layer stacked on the pull request that the window judges lends it no rank where no read can let that layer land, alone or through a layer above it, so its unread facts do not keep a confirmed hold from publishing.
 A landing with no recorded commit gives no information question.
 A pull request in the merge queue, or one that is no draft in a group that the merge bot tests, shows no such conflict, since its line says that it is queued or in its group.
 In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.

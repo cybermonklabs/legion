@@ -19,8 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 	}
 })

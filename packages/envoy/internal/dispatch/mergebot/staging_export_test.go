@@ -50,6 +50,10 @@ func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
 	}
 }
 
+// NoticeBudgetForTest sets the time that the notice work of one stage step of b can take, in place of
+// noticeBudget.
+func NoticeBudgetForTest(b *Bot, budget time.Duration) { b.noticeBudget = budget }
+
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
