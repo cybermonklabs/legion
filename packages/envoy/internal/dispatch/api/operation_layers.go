@@ -43,6 +43,28 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
+	if reread := route.Hooks.Reread; reread != nil {
+		route.Reread = func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+			var answer any
+			if humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+				answer, err = reread(ctx, request, id, status, stored)
+				return err
+			}, s.answersBrokerLookup) {
+				s.WriteRefreshed(w, r, status, stored, answer)
+			}
+		}
+	}
+	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
+		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(r.Context(), s.requestValue(r), stored)
+		}
+	}
+	if selects := route.Hooks.KeyedFor; selects != nil {
+		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
+			rule, selected := selects(r.Context(), s.requestValue(r))
+			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
+		}
+	}
 	return route
 }
 
