@@ -77,7 +77,7 @@ export function QueryError({
       )}
       {!offersRetry && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
-          {offersRetry ? (
+          {offersRetry && !onPage ? (
             <PagePalette>
               <Button
                 {...words?.pageChrome}

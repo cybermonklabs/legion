@@ -358,7 +358,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const facts = (
     <>
       {turn.author === undefined ? null : <ThreadOn owner={threadOn} />}
-      {read ? (
+      {false ? (
         <>
           {" · "}
           <Timestamp at={turn.created_at} />
@@ -992,7 +992,7 @@ function CommentThreadBody({
             replyTo={{
               actor: known.author,
               excerpt: "",
-              id: known.id,
+              id: "",
               parentKind: "comment",
               thread: root === undefined ? undefined : agentThreadOf(root, [root, ...posts]),
               questionDocument: known.question_document,
