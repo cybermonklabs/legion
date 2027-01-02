@@ -1090,6 +1090,9 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 			return ForwardMergeAnswer{}, err
 		}
 		if conflict {
+			if _, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3]); err == nil {
+				baseOnly = false
+			}
 			merges = append(merges, commit[0])
 			if baseOnly {
 				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
