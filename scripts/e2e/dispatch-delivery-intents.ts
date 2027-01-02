@@ -1906,7 +1906,7 @@ async function onceWithClaim(key: string, marker: string): Promise<string | unde
   await awaitSql(
     `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
     `the events of ${key} were not sent`
-  );
+  ).catch((error: unknown) => note(String(error)));
   await Bun.sleep(repeatWaitMs);
   note(`${marker}: the attempt is ${JSON.stringify(attempt)}`);
   note(`${marker}: ${rowsOf(marker)}`);
@@ -1943,10 +1943,16 @@ const claimedCase = async (name: string, atService: boolean): Promise<string | u
     );
   note(`${key} is claimed by ${sessionA}; the listener says of the role: ${await holder()}`);
   const delivered = await onceWithClaim(key, markerFor(`${name}-delivered`));
+  const info = await streamCall("INFO", {}, "KV_envoy_presence");
+  const ofAge = Date.parse(String(info.created)) + 5 * 60_000 + 15_000;
+  note(`the store of presences is from ${String(info.created)}`);
+  while (Date.now() < ofAge) await Bun.sleep(1_000);
+  note(`${sessionA} is silent; the listener says of the role: ${await holder()}`);
+  const silent = await onceWithClaim(key, markerFor(`${name}-silent`));
   await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
   note(`${sessionA} has stopped; the listener says of the role: ${await holder()}`);
   const kept = await onceWithClaim(key, markerFor(`${name}-kept`));
-  const faults = [delivered, kept].filter((fault) => fault !== undefined);
+  const faults = [delivered, silent, kept].filter((fault) => fault !== undefined);
   return faults.length === 0 ? undefined : faults.join("; ");
 };
 
