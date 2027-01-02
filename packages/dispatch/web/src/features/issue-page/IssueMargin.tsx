@@ -1,5 +1,5 @@
 import type { Artifact, IssueDetails, UserState } from "@legion/contracts";
-import { PersonAvatar } from "@legion/design/forms";
+import { PersonAvatar, Sign } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -11,6 +11,7 @@ import { ListMoreControl } from "../../components/ShowMore";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { artifactSign } from "../artifacts/artifact-signs";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { useReadAgainFocus } from "../doc/read-again-focus";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -46,7 +47,6 @@ import {
   RIGHT_OVER_LEFT_ARROWS,
   SLASHED_CIRCLE,
   SMILING_FACE,
-  SQUARE_IN_SQUARE,
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
@@ -664,17 +664,16 @@ export function IssueMarginPanel({
                     to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
                   >
                     <span aria-hidden="true" className={pageQuietText}>
-                      {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
+                      <Sign
+                        className="inline-block size-4 align-middle"
+                        sign={artifactSign(artifact.kind)}
+                      />
                     </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
                     <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      {artifact.kind === "doc"
-                        ? FILE_WORDS.doc
-                        : artifact.kind === "image"
-                          ? FILE_WORDS.image
-                          : FILE_WORDS.file}
+                      {FILE_WORDS[artifactSign(artifact.kind)]}
                       {artifact.versions === null || artifact.versions.length === 0 ? null : (
                         <span {...authorText}> v{artifact.versions.length}</span>
                       )}

@@ -17,6 +17,28 @@ import (
 func TestTheOrdersOfTheStoresBesideFanout(t *testing.T) {
 	t.Parallel()
 	const session = "ses_a"
+	t.Run("the log and older records, which lack the session, bring each message once after its whole list", func(t *testing.T) {
+		h := startFullHub(t, session)
+		records := h.backup(recordsStream)
+		h.follows(session)
+		said := []string{h.writes(session)}
+		log, kept := h.backup(bus.Stream), h.lastNumber()
+		h.adds(session, otherTopic)
+		said = append(said, h.tells("ALPHA-7"), h.writes(session))
+		lost := h.storedAt(kept + 1)
+		h.passesAll()
+		h.stopsBoth()
+		h.restores(log, "log-b")
+		h.restores(records, "records-b")
+		h.startsBoth("", runsAs{duties: true})
+		said = append(said, h.writes(session))
+		h.givesItsList(session)
+		h.passesAll()
+		told := h.hears(session)
+		require.Equal(t, said, textsOf(told.copies[session]))
+		told.requireLoss(t, session, lost)
+		require.Empty(t, told.untold)
+	})
 	t.Run("a new bucket of fan-out keeps the name of the log where the list of the records counts at the same running number", func(t *testing.T) {
 		h := startFullHub(t, session)
 		h.follows(session)
@@ -82,11 +104,4 @@ func TestTheOrdersOfTheStoresBesideFanout(t *testing.T) {
 func (h *fullHub) adds(session, topic string) {
 	h.t.Helper()
 	h.bases[session] = baseOf(h.session(session).insists(native.SessionListStatusStored, follows(h.bases[session], topic), h.service).List)
-}
-
-func (h *fullHub) tells(issue string) (text string) {
-	h.t.Helper()
-	text = "text " + newRequestID()
-	h.logs(eventOf("ALPHA", issue, `{"title":"`+text+`"}`))
-	return text
 }

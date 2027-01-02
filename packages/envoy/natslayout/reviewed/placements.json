@@ -185,6 +185,7 @@
   { "step": "native", "kind": "backup", "user": "backup-store", "account": "STORE" },
   { "step": "native", "kind": "jsread", "user": "jsread-store", "account": "READER_STORE" },
   { "step": "native", "kind": "session", "user": "", "account": "SESSION" },
+  { "step": "native", "kind": "program", "user": "", "account": "PROGRAMS" },
   { "step": "native", "kind": "catchup-answer", "user": "catchup-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "role-service", "user": "role-service", "account": "CLIENTS" },
   { "step": "native", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
