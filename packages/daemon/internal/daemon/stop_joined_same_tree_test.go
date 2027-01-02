@@ -201,10 +201,11 @@ func TestAParentStopUsesDispatchWhenBothChildrenChangedTrees(t *testing.T) {
 	for _, recovered := range []bool{false, true} {
 		name := "delivered event"
 		if recovered {
-			name = "restart without an event"
+			name = "restart without a stop event"
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newGCRig(t, gcLocal, gcShapes[0], gcParent, "")
+			r.queue.work.dispatch = sjsBoard{r.board}
 			r.runningMember(sjsJoined, gcUnrelated, "Y9")
 			r.runningMember(sjsLater, gcParent, "Y8")
 			r.runningMember(sjsSelfHeld, gcParent, "Y7")
@@ -220,13 +221,10 @@ func TestAParentStopUsesDispatchWhenBothChildrenChangedTrees(t *testing.T) {
 			r.board.reparent(sjsLater, gcUnrelated)
 			if recovered {
 				r.halt()
+				r.board.store(gcParent, "comment.created", gcPerson, map[string]any{"body": "Keep the current tree."})
+				r.board.setStatus(gcParent, "backlog")
 				r.start()
 				r.queue.work.dispatch = sjsBoard{r.board}
-				r.board.mu.Lock()
-				root := r.board.issues[gcParent]
-				root.status = "backlog"
-				root.seq++
-				r.board.mu.Unlock()
 				r.read(intake.IssueHint{Issue: gcParent, Reload: true})
 			} else {
 				r.board.setStatus(gcParent, "backlog")
@@ -247,6 +245,9 @@ func TestAParentStopUsesDispatchWhenBothChildrenChangedTrees(t *testing.T) {
 			var stillOpen bool
 			if err := r.pool.QueryRow(t.Context(), `select ended_at is null from flow_runs where id = $1`, heldRun).Scan(&stillOpen); err != nil || !stillOpen {
 				t.Errorf("the earlier stop's flow run %d no longer stands open: %v", heldRun, err)
+			}
+			if held := readIssue(t, r.pool, sjsSelfHeld); held == nil || held.StoppedBy != sjsSelfHeld {
+				t.Errorf("the parent replaced %s's earlier stop: %+v", sjsSelfHeld, held)
 			}
 			if ends := r.sessionEnds(sjsSelfHeld, 0); ends != 0 {
 				t.Errorf("end-session requests added by the parent for the previously held child: got %d, want 0", ends)

@@ -16,11 +16,12 @@ func joinedAfterBoard() (*gcBoard, int64) {
 	board.put(gcStopped, "in_progress", gcParent, false)
 	board.put(gcMiddle, record.DoneStatus, gcStopped, false)
 	board.put(gcGrandchild, "in_progress", gcMiddle, true)
-	board.put(sjaEarly, "in_progress", gcStopped, true)
+	board.put(sjaEarly, "in_progress", "", true)
 	board.put(sjaBefore, "in_progress", "", true)
 	board.put(sjaLate, "in_progress", "", true)
 	board.put(sjaLateBelow, "in_progress", "", true)
 	board.put(sjaLateChild, "in_progress", sjaLate, true)
+	board.reparent(sjaEarly, gcStopped)
 	board.reparent(sjaBefore, gcStopped)
 	board.setStatus(gcStopped, "backlog")
 	move := board.store(gcStopped, "issue.updated", gcPerson, map[string]any{"key": gcStopped, "title": gcStopped,
