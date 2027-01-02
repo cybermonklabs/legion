@@ -209,12 +209,17 @@ func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 		pl.boot, pl.turnBoot, pl.seq, pl.joinedAt, pl.joined = p.boot, p.boot, p.seq, now, p.turns
 	}
 	p.enqueue(pl)
-	if p.held || p.capacity.hold != nil {
+	if p.held {
 		p.wait(pl)
 		p.mu.Unlock()
 		return pl
 	}
 	turn := p.limiter.Reserve(now)
+	if p.capacity.hold != nil {
+		p.wait(pl)
+		p.mu.Unlock()
+		return pl
+	}
 	if !turn.After(now) {
 		p.letOut(pl, now, p.turns-pl.joined, 0)
 		p.mu.Unlock()
