@@ -951,7 +951,8 @@ pg-statements.json fields:
   each step as its name, its microseconds and its outcome, with no words, filters or caller;
   quoted_parts counts the words' parts in quotes, phrase_parts those of two or more words, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
-  got a connection.
+  got a connection; degraded and degraded_cause are empty for an answer that was not marked, and
+  where the table has no such columns.
   `+lateJobsStartFile+` and `+lateJobsEndFile+`, beside this file, are loadgen late-jobs' counts of the
   overdue background work, each on a connection of its own: the first as soon as -meta names the
   window's start, so that it costs the window little, and the second once this file is written. A

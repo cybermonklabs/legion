@@ -188,7 +188,8 @@ func readSlotSearches(step string) (searches []slotSearch, unread int, err error
 	defer func() { _ = f.Close() }()
 	r := csv.NewReader(f)
 	header, err := r.Read()
-	if err != nil || !slices.Equal(header, searchRecordsColumns) && !slices.Equal(header, searchRecordsColumns[:searchRecordsColumnsBeforeLists]) {
+	former := slices.ContainsFunc(searchRecordsFormerColumns, func(n int) bool { return slices.Equal(header, searchRecordsColumns[:n]) })
+	if err != nil || !former && !slices.Equal(header, searchRecordsColumns) {
 		return nil, 0, fmt.Errorf("the columns of %s are %q (error: %v), not %q", searchRecordsFile, header, err, searchRecordsColumns)
 	}
 	column := func(record []string, name string) string {

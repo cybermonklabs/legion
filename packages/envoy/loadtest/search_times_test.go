@@ -147,7 +147,7 @@ func TestSearchTimesClassesALineOfServerLogAsItsWholeLine(t *testing.T) {
 			t.Fatalf("%s does not read", text)
 		}
 		extract, unlisted := x.next(line)
-		if unlisted != "" {
+		if len(unlisted) > 0 {
 			t.Fatalf("%s: %s is on no list", text, unlisted)
 		}
 		again, ok := parseRequestLine(time.Time{}, extract)
