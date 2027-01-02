@@ -217,6 +217,7 @@ type TestServerOptions struct {
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -410,6 +411,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,
@@ -540,6 +542,7 @@ func JoinOf(served *api.ServerForTest) func() {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	AwaitArchitectureImports(t, srv)
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -811,6 +814,16 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 		}
 	}
 	return nil, false
+}
+
+// AwaitArchitectureImports waits for a source import that is still running.
+func AwaitArchitectureImports(t testing.TB, srv *api.ServerForTest) {
+	t.Helper()
+	importer := api.ServerDepsForTest(srv).Architecture
+	if importer.Idle() {
+		return
+	}
+	testwait.Returns(t, "the architecture importer's imports to end", importer.Wait)
 }
 
 func AnotherProcess(t *testing.T, database *store.Store) http.Handler {

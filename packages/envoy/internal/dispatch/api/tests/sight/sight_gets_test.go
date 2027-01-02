@@ -24,10 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type sightLeftOut struct{ route, field, why string }
+type sightLeftOut struct {
+	route, field, why string
+	limitedOnly       bool
+}
 
 var sightUnshown = []sightLeftOut{
-	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone"},
+	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone", false},
+	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
+	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 }
 
 type sightGets struct {
@@ -39,6 +44,15 @@ type sightGets struct {
 	compared      map[string]map[string]bool
 	telling       map[string]bool
 	lacks         map[string]*sightLack
+	last          *sightWhole
+}
+
+type sightWhole struct {
+	body          string
+	sent          []string
+	present, held []string
+	answer        any
+	within        map[string][]string
 }
 
 type sightLack struct {
@@ -166,13 +180,42 @@ func sightHolds(text, word string) bool {
 	return strings.Contains(text, word) && apitest.WithoutEcho(text, word) != text
 }
 
-func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidden bool) (held bool, lacks map[string][]string) {
-	all, text := apitest.SightText(whole), apitest.SightText(got)
-	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(all, word) })
-	if len(present) == 0 {
+func (g *sightGets) readWhole(call apitest.SightCall, body string) *sightWhole {
+	if g.last != nil && g.last.body == body && slices.Equal(g.last.sent, call.Sent) {
+		return g.last
+	}
+	text := apitest.SightText(body)
+	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(text, word) })
+	g.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
+	if len(present) > 0 {
+		g.last.held, g.last.answer = sightHeld(present, call, body), sightDecoded(body)
+	}
+	return g.last
+}
+
+func (w *sightWhole) wordsIn(value string) []string {
+	words, read := w.within[value]
+	if !read {
+		words = slices.DeleteFunc(slices.Clone(w.present), func(word string) bool { return !sightHolds(value, word) })
+		w.within[value] = words
+	}
+	return words
+}
+
+func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden bool) (held bool, lacks map[string][]string) {
+	whole := g.readWhole(call, body)
+	if len(whole.present) == 0 {
 		return false, nil
 	}
-	words, given := sightHeld(present, call, whole), sightRowsByList(got)
+	text, given, shown := apitest.SightText(got), sightRowsByList(got), map[string]bool{}
+	shows := func(word string) bool {
+		holds, read := shown[word]
+		if !read {
+			holds = sightHolds(text, word)
+			shown[word] = holds
+		}
+		return holds
+	}
 	lacks = map[string][]string{}
 	lack := func(word, path string) {
 		if field := sightStableField(path); !slices.Contains(lacks[word], field) {
@@ -181,7 +224,7 @@ func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidde
 	}
 	row := func(path string, value any) {
 		name := sightRowName(value)
-		if text, plain := value.(string); name == "" || plain && !slices.Contains(present, text) {
+		if text, plain := value.(string); name == "" || plain && !slices.Contains(whole.present, text) {
 			return
 		}
 		held = true
@@ -209,23 +252,20 @@ func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidde
 				tells = true
 			}
 		case string:
-			for _, word := range present {
-				if !sightHolds(value, word) {
-					continue
-				}
+			for _, word := range whole.wordsIn(value) {
 				tells = true
-				if !slices.Contains(words, word) {
+				if !slices.Contains(whole.held, word) {
 					continue
 				}
 				held = true
-				if !sightHolds(text, word) {
+				if !shows(word) {
 					lack(word, path)
 				}
 			}
 		}
 		return tells
 	}
-	walk("", sightDecoded(whole))
+	walk("", whole.answer)
 	return held, lacks
 }
 
@@ -316,6 +356,9 @@ func (g *sightGets) pastClosedReads(reader sightCaller, whole, got string) (stri
 }
 
 func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, target string, response *httptest.ResponseRecorder) bool {
+	if sightIsADaemon(reader.who) && sightRefusedByItsRule(route, apitest.SightCall{Target: target}, response) {
+		return true
+	}
 	code := apitest.GateRefusalOf(response).Code
 	switch {
 	case response.Code == http.StatusForbidden && code == apicode.RestrictedMember.V1Name():
@@ -330,9 +373,9 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	return false
 }
 
-func (g *sightGets) mayLack(route, field string) bool {
+func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
 	for _, one := range sightUnshown {
-		if one.route == route && strings.HasPrefix(field, one.field) {
+		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
 			g.needed[one] = true
 			return true
 		}
@@ -369,7 +412,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) })
 	})
 	if len(lacks) == 0 {
 		return
@@ -400,7 +443,7 @@ func (g *sightGets) report(t *testing.T, world sightWorld, mine map[string]bool,
 			continue
 		}
 		missed := slices.DeleteFunc(world.readers(), func(who string) bool {
-			return who == sightMember || who == sightLimitedUnseeingReader || g.compared[name][who]
+			return who == sightMember || who == sightLimitedUnseeingReader || sightIsADaemon(who) || g.compared[name][who]
 		})
 		if len(missed) > 0 {
 			fmt.Printf("NOT COMPARED\t%s\t%s\n", name, strings.Join(missed, " "))

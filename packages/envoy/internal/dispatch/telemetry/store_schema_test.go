@@ -195,6 +195,8 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	if before := count(t, store, ciRows); before != 0 {
 		t.Fatalf("control: events.ci_jobs holds %d of the CI case's rows before its stream exists", before)
 	}
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	// The input tries again at least once a second, so 30 s is a reader that logs no failed connect.
 	waited := time.Now()
 	absent := testwait.Until(t, "two failed connects of the reader's CI input while the CI stream is absent", func() (int, bool) {
