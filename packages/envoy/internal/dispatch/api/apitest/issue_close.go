@@ -21,6 +21,14 @@ func VerifyFixturePullRepository(t *testing.T, database *store.Store, repo strin
 		 where repo = $1 and number = $2`, repo, number)
 }
 
+// HoldFixtureSignedLaunchObservation seeds an already ingested pull for tests of later operations.
+func HoldFixtureSignedLaunchObservation(t *testing.T, database *store.Store, repo string, number int) {
+	t.Helper()
+	SeedExec(t, database, "the fixture's signed launch observation", `
+		update pull_request_heads h set signed_launch_observation = `+store.PullRequestLaunchObservation+`
+		where h.repo = $1 and h.number = $2`, repo, number)
+}
+
 const CloseDocumentCheck = ":::check{#d1 when=\"default_branch\"}\nThe trunk carries the document.\n:::\n"
 
 func CloseTask(id string, fields map[string]any) map[string]any {

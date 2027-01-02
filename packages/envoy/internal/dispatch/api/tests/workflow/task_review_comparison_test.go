@@ -196,6 +196,15 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: readiness,
 				Repository: repo, Revision: head, PullRequest: number}
+			apitest.WantStatus(t, "refuse the cached launch head before signed intake", f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict)
+			if githubReads.Load() != 0 || comparisons.Load() != 0 {
+				t.Fatal("a launch without signed proof queried the provider or the comparison worker")
+			}
+			observe := signedPullConsumer(t, f, false, base)
+			observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), time.Now().UTC().Truncate(time.Second).Add(time.Second),
+				"opened", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
+					fields["sha"], fields["ref"] = head, "review-evidence"
+				})
 			apitest.WantStatus(t, "a person cannot ask for the launch comparison", f.Call(t, http.MethodPut, path, testserver.TourPerson("alice"), input), http.StatusForbidden)
 			wrong := input
 			wrong.PullRequest, wrong.Revision = number+1, unassigned
@@ -274,16 +283,15 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				t.Fatalf("first launch differs from the planned checkout: %+v", first)
 			}
 			wantRepositoryID, wantPullID := repositoryID, mergewindowtest.PullRequestID(number)
-			switch scenario {
-			case "wrong_identity", "wrong_pull_identity", "wrong_head",
-				"legacy_assignment_without_original_ids", "legacy_assignment_provider_replaced_pull":
-				wantRepositoryID, wantPullID = 0, 0
+			wantComparisonReads := int64(1)
+			if scenario == "no_worker" {
+				wantComparisonReads = 0
 			}
 			if p := first.Placement; p.RepositoryID != wantRepositoryID || p.PullID != wantPullID {
 				t.Fatalf("first reviewer placement identity = (%d, %d), want (%d, %d)", p.RepositoryID, p.PullID, wantRepositoryID, wantPullID)
 			}
-			if githubReads.Load() != 1 {
-				t.Fatalf("first launch read GitHub %d times, want one", githubReads.Load())
+			if githubReads.Load() != wantComparisonReads {
+				t.Fatalf("first launch made %d reads for comparison, want %d", githubReads.Load(), wantComparisonReads)
 			}
 			if time.Since(started) >= 9*time.Second {
 				t.Fatal("the comparison exhausted the launch confirmation window")
@@ -356,7 +364,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			if replay.Placement == nil || *replay.Placement != *first.Placement {
 				t.Fatalf("replay changed the original review placement from %+v to %+v", first.Placement, replay.Placement)
 			}
-			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
+			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != wantComparisonReads {
 				t.Fatalf("retry did not replay the original comparison, got %+v; provider reads=%d", replay.ReviewComparison, githubReads.Load())
 			}
 			if first.PrecedingReview != nil && (replay.PrecedingReview == nil ||
@@ -366,7 +374,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			}
 			h.Exec(`update workflow_run_launches set review_comparison=null where issue_key=$1 and run_id=$2 and launch=1`, f.Issue.Key, attempt)
 			_, retained := confirm()
-			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
+			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != wantComparisonReads {
 				t.Fatalf("previously bound launch changed after upgrade: %+v, provider reads=%d", retained, githubReads.Load())
 			}
 		})
@@ -397,6 +405,7 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 		f.ServeTaskPullIdentity(apitest.SettlementRepo, otherPull)
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, otherPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, otherPull)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, otherPull)
 		tasks = append(tasks, map[string]any{"id": "other", "role": "implementer", "merges": true, "pull_request": otherPull})
 		review["needs"] = []string{"other"}
 	}

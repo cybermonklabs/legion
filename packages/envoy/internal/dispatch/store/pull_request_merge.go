@@ -214,6 +214,10 @@ var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.ba
 const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,
 	(p.base_ref <> '') desc, p.repo collate "C"`
 
+// PullRequestLaunchObservation is the exact pull epoch in h that a signed event can confirm.
+const PullRequestLaunchObservation = `jsonb_build_array(lower(h.repo), h.number, h.pull_repository_id,
+	h.pull_request_id, h.head_sha, h.head_ref, h.base_ref, h.state, extract(epoch from h.event_at))`
+
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.

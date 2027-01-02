@@ -83,6 +83,9 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			apitest.WantStatus(t, "select the original work", rig.Call(t, http.MethodPut, plan, rig.Daemon, map[string]any{
 				"source": "owner", "generation": 1, "artifact_id": doc, "version": 1, "tasks": []map[string]any{obsolete, keeper},
 			}), http.StatusOK)
+			if tc.bound {
+				apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, apitest.DispositionRepo, pull)
+			}
 
 			// The architect of the original work is replaced before the owner cancels it.
 			setArchitect := func(name string) {

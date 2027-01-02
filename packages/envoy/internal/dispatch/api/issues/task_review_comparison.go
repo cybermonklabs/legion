@@ -50,6 +50,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	var comparison *report.ReviewComparison
 	var reviewPlacement *report.Placement
 	var identity *workflowstore.ReviewPullIdentity
+	var assigned bool
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
@@ -110,6 +111,14 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		comparison = workflow.ReviewComparisonSubject(a, placement)
 		if comparison != nil {
 			reviewPlacement = placement
+			assigned = assignedReviewPull(a, opening)
+			if assigned {
+				if mayTakeNewTaskPlace(a, turn) && placement.RepositoryID > 0 && placement.PullID > 0 {
+					identity = &workflowstore.ReviewPullIdentity{Observed: workflowstore.ReportPullIdentity{
+						RepositoryID: placement.RepositoryID, PullID: placement.PullID}}
+				}
+				return nil
+			}
 			identity, err = workflow.ReviewLaunchPullIdentity(ctx, tx, a, placement, opening)
 			return err
 		}
@@ -125,7 +134,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if identity == nil {
 		return nil
 	}
-	asked := reviewLaunchQuestion{comparison: *comparison, placement: *reviewPlacement, identity: *identity}
+	asked := reviewLaunchQuestion{comparison: *comparison, placement: *reviewPlacement, identity: *identity, assigned: assigned}
 	write.review, err = core.FirstAnswer(ctx, asked, func() (reviewLaunchProof, error) {
 		return s.proveReviewLaunch(ctx, asked, write.review.comparisonSupported), nil
 	})
@@ -137,6 +146,7 @@ type reviewLaunchQuestion struct {
 	comparison report.ReviewComparison
 	placement  report.Placement
 	identity   workflowstore.ReviewPullIdentity
+	assigned   bool
 }
 
 type reviewLaunchProof struct {
@@ -152,7 +162,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	comparison, identity := &asked.comparison, asked.identity
 	proof := reviewLaunchProof{comparison: comparison, comparisonSupported: supported}
 	compare := supported && comparison.Base != ""
-	if !compare && !identity.CanPost {
+	if !compare && (asked.assigned || !identity.CanPost) {
 		return proof
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -183,7 +193,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	if err != nil {
 		return proof
 	}
-	if identity.CanPost {
+	if !asked.assigned && identity.CanPost {
 		proved := asked.placement
 		proved.RepositoryID, proved.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
 		proof.pull = &proved
@@ -214,6 +224,10 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	return proof
 }
 
+func assignedReviewPull(attempt *workflowstore.TaskAttempt, opening *report.ResultPullRequest) bool {
+	return opening == nil && attempt.PreparedPlacement == nil && attempt.Definition.PullRequest > 0
+}
+
 func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, workflow *workflowstore.TaskWorkflow,
 	attempt *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn, placement *report.Placement, opening *report.ResultPullRequest) (*report.Placement, error) {
 	if latest := attempt.LatestLaunch(); latest != nil && turn.Number <= latest.Number {
@@ -223,6 +237,9 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 		return placement, nil
 	}
 	if _, production := workflow.ProductionSource(attempt); production {
+		return placement, nil
+	}
+	if assignedReviewPull(attempt, opening) && placement.RepositoryID > 0 && placement.PullID > 0 {
 		return placement, nil
 	}
 	next := *placement

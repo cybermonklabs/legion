@@ -613,6 +613,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			if err := writeCommitReadMark(ctx, tx, head, true, nil); err != nil {
 				return headWritten{}, err
 			}
+			if err := recordSignedLaunchObservation(ctx, tx, head); err != nil {
+				return headWritten{}, err
+			}
 		}
 		if overtaken {
 			if err := oweChangedHeadReads(ctx, tx, head, true); err != nil {
@@ -642,6 +645,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	if err := writeCommitReadMark(ctx, tx, head, applied, idsBefore); err != nil {
 		return headWritten{}, err
+	}
+	if head.FromEvent && !overtaken {
+		if err := recordSignedLaunchObservation(ctx, tx, head); err != nil {
+			return headWritten{}, err
+		}
 	}
 	if applied {
 		if head.windowClaimRead {
@@ -691,6 +699,20 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	return written, nil
+}
+
+func recordSignedLaunchObservation(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	if head.PullRepositoryID <= 0 || head.PullRequestID <= 0 || head.EventAt == nil || head.BaseRef == "" || head.HeadRef == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		update pull_request_heads h set signed_launch_observation = `+store.PullRequestLaunchObservation+`
+		where h.repo = $1 and h.number = $2
+		  and (h.pull_repository_id, h.pull_request_id, h.head_sha, h.head_ref, h.base_ref, h.state, h.event_at)
+		      = ($3, $4, $5, $6, $7, $8, $9)
+		  and h.signed_launch_observation is distinct from `+store.PullRequestLaunchObservation,
+		head.Repo, head.Number, head.PullRepositoryID, head.PullRequestID, head.HeadSHA, head.HeadRef, head.BaseRef, head.State, head.EventAt)
+	return err
 }
 
 const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`

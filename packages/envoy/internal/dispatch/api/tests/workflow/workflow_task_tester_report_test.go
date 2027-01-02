@@ -1527,6 +1527,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2, strings.Repeat("c", 40), "open", f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
 	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},

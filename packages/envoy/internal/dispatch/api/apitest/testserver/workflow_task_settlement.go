@@ -39,6 +39,7 @@ func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlem
 	}
 	apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	return TaskSettlementFixture{rig, delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, core.CheckStatesHooksForTest{}), uuid.NewString()}
 }
 

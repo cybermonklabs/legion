@@ -243,6 +243,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflo
 	task := workflowstore.PlanTask(a.Definition)
 	plannedPull := !production && opening == nil && assigned != nil &&
 		(task.Checking() || task.Role == "implementer" || task.Type == "implementation")
+	requiresSignedAssignment := plannedPull && mayTakeNewTaskPlace(a, turn)
 	if plannedPull && a.BoundPull != nil {
 		assigned.RepositoryID, assigned.PullID = a.BoundPull.RepositoryID, a.BoundPull.PullID
 	} else if plannedPull {
@@ -257,7 +258,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflo
 		if saved != nil && saved.Placement != nil && saved.Placement.PullRequest == assigned.Number &&
 			saved.Placement.RepositoryID > 0 && saved.Placement.PullID > 0 {
 			assigned.RepositoryID, assigned.PullID = saved.Placement.RepositoryID, saved.Placement.PullID
-		} else if mayTakeNewTaskPlace(a, turn) {
+		} else if requiresSignedAssignment {
 			identity, err := assignedTaskPullIdentity(ctx, tx, workflow.Issue, project, *assigned)
 			if err != nil {
 				return nil, err
@@ -282,6 +283,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflo
 			current, err := pullHead(subject)
 			if err != nil {
 				return nil, err
+			}
+			if requiresSignedAssignment && !current.SignedLaunchObservation {
+				return nil, conflictingReportPull(assigned, "Dispatch has not recorded a signed event for the assigned pull's current head and base")
 			}
 			if !production {
 				currentRepository = current.Repository

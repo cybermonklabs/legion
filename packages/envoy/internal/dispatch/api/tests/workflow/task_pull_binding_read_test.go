@@ -133,6 +133,7 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 				tasks = append(tasks, map[string]any{"id": "inspect", "role": "implementer", "merges": false})
 			}
 			rig.SetPlan(t, tasks...)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, 73)
 			switch tc.name {
 			case "absent observation":
 				apitest.SeedExec(t, rig.Database, "remove the exact base observation", `
