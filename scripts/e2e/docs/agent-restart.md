@@ -36,6 +36,7 @@ It says UNKNOWN when it saw nothing for more than a minute, in `cannot-start` an
 It also says so when a message has no answer of Envoy yet, in `cannot-start` and `no-controller` one to the controller, and in `no-daemon` when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, and a suspended pod.
+[`agent-suspend-setting.ts`](agent-suspend-setting.md) prints whether the daemon of a project can suspend a pod; where none can, the check needs no run with a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
