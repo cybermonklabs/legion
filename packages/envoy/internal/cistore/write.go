@@ -56,6 +56,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				return spent(attempt, retryErr)
 			}
 			if down {
+				s.answerLockHolders(b, retryErr)
 				s.letRoleGo(key, b)
 			}
 			if !s.reconnected(ctx, deadline, retryErr) {

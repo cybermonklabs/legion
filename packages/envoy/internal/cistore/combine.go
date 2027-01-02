@@ -124,6 +124,7 @@ func (s *Store) passLeadLocked(key string, c *keyCombiner, own *pendingMutation)
 
 func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	if len(c.queue) > 0 {
+		c.vacant = false
 		c.queue[s.nextLead(c.queue)].done <- combineOutcome{lead: true}
 		return
 	}
@@ -234,6 +235,24 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	written = s.write(ctx, identity, &b)
 	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
 	return ownChanged, b.mayHaveCreated || b.short && written == nil && own.note != pendingJobsNote, err
+}
+
+func (s *Store) answerLockHolders(b *batch, err error) {
+	if b.combiner == nil {
+		return
+	}
+	s.combineMu.Lock()
+	defer s.combineMu.Unlock()
+	for i := len(b.pending) - 1; i >= 0; i-- {
+		pending := b.pending[i]
+		if pending.ctx == nil || !bus.LockHeld(pending.ctx) {
+			continue
+		}
+		changed, failed := b.answer(i, err)
+		pending.done <- combineOutcome{err: failed, changed: changed}
+		b.pending = slices.Delete(b.pending, i, i+1)
+		b.changed = slices.Delete(b.changed, i, i+1)
+	}
 }
 
 func (s *Store) letRoleGo(key string, b *batch) {

@@ -56,7 +56,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if !IsConnectionDown(err) && !errors.Is(err, errKVRewatched) || s.clock.Now().After(deadline) {
 			return err
 		}
-		if !s.reconnected(ctx, deadline, err) && s.clock.Sleep(ctx, casBackoff(attempt)) != nil {
+		if !s.reconnected(ctx, deadline, err) && s.clock.Sleep(ctx, casBackoff(attempt)) != nil || s.clock.Now().After(deadline) {
 			return err
 		}
 	}

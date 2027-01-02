@@ -14,11 +14,11 @@ body: |-
   was then never announced. Now any later write of a record whose completed suite is short of its
   re-run's jobs reads those attempts again, also after a restart.
   In the listener, a write that waits for the connection lets other writes of the same CI record
-  go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
+  go first, and answers at once each observation in its batch whose caller holds a lock. A re-run job's attempt that GitHub reports before its commit has a record is noted once
   the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not
   wait for it. Before, the listener answered that delivery with a 503, or kept the others waiting.
   When the listener loses the release of a claim on a head that is no longer ready to settle, it
-  releases the claim a second later. `checks verify gave up` is now logged when the write that gives
+  releases the claim again at the summary loop's next pass, one second later by default. `checks verify gave up` is now logged when the write that gives
   up landed but its reply was lost, and its `verified` field comes from the record that write left,
   not from the listener's older copy.
 time: 2026-12-28T09:01:00Z

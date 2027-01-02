@@ -440,6 +440,9 @@ func TestARetirementLostWithItsConnectionKeepsTheRequestForALaterVerifyPass(t *t
 				!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
 				t.Fatalf("the verify pass logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
 			}
+			if failed, held := d.reconciler.verifyFailed[verifyHeadKey(request.Head)]; held && failed.storageFailed {
+				t.Fatalf("the verify pass counted the retirement whose record read the drop lost as a failed storage operation: %+v", failed)
+			}
 			if state, _, _ := d.record(); state.VerifyStopped != "" {
 				t.Fatalf("the retirement whose record read the drop lost stopped the record %+v", state)
 			}
