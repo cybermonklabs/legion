@@ -1440,6 +1440,8 @@ const (
 )
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, start missedStopFrom) error {
+	recoveringIssues.Store(snapshot.Issue, true)
+	defer recoveringIssues.Delete(snapshot.Issue)
 	if q.work.records == nil {
 		return nil
 	}
@@ -1948,6 +1950,8 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
 func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
+	recoveringIssues.Store(snapshot.Issue, true)
+	defer recoveringIssues.Delete(snapshot.Issue)
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {

@@ -87,6 +87,8 @@ func (w *workflowRuntime) finalWriteCovers(key record.LaunchKey, boundary time.T
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 const skippedReadLine = "workflow: a fact sent no read to a starting agent"
 
+var recoveringIssues sync.Map
+
 func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.FactAgents) *workflow.FactTotals {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
@@ -121,7 +123,8 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 			}
 		}
 	}
-	observed := factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+	_, recovering := recoveringIssues.Load(issue)
+	observed := factTotalsObserver{issue: issue, boundary: boundary, recovering: recovering, started: func(key record.LaunchKey) {
 		mu.Lock()
 		reading[key.Claim] = key.Generation
 		mu.Unlock()
@@ -285,6 +288,7 @@ type factTotalsObserver struct {
 	observe     func(record.LaunchKey, *record.LaunchRead) func()
 	skipBooting func(record.LaunchKey) bool
 	only        record.LaunchKey
+	recovering  bool
 }
 
 func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
@@ -377,6 +381,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		defer cancel(nil)
 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
 		defer bound.Stop()
+		if observed.recovering {
+			early := time.AfterFunc(250*time.Millisecond, func() { cancel(errTotalsBound) })
+			defer early.Stop()
+		}
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
