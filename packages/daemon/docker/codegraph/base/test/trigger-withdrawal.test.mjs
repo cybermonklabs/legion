@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { indexName, ROLE_NAME, usableEntries } from "../lib/model.mjs";
 import { readJson } from "../lib/store.mjs";
-import { commitWithdrawn } from "../lib/withdraw.mjs";
+import { commitWithdrawn, withdrawnCommitName } from "../lib/withdraw.mjs";
 import { withdrawalName } from "../trigger.mjs";
 import { env as toolEnv } from "./helpers.mjs";
 import {
@@ -155,4 +155,27 @@ test("a generation withdrawal is done in a bucket that holds no index of the eng
   );
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
+});
+
+test("withdraw records the exact reason and requester of the item, through Kubernetes' argument expansion", async (t) => {
+  const w = await world(t);
+  const item = {
+    ...commitItem(),
+    reason: `--reason $ $$ $(POD_UID) $$(POD_UID) "double" 'single'\nsecond line $`,
+    requestedBy: "--requested-by $(POD_NAMESPACE)$$(x)$",
+  };
+  assert.deepEqual((await w.pass([item])).made, [withdrawalName({ item, attempt: 1 })]);
+  assert.deepEqual(await w.run(), ["Complete"]);
+  for (const bucket of REGIONS) {
+    const mark = await readJson(
+      w.backend,
+      bucket,
+      withdrawnCommitName(LEGION.repo, LEGION.repositoryId, C)
+    );
+    assert.deepEqual(
+      [mark.value.reason, mark.value.requestedBy],
+      [item.reason, item.requestedBy],
+      bucket
+    );
+  }
 });

@@ -33,10 +33,12 @@ import {
 } from "../trigger.mjs";
 import { TOOL, tmpdir, env as toolEnv } from "./helpers.mjs";
 import {
+  argsAsRun,
   ENGINE_A,
   fakeGitHub,
   INFRA,
   image,
+  kubeExpand,
   LEGION,
   origin,
   publishEntry,
@@ -898,6 +900,42 @@ describe("the withdrawal Job", () => {
       onExitCodes: { containerName: "withdraw", operator: "NotIn", values: [0] },
     });
     assert.doesNotMatch(JSON.stringify(job), /secret|projected|hostPath|--backend|TEST_ACCOUNT/i);
+  });
+
+  test("the pod receives the exact reason and requester through Kubernetes' $(NAME) and $$ expansion", async () => {
+    const reason = `--reason $ $$ $(POD_UID) $$(POD_UID) "double" 'single'\nsecond line $`;
+    const requestedBy = "--requested-by $(POD_NAMESPACE)$$(x)$";
+    // The fake expands what Kubernetes expands: the text as written would reach the pod changed.
+    assert.notEqual(kubeExpand(reason, { POD_UID: "uid" }), reason);
+    assert.notEqual(kubeExpand(requestedBy, { POD_NAMESPACE: "builds" }), requestedBy);
+    const item = genItem({ reason, requestedBy });
+    const kube = fakeKube();
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [item],
+      indexes: G1_USABLE,
+      kube,
+    }).tick();
+    const [made] = kube.state.created;
+    made.metadata.uid = crypto.randomUUID();
+    assert.deepEqual(argsAsRun(made), [
+      "withdraw",
+      "--repo",
+      LEGION.repo,
+      "--repository-id",
+      "1146927990",
+      "--engine",
+      E1.hash,
+      "--generation",
+      G1,
+      "--reason",
+      reason,
+      "--requested-by",
+      requestedBy,
+      "--production-buckets",
+      `${PAIR.west},${PAIR.central}`,
+    ]);
   });
 });
 

@@ -351,16 +351,16 @@ export function withdrawRunner({ buckets, env }) {
     });
 }
 
-// Runs a builder Job as its pod would: codegraph-base build with the Job's own arguments, as the builder's account,
-// with the engine its image names, the file:// buckets and the origin. The Job's --workdir is the pod's; this one is
-// a directory here.
+// Runs a builder Job as its pod would: codegraph-base build with the arguments the pod receives, as the builder's
+// account, with the engine its image names, the file:// buckets and the origin. The Job's --workdir is the pod's; this
+// one is a directory here.
 export function builderRunner({ engines, buckets, origin: source, env }) {
   const roots = Object.fromEntries(engines.map((engine) => [engine.image, engine.root]));
   return (job) => {
     const [container] = job.spec.template.spec.containers;
     const root = roots[container.image];
     if (!root) throw new Error(`no engine for image ${container.image}`);
-    const args = [...container.args];
+    const args = argsAsRun(job);
     args[args.indexOf("--workdir") + 1] = tmpdir("cgb-scratch.");
     args.push(
       "--backend",

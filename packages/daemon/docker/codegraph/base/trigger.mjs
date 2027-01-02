@@ -79,6 +79,10 @@ const shortEngine = (hash) => hash.slice(0, 32);
 const jobKey = (engine, commit) =>
   crypto.createHash("sha256").update(`${engine}:${commit}`).digest("hex").slice(0, 16);
 
+// An arg that the container receives as written: Kubernetes replaces $(NAME) in an arg with the container's variable
+// NAME and $$ with $, so each $ is written twice.
+const literalArg = (arg) => arg.replaceAll("$", () => "$$");
+
 // The name's stem, cgb-<repository ID>-<key>-, names (repository, engine, commit); the attempt follows it.
 export function jobStem({ repositoryId, engine, commit }) {
   if (!REPOSITORY_ID.test(String(repositoryId)))
@@ -162,6 +166,7 @@ function builderAccountJob({
             {
               ...container,
               command: ["/opt/codegraph/bin/codegraph-base"],
+              args: container.args.map(literalArg),
               env: [
                 { name: "HOME", value: "/tmp" },
                 field("POD_JOB_NAME", "metadata.labels['batch.kubernetes.io/job-name']"),
