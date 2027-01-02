@@ -188,6 +188,7 @@ type mixTargetCheck struct {
 	LeftOut      []mixLeftOut     `json:"left_out,omitempty"`
 	PersonClaims *mixPersonClaims `json:"person_claims,omitempty"`
 	ItemDraws    []routeItemDraw  `json:"item_draws,omitempty"`
+	ItemPolls    *mixItemPolls    `json:"item_polls,omitempty"`
 
 	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
 }
@@ -212,6 +213,7 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 		return mixTargetCheck{}, fmt.Errorf("connect to the copy: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	s.opt.loadSeconds = warmup.Seconds() + s.plannedLoadSeconds(window)
 	if len(s.opt.rosterIDs) == 0 && s.registered < s.sessions {
 		// The run makes this list later (loadgen roster-sessions), and its author-bound pools hold the listed authors' items alone.
 		authors, err := loadRosterAuthors(ctx, conn, s)
@@ -248,7 +250,8 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 		return p.refill(rows), nil
 	})
 	return mixTargetCheck{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, WarmupS: warmup.Seconds(), DurationS: window.Seconds(),
-		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, PersonClaims: pools.personClaims, EditDocuments: planned.editDocuments(), ItemDraws: planned.itemDraws}, err
+		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, PersonClaims: pools.personClaims, EditDocuments: planned.editDocuments(), ItemDraws: planned.itemDraws,
+		ItemPolls: planned.itemPolls(planned.sessionIDs())}, err
 }
 
 func runMixTargets(args []string) error { return mixTargetsCommand(args, os.Stdout) }
