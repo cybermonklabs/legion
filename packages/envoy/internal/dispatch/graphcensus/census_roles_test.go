@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -342,17 +343,13 @@ func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by mo
 		}
 		text := "[@Reviewer](dispatch://role/" + role + ") please confirm the first region."
 		answer := model.AskAnswer{User: by.ID, Selected: []string{}, Text: &text, At: time.Now().UTC()}
-		encoded, err := json.Marshal(answer)
-		if err != nil {
-			return model.Event{}, err
-		}
 		ask := model.Ask{IssueKey: new(key), Author: by, Question: "Which region goes first?", State: "answered", Answer: &answer}
 		if err := tx.QueryRow(ctx, `
-			insert into asks (issue_key, author, question, state, answer) values ($1, $2, $3, 'answered', $4)
-			returning id::text
-		`, key, author, ask.Question, encoded).Scan(&ask.ID); err != nil {
+			insert into asks (issue_key, author, question) values ($1, $2, $3) returning id::text
+		`, key, author, ask.Question).Scan(&ask.ID); err != nil {
 			return model.Event{}, err
 		}
+		facts.Settle(t, tx, ask.ID, "answered", answer, nil)
 		return model.Event{
 			IssueKey: new(key), Type: "ask.answered", Actor: by,
 			Payload: model.AskAnsweredEventPayload{

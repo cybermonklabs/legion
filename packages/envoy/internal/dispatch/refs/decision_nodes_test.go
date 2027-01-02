@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -119,12 +120,12 @@ func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) s
 	t.Helper()
 	const id = "7c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"
 	if _, err := d.database.Pool.Exec(context.Background(), `
-		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, created_at, state, answer)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5, 'answered',
-		        jsonb_build_object('user', 'bob', 'selected', '[]'::jsonb, 'at', $5::timestamptz))
+		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, created_at)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5)
 	`, id, d.issue, d.artifact, blockID, at); err != nil {
 		t.Fatalf("insert the answered ask: %v", err)
 	}
+	facts.Settle(t, d.database.Pool, id, "answered", model.AskAnswer{User: "bob", Selected: []string{}, At: at}, nil)
 	return id
 }
 
