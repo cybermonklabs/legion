@@ -77,6 +77,7 @@ import {
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
+import { isCommandBody } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
@@ -1126,7 +1127,7 @@ export function createClaudeRecordDelivery(
                 tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
               },
               leftOut: () => {
-                const isCommand = candidate.body.startsWith("/")
+                const isCommand = isCommandBody(candidate.body)
                 tellStopped(candidate, isCommand ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED)
               },
               state: "waiting",
@@ -1292,7 +1293,7 @@ export function createClaudeRecordDelivery(
           kind: "turn",
           turn: { kind: "refused", work: () => settledWork(refuse(target, reason)) },
         })
-        if (target.mode !== "btw" && slashCommandFrom(target.body) !== undefined) {
+        if (target.mode !== "btw" && isCommandBody(target.body)) {
           for (const { payload } of view.attempts.values()) {
             if (
               payload.takenAt === undefined ||
@@ -1521,7 +1522,8 @@ export function createClaudeRecordDelivery(
             if (stopped !== undefined) return stopped
             lifetime.started()
             const name =
-              slashCommandFrom(command.command) ?? slashCommandFrom(target.body) ?? command.command
+              slashCommandFrom(command.command) ??
+              (command.command.startsWith("!") ? "Shell command" : "Command")
             const answer = { body: `${name}: ${COMMAND_RESULT_NOT_KNOWN}`, followUp: true }
             return await runtime.answerOnce(identity, target, answer, (result, client) =>
               input.reply(target, result, recipient, client),
