@@ -131,8 +131,6 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	}
 }
 
-// ending is the routes that the package declares, with those of names ended, or all of them where it
-// gets no name.
 func ending(names ...string) core.RouteRegistriesForTest {
 	ends := func(name string) bool { return len(names) == 0 || slices.Contains(names, name) }
 	var rows []func(*core.Server) core.RouteRow

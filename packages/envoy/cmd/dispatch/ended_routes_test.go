@@ -22,8 +22,6 @@ const pageUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML
 
 var (
 	byATest = http.Header{testcall.Header: {testcall.Value}}
-	// byNoName is what merge-bot-check, envoy-agent and the daemon's rank readers send: Go names them
-	// Go-http-client, as it names a test that says nothing of itself.
 	byNoName   = http.Header{}
 	byPrograms = map[string]http.Header{
 		"a program without a name": byNoName,
@@ -38,8 +36,6 @@ var (
 	pathValue = regexp.MustCompile(`\{[^}]*\}`)
 )
 
-// endedAnswerOf is the status and the code that an address answers a request with. It reads the body of a
-// refusal alone, since a stream of an old handler has no end.
 func endedAnswerOf(t *testing.T, process *dispatchProcess, method, path string, from http.Header) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, process.url(path), strings.NewReader("{}"))
