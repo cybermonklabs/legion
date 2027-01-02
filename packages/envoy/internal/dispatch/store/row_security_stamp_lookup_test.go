@@ -37,7 +37,11 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 		if source.Table == "delivery_runs" && slices.Contains([]string{"delivery_changes", "deploys"}, child) && searchesEachRepository(t, plan) {
 			continue
 		}
-		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, "repo") {
+		broad := []string{"repo"}
+		if source.Table == "repo_projects" {
+			broad = nil
+		}
+		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
 			problems = append(problems, fmt.Sprintf("%s reads %s on %s: %s", child, source.Table, source.Join, problem))
 		}
 	}
