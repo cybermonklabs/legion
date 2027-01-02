@@ -1730,6 +1730,7 @@ bun_test(
             "--split",
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"],
+        command_case = False,
         data = [":e2e_group_command"] + (
             glob(
                 [
@@ -1842,6 +1843,7 @@ filegroup(
             "$(rlocationpath :web_dist)",
             project,
         ] + specs,
+        command_case = False,
         data = [
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
@@ -1892,6 +1894,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
@@ -1912,6 +1915,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [
         "e2e/answer-parties.bus.e2e.ts",
         ":layout_postgres_template",
@@ -1935,6 +1939,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [
         _ENGINE_ALONE_SPEC,
         ":layout_postgres_template",
@@ -1964,6 +1969,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
@@ -1988,6 +1994,7 @@ bun_script_test(
     command = _BUILT + [
         "e2e/multiprocess-witness-run.sh",
     ],
+    command_case = False,
     data = _BUILT_DATA + [
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
@@ -2012,6 +2019,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
+    command_case = False,
     data = _BUILT_DATA + _REAL_BROWSER_DATA + [
         "e2e/sealed-browser-run.sh",
         ":e2e_group_command",
@@ -2082,6 +2090,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
             "e2e/going-card-ci.sh",
             models,
         ],
+        command_case = False,
         data = _BUILT_DATA + specs + [
             "e2e/going-card-ci.sh",
             ":e2e_harness_data",
@@ -2201,6 +2210,7 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
+        command_case = False,
         data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             ":e2e_group_inputs",
             "//packages/contracts:dist",
@@ -2280,6 +2290,7 @@ _VERIFIED_GITHUB_SHARDS = [
                 run["shards"],
             ),
         ] + run["specs"],
+        command_case = False,
         data = _VERIFIED_GITHUB_BUILT_DATA + _REAL_BROWSER_DATA + run["programs"] + [
             "e2e/multiprocess-run.sh",
             "e2e/run-signin-issuer.sh",
@@ -2522,6 +2533,7 @@ _CROSS_BUILD_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
+        command_case = False,
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
             ":cross-build-%s-pg.sha256" % build,
@@ -2600,9 +2612,11 @@ bun_script_test(
         "e2e/github-bodies-run.sh",
         "--project=chromium",
     ],
+    command_case = False,
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-bodies-run.sh",
+        "e2e/playwright-junit.sh",
         ":e2e_harness_data",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
@@ -2617,6 +2631,16 @@ bun_script_test(
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
+)
+
+filegroup(
+    name = "playwright_case_timing",
+    testonly = True,
+    srcs = [
+        "e2e/failure-reporter.ts",
+        "e2e/run-outcome.ts",
+    ],
+    visibility = ["//packages/design:__pkg__"],
 )
 
 visual_runtime(
@@ -2637,6 +2661,7 @@ bun_script_test(
         "e2e/visual-sandbox.sh",
         "$(rlocationpath :e2e_visual_runtime)",
     ],
+    command_case = False,
     data = _BUILT_DATA + [
         "e2e/visual.e2e.ts",
         "e2e/visual-sandbox.sh",
@@ -2709,6 +2734,7 @@ _LAYOUT_SHARDS = 30
             "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
             "--project=chromium-layout",
         ],
+        command_case = False,
         data = _LAYOUT_DATA,
         deadline = 59,
         directory = "packages/dispatch",
