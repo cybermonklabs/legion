@@ -949,7 +949,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
-      "Go modules compiled into /opt/legion/bin/envoy and /opt/legion/bin/envoy-agent" /in/go-notices-envoy \
+      "Go modules compiled into /opt/legion/bin/envoy-agent, and into /opt/legion/bin/envoy where the image builds envoy from source (a Legion CLI section below covers envoy when the platform package supplies it)" /in/go-notices-envoy \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "$@" \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \

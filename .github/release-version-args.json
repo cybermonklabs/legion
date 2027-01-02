@@ -24,8 +24,6 @@
       "packages/legion-cli/",
       "packages/envoy/",
       "packages/contracts/",
-      "go.work",
-      "go.work.sum",
       "scripts/go-third-party-notices.sh",
       "scripts/assemble-third-party-notices.sh",
       "tools/pinned/go-licenses/go.mod",
