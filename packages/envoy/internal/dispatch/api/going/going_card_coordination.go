@@ -31,10 +31,17 @@ func shortCardPerson(author model.Actor) string {
 	}
 }
 
+// cardPersonSQL is shortCardPerson of the jsonb SQL expression author.
+func cardPersonSQL(author string) string {
+	return `coalesce(lower(btrim(case when ` + author + ` ->> 'kind' = 'user' then ` + author + ` ->> 'id' else ` + author + ` ->> 'owner' end,
+      E' \t\n\x0b\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') collate "C"),
+    coalesce(` + author + ` ->> 'kind', '') || ':' || coalesce(` + author + ` ->> 'id', ''))`
+}
+
 var shortCardStopQuery = `select coalesce(
   (select coalesce(last.data->>'code', $2) from (` + graphstore.LastPartSQL("part.name, part.data", "$1::uuid") + `) last
      where last.name in (` + graphstore.TerminalFrameNamesSQL + `)),
-  case when exists (select 1 from going_request_facts newer where newer.card_person = r.card_person
+  case when exists (select 1 from ` + graphstore.LiveRunsSQL + ` newer where ` + cardPersonSQL("newer.author") + ` = ` + cardPersonSQL("r.author") + `
     and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid)) then $3 else '' end)
 from ` + graphstore.RunFactsSQL("$1::uuid") + ` r`
 

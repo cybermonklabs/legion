@@ -241,6 +241,13 @@ func RunFactsSQL(run string) string {
 	return `(select * from (select * from going_request_nodes where id = (` + run + `)::text offset 0) node where state <> '` + StateGone + `')`
 }
 
+// LiveRunsSQL reads the short answers that are not gone, each as its graph_nodes row states it. Only
+// graph_nodes_interaction_live fits it. Without "is true" graph_nodes_pkey fits too, and with statistics from a time of
+// few answers the planner takes that key and reads every interaction.
+const LiveRunsSQL = `(select id, made_by as author, made_at as created_at, (attributes ->> '` + AttributeEndsAt + `')::timestamptz as ends_at
+		from graph_nodes where (kind = '` + KindInteraction + `') is true and state <> '` + StateGone + `'
+		  and attributes ->> '` + AttributeSource + `' = '` + SourceGoingRequests + `')`
+
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
