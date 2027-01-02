@@ -612,6 +612,13 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 	}) {
 		t.Fatalf("the agent never said its commands were ready; the launcher's log:\n%s", log.String())
 	}
+	logAfterTheEnd := func() string {
+		testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+			_, err := os.Stat(filepath.Join("/proc", strconv.Itoa(roleInit)))
+			return err != nil
+		})
+		return log.String()
+	}
 	childWith := func(parent int, argument string, below bool) int {
 		seen := map[int]string{}
 		for parents := []int{parent}; len(parents) > 0; parents = parents[1:] {
@@ -619,7 +626,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 			if err != nil && parents[0] != parent {
 				continue
 			} else if err != nil {
-				t.Fatalf("read the children of role-init %d: %v; the launcher's log:\n%s", parent, err, log.String())
+				t.Fatalf("read the children of role-init %d: %v; the launcher's log:\n%s", parent, err, logAfterTheEnd())
 			}
 			for _, pid := range children {
 				cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
@@ -634,7 +641,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 				}
 			}
 		}
-		t.Fatalf("pid %d has below it %v, want one with the argument %q; the launcher's log:\n%s", parent, seen, argument, log.String())
+		t.Fatalf("pid %d has below it %v, want one with the argument %q; the launcher's log:\n%s", parent, seen, argument, logAfterTheEnd())
 		return 0
 	}
 	agent := childWith(roleInit, "--mode", true)
