@@ -123,19 +123,29 @@ function selfTest() {
   console.log("ok self-test");
 }
 
-const { values, positionals } = parseArgs({
-  args: process.argv.slice(2),
-  allowPositionals: true,
-  options: {
-    context: { type: "string" },
-    namespace: { type: "string" },
-    "self-test": { type: "boolean" },
-  },
-});
-if (values["self-test"]) selfTest();
-else if (!values.context || !values.namespace || positionals.length === 0) {
+function refuse(): never {
   console.error(usage);
   process.exit(64);
+}
+function argumentsOf() {
+  try {
+    return parseArgs({
+      args: process.argv.slice(2),
+      allowPositionals: true,
+      options: {
+        context: { type: "string" },
+        namespace: { type: "string" },
+        "self-test": { type: "boolean" },
+      },
+    });
+  } catch {
+    return refuse();
+  }
+}
+const { values, positionals } = argumentsOf();
+if (values["self-test"]) selfTest();
+else if (!values.context || !values.namespace || positionals.length === 0) {
+  refuse();
 } else {
   const { lines, exit } = await daemonsIn(values.context, values.namespace).then(
     (daemons) => read(positionals, daemons),
