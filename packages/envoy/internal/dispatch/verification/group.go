@@ -1,7 +1,9 @@
 package verification
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -77,7 +79,42 @@ type GroupDecision struct {
 // group with all of its members, the group is owed: Dispatch writes nothing there, since a failure
 // makes GitHub drop the queue entry. A group that is not live has no decision.
 func DecideGroup(in GroupInput) GroupDecision {
-	return GroupDecision{Outcome: GroupOwed, Waiting: "not decided"}
+	if !in.Live {
+		return GroupDecision{Outcome: GroupEnded}
+	}
+	if !in.Bound || len(in.Members) == 0 {
+		return GroupDecision{Outcome: GroupOwed, Waiting: "no read of the merge queue has listed this group with each of its pull requests yet"}
+	}
+	members := slices.Clone(in.Members)
+	slices.SortFunc(members, func(a, b GroupMember) int {
+		return cmp.Or(cmp.Compare(a.Position, b.Position), cmp.Compare(a.Number, b.Number))
+	})
+	decision := GroupDecision{Members: members}
+	var undecided []string
+	for _, m := range members {
+		switch {
+		case m.Current != "" && m.Current != m.Head:
+			decision.miss(m, fmt.Sprintf("#%d moved to %s after the merge queue listed it at %s", m.Number, short(m.Current), short(m.Head)))
+		case len(m.Decisions) == 0:
+			undecided = append(undecided, fmt.Sprintf("#%d at %s", m.Number, short(m.Head)))
+		default:
+			for _, d := range m.Decisions {
+				if !d.Pass {
+					decision.miss(m, fmt.Sprintf("#%d does not pass at %s for %s (decision %d)%s", m.Number, short(m.Head), d.Issue, d.Revision, missingWords(d.Missing)))
+				}
+			}
+		}
+	}
+	switch {
+	case len(decision.Missing) > 0:
+		decision.Outcome = GroupDecided
+	case len(undecided) > 0:
+		decision.Outcome = GroupOwed
+		decision.Waiting = "no decision is stored yet for " + strings.Join(undecided, ", ")
+	default:
+		decision.Outcome, decision.Pass = GroupDecided, true
+	}
+	return decision
 }
 
 func (d *GroupDecision) miss(m GroupMember, detail string) {
