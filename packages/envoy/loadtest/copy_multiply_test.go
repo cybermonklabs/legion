@@ -362,7 +362,7 @@ func TestEachReplicaSessionHoldsItsOwnHistory(t *testing.T) {
 		byDaemon  = `{"kind":"session","id":"legion-daemon:SID"}`
 		alice     = `{"kind":"user","id":"alice"}`
 	)
-	event("issue.updated", self, `{}`, []string{"notifications.agent.ses-copied"}, `{"notifications.agent.SID.ses-copied":"no responders"}`)
+	event("issue.updated", self, `{"write_id":"5e5a0000-0000-4000-8000-0000000000e1"}`, []string{"notifications.agent.ses-copied"}, `{"notifications.agent.SID.ses-copied":"no responders"}`)
 	event("issue.updated", delegated, `{}`, nil, `{}`)
 	exec(`insert into asks (id, issue_key, author, question, created_at) values ($1, 'SID-1', $2::jsonb, 'Ship the copy?', $3)`, askID, bySession, at)
 	event("ask.opened", bySession, `{"id":"`+askID+`"}`, nil, `{}`)
@@ -435,6 +435,13 @@ func TestEachReplicaSessionHoldsItsOwnHistory(t *testing.T) {
 		Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	// Dispatch keeps a write_id unique over all events (events_write_id).
+	exec(`create unique index on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`)
+	var statusWrites int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events where payload->>'write_id' is not null`).Scan(&statusWrites); err != nil || statusWrites != copyTestMultiple {
+		t.Errorf("the copy holds %d events of the status write (%v), want %d", statusWrites, err, copyTestMultiple)
 	}
 
 	one := func(query string, args ...any) string {
