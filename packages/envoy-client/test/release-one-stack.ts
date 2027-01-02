@@ -1,3 +1,4 @@
+/// <reference lib="es2023" />
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readFile, rm } from "node:fs/promises";

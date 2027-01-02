@@ -4551,9 +4551,7 @@
     },
     {
       "event_type": "comment.accepted",
-      "files": [
-        "comment.accepted-writer.json"
-      ],
+      "files": ["comment.accepted-writer.json"],
       "payload_members": [
         "accepted_as",
         "attempt",
@@ -4960,9 +4958,7 @@
     },
     {
       "event_type": "comment.withdrawn",
-      "files": [
-        "comment.withdrawn-writer.json"
-      ],
+      "files": ["comment.withdrawn-writer.json"],
       "payload_members": [
         "attempt",
         "comment_id",
