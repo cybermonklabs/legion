@@ -20,9 +20,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -278,13 +277,13 @@ func TestTheRelayDeliversAnOversizedDeliberateMessageToAController(t *testing.T)
 func TestAnOrdinaryOversizeNoticeCarriesTheEpochReadByTheRelay(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_oversize_ordinary"
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
 		relays.cfg.controllerDeliveryGate = true
-		serveKeptControllerDelivery(t, relays.cfg.client, gate)
+		serveControllerAuthority(t, relays.cfg.client, gate)
 	})
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))

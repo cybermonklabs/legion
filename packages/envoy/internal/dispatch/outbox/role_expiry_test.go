@@ -429,6 +429,55 @@ func TestTheFinalExpiryOfADeferredRoutineCopyStaysOwed(t *testing.T) {
 	}
 }
 
+func TestOldSchemaKeepsOrdinaryExpiryWorkingWhileMarkedExpiryWaits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const ordinaryRole, markedRole = "ordinary-on-old-schema", "marked-expiry-old-schema"
+	event := rig.routedEvent(t, "T-1", ordinaryRole, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, withMarkedExpiryReader(t, rig, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, ordinaryRole)
+	if len(lane) != 1 || envelopeOf(t, lane[0]).EventID != envelopeKey(event.ID) {
+		t.Fatalf("role %s kept %v, want one copy of event %d", ordinaryRole, lane, event.ID)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `drop table if exists outbox_marked_role_copy_expiries;
+		alter table outbox_role_copy_expiries drop column deferred_for_ordinary_holder`); err != nil {
+		t.Fatalf("take the expiry storage back to the schema before marked expiries: %v", err)
+	}
+	marked := expiryNoticeOf(t, markedRole, lane[0])
+	marked.Attempt, marked.DeferredForOrdinaryHolder = 3, true
+	if err := rig.client.PublishKeptCopyExpiry(ctx, marked); err != nil {
+		t.Fatalf("store a parked copy's expiry notice as the listener does: %v", err)
+	}
+	expire(t, rig.client, ordinaryRole, lane[0])
+	plain, err := rig.client.LastStoredMessage(ctx, bus.KeptExpiredSubject(ordinaryRole))
+	if err != nil {
+		t.Fatalf("read role %s's ordinary expiry notice: %v", ordinaryRole, err)
+	}
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry pass on the old schema failed")
+	}
+	var cursor int64
+	var kept bool
+	if err := rig.database.Pool.QueryRow(ctx, `select
+		coalesce((select sequence from outbox_kept_expiry_cursor), 0),
+		exists(select from outbox_role_copy_expiries where event_id = $1 and outcome = 'kept')`, event.ID).Scan(&cursor, &kept); err != nil {
+		t.Fatalf("read the ordinary expiry cursor and outcome: %v", err)
+	}
+	if cursor < int64(plain.Sequence) || !kept {
+		t.Fatalf("after the old-schema pass the expiry cursor is %d and event %d kept again is %t, want the cursor at notice %d or past it and the copy kept again",
+			cursor, event.ID, kept, plain.Sequence)
+	}
+	info, err := rig.client.JS().ConsumerInfo(topology.MarkedExpiryStream, topology.MarkedExpiryDurable)
+	if err != nil {
+		t.Fatalf("read the marked expiry consumer: %v", err)
+	}
+	if info.NumPending != 1 || info.NumAckPending != 0 {
+		t.Fatalf("the marked consumer has %d pending, %d unacknowledged, want the parked copy's notice unread", info.NumPending, info.NumAckPending)
+	}
+}
+
 func TestADeferredExpiryReopensItsOriginalAfterAPlainExpiry(t *testing.T) {
 	ctx := t.Context()
 	rig := newRoleRig(t)
