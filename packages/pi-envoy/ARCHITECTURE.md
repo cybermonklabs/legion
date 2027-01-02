@@ -265,6 +265,7 @@ claude-envoy is the same design for Claude Code.
   The steps of a registration and of a role run as they do elsewhere, but `registryBeside` (`src/program-beside.ts`) stands in the place of the listener's client: it answers that the session is registered and has the role, and sends nothing.
   Only the end of a topic that Legion follows for a role goes on from there to the program.
   The main conversation's topics, role and inbox, and the notices that Legion follows for the role, are asked of the program at `ENVOY_AGENT_SOCKET`: the program would register again a topic that ended at the listener alone.
+  The listener lets only the holder of a project's controller role follow that project's notice lane, and the program claims the role that Legion gave it only after the agent's first turn or 30 s, so a notice that Legion follows for a role waits until the program's `GET /session` names that role, for at most 90 s, and after that bound Legion's claim fails.
   A tool tries for 10 seconds where the program does not answer, and then says so; where the variable is not set, it says that.
   No pass and no start of a session waits for the program.
   A task subagent follows no topics and takes no role there, because both belong to the main conversation, and its inbox stays empty.
