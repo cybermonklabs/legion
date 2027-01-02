@@ -707,13 +707,12 @@ func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 	state := service.room(artifactID)
 	state.mu.Lock()
 	_, recorded := state.askBlocks["reuse-ask"]
-	author, authored := state.askAuthors["reuse-ask"]
 	state.mu.Unlock()
 	if !recorded {
 		t.Error("the room does not record the write's ask block")
 	}
-	if !authored || author != reuseAgent {
-		t.Errorf("the room owes the ask block to %#v (recorded %t), want %#v", author, authored, reuseAgent)
+	if author := recordedAskAuthors(t, service.store, artifactID)["reuse-ask"]; author != reuseAgent {
+		t.Errorf("the ask block is recorded as written by %#v, want %#v", author, reuseAgent)
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	if author := blockAskAuthor(t, service, artifactID, "reuse-ask"); author != reuseAgent {
@@ -1435,12 +1434,8 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 		noteReused:      uint64(agentWrites),
 		beforeFromRoom:  uint64(agentWrites),
 	})
-	state := service.room(artifactID)
-	state.mu.Lock()
-	author, authored := state.askAuthors["typed-ask"]
-	state.mu.Unlock()
-	if !authored || author != reuseBob {
-		t.Errorf("the room owes the browser's ask block to %#v (recorded %t), want %#v", author, authored, reuseBob)
+	if author := recordedAskAuthors(t, service.store, artifactID)["typed-ask"]; author != reuseBob {
+		t.Errorf("the browser's ask block is recorded as written by %#v, want %#v", author, reuseBob)
 	}
 }
 
@@ -1457,8 +1452,9 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	state := service.room(artifactID)
 	state.mu.Lock()
-	blocks, authors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
+	blocks := maps.Clone(state.askBlocks)
 	state.mu.Unlock()
+	authors := recordedAskAuthors(t, service.store, artifactID)
 	if _, recorded := blocks["unreadable-ask"]; !recorded || authors["unreadable-ask"] != reuseBob {
 		t.Fatalf("the room records ask blocks %v with authors %v, want the browser's ask block credited to it", sortedIDs(blocks), authors)
 	}
@@ -1481,8 +1477,9 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 		t.Fatalf("the chain and the keystroke took the paths %+v, want two whole renders", paths)
 	}
 	state.mu.Lock()
-	keptBlocks, keptAuthors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
+	keptBlocks := maps.Clone(state.askBlocks)
 	state.mu.Unlock()
+	keptAuthors := recordedAskAuthors(t, service.store, artifactID)
 	if !maps.Equal(keptBlocks, blocks) || !maps.Equal(keptAuthors, authors) {
 		t.Errorf("after the keystroke the room records ask blocks %v with authors %v, want %v with %v",
 			sortedIDs(keptBlocks), keptAuthors, sortedIDs(blocks), authors)

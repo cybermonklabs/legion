@@ -291,7 +291,6 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	credited := state.creditSeq.Load() - before
 	inflight := len(state.inflight)
 	_, observed := state.askBlocks["bob-ask"]
-	author, attributed := state.askAuthors["bob-ask"]
 	state.mu.Unlock()
 	if credited != 0 || inflight != 0 {
 		t.Fatalf("the catch-up credited %d edit(s) to task A's peers (%d in flight), want none", credited, inflight)
@@ -302,8 +301,8 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	if !observed {
 		t.Fatal("task A's room did not observe the ask block the catch-up brought in, so nothing here is tested")
 	}
-	if attributed {
-		t.Fatalf("task A attributes bob's ask block to %+v, want no local author", author)
+	if author := recordedAskAuthors(t, pair.database, pair.artifactID)["bob-ask"]; author != bob {
+		t.Fatalf("bob's ask block is recorded as written by %+v, want bob", author)
 	}
 	if owed := pendingAuthorRows(t, pair.database, pair.artifactID); slices.Contains(owed, alice) {
 		t.Fatalf("pending authors = %+v, want no %s", owed, alice.ID)

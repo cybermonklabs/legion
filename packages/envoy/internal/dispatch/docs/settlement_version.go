@@ -74,7 +74,6 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		if err != nil {
 			return
 		}
-		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		state.settleNext = time.Time{}
 		if !st.overtakenLocked() {
 			state.settleFailures = 0

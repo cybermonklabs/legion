@@ -310,8 +310,9 @@ func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testi
 		}
 		inserted = true
 		service.addConnection(artifactID, 2, later)
+		editAsPeer(t, service, artifactID, removeBlockWithID("first-close"))
 		editAsPeer(t, service, artifactID,
-			appendBlocks(t, ":::ask{#later-close urgency=\"med\" multiple=\"false\"}\nLater question?\n:::\n"))
+			appendBlocks(t, ":::ask{#first-close urgency=\"med\" multiple=\"false\"}\nFirst question anew?\n:::\n\n:::ask{#later-close urgency=\"med\" multiple=\"false\"}\nLater question?\n:::\n"))
 		service.removeConnection(artifactID, 2)
 	}
 	_, ledger := joinProbe(t, service)
@@ -327,7 +328,7 @@ func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testi
 		t.Fatalf("commit the captured snapshot: %v", err)
 	}
 	_, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
-	if strings.Contains(markdown, "Later question?") || slices.ContainsFunc(authors, later.SameAs) {
+	if strings.Contains(markdown, "Later question?") || strings.Contains(markdown, "First question anew?") || slices.ContainsFunc(authors, later.SameAs) {
 		t.Fatalf("the captured version includes the later edit or its credit: %q %+v", markdown, authors)
 	}
 	settleCurrentGeneration(t, service, artifactID)

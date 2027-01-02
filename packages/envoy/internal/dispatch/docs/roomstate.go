@@ -19,56 +19,55 @@ import (
 )
 
 type roomState struct {
-	mu                sync.Mutex
-	connected         map[uint64]model.Actor
-	writers           map[uint64]struct{}
-	issueAdmissions   map[uint64]connectionIssueAdmission
-	inflight          map[uint64]*inflightCredit
-	creditSeq         atomic.Uint64
-	askBlocks         map[string]struct{}
-	askAuthors        map[string]model.Actor
-	pendingAskAuthors map[string]model.Actor
-	updateClasses     []*queuedClass
-	pendingUpdates    int
-	queuedBytes       int
-	appendLinger      wakeSignal
-	appendsFlushed    time.Time
-	appendWaiters     int
-	idle              wakeSignal
-	parked            []parkedBytes
-	appendingParked   bool
-	parkedUnstored    int
-	shadow            *roomShadow
-	settle            clock.Timer
-	settleDue         roomSettleDue
-	unrecorded        map[pmdoc.MarkRef]time.Time
-	departed          map[string]time.Time
-	wordingSearched   sync.Map
-	durableAppends    atomic.Int64
-	settleNext        time.Time
-	roomGeneration    uint64
-	editsFrom         uint64
-	editsThrough      uint64
-	liveWriter        *liveWrite
-	settleDeferred    bool
-	settleWarming     int
-	opened            bool
-	warmed            *warmedRoom
-	retiring          *retirement
-	settleFailures    int
-	settling          int
-	saving            int
-	retained          int
-	closed            bool
-	closedRead        time.Time
-	admitting         int
-	keptUntil         time.Time
-	failed            error
-	failedAt          time.Time
-	failedDone        chan struct{}
-	reloading         bool
-	reservedFor       *crdt.Doc
-	released          bool
+	mu              sync.Mutex
+	connected       map[uint64]model.Actor
+	writers         map[uint64]struct{}
+	issueAdmissions map[uint64]connectionIssueAdmission
+	inflight        map[uint64]*inflightCredit
+	creditSeq       atomic.Uint64
+	askBlocks       map[string]struct{}
+	askAuthors      map[string]model.Actor
+	updateClasses   []*queuedClass
+	pendingUpdates  int
+	queuedBytes     int
+	appendLinger    wakeSignal
+	appendsFlushed  time.Time
+	appendWaiters   int
+	idle            wakeSignal
+	parked          []parkedBytes
+	appendingParked bool
+	parkedUnstored  int
+	shadow          *roomShadow
+	settle          clock.Timer
+	settleDue       roomSettleDue
+	unrecorded      map[pmdoc.MarkRef]time.Time
+	departed        map[string]time.Time
+	wordingSearched sync.Map
+	durableAppends  atomic.Int64
+	settleNext      time.Time
+	roomGeneration  uint64
+	editsFrom       uint64
+	editsThrough    uint64
+	liveWriter      *liveWrite
+	settleDeferred  bool
+	settleWarming   int
+	opened          bool
+	warmed          *warmedRoom
+	retiring        *retirement
+	settleFailures  int
+	settling        int
+	saving          int
+	retained        int
+	closed          bool
+	closedRead      time.Time
+	admitting       int
+	keptUntil       time.Time
+	failed          error
+	failedAt        time.Time
+	failedDone      chan struct{}
+	reloading       bool
+	reservedFor     *crdt.Doc
+	released        bool
 }
 
 type connectionIssueAdmission struct {
@@ -112,15 +111,14 @@ func (s *Service) lockExistingState(room string) *roomState {
 
 func newRoomState() *roomState {
 	return &roomState{
-		connected:         make(map[uint64]model.Actor),
-		writers:           make(map[uint64]struct{}),
-		issueAdmissions:   make(map[uint64]connectionIssueAdmission),
-		inflight:          make(map[uint64]*inflightCredit),
-		askBlocks:         make(map[string]struct{}),
-		askAuthors:        make(map[string]model.Actor),
-		pendingAskAuthors: make(map[string]model.Actor),
-		unrecorded:        make(map[pmdoc.MarkRef]time.Time),
-		departed:          make(map[string]time.Time),
+		connected:       make(map[uint64]model.Actor),
+		writers:         make(map[uint64]struct{}),
+		issueAdmissions: make(map[uint64]connectionIssueAdmission),
+		inflight:        make(map[uint64]*inflightCredit),
+		askBlocks:       make(map[string]struct{}),
+		askAuthors:      make(map[string]model.Actor),
+		unrecorded:      make(map[pmdoc.MarkRef]time.Time),
+		departed:        make(map[string]time.Time),
 	}
 }
 

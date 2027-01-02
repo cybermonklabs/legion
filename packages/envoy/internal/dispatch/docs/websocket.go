@@ -544,9 +544,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
-		if state.liveWriter == nil {
-			state.pendingAskAuthors = nil
-		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)

@@ -4,7 +4,8 @@
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='linked images over 2a870a3c0e9a' PMDOC_CAPTURE_ROWS='testdata/corpus/leaf-marks-in-one-document.md,testdata/corpus/marks-on-images.md,leaf-marks-in-one-document,marks-on-images' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-linked-images' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='linked images over 2a870a3c0e9a' PMDOC_CAPTURE_ROWS='testdata/corpus/leaf-marks-in-one-document.md,testdata/corpus/marks-on-images.md,leaf-marks-in-one-document,marks-on-images' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-linked-images' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='the change of tokens after 640d7bba48bd' PMDOC_CAPTURE_ROWS='level-negative-zero,order-negative-zero' PMDOC_CAPTURE_REASON='a token writes -0 as 0' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -5999,11 +6000,11 @@
         "full_json": "sha256:b6d46c8d6908ec0a9e9b30846caa33187726bda92a6315899693d43eea284584",
         "markdown": "# text\n",
         "no_write": "true",
-        "token": "sha256:b6d46c8d6908ec0a9e9b30846caa33187726bda92a6315899693d43eea284584",
+        "token": "sha256:ee9d7a63d180dd6f58056e261e5fb6c5de56c5f8f63de1bd5ee1388a399a15fc",
         "token_block_spans": "null"
       },
-      "captured_at": "head of INFRA-7440 after 54786d0b",
-      "reason": "dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502"
+      "captured_at": "the change of tokens after 640d7bba48bd",
+      "reason": "a token writes -0 as 0"
     },
     {
       "source": "in-memory-ygo",
@@ -6142,11 +6143,11 @@
         "full_json": "sha256:7a0dbf6fd63622ae8bb482c807f07d717e88d2585783681d8cb5bd8f32981ea1",
         "markdown": "0. a\n",
         "no_write": "true",
-        "token": "sha256:7a0dbf6fd63622ae8bb482c807f07d717e88d2585783681d8cb5bd8f32981ea1",
+        "token": "sha256:37fc47addcc930d4a4bb17d19a61dba55b6ccb60000a9af4ecafcaea004b43fb",
         "token_block_spans": "null"
       },
-      "captured_at": "7481eb71e2e7a1bd40abfb4206768ac29d90e9aa",
-      "reason": "dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1"
+      "captured_at": "the change of tokens after 640d7bba48bd",
+      "reason": "a token writes -0 as 0"
     }
   ]
 }
