@@ -132,11 +132,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 					map[string]any{"name": "one-" + slug + ".md", "content": "# Note\n\nA word." + cite + "\n"}), "artifact", "id"))
 			}
 			at := v + "/artifacts/" + document
-			if first {
-				ask("the "+what+"'s document edited by its name", post, pattern+"/artifacts/{slug}/edits", owner+"/artifacts/"+slug+"/edits", insert)
-				settled(document)
-				ask("a version of the "+what+"'s document by its name", post, pattern+"/artifacts/{slug}/versions", owner+"/artifacts/"+slug+"/versions", map[string]any{"summary": "A version by name." + cite})
-			}
 			ask("the "+what+"'s document edited", post, v+"/artifacts/{id}/edits", at+"/edits", insert)
 			settled(document)
 			ask("a version of the "+what+"'s document", post, v+"/artifacts/{id}/versions", at+"/versions", map[string]any{"summary": "A version." + cite})

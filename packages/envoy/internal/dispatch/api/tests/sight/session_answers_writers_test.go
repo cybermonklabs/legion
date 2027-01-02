@@ -1470,7 +1470,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.Check(t, "a comment on the claimed issue")
 			rig.requireListed(t, apitest.AnswersOther, onClaimed, true)
 			credited := rig.newIssue(t, "Credited to the session")
-			if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+credited+"/artifacts/spec/edits", map[string]any{
+			if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, rig.Handler, credited, "spec")+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the session wrote."}},
 				"summary": "The session's line", "actor": apitest.AnswersActor(rig.session),
 			}); response.Code != http.StatusOK {

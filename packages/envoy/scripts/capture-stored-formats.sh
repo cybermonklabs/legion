@@ -353,22 +353,28 @@ fi
 call POST "$issues_route" "$work/issue.json" 201
 issue=$(jq -er .key "$work/answer") || fail "the issue create answered no key: $(head -c 4000 -- "$work/answer")"
 jq -n --arg content "$document" '{name: "stored-formats.md", content: $content}' >"$work/upload.json"
-call POST "/api/v1/issues/$issue/artifacts" "$work/upload.json" 201
+uploads_route="/api/v1/issues/$issue/artifacts"
+documents_route=/api/v1/artifacts text_of=/text
+if [[ -e "$envoy/internal/dispatch/api/documents/artifact_create.go" ]]; then
+  uploads_route="/api/v2/artifacts?issue=$issue"
+  documents_route=/api/v2/artifacts text_of='?include=text'
+fi
+call POST "$uploads_route" "$work/upload.json" 201
 artifact=$(jq -er .artifact.id "$work/answer") || fail "the upload answered no artifact id: $(head -c 4000 -- "$work/answer")"
 precondition=null
 if grep -rqsF --include='*.go' --exclude='*_test.go' -e '"PRECONDITION_REQUIRED"' -- "$envoy/internal/dispatch/api"; then
-  call GET "/api/v1/artifacts/$artifact/text" '' 200
+  call GET "$documents_route/$artifact$text_of" '' 200
   precondition=$(jq -ce '{document: (.token | strings | select(. != ""))}' "$work/answer") ||
     fail "the text of $artifact answered no token: $(head -c 4000 -- "$work/answer")"
 fi
 jq -n --arg content "$replacement" --argjson precondition "$precondition" \
   '{name: "stored-formats.md", content: $content} + if $precondition == null then {} else {precondition: $precondition} end' \
   >"$work/replacement.json"
-call POST "/api/v1/issues/$issue/artifacts" "$work/replacement.json" 200 201
+call POST "$uploads_route" "$work/replacement.json" 200 201
 replaced=$(jq -er .artifact.id "$work/answer") || fail "the replacement answered no artifact id: $(head -c 4000 -- "$work/answer")"
 [[ "$replaced" == "$artifact" ]] || fail "the replacement wrote artifact $replaced, not a version of $artifact."
 jq -n '{summary: "Captured stored format"}' >"$work/version.json"
-call POST "/api/v1/artifacts/$artifact/versions" "$work/version.json" 201
+call POST "$documents_route/$artifact/versions" "$work/version.json" 201
 note "wrote the spec of $issue, and document $artifact, replaced and named"
 
 stop_server

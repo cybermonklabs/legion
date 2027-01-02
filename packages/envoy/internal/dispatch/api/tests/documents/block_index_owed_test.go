@@ -633,14 +633,12 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 	t.Parallel()
 	_, v1 := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
 	for path, promised := range map[string]bool{
-		"/api/v1/artifacts/{id}/edits":                  true,
-		"/api/v1/artifacts/{id}/rebuild":                true,
-		"/api/v1/comments/{id}/accept":                  true,
-		"/api/v1/issues":                                true,
-		"/api/v1/issues/{key}/artifacts":                true,
-		"/api/v1/issues/{key}/artifacts/{slug}/edits":   true,
-		"/api/v1/projects/{key}/artifacts":              false,
-		"/api/v1/projects/{key}/artifacts/{slug}/edits": false,
+		"/api/v1/artifacts/{id}/edits":     true,
+		"/api/v1/artifacts/{id}/rebuild":   true,
+		"/api/v1/comments/{id}/accept":     true,
+		"/api/v1/issues":                   true,
+		"/api/v1/issues/{key}/artifacts":   true,
+		"/api/v1/projects/{key}/artifacts": false,
 	} {
 		operation, described := v1.Paths[path]["post"]
 		if !described {

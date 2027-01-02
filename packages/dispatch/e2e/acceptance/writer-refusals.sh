@@ -976,18 +976,6 @@ run_spec_for_doc() {
     row_pass "$row"
   fi
 
-  row="v1-${doc_key}-edit-by-slug"
-  make_spec_fixture "$doc_key" 0 0
-  new_text="Edited v1 by slug of ${spec_doc_name} by ${session}."
-  send POST "/api/v1/issues/${tree_child}/artifacts/${spec_doc_slug}/edits" "$(jq -cn \
-    --arg w "$new_text" --argjson a "$(actor_json)" \
-    '{ops: [{op: "replace", find: "Alpha marker sentence.", with: $w}], actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_doc_version_and_text "$row" "$spec_doc_id" "$new_text"; then
-    row_pass "$row"
-  fi
-
   row="v1-${doc_key}-named-version"
   make_spec_fixture "$doc_key" 0 0
   send POST "/api/v1/artifacts/${spec_doc_id}/versions" "$(jq -cn --argjson a "$(actor_json)" \
@@ -995,16 +983,6 @@ run_spec_for_doc() {
   if [[ "$status" != "201" ]]; then
     row_fail_http "$row"
   elif check_doc_version_and_text "$row" "$spec_doc_id" "" "Named v1 version by ses-other"; then
-    row_pass "$row"
-  fi
-
-  row="v1-${doc_key}-named-version-by-slug"
-  make_spec_fixture "$doc_key" 0 0
-  send POST "/api/v1/issues/${tree_child}/artifacts/${spec_doc_slug}/versions" "$(jq -cn --argjson a "$(actor_json)" \
-    '{summary: "Named v1 slug version by ses-other", actor: $a}')"
-  if [[ "$status" != "201" ]]; then
-    row_fail_http "$row"
-  elif check_doc_version_and_text "$row" "$spec_doc_id" "" "Named v1 slug version by ses-other"; then
     row_pass "$row"
   fi
 
@@ -1153,9 +1131,7 @@ run_spec_inventory() {
   local -A spec_routes=(
     ['route_api_v1_issues_{key}_artifacts+post.go']="v1-spec-upload v1-verification-upload"
     ['route_api_v1_artifacts_{id}_edits+post.go']="v1-spec-edit v1-verification-edit"
-    ['route_api_v1_issues_{key}_artifacts_{slug}_edits+post.go']="v1-spec-edit-by-slug v1-verification-edit-by-slug"
     ['route_api_v1_artifacts_{id}_versions+post.go']="v1-spec-named-version v1-verification-named-version"
-    ['route_api_v1_issues_{key}_artifacts_{slug}_versions+post.go']="v1-spec-named-version-by-slug v1-verification-named-version-by-slug"
     ['route_api_v1_asks_{id}+patch.go']="v1-spec-edit-ask v1-verification-edit-ask"
     ['route_api_v1_asks_{id}_resolve+post.go']="v1-spec-resolve-ask v1-spec-retract-ask v1-verification-resolve-ask v1-verification-retract-ask"
     ['route_api_v1_comments_{id}_accept+post.go']="v1-spec-accept-suggestion v1-verification-accept-suggestion"

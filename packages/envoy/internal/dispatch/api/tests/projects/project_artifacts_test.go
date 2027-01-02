@@ -142,11 +142,11 @@ func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 	if version.Code != http.StatusOK || !strings.Contains(version.Body.String(), `"number":1`) {
 		t.Fatalf("read project document version: status=%d body=%s", version.Code, version.Body.String())
 	}
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, base+"/versions", map[string]string{"summary": "Initial review"}, "alice")
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/versions", map[string]string{"summary": "Initial review"}, "alice")
 	if named.Code != http.StatusCreated || !strings.Contains(named.Body.String(), `"named":true`) {
 		t.Fatalf("name project document version: status=%d body=%s", named.Code, named.Body.String())
 	}
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, base+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/edits", map[string]any{
 		"ops": []model.EditOp{{Op: "replace", Find: "notes", With: "plan"}},
 	}, "alice")
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":1`) {
