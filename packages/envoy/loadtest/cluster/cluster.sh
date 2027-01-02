@@ -50,9 +50,10 @@
 #       production's Cloud SQL tier by default, db-custom-32-212992: --pg-cpu 32 / --pg-memory
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; each Dispatch
-#       server --dispatch-cpu 16 / --dispatch-memory on a node of the class --dispatch-compute-class (none
-#       leaves it to the namespace, whose class can share a machine's processors), default 32Gi, which state.json keeps as
-#       dispatch_memory for every later render, the listener's one pod --listener-cpu 1 / --listener-memory 3Gi, which
+#       server --dispatch-cpu 16 / --dispatch-memory, default 32Gi, which state.json keeps as
+#       dispatch_memory for every later render, on a node of the class --dispatch-compute-class, as the
+#       listener and NATS are too (none leaves them to the namespace, whose class can share a machine's
+#       processors), the listener's one pod --listener-cpu 1 / --listener-memory 3Gi, which
 #       each step's layout.json names, dispatch-listener 500m / 1Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu 8 / --runner-memory 16Gi), checks that the
 #       dispatch-listener admits Dispatch's token and takes a send's role mark from it, copies the
