@@ -557,6 +557,35 @@ export class UnwrittenFrames {
     }
   }
 
+  contextCleared(sessionID: string): void {
+    if (sessionID !== this.#host.sessionID()) return;
+    this.#inertSinceRun.delete(sessionID);
+    const lines: CardLines = new Map();
+    for (const card of [...this.#cards.values()]) {
+      if (card.sessionID !== sessionID || this.#cards.get(card.originalClaim) !== card) continue;
+      if (card.handed === undefined || card.handed.pending || card.stop !== undefined) continue;
+      if (card.isStopped && card.claim !== RESERVED) continue;
+      try {
+        if (this.#savedLine(card.hostTag, card.identity, lines)) {
+          this.#settleShown(card);
+          continue;
+        }
+        if (card.claim === RESERVED || card.isCurrent?.() === false) {
+          this.#stopAwaitingWrite(card);
+          card.claim.release();
+          continue;
+        }
+        const waiting = { ...card, handed: undefined };
+        this.#awaitWrite(waiting);
+        if (eventBudget(waiting) === undefined) this.#hand(waiting);
+      } catch (error) {
+        this.#host.handBackFailed(card.identity, error);
+      }
+    }
+    this.#handWaiting();
+    this.#handWaiting("inert");
+  }
+
   runAborted(): void {
     this.#moments += 1;
   }

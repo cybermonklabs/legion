@@ -8759,6 +8759,13 @@ function installAgentStream(
     unwritten.requestSent(eventSessionID(context));
   });
 
+  pi.on("session_clear", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (vars.subagentID !== "" && session === vars.subagentID) {
+      later.subagentInbox.contextCleared();
+    } else unwritten.contextCleared(session);
+  });
+
   pi.on("message_start", async (event, context) => {
     transcriptSources.grew();
     const shown = typedPictures.started(event.message);

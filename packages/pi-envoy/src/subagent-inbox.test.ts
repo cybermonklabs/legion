@@ -691,3 +691,34 @@ for (const [host, sends] of [
     await child.inbox.close();
   });
 }
+
+test("a clear gives back each card the child dropped unwritten and keeps a card whose save runs", async () => {
+  const save = Promise.withResolvers<void>();
+  const child = fixture(() => save.promise, { queues: true });
+  const kept = child.inbox.deliver(
+    event(0),
+    "kept words",
+    undefined,
+    "notifications.github.checks"
+  );
+  const dropped = child.inbox.deliver(event(3), "dropped words", undefined, "notifications.x");
+  const ends: string[] = [];
+  void kept.then(() => ends.push("kept"));
+  const refused = dropped.then(
+    () => "written",
+    (error: unknown) => childRefusalOf(error)
+  );
+  await settle();
+  expect(child.sent).toEqual(["kept words", "dropped words"]);
+  child.showQueued(1);
+  await settle();
+
+  child.inbox.contextCleared();
+  expect(await refused).toBe("at-work");
+  await settle();
+  expect(ends).toEqual([]);
+  save.resolve();
+  await kept;
+  expect(ends).toEqual(["kept"]);
+  await child.inbox.close();
+});

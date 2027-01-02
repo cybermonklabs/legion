@@ -301,6 +301,24 @@ export class SubagentInbox {
     }
   }
 
+  contextCleared(): void {
+    const context = this.#host.context();
+    let journal: SubagentJournal | undefined;
+    try {
+      if (context !== undefined) {
+        journal = this.#readJournal(context);
+        this.#reconciledRevision = -1;
+        this.#saveHandedFromJournal(context, journal);
+      }
+    } catch {}
+    for (const pending of this.#unreceipted) {
+      const before = pending.handedAfterCopies;
+      if (before === undefined || pending.saving !== undefined) continue;
+      if (journal?.lines(pending.identity)[before] !== undefined) continue;
+      pending.settled.reject(new ChildRefusedError("at-work"));
+    }
+  }
+
   async close(): Promise<void> {
     this.#closed.abort(new Error("the task subagent is closing"));
     this.#stopReceiptPoll();

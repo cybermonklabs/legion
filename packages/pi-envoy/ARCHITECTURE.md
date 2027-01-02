@@ -438,6 +438,8 @@ claude-envoy is the same design for Claude Code.
   The total counts text only; a picture goes as it is.
   A stub keeps the identity and the tag of its card, so the records take its line as the card's line.
   A card that waits, and a stub, gets its `done` only once Oh My Pi has written its line, as every card does.
+  After a `/clear` (`session_clear`), Oh My Pi has dropped the cards that it accepted and had not written:
+  the plugin frees their bytes and gives each back, so Envoy delivers it again, in the session and in a task subagent; a card whose save runs keeps it.
   A task subagent that ends while event cards wait for room gives them up, as it gives up the cards that it has not saved.
 
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).

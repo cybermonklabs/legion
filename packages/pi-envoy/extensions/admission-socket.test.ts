@@ -923,9 +923,15 @@ describe("on Envoy's native path", () => {
     [false, "handed"],
     [true, "handed"],
     [true, "saving"],
+    [true, "cleared"],
   ] as const) {
+    const step = {
+      handed: "has the card unwritten",
+      saving: "saves its line",
+      cleared: "drops the card at a clear, until the clear",
+    }[childStep];
     test(
-      `a shared frame whose child ${childStep === "handed" ? "has the card unwritten" : "saves its line"} keeps an idle session busy${budgetFull ? " when the parent's inert room is full" : ""}`,
+      `a shared frame whose child ${step} keeps an idle session busy${budgetFull ? " when the parent's inert room is full" : ""}`,
       withAdmissionSocket(async (socket) => {
         const folder = fanoutScratch();
         writeFileSync(join(folder, `${RECORDED_SESSION}.jsonl`), "");
@@ -1045,6 +1051,28 @@ describe("on Envoy's native path", () => {
           expect(wire).toBe("pending");
           expect(status.turn_running).toBe(true);
           expect(closed.turn_running).toBe(true);
+          if (childStep === "cleared") {
+            pending.splice(0);
+            rows.push({
+              type: "reset_boundary",
+              id: "child-reset-1",
+              parentId: null,
+              timestamp: new Date().toISOString(),
+            });
+            await child.handlers.get("session_clear")?.({}, context);
+            const answer = {
+              role: "assistant",
+              content: [{ type: "text", text: "A later answer in the same child." }],
+              stopReason: "stop",
+            };
+            rows.push({ type: "message", message: answer });
+            await child.handlers.get("message_end")?.({ message: answer }, context);
+            for (let n = 0; n < 30; n++) await settle();
+            expect((await request(socket, "status")).turn_running).toBe(false);
+            expect(wire).toBe("not-now");
+            expect((await request(socket, "close")).turn_running).toBe(false);
+            await request(socket, "open");
+          }
         } finally {
           gate.resolve();
           await child.handlers.get("session_shutdown")?.({}, context);
