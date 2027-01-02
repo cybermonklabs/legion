@@ -1,0 +1,10 @@
+Fault: An after-merge result at a build of the default branch that lacks the newest merge still counts at that merge, so the earlier build satisfies the new delivery.
+Expect: the pass at C0, a commit of main before the merge, stands &\{Answer:at_basis .*want other_commit
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
+index 54803398d8c6..8e76d89c1e06 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
+@@ -246,3 +246,2 @@ func (c *ComparisonReader) onNamedBranch(
+ 			case delivery.DoesNotHold:
+-				answer = delivery.BranchDoesNotCarry
+ 			case delivery.HoldUnknown:

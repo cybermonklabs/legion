@@ -1,0 +1,12 @@
+Fault: The release's end of a claim drops the claim's recorded session, so the next boot starts a fresh session.
+Expect: is stored queued on session "" generation .+, want queued with the release mark and its recorded session "ses_.+"
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..9789c3dbb65d 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -253,2 +253,5 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
+ 	m.claim.ProjectReleaseStopped = kind == releaseEnd
++	if kind == releaseEnd {
++		m.claim.Session, m.claim.SessionFile = "", ""
++	}
+ 	if kind == askedStopEnd {
