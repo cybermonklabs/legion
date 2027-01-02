@@ -128,11 +128,14 @@ test("a reader files documents and a folder into folders that a second reader se
     await expect(foldOf(other, "Research")).toContainText("1 folder and 2 documents");
 
     const research = foldOf(page, "Research");
+    await expect(research).toHaveAttribute("aria-expanded", "true");
+    await expect(foldOf(page, "Archive")).toBeVisible();
+    await press(research, phone);
     await expect(research).toHaveAttribute("aria-expanded", "false");
+    await expect(documentRow(page, slugOf(0))).toBeHidden();
     await press(research, phone);
     await expect(research).toHaveAttribute("aria-expanded", "true");
     await expect(documentRow(page, slugOf(0))).toBeVisible();
-    await expect(foldOf(page, "Archive")).toBeVisible();
     await press(research, phone);
     await expect(documentRow(page, slugOf(0))).toBeHidden();
 
