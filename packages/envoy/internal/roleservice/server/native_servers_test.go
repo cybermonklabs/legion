@@ -58,11 +58,11 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 			}
 			shifts.Native = &NativeServers{
 				Calls: dial, Stores: dial,
-				Open: func(ctx context.Context, _, ofNative rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-					if ofNative.Stores != nil && row.open != nil {
+				Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+					if row.open != nil {
 						return roleservice.Stores{}, nil, fmt.Errorf("open a store: %w", row.open)
 					}
-					return shifts.Open(ctx, nil, nil, seen, signals, logger)
+					return opened, func() {}, nil
 				},
 			}
 			logs := &logtest.Buffer{}
@@ -84,6 +84,50 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 			require.Contains(t, told, `"level":"ERROR"`)
 		})
 	}
+}
+
+func TestTheServiceIsNotReadyWhileTheBuildOfTheNativeServersIsRefused(t *testing.T) {
+	t.Parallel()
+	_, ofLog := testnats.Start(t)
+	_, ofNative := testnats.Start(t)
+	var refused atomic.Bool
+	var last atomic.Pointer[nats.Conn]
+	dial := func() (*nats.Conn, error) {
+		conn, err := nats.Connect(ofNative, nats.NoReconnect())
+		last.Store(conn)
+		return conn, err
+	}
+	shifts := inMemory(ofLog, roleservice.SideService)
+	shifts.Hub = func(_ context.Context, conn *nats.Conn) error {
+		if refused.Load() && conn.ConnectedUrl() == ofNative {
+			return natsversion.ErrHubNotFixed
+		}
+		return nil
+	}
+	shifts.Native = &NativeServers{
+		Calls: dial, Stores: dial,
+		Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+			return opened, func() {}, nil
+		},
+	}
+	base, _, _ := runShifts(t, shifts)
+	serves := func(set, value string) bool {
+		return strings.Contains(scrape(t, base), ServersMetric+`{set="`+set+`"} `+value+"\n")
+	}
+	awaitReady(t, base, http.StatusOK)
+	require.True(t, serves("native", "1"))
+
+	refused.Store(true)
+	last.Load().Close()
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	_, body := health(t, base, "/readyz")
+	require.Contains(t, body.Error, natsversion.ErrHubNotFixed.Error())
+	require.True(t, serves("log", "1"))
+	require.True(t, serves("native", "0"))
+
+	refused.Store(false)
+	awaitReady(t, base, http.StatusOK)
+	testwait.Eventually(t, "the native servers to serve again", func() bool { return serves("native", "1") })
 }
 
 func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
@@ -119,15 +163,11 @@ func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 			shifts := inMemory(ofLog, roleservice.SideService)
 			shifts.Native = &NativeServers{
 				Calls: dials("the dial of the calls"), Stores: dials("the dial of the stores"),
-				Open: func(ctx context.Context, _, ofNative rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-					if ofNative.Stores == nil {
-						return shifts.Open(ctx, nil, nil, seen, signals, logger)
-					}
+				Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
 					reaches("the open")
 					defer reaches("the end of the open")
-					stores, _, err := shifts.Open(ctx, nil, nil, seen, signals, logger)
 					open.Add(1)
-					return stores, func() { open.Add(-1) }, err
+					return opened, func() { open.Add(-1) }, nil
 				},
 			}
 			base, ends, ended := runShifts(t, shifts)

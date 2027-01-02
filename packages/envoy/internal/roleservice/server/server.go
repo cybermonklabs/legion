@@ -51,10 +51,11 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		Open:   rolestore.Open,
 	}
 	if len(values.NativeNATSURLs) > 0 {
+		shifts.Open = rolestore.OpenLog
 		shifts.Native = &NativeServers{
 			Calls:  calls(values.NativeNATSURLs),
 			Stores: func() (*nats.Conn, error) { return connectStores(values, values.NativeNATSURLs, logger) },
-			Open:   rolestore.OpenSets,
+			Open:   rolestore.OpenNative,
 		}
 	}
 	return RunOn(ctx, listener, shifts, failing, logger)

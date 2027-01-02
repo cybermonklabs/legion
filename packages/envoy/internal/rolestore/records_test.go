@@ -525,15 +525,17 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}
-		one := rolestore.Connections{Stores: client, Calls: r.calls}
-		_, _, err = rolestore.OpenSets(testwait.Context(t), one, one, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		stores, _, err := rolestore.OpenLog(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		if err == nil {
+			_, _, err = rolestore.OpenNative(testwait.Context(t), stores, client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		}
 		set, unnamed := topology.ServersOf(stream)
 		if unnamed != nil {
 			t.Fatal(unnamed)
 		}
 		where := map[topology.ServerSet]string{topology.LogServers: "the servers of the log: ", topology.NativeServers: "the native servers: "}[set]
 		if err == nil || !strings.Contains(err.Error(), where) || set == topology.NativeServers && !rolestore.Unfit(err) {
-			t.Errorf("OpenSets says %v, want an error that names %q, and a definite one for a store on the native servers", err, where)
+			t.Errorf("for %s OpenLog or OpenNative says %v, want an error that names %q, and a definite one for a store on the native servers", stream, err, where)
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {
