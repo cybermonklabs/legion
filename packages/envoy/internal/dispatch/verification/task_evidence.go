@@ -86,7 +86,7 @@ func (d *decider) taskEvidence() error {
 		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
-		if item.Kind == workflowstore.MissingJoinedMergeContent {
+		if item.Kind == workflowstore.MissingJoinedMergeContent && false {
 			// The merge candidate's tree is the merge gate's GitHub read, which this decision does
 			// not make (spec R32); taskReads answers none, so the item names nothing missing here.
 			continue
