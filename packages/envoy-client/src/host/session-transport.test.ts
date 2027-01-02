@@ -4,7 +4,9 @@ import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { Bench } from "../../test/native/mail-bench";
 import { StandInLibrary } from "../../test/native/stand-in-library";
+import { openSessionMail } from "../native/mail-open";
 import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
@@ -1356,6 +1358,77 @@ describe("a saved card that another session handled", () => {
       await desk.transport.close();
     }
   );
+
+  const seededByAClear = async (project: string): Promise<World> => {
+    const left = await savedOnNative((id) => `words ${id}`, "ACME", "SECRET");
+    const before = await left.view();
+    const world = new World(follows());
+    for (const { identity, debt } of before.owed) {
+      if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+      const handledElsewhere = { ...debt.handledElsewhere, project };
+      const moved = movedDebt({ ...debt, handledElsewhere }, "earlier-a", before.native);
+      const mine = { ...identity, sessionId: SESSION };
+      world.seed({ kind: "owed", payload: { identity: mine, debt: moved } });
+    }
+    return world;
+  };
+
+  test.each(["ACME", "SECRET"])("PROOF with the real library under rights to ACME alone: %s", async (project) => {
+    const world = await seededByAClear(project);
+    const bench = new Bench();
+    const order: string[] = [];
+    const desk = new Desk(world, {
+      openSessionMail: (options) => {
+        const { host } = options;
+        const mail = openSessionMail({
+          ...bench.opening(options.session),
+          start: options.start,
+          host: {
+            give: (item) => host.give(item),
+            tell: (role, notice) => host.tell(role, notice),
+            tellSession: (notice) => {
+              order.push(`told ${notice.kind}`);
+              host.tellSession(notice);
+            },
+            wholeList: () => host.wholeList(),
+            save: async (given) => {
+              const what = given.projectRecord === undefined ? "news" : "the project record";
+              order.push(`${what} goes to the host`);
+              await host.save(given);
+              order.push(`${what} is saved`);
+            },
+          },
+        });
+        void mail.ready.then(() => order.push("ready"));
+        return mail as never;
+      },
+    });
+    void desk.transport.start();
+    for (let turn = 0; turn < 8; turn += 1) {
+      await world.settle();
+      await bench.run(1_000);
+      if (world.read.length > 0 && !order.includes("THE CARD SHOWS")) order.push("THE CARD SHOWS");
+    }
+    await world.settle();
+    const { native, owed } = await world.view();
+    console.log(`PROOF real library, ${project}: ${JSON.stringify(order)}`);
+    console.log(`PROOF real library, ${project}: read ${JSON.stringify(world.read)}, still owed ${owed.length}, record ${JSON.stringify(native.projectRecord)}`);
+    expect(world.read).toHaveLength(project === "ACME" ? 1 : 0);
+    await desk.transport.close();
+  });
+
+  test.each(["ACME", "SECRET"])("PROOF with the stand-in, in the library's order (ready, then the save): %s", async (project) => {
+    const world = await seededByAClear(project);
+    const desk = new Desk(world);
+    await desk.start();
+    const projectRecord = encodeProjectRecord({ losses: [], projects: ["ACME"] });
+    desk.library.listStored();
+    await desk.library.options.host.save(news({ projectRecord }));
+    await world.settle();
+    console.log(`PROOF stand-in, ${project}: read ${JSON.stringify(world.read)}`);
+    expect(world.read).toHaveLength(project === "ACME" ? 1 : 0);
+    await desk.transport.close();
+  });
 
   test.each([
     { which: "that the session has lost since", before: ["ACME", "SECRET"], shows: false },
