@@ -1438,7 +1438,7 @@ test.each([
   async (mode, sent, sentBeforeAnswer) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const answer = Promise.withResolvers<AgentStatesRead>();
     const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
     const { view } = renderComposer({
