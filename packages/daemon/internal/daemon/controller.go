@@ -197,8 +197,9 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		return
 	}
 	k.confirmLaunch(c)
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, ClaimGeneration: c.Generation,
-		Task: ControllerStartMessage})
+	// MUTANT (never merged): ready sends no start task.
+	_ = m
+	var err error
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
