@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1263,5 +1266,81 @@ func TestFileListBaseProofUsesOnlyCachedHistory(t *testing.T) {
 	})
 	if n := contacted.Load(); n != 0 {
 		t.Fatalf("the worker contacted the remote %d times, want zero", n)
+	}
+}
+
+func TestConflictResponseDecodingScreen(t *testing.T) {
+	const questions = 64
+	expected := conflicts.Response{Answers: make([]conflicts.Answer, questions)}
+	for i := range expected.Answers {
+		answer := conflicts.Answer{
+			Question: conflicts.Question{Head: fmt.Sprintf("%040x", i+1), Protected: fmt.Sprintf("%040x", i+101)},
+			Verdict:  conflicts.VerdictClean, Method: conflicts.MethodVersion,
+		}
+		if i%16 == 0 {
+			answer.Verdict, answer.Files, answer.FileCount = conflicts.VerdictConflict, []string{"internal/conflict.go"}, 1
+		}
+		expected.Answers[i] = answer
+	}
+	payload, err := json.Marshal(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := func(in io.Reader, out *conflicts.Response) error { return json.NewDecoder(in).Decode(out) }
+	stream := func(in io.Reader, out *conflicts.Response) error {
+		return jsonv2.UnmarshalDecode(jsontext.NewDecoder(in, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)), out)
+	}
+	for _, edge := range []struct {
+		name, body string
+		wantError  bool
+	}{
+		{"case and unknown field", `{"ANSWERS":[{"question":{"head":"known"},"verdict":"clean"}],"extra":[1,2]}`, false},
+		{"duplicate answer member", `{"answers":[],"answers":[{"question":{"head":"known"},"verdict":"clean"}]}`, false},
+		{"one value from a stream", `{"answers":null} {"answers":[]}`, false},
+		{"empty array", `{"answers":[]}`, false},
+		{"empty response", `{}`, false},
+		{"truncated array", `{"answers":[`, true},
+		{"wrong type", `{"answers":"no"}`, true},
+	} {
+		var before, after conflicts.Response
+		a, b := legacy(strings.NewReader(edge.body), &before), stream(strings.NewReader(edge.body), &after)
+		if (a != nil) != edge.wantError || (b != nil) != edge.wantError || !edge.wantError && !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s: legacy %v (%v), streaming %v (%v), want_error=%t", edge.name, before, a, after, b, edge.wantError)
+		}
+		if edge.name == "case and unknown field" && (len(after.Answers) != 1 || after.Answers[0].Question.Head != "known") {
+			t.Fatalf("case and unknown field: got %+v", after)
+		}
+	}
+	t.Log("verified seven conflict response wire shapes")
+	for _, arm := range []struct {
+		name    string
+		decode  func(io.Reader, *conflicts.Response) error
+		reserve bool
+	}{
+		{"legacy", legacy, false},
+		{"legacy_reserved", legacy, true},
+		{"streaming", stream, false},
+		{"streaming_reserved", stream, true},
+	} {
+		var decoded conflicts.Response
+		if arm.reserve {
+			decoded.Answers = make([]conflicts.Answer, 0, questions)
+		}
+		if err := arm.decode(bytes.NewReader(payload), &decoded); err != nil || !reflect.DeepEqual(decoded, expected) {
+			t.Fatalf("%s: did not decode all %d exact answers: %v", arm.name, questions, err)
+		}
+		result := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				var response conflicts.Response
+				if arm.reserve {
+					response.Answers = make([]conflicts.Answer, 0, questions)
+				}
+				if err := arm.decode(bytes.NewReader(payload), &response); err != nil || len(response.Answers) != questions {
+					b.Fatalf("%s: decoded %d answers: %v", arm.name, len(response.Answers), err)
+				}
+			}
+		})
+		t.Logf("conflict response screen: arm=%s answers=%d wire_bytes=%d iterations=%d ns_per_op=%d bytes_per_op=%d allocs_per_op=%d",
+			arm.name, questions, len(payload), result.N, result.NsPerOp(), result.AllocedBytesPerOp(), result.AllocsPerOp())
 	}
 }
