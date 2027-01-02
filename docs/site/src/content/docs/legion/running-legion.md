@@ -723,8 +723,8 @@ Dispatch read them, delete the files, then install every App from
 
 ## The worker image
 
-Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
-(`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
+Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, the skills and task
+agents of each role, the `legion` and `dispatch` commands, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
 gcloud, bq and gke-gcloud-auth-plugin, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
 the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
@@ -1159,7 +1159,7 @@ What each part is for:
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
   Under Kubernetes, use a daemon and worker image from the same release for `model_key_command`.
-  Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+  Existing issue pods keep their original worker binary until the pod is replaced.
   `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
   Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
 
@@ -1167,13 +1167,10 @@ What each part is for:
   kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
     -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
   kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
-  kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
-  kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
   ```
 
   Compare each `roles` container's actual image digest to the matching worker release for its platform.
   In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
-  The Claude plugin's contract and build commit must match that release.
   Enable the helper after the affected pods pass these checks.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
@@ -1805,17 +1802,14 @@ through a local control socket; if it does not answer, the commands signal no pr
 daemon from the previous release, use its supervisor once.
 
 The `legion` and `legiond` binaries the daemon runs and the worker image must come from the same
-commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, and
-Legion's two Oh My Pi plugins at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, so you can
-take all four from the image you pinned:
+commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, so you can
+take them from the image you pinned:
 
 ```sh
 image=ghcr.io/cybermonklabs/legion-worker@sha256:<digest>
 id=$(docker create --platform linux/amd64 "$image")
 docker cp "$id:/opt/legion/bin/legion" ./legion
 docker cp "$id:/opt/legion/bin/legiond" ./legiond
-docker cp "$id:/opt/legion/pi-envoy" ./pi-envoy
-docker cp "$id:/opt/legion/pi-legion" ./pi-legion
 docker rm "$id"
 ```
 
@@ -1914,9 +1908,10 @@ its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/control
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
 1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
-   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
-   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
-   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from
+   npm (`omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion`).
+   `@sjawhar/pi-legion` must speak the daemon's contract: the `legion.daemonApiVersion` of its
+   `package.json` is the first line of `legion version --contracts`. Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -1941,7 +1936,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Upgrade
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
+   `legion` and `legiond` binaries from it. Keep `legiond` in the same directory as
    `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
    beside `legion`.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
@@ -2052,7 +2047,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
    If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
    It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
-5. **Restart the controller** with the new binary and plugins.
+5. **Restart the controller** with the new binary and, where you run it on your machine, the plugins of
+   the same release.
 
 ## Observe
 

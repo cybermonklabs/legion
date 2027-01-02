@@ -268,14 +268,14 @@ MUTATIONS = [
         "expected_changed": {"pi_envoy"},
     },
     {
-        "label": "legion-phase-ops.ts (Legion module in pi-shared/src)",
-        "file": "packages/pi-shared/src/legion-phase-ops.ts",
-        "sed": r"s/return grantId;/return String(grantId);/",
-        "expected_changed": {"pi_legion", "claude_envoy", "codex_envoy"},
+        "label": "daemon-client.ts (Legion module in pi-shared/src)",
+        "file": "packages/pi-shared/src/daemon-client.ts",
+        "sed": r's#"/legion/v1/claims/compact"#"/legion/v1/claims/compact-MUTATED"#',
+        "expected_changed": {"pi_legion"},
     },
     {
-        "label": "legion-phase-ops.test.ts (test file beside module)",
-        "file": "packages/pi-shared/src/legion-phase-ops.test.ts",
+        "label": "daemon-client.test.ts (test file beside module)",
+        "file": "packages/pi-shared/src/daemon-client.test.ts",
         "sed": r"$ a\// test-only mutation marker",
         "expected_changed": set(),
     },
@@ -1090,7 +1090,7 @@ class PackContentControlTest(unittest.TestCase):
         The content-based decision correctly prevents this."""
         version_args = json.loads(
             (SCRIPTS.parent / "release-version-args.json").read_text())
-        test_file = "packages/pi-shared/src/legion-phase-ops.test.ts"
+        test_file = "packages/pi-shared/src/daemon-client.test.ts"
         old_trigger_families = set()
         for family, entry in version_args.items():
             if not entry.get("content_decision"):
@@ -1107,7 +1107,7 @@ class PackContentControlTest(unittest.TestCase):
         """Run bun require.resolve from cwd and return the resolved Path."""
         script = cwd / ".test-resolve.ts"
         script.write_text(
-            'const resolved = require.resolve("@legion/pi-shared/legion-phase-ops");\n'
+            'const resolved = require.resolve("@legion/pi-shared/daemon-client");\n'
             'console.log(resolved);\n'
         )
         try:

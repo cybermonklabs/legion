@@ -697,11 +697,6 @@ dispatch_release_sources.release(
     commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
-    name = "dispatch_owner_source",
-    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-    include_pi_shared = True,
-)
-dispatch_release_sources.release(
     name = "dispatch_upgrade_older_writer_source",
     commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
 )
@@ -714,7 +709,6 @@ use_repo(
     "dispatch_composed_source",
     "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
-    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
