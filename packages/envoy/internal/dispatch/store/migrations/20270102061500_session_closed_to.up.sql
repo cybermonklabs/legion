@@ -5,6 +5,8 @@
 -- recorded person is a limited member, only an agent that nobody else has used may be named.
 --
 -- A sign-in of the agent itself decides before any use does: the newest person in session_owners may name it, and nobody else.
+-- A token of no person is asked whether that newest person or the recorded one is a limited member, since a sign-in puts no
+-- person back into a row that an earlier use emptied.
 -- An agent whose row names nobody was used by several people or by a credential of no person, or before the row was made. For a
 -- limited member it is somebody else's. A row that stands for the listener's list alone is no use (dispatch_session_recorded).
 --
@@ -24,8 +26,13 @@ begin atomic
                 or exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = $1)
                 or exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1))
         else exists (
-            select from public.agent_sessions held join public.people known on known.email = held.person
-            where held.id = $1 and held.person <> $2 and known.member_kind is distinct from 'full')
+            select from (
+                select held.person as email from public.agent_sessions held where held.id = $1
+                union all
+                (select tied.login from public.session_owners tied
+                where tied.session_id = $1 order by tied.first_at desc fetch first row with ties)
+            ) theirs join public.people known on known.email = theirs.email
+            where theirs.email <> $2 and known.member_kind is distinct from 'full')
     end;
 end;
 revoke all on function public.dispatch_session_closed_to(text, text) from public;

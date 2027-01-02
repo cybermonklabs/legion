@@ -48,7 +48,10 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	for _, listed := range []string{"listed-alone", "listed, and it wrote"} {
 		changeRow(t, database, `insert into agent_sessions (id, seen_before) values ($1, true)`, listed)
 	}
-	signedInBefore := map[string]string{"signed in to after a false use": "carol"}
+	signedInBefore := map[string]string{
+		"signed in to after a false use": "carol", "signed in to between two uses of no person": "carol",
+		"signed in to by a colleague between two uses of no person": "dave",
+	}
 
 	carol := SessionUse{Person: "carol", Projects: []string{"ALPHA"}}
 	dave := SessionUse{Person: "dave", Projects: []string{"BETA"}}
@@ -90,6 +93,8 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"listed-alone", []SessionUse{carol}, []bool{false}, "- - carol {ALPHA}", nil},
 		{"listed, and it wrote", []SessionUse{carol}, []bool{false}, "- - - {}", []int{0}},
 		{"signed in to after a false use", []SessionUse{{Person: "frank"}, broker(carol), carol}, []bool{true, true, true}, "ALPHA broker - {ALPHA}", nil},
+		{"signed in to between two uses of no person", []SessionUse{{}, broker(carol), {}}, []bool{true, true, false}, "ALPHA broker - {ALPHA}", []int{2}},
+		{"signed in to by a colleague between two uses of no person", []SessionUse{{}, broker(dave), {}}, []bool{true, false, true}, "- - - {BETA}", nil},
 		{"signed in to by somebody else", []SessionUse{carol}, []bool{false}, "no row", []int{0}},
 	} {
 		for i, use := range row.uses {
