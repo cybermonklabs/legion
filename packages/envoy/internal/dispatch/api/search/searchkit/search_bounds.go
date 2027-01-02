@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,7 +33,7 @@ var searchKeywordScan = []string{
 
 const searchIndexCacheOff = `set local pg_textsearch.memtable_cache_enabled = off`
 
-const SearchStatementBound = searchbound.Statement
+const SearchStatementBound = dispatchsettings.SearchStatementLimit
 
 const SearchStatementBoundForAPI = SearchStatementBound
 
