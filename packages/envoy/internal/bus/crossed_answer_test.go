@@ -230,3 +230,46 @@ func TestACrossedAnswerBelowTheAskedRevisionIsNoAnswer(t *testing.T) {
 		}
 	}
 }
+
+type leaderRequestsAnswering struct {
+	nats.KeyValue
+	answer string
+}
+
+func (leaderRequestsAnswering) Bucket() string { return "crossed_hub" }
+
+func (l leaderRequestsAnswering) LeaderRequest(context.Context, *nats.Msg) (*nats.Msg, error) {
+	return &nats.Msg{Data: []byte(l.answer)}, nil
+}
+
+// TestALeaderReadThroughItsBucketsOwnRequestsRefusesACrossedAnswer reads the leader's message
+// through a bucket that sends its reads itself (LeaderRequests), as the hub of a session move does,
+// where the leader answers for another subject or another sequence. Such a read does not go
+// through the read that the shared connection makes, so it reads its answer here, and a crossed one
+// is no answer (ErrOtherAnswer). A read by revision names no subject, so only its sequence is read.
+func TestALeaderReadThroughItsBucketsOwnRequestsRefusesACrossedAnswer(t *testing.T) {
+	t.Parallel()
+	const subject, other = "$KV.crossed_hub.asked", "$KV.crossed_hub.other"
+	for name, row := range map[string]struct {
+		revision uint64
+		answer   string
+		want     error
+		sequence uint64
+	}{
+		"the newest message on the subject":     {0, `{"message":{"subject":"` + subject + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"the newest message on another subject": {0, `{"message":{"subject":"` + other + `","seq":7,"data":"eA=="}}`, ErrOtherAnswer, 0},
+		"the message of the revision asked":     {7, `{"message":{"subject":"` + subject + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"a message of another revision":         {7, `{"message":{"subject":"` + subject + `","seq":8,"data":"eA=="}}`, ErrOtherAnswer, 0},
+		"the revision asked, whatever it names": {7, `{"message":{"subject":"` + other + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"no message of the subject":             {0, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, nats.ErrMsgNotFound, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kv := NewKeyValue(leaderRequestsAnswering{answer: row.answer}, nil, nil)
+			message, err := kv.leaderMessage(t.Context(), "asked", row.revision)
+			if !errors.Is(err, row.want) || row.want == nil && message.Sequence != row.sequence {
+				t.Fatalf("the leader's answer %s gives %+v, %v; want sequence %d and %v", row.answer, message, err, row.sequence, row.want)
+			}
+		})
+	}
+}
