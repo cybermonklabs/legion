@@ -613,7 +613,7 @@ func main() {
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := login.Deps(identities, introspect)
 		if cfg.NATS.HoldRead {
-			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Database.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Database.Schema, 1), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {

@@ -93,7 +93,7 @@ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Conte
 		Program:             l.options.Program,
 	}
 	if l.Ends != nil {
-		deps.Ended = ends.Store{Pool: l.Ends, Schema: l.Database.Schema}.IsEnded
+		deps.Ended = ends.Store{Pool: l.Ends, Schema: l.Database.Schema}.IsEndedTogether(EndsPoolSize - connectionsOfALook)
 	}
 	return deps
 }
