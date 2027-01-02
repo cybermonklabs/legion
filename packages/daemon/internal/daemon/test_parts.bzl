@@ -164,6 +164,7 @@ _STOPPED_WAITS = {
 
 _DISPATCH_RECOVERY = [
     "TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect",
+    "TestAScopedDaemonRecoversARepositoryOwedAtBoot",
     "TestAScopedRecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp",
 ]
 

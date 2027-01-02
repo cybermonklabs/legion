@@ -942,21 +942,12 @@ func testRecoveryWhileTheConsumerIsBehind(t *testing.T, scoped bool) {
 		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
 		t.Fatal(err)
 	}
-	pending := issue(first, "zeta/tools", "todo", true, "", 1)
 	if scoped {
 		if _, err := js.Publish(ctx, "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated", []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
-		client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1), pending)
-		if err := w.reconcile(ctx); err != nil {
-			t.Fatalf("list the owed repository on boot: %v", err)
-		}
-		if got := recordedIssue(t, w, first); got != nil {
-			t.Fatalf("%s was admitted before its repository could be read: %+v", first, got)
-		}
-	} else {
-		deliver(t, w, client, pending)
 	}
+	deliver(t, w, client, issue(first, "zeta/tools", "todo", true, "", 1))
 	serveAndRecover(t, w, installs)
 	if !admission.Held() || recordedIssue(t, w, first) != nil {
 		t.Fatalf("admission held %t, %s recorded %t; want the recovery held for the consumer behind the stream", admission.Held(), first, recordedIssue(t, w, first) != nil)
