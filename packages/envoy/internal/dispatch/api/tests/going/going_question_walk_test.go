@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"testing"
@@ -102,15 +101,15 @@ func walkWhy(t *testing.T, catalogue goingapi.Catalogue, reads question.Reads, s
 }
 
 func walkServed(catalogue goingapi.Catalogue, operation goingapi.Operation, target string) string {
-	asked, err := url.Parse(target)
+	asked, err := goingapi.ReadCall(target)
 	if err != nil {
-		return "its call names no path: " + target
+		return "its call names no read: " + err.Error()
 	}
-	matched, _, held := catalogue.Match(http.MethodGet, asked.Path, nil)
+	matched, _, held := catalogue.Match(asked.Method, asked.Path, asked.Body)
 	if !held || matched.Name != operation.Name {
 		return "its call " + target + " is a read of " + matched.Name
 	}
-	for key := range asked.Query() {
+	for key := range asked.Query {
 		if !slices.ContainsFunc(operation.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == key }) {
 			return "its call " + target + " gives the query key " + key + ", which the route does not take"
 		}
