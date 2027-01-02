@@ -2905,7 +2905,7 @@ test("a session reads its start options in their first order, so a stop during t
   }
 })
 
-it("a replacement Claude session posts the reply without the old command's outcome", async () => {
+it("a replacement Claude session keeps the command outcome in the original session’s reply", async () => {
   const sent: { readonly url: string; readonly body: unknown }[] = []
   const server = Bun.serve({
     port: 0,
@@ -2948,9 +2948,10 @@ it("a replacement Claude session posts the reply without the old command's outco
       {
         url: `/api/v1/comments/${id}/direct-replies?follow_up=true`,
         body: {
-          actor: { kind: "session", id: "ses_after_clear" },
+          actor: { kind: "session", id: "ses_claude" },
           attempt: 1,
           body: "Original output.",
+          command_outcome: "ran",
         },
       },
     ])
