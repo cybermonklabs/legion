@@ -200,7 +200,6 @@ go_library(
         "module_documents.go",
         "module_issues.go",
         "module_posts.go",
-        "module_settings.go",
         "named_person_restricted.go",
         "no_reach.go",
         "node_address.go",

@@ -32,6 +32,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 		OwnerRules:    []ownerrule.Rule{ownerrule.ReadsNewIssueSettings},
 		OnRequestPool: true,
 		Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Refusals:      []apicode.Refusal{inputInvalid},
 	},
 })
 
@@ -50,9 +51,11 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsNewIssueSettings, ownerrule.WritesNewIssueSettings},
 		KeptAnswer: routing.KeptNoProject,
-		Refusals:   []apicode.Refusal{{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}},
+		Refusals:   []apicode.Refusal{inputInvalid},
 	},
 })
+
+var inputInvalid = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 
 type ReadInput struct{ routing.Chain }
 
