@@ -17,6 +17,7 @@ import {
   type QueryKey,
   type QueryObserverOptions,
   type QueryState,
+  type QueryStatus,
   type RefetchOptions,
   type RefetchQueryFilters,
   timeoutManager,
@@ -45,6 +46,15 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
+
+export const refetchFailedOnFocus = (query: {
+  readonly state: { readonly status: QueryStatus };
+}) => (query.state.status === "error" ? "always" : false);
+
+export const EVENT_FRESH = {
+  refetchOnWindowFocus: refetchFailedOnFocus,
+  staleTime: Number.POSITIVE_INFINITY,
+} as const;
 
 export const QUERY_RETRY_DELAY_MS = 500;
 

@@ -15,7 +15,8 @@ import { groupHeading } from "./group-parts";
 import { LabelsGroup } from "./LabelsGroup";
 import { PeopleGroup } from "./PeopleGroup";
 import { usePropertyFolds } from "./property-folds";
-import { ReviewGroup } from "./ReviewGroup";
+import { hasReview, ReviewGroup } from "./ReviewGroup";
+import { useRelationTitlesSettled } from "./relation-titles";
 import { WhereItSitsGroup } from "./WhereItSitsGroup";
 
 function usePainted(): boolean {
@@ -50,6 +51,8 @@ export function IssuePropertyGroups({
   const folds = usePropertyFolds(drawerBox);
   const painted = usePainted();
   const reading = useMarginDrawer()?.open === true && painted;
+  const where = useRef<HTMLDivElement>(null);
+  const titlesSettled = useRelationTitlesSettled(issue, reading && folds.isOpen("where"), where);
   const parentControl = useRef<HTMLButtonElement>(null);
   const routeControl = useRef<HTMLButtonElement>(null);
   const leftEditor = useRef<IssueField | null>(null);
@@ -95,7 +98,7 @@ export function IssuePropertyGroups({
           writes={writes}
         />
       </div>
-      <div className={line}>
+      <div className={line} ref={where}>
         <WhereItSitsGroup
           editingParent={editingField === "parent"}
           fold={folds.fold("where")}
@@ -108,14 +111,17 @@ export function IssuePropertyGroups({
           writes={writes}
         />
       </div>
-      <div className={line}>
-        <ReviewGroup
-          documentArtifact={documentArtifact}
-          fold={folds.fold("review")}
-          issue={issue}
-          reading={reading && folds.isOpen("review")}
-        />
-      </div>
+      {hasReview(documentArtifact, issue) ? (
+        <div className={line}>
+          <ReviewGroup
+            documentArtifact={documentArtifact}
+            fold={folds.fold("review")}
+            issue={issue}
+            reading={reading && folds.isOpen("review")}
+            settled={titlesSettled}
+          />
+        </div>
+      ) : null}
       <div className={line}>
         <CodeGroup
           fold={folds.fold("code")}

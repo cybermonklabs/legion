@@ -14,6 +14,7 @@ import {
 } from "../../../scripts/third-party-notices";
 import { dispatchApiOrigin, dispatchProxy } from "./dev-proxy";
 import { contributionsIndex } from "./scripts/contributions/vite";
+import { preloadWhatIsMissing } from "./scripts/preload-lists";
 import { precompressAssets } from "./src/precompressed-assets";
 
 const proofEditor = createRequire(
@@ -207,10 +208,13 @@ export const ${load} = () => import(/* @vite-ignore */ url);`,
   };
 }
 
+const preloads = preloadWhatIsMissing();
+
 export default defineConfig({
   root: "web",
   plugins: [
     contributionsIndex(),
+    preloads.plugin,
     react(),
     tailwindcss(),
     notices.page,
@@ -279,6 +283,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    modulePreload: preloads.modulePreload,
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
     chunkSizeWarningLimit: 600,

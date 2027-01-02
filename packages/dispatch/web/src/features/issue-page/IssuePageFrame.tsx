@@ -3,9 +3,8 @@ import type { ReactNode } from "react";
 
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
-import type { IssueLoadingProps } from "../issue/issue-frame";
 import { useComingDockWidth } from "./dock-width";
-import { CONTENTS_BESIDE, PAGE_INSET } from "./frame-places";
+import { CONTENTS_BESIDE, type IssueLoadingProps, PAGE_INSET } from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
 const HEAD_INSET = "px-3 min-[761px]:px-6";
@@ -21,14 +20,21 @@ const ROWS = [
 ] as const;
 
 export function IssuePageFrame({ contents, part }: IssueLoadingProps): ReactNode {
-  const shown = useLoadingHold();
+  const shown = useLoadingHold(part !== "tab");
   return (
     <PaletteScope name="page">
-      <div aria-busy={part === "head" ? undefined : true}>
-        {!shown ? null : part === "head" ? (
+      <div
+        aria-busy={part === "head" ? undefined : true}
+        className={shown ? undefined : "invisible"}
+      >
+        {part === "head" ? (
           <HeadBars />
         ) : part === "body" ? (
           <BodyBars contents={contents} />
+        ) : part === "tab" ? (
+          <div className="@container/tab" data-testid="issue-loading-tab">
+            <BarsUnderTabs contents={contents} />
+          </div>
         ) : (
           <WholeBars contents={contents} />
         )}
@@ -83,7 +89,7 @@ function HeadBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 any-pointer-coarse:h-12 any-pointer-coarse:max-[761px]:h-2 md:h-9 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 min-[761px]:h-9 any-pointer-coarse:h-11 any-pointer-coarse:max-[761px]:h-2 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="w-12 max-[761px]:hidden" />
         <Skeleton className="w-32 max-[761px]:hidden" />
@@ -98,7 +104,7 @@ function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
   return (
     <div className="@container/tab" data-testid="issue-loading-body">
       <div
-        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
+        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 any-pointer-coarse:max-[1025px]:h-9 md:any-pointer-coarse:max-[1025px]:h-8 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
       >
         <Skeleton className="w-36 min-[1025px]:hidden" line="title" />
         {contents ? <Skeleton className="ml-auto w-18 lg:hidden" line="title" /> : null}
@@ -109,27 +115,33 @@ function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
         </div>
         <Skeleton className="ml-auto hidden w-12 shrink-0 min-[1025px]:block" />
       </div>
-      <div className="flex min-w-0 items-stretch">
-        {contents ? (
-          <div
-            className={`hidden shrink-0 border-r p-3 ${CONTENTS_BESIDE} ${pageLineBorder} ${pagePaneBg}`}
-            data-testid="issue-loading-contents"
-          >
-            {ENTRIES.map((width) => (
-              <div className="flex h-8 items-center" key={width}>
-                <Skeleton className={width} />
-              </div>
-            ))}
-          </div>
-        ) : null}
-        <div className="min-w-0 flex-1 pt-3">
-          {ROWS.map(([title, words]) => (
-            <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
-              <Skeleton className={title} />
-              <Skeleton className={words} />
+      <BarsUnderTabs contents={contents} />
+    </div>
+  );
+}
+
+function BarsUnderTabs({ contents }: { readonly contents: boolean }): ReactNode {
+  return (
+    <div className="flex min-w-0 items-stretch">
+      {contents ? (
+        <div
+          className={`hidden shrink-0 border-r p-3 ${CONTENTS_BESIDE} ${pageLineBorder} ${pagePaneBg}`}
+          data-testid="issue-loading-contents"
+        >
+          {ENTRIES.map((width) => (
+            <div className="flex h-8 items-center" key={width}>
+              <Skeleton className={width} />
             </div>
           ))}
         </div>
+      ) : null}
+      <div className="min-w-0 flex-1 pt-3">
+        {ROWS.map(([title, words]) => (
+          <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
+            <Skeleton className={title} />
+            <Skeleton className={words} />
+          </div>
+        ))}
       </div>
     </div>
   );

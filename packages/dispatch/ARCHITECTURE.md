@@ -414,6 +414,10 @@ It starts the opened page's own scripts, and on a Markdown page the Markdown eng
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
 
+A script that opens another one later holds a list of the scripts to download with it.
+`web/scripts/preload-lists.ts` keeps out of that list each script that the first one imports itself: the browser has it before the first one runs.
+The list counts in the size limit of its page.
+
 `KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only scripts that load later use them: Search, and beside it the pages or, for `answer-status.ts`, the answer card.
 A file that is not in the list goes to the scripts that share it, and those of the pages have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
 

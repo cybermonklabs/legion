@@ -1,8 +1,8 @@
 import type { DeliveryCapability } from "@legion/contracts";
 import type { AgentText } from "../refs/AgentName";
-import type { DraftParties } from "../refs/draft-party-markdown";
 import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
+import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 import { deliveryModesOf, plainDelivery, replyDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
@@ -64,12 +64,15 @@ export function replyInMode(
     : { ...replyTo, thread: { ...replyTo.thread, delivery: mode } };
 }
 
-interface InheritedDeliveryInput {
+export interface PlainModes {
+  readonly plainMode: DeliveryCapability;
+  readonly threadMode: DeliveryCapability | undefined;
+}
+
+interface InheritedDeliveryInput extends PlainModes {
   readonly heldPicked: DeliveryCapability | undefined;
   readonly owner: ComposerOwner;
   readonly parties: Pick<DraftParties, "named">;
-  readonly plainMode: DeliveryCapability;
-  readonly threadMode: DeliveryCapability | undefined;
 }
 
 interface OutboundDeliveryInput extends InheritedDeliveryInput {

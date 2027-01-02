@@ -17,6 +17,8 @@ import {
 import { flushSync } from "react-dom";
 
 import { borderTransparent } from "../theme/shell-classes";
+import { countRoomOf } from "./count-room";
+import { useKeptCounts } from "./kept-counts";
 import { usePanelNesting } from "./panel-nesting";
 import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 import { MENU_BUTTON } from "./tab-in-reach";
@@ -51,10 +53,11 @@ export function FittingTabs<Id extends string>({
   readonly tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const row = useRef<HTMLDivElement>(null);
-  const fits = useTabsThatFit(row, activeTab, tabs);
+  const { fits, roomsGivenUp } = useTabsThatFit(row, activeTab, tabs);
   const inRow = asMenu || fits < FEWEST_IN_A_ROW ? 0 : fits;
   const under = tabs.slice(inRow);
   const offRow = new Set(under.map((tab) => tab.id));
+  const kept = useKeptCounts(tabs, subject);
   useFocusStaysOnTheRow(row);
   return (
     <Tabs
@@ -65,6 +68,7 @@ export function FittingTabs<Id extends string>({
       offRow={offRow}
       onBeforeTabChange={onBeforeTabChange}
       onSelect={onSelect}
+      roomsGivenUp={roomsGivenUp}
       rowRef={row}
       subject={subject}
       tabs={tabs}
@@ -73,6 +77,7 @@ export function FittingTabs<Id extends string>({
         active={under.find((tab) => tab.id === activeTab)}
         alone={inRow === 0}
         ariaLabel={ariaLabel}
+        kept={kept[activeTab]}
         onSelect={(tab) => {
           onBeforeTabChange?.(activeTab);
           onSelect(tab);
@@ -89,6 +94,7 @@ function TabsMenu<Id extends string>({
   active,
   alone,
   ariaLabel,
+  kept,
   onSelect,
   openOffRow,
   tabs,
@@ -96,6 +102,7 @@ function TabsMenu<Id extends string>({
   readonly active: TabDefinition<Id> | undefined;
   readonly alone: boolean;
   readonly ariaLabel: string;
+  readonly kept: string | undefined;
   readonly onSelect: (tab: Id) => void;
   readonly openOffRow: string | undefined;
   readonly tabs: readonly TabDefinition<Id>[];
@@ -132,7 +139,7 @@ function TabsMenu<Id extends string>({
             className={(active ?? named) === undefined ? "" : "font-semibold"}
             data-tabs-menu-words=""
           >
-            {active === undefined ? (named ?? "More") : <TabWords tab={active} />}
+            {active === undefined ? (named ?? "More") : <TabWords kept={kept} tab={active} />}
           </span>
           <Icon name="chevron-down" />
         </MenuTrigger>
@@ -161,12 +168,17 @@ function useTabsThatFit<Id extends string>(
   row: RefObject<HTMLDivElement | null>,
   activeTab: Id,
   tabs: readonly TabDefinition<Id>[]
-): number {
-  const [fits, setFits] = useState(tabs.length);
+): { fits: number; roomsGivenUp: boolean } {
+  const [fitting, setFitting] = useState({ fits: tabs.length, roomsGivenUp: false });
+  const givenUp = useRef(false);
   const measure = useCallback(() => {
     if (row.current === null) return;
     const activeAt = tabs.findIndex((tab) => tab.id === activeTab);
-    setFits(tabsThatFit(widthsIn(row.current, activeAt), activeAt));
+    const widths = widthsIn(row.current, activeAt, givenUp.current);
+    const whole = tabsThatFit(widths, activeAt);
+    const bare = tabsThatFit({ ...widths, tabs: widths.roomless }, activeAt);
+    givenUp.current = bare > whole;
+    setFitting({ fits: givenUp.current ? bare : whole, roomsGivenUp: givenUp.current });
   }, [activeTab, row, tabs]);
   useLayoutEffect(() => {
     measure();
@@ -183,7 +195,7 @@ function useTabsThatFit<Id extends string>(
     }
     return () => sizes.disconnect();
   }, [measure, row]);
-  return Math.min(fits, tabs.length);
+  return { fits: Math.min(fitting.fits, tabs.length), roomsGivenUp: fitting.roomsGivenUp };
 }
 
 interface Widths {
@@ -191,6 +203,7 @@ interface Widths {
   readonly more: number;
   readonly named: number;
   readonly room: number;
+  readonly roomless: readonly number[];
   readonly tabs: readonly number[];
 }
 
@@ -208,19 +221,21 @@ function endWidth(row: HTMLElement, widthOf: (element: Element | null) => number
   return widthOf(end) + (Number.parseFloat(getComputedStyle(row).columnGap) || 0);
 }
 
-function widthsIn(row: HTMLElement, activeAt: number): Widths {
+function widthsIn(row: HTMLElement, activeAt: number, roomsGivenUp: boolean): Widths {
   const widthOf = (element: Element | null | undefined) =>
     element?.getBoundingClientRect().width ?? 0;
   const tabs = tabsIn(row);
   const list = tabs[0]?.parentElement;
   const button = row.querySelector(MENU_BUTTON);
   const bare = widthOf(button) - widthOf(button?.querySelector("[data-tabs-menu-words]"));
+  const whole = tabs.map((tab) => widthOf(tab) + (roomsGivenUp ? countRoomOf(tab) : 0));
   return {
     gap: list == null ? 0 : Number.parseFloat(getComputedStyle(list).columnGap) || 0,
     more: bare + widthOf(row.querySelector("[data-tabs-menu-more]")),
     named: bare + widthOf(tabs[activeAt]),
     room: widthOf(row) - endWidth(row, widthOf),
-    tabs: tabs.map(widthOf),
+    roomless: whole.map((width, at) => width - countRoomOf(tabs[at] ?? row)),
+    tabs: whole,
   };
 }
 

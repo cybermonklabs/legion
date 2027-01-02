@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -120,11 +121,13 @@ function renderPanel({
   issue = withPlan(),
   path = "/issues/CORE-1/plan",
   runs = RUNS,
+  timeline: read = timelineRead([timelineTask("t0"), timelineTask("t1")]),
 }: {
   blocks?: readonly ArtifactBlock[] | ApiError;
   issue?: IssueDetails;
   path?: string;
   runs?: IssueSteps;
+  timeline?: IssueTimeline;
 } = {}) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (blocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(blocks);
@@ -133,9 +136,7 @@ function renderPanel({
     targets: refs.map((ref) => ({ gone: false, kind: "block", name: TASK_WORDS[ref] ?? "", ref })),
   }));
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(runs);
-  const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(
-    timelineRead([timelineTask("t0"), timelineTask("t1")])
-  );
+  const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(read);
   const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([]);
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -235,8 +236,7 @@ test("a focused chart row sends its plan task to Details, arrows move it without
   };
   await waitFor(() => expect(row("t1").getAttribute("data-node-id")).toBe("plan-md#b-t1"));
   const facts = screen.getByTestId("facts");
-  expect(facts.textContent).toBe("");
-  act(() => row("t0").focus());
+  await waitFor(() => expect(document.activeElement).toBe(row("t0")));
   expect(facts.textContent).toBe("plan-md#b-t0");
   expect(facts.getAttribute("data-type")).toBe("plan_task");
   expect(facts.getAttribute("data-reference")).toBe("dispatch://CORE-1/artifact/plan-md#b-t0");
@@ -327,9 +327,27 @@ test("?task= keeps its step, or the run of a task the plan does not hold, with i
 });
 
 test("an issue with no plan task and no run says so, with no switch", async () => {
-  renderPanel({ blocks: [], issue: issueDetails(), runs: { issue: "CORE-1", tasks: [] } });
+  renderPanel({
+    blocks: [],
+    issue: issueDetails(),
+    runs: { issue: "CORE-1", tasks: [] },
+    timeline: timelineRead([]),
+  });
   expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
   expect(screen.queryByRole("group", { name: PRESET_NAMES.plan })).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")).toBeNull();
+});
+
+test("an open issue past its due day with no plan task and no chart says it is late", async () => {
+  renderPanel({
+    blocks: [],
+    issue: issueDetails(),
+    runs: { issue: "CORE-1", tasks: [] },
+    timeline: timelineRead([], { due_date: "2020-01-15" }),
+  });
+  expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")?.textContent).toContain("2020");
 });
 
 test("a refused first read of the plan's blocks says so with Retry, and draws no switch", async () => {
@@ -364,7 +382,12 @@ test("a refused read of the children's plans keeps the plan's own tasks, says th
         ...withPlan(),
         children: [{ key: "CORE-2" }] as unknown as IssueDetails["children"],
       };
-      const { client } = renderPanel({ blocks, issue, runs: { issue: "CORE-1", tasks: [] } });
+      const { client } = renderPanel({
+        blocks,
+        issue,
+        runs: { issue: "CORE-1", tasks: [] },
+        ...(blocks.length === 0 ? { timeline: timelineRead([]) } : {}),
+      });
       act(() => {
         client.setQueryData(issueQuery("CORE-1").queryKey, issue);
       });

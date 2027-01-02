@@ -1323,6 +1323,13 @@ test("by touch the header's pull request has a 44 px target that lies over no ne
           .soft(pull.free.height, `the pull request's free target height at ${width} px`)
           .toBeGreaterThanOrEqual(44);
       }
+      await expect(
+        issueHeader(page).getByRole("button", {
+          name: assigneeControlName(seeded.key),
+          exact: false,
+        }),
+        `the head draws an Assignee at ${width} px; it stands in Details`
+      ).toHaveCount(0);
       const title = await editTitleButton(page).boundingBox();
       const under = await issueHeader(page)
         .getByTestId("issue-state-actions")

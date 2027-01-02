@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { checkFields } from "../check-fields";
+import { FieldValue } from "./field-value";
 import { verificationEntries } from "./tree-views";
 import {
   Empty,
@@ -51,7 +52,7 @@ function Check({ id }: { readonly id: string }): ReactNode {
             key={field.name}
           >
             <span className="font-semibold text-page-quiet">{field.label}</span>{" "}
-            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{field.value}</span>
+            <FieldValue field={field} />
           </div>
         ))}
       {when === undefined && row.state !== "proposed" ? null : (

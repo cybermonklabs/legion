@@ -615,6 +615,7 @@ function BarRow({
           className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full ${step}`}
           data-node-words=""
           id={`${nameId}-words`}
+          {...{ elementtiming: "issue-page-row" }}
         >
           {draw({ kind: "label", row })}
         </p>

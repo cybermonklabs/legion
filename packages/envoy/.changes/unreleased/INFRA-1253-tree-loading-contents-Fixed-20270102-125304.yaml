@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On the one issue page, while the Conversation tree's first read is out, the Conversation tab keeps
+  the loading frame's Contents column and rows in the place the tree draws them. Before, the tab
+  stood empty between the loading frame and the tree, so Contents went away and came back.
+time: 2027-01-02T12:53:04Z
+custom:
+  Issue: INFRA-1253

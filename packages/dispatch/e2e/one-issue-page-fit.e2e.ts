@@ -3,6 +3,7 @@
 import { createIssue, createProject, editArtifact } from "./api";
 import { setDefaultFont } from "./default-font";
 import { documentEditor } from "./editor";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment, operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
@@ -159,33 +160,53 @@ test("a requirement that cites a gone post keeps the page inside its viewport at
     .locator(`[data-tree-view="spec"] [data-view-requirement="${tree.id}"]`)
     .locator(CITED)
     .first();
+  const writtenBlock = documentEditor(page).locator('[data-block-id="r-words"]');
   const homes = [
     {
-      cited: documentEditor(page).locator(CITED).first(),
-      drawn: documentEditor(page).locator('[data-block-id="r-words"] p', {
-        hasText: GONE_COMMENT,
-      }),
+      cited: undefined,
+      drawn: writtenBlock.locator("p", { hasText: GONE_COMMENT }),
       key: written,
       what: "the written spec",
     },
     { cited: inTree, drawn: inTree, key: tree.key, what: "the tree's Spec view" },
   ];
+  const openSpec = async (key: string, reads: boolean) => {
+    const answered = reads
+      ? readAnswered(page, (read) => read.pathname === `/api/v1/comments/${GONE_COMMENT}`, 404)
+      : undefined;
+    await open(page, key, "spec");
+    await answered;
+  };
   for (const { cited, drawn, key, what } of homes) {
     for (const width of [390, 320]) {
       await page.setViewportSize(sizeAt(width));
-      await open(page, key, "spec");
+      await openSpec(key, cited === undefined);
       await expect(
         drawn,
         `${what} draws none of the words that cite the gone post at ${width} px`
       ).toBeVisible();
-      await expect
-        .soft(cited, `${what} draws no link for the gone post the requirement cites at ${width} px`)
-        .toBeVisible();
+      if (cited === undefined) {
+        await expect(
+          writtenBlock.getByText(`dispatch://${key}/comment/${GONE_COMMENT}`),
+          `${what} does not write the gone post's address as it stands at ${width} px`
+        ).toBeVisible();
+        await expect(
+          writtenBlock.locator("a[href], .dispatch-reference"),
+          `${what} draws a link for the gone post after its read answered at ${width} px`
+        ).toHaveCount(0);
+      } else {
+        await expect
+          .soft(
+            cited,
+            `${what} draws no link for the gone post the requirement cites at ${width} px`
+          )
+          .toBeVisible();
+      }
       await assertPageFits(page);
     }
   }
-  for (const { drawn, key, what } of homes) {
-    await open(page, key, "spec");
+  for (const { cited, drawn, key, what } of homes) {
+    await openSpec(key, cited === undefined);
     await setDefaultFont(page, 32);
     await expect(drawn).toBeVisible();
     const leading = await drawn.evaluate((words) => {

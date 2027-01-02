@@ -1,19 +1,21 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { DispatchEvent, IssueDetails, UserState } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+
 import { nextFrame } from "../../__tests__/frames";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import type { DispatchEvent, IssueDetails, UserState } from "../../api/types";
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsHistory } from "./details-more";
-import { HISTORY_NEWEST } from "./HistoryNewest";
+import { HISTORY_NEWEST, historyNewestKey } from "./HistoryNewest";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -25,6 +27,10 @@ const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 
 const NEWEST = '[data-testid="issue-history-newest"]';
 const WHOLE = '[data-testid="issue-history"]';
+
+const REFRESH_FAILED = "Could not refresh the activity. Showing what was last loaded.";
+
+const REFRESH_RETRY = "Retry loading the activity";
 
 const ISSUE = {
   artifacts: [],
@@ -54,6 +60,7 @@ function claim(seq: number): DispatchEvent {
 }
 
 interface Log {
+  down?: Error;
   events: DispatchEvent[];
 }
 
@@ -77,6 +84,7 @@ beforeEach(() => {
     bodies: spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] }),
     comments: spyOn(api, "listComments").mockResolvedValue([]),
     events: spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+      if (log.down !== undefined && options?.limit === HISTORY_NEWEST) throw log.down;
       const newestFirst = [...log.events].sort((one, other) => other.seq - one.seq);
       const before = options?.before;
       const after = options?.after;
@@ -126,7 +134,7 @@ function DetailsAside({ hold, state }: { hold: Hold; state: UserState }): ReactN
 
 function drawDetails(path: string, state: UserState = READ_THROUGH_ALL) {
   const sockets = installFakeLiveSockets();
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["agents"], []);
@@ -179,6 +187,12 @@ async function frames(count: number): Promise<void> {
 
 function newestReads(): unknown[] {
   return reads.events.mock.calls.filter(([, options]) => options?.limit === HISTORY_NEWEST);
+}
+
+function newestBox(): HTMLElement {
+  const box = document.querySelector<HTMLElement>(NEWEST);
+  if (box === null) throw new Error("Details draws no newest history");
+  return box;
 }
 
 test("Details open draws the three newest events and Show the history, from one events read of three and no other read", async () => {
@@ -349,6 +363,84 @@ test("a new event on the issue draws the three newest again", async () => {
     await waitFor(() => expect(seqsIn(NEWEST)).toEqual(["6", "5", "4"]));
     expect(newestReads(), "the new event did not read the newest three again").toHaveLength(2);
     expect(document.querySelector(WHOLE)).toBe(null);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a first read of the newest history that fails says so with its Retry in the list's place, and Retry reads it again", async () => {
+  log.down = new Error("the log is down");
+  const page = drawDetails(`/issues/${KEY}`);
+  try {
+    act(() => page.hold.open?.(true));
+    const failed = await waitFor(() => within(newestBox()).getByRole("alert"));
+    expect(failed).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    expect(
+      within(newestBox()).queryByText(ANSWER_LINES.loading_history),
+      "the failed read still says the history is loading"
+    ).toBeNull();
+    expect(
+      within(newestBox()).getByRole("button", { name: CONTROL_LABELS.show_history })
+    ).toBeDefined();
+    const retry = within(newestBox()).getByRole("button", { name: CONTROL_LABELS.retry });
+
+    log.down = undefined;
+    await userEvent.click(retry);
+    await waitFor(() => expect(seqsIn(NEWEST)).toEqual(["5", "4", "3"]));
+    expect(within(newestBox()).queryByRole("alert")).toBeNull();
+    expect(newestReads(), "Retry did not read the newest three again").toHaveLength(2);
+    const heading = within(newestBox()).getByRole("heading", { name: CONTROL_LABELS.history });
+    await waitFor(() =>
+      expect(document.activeElement, "the answered Retry left the focus on the page").toBe(heading)
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("a refused read of the newest history says so with no Retry", async () => {
+  log.down = new ApiError(404, { error: "no such issue" });
+  const page = drawDetails(`/issues/${KEY}`);
+  try {
+    act(() => page.hold.open?.(true));
+    const failed = await waitFor(() => within(newestBox()).getByRole("alert"));
+    expect(failed).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    expect(
+      within(newestBox()).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "a refused read offers a Retry that cannot help"
+    ).toBeNull();
+    expect(within(newestBox()).queryByText(ANSWER_LINES.loading_history)).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a failed refresh of the newest history keeps its three events, says so above them, and its Retry reads again", async () => {
+  const page = drawDetails(`/issues/${KEY}`);
+  try {
+    act(() => page.hold.open?.(true));
+    await waitFor(() => expect(seqsIn(NEWEST)).toEqual(["5", "4", "3"]));
+
+    log.down = new Error("the log is down");
+    const arrived = claim(6);
+    log.events = [...log.events, arrived];
+    await act(async () => refreshQueries(page.client, eventRefreshTargets(arrived, "alice")));
+    await waitFor(() =>
+      expect(page.client.getQueryState(historyNewestKey(KEY))?.status).toBe("error")
+    );
+    const line = await waitFor(() => within(newestBox()).getByRole("alert"));
+    expect(line, "a failed refresh did not say so").toHaveTextContent(REFRESH_FAILED);
+    expect(seqsIn(NEWEST), "a failed refresh erased the newest events").toEqual(["5", "4", "3"]);
+    const list = within(newestBox()).getByRole("list", { name: CONTROL_LABELS.history_list });
+    expect(
+      line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the line stands below the events it is about"
+    ).toBeTruthy();
+
+    log.down = undefined;
+    await userEvent.click(within(newestBox()).getByRole("button", { name: REFRESH_RETRY }));
+    await waitFor(() => expect(seqsIn(NEWEST)).toEqual(["6", "5", "4"]));
+    expect(within(newestBox()).queryByRole("alert")).toBeNull();
   } finally {
     page.restore();
   }

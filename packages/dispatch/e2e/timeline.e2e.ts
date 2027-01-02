@@ -32,11 +32,17 @@ import { whileStagedElementsAreCreated } from "./block-schema";
 import { expectRootFont, setDefaultFont } from "./default-font";
 import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
-import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
+import { DESKTOP, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
+import {
+  daemonOf,
+  focusedNodeFacts,
+  historyPanel,
+  putPlan,
+  showWholeHistory,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
@@ -839,10 +845,23 @@ test("an addressed task is landed, the keys move through the rows and the links 
     });
     await expect(pullLink).toBeFocused();
     if (!phone) {
+      await page.setViewportSize({ height: DESKTOP.height, width: 1024 });
+      await expect(
+        marginShell(page),
+        "Details that opened on arrival stayed open at 1024 px"
+      ).toBeHidden();
+      await openDetails(page);
+      await expect(
+        marginShell(page),
+        "Details still docks beside the body at 1024 px"
+      ).not.toHaveAttribute("data-docked");
+      await pullLink.focus();
+      await expect(pullLink).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
       await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
       await expect(pullLink).toBeFocused();
+      await page.setViewportSize(DESKTOP);
     }
     await page.keyboard.press("Escape");
     await expect(row(page, "t1")).toBeFocused();
@@ -877,8 +896,8 @@ test("an addressed task is landed, the keys move through the rows and the links 
       /\bsr-only\b/
     );
     await details.getByRole("link", { name: TIMELINE_WORDS.open_in_plan }).click();
-    await expect(page, "the link in t3's details does not open it in the conversation").toHaveURL(
-      new RegExp(`${presetPath(key, "conversation")}#b-t3$`)
+    await expect(page, "the link in t3's details does not open it in the plan document").toHaveURL(
+      new RegExp(`^[^#]*/issues/${key}/[^#]*${slug}#b-t3$`)
     );
   } finally {
     await context.close();
@@ -952,11 +971,17 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
     await lands("t1", "#b-t1");
     await page.goto(`${presetPath(key, "plan")}#b-t3`);
     await lands("t3", "#b-t3");
+    if (!phone) {
+      await expect(marginShell(page), "Details is not open on arrival at 1440 px").toBeVisible();
+      await page.keyboard.press("Shift+M");
+      await expect(marginShell(page), "Shift+M does not close Details").toBeHidden();
+    }
     await page.keyboard.press("Shift+M");
     await expect(
       phone ? phoneDetails(page) : marginShell(page),
       "Shift+M does not open Details"
     ).toBeVisible();
+    await showWholeHistory(page);
     await historyPanel(page).locator(`[data-history-reply="${comment.id}"]`).click();
     await composerField(page).fill(draft);
     const inboxLoaded = page.waitForResponse((response) =>
@@ -1190,7 +1215,7 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
   const { context, page } = await readerOn(browser, "alice");
   try {
     await gotoIssue(page, presetPath(key, "conversation"));
-    await expectOpeningLanded(page);
+    await expect(page.locator("#issue-conversation-panel")).toBeVisible();
     await focusThePage(page);
     await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}$`));
@@ -1203,10 +1228,13 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
     await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "plan")}$`));
     const body = page.locator("[data-plan-body]");
     await expect(body.getByText(EMPTY_STATE_LINES.plan)).toBeVisible();
-    const tree = body.locator('[role="tree"]').first();
-    await expect(tree, "t p on an issue with no plan leaves the focus nowhere").toBeFocused();
+    const line = body.getByText(EMPTY_STATE_LINES.plan);
+    await expect(
+      line,
+      "t p on an issue with no plan leaves the focus off its empty line"
+    ).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(tree, "Tab does not leave the empty tree").not.toBeFocused();
+    await expect(line, "Tab does not leave the empty line").not.toBeFocused();
     expect(
       await page.evaluate(() => document.activeElement?.tagName),
       "Tab from the empty tree drops the focus"

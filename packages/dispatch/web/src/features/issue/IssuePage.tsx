@@ -40,12 +40,20 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import {
+  TreeReplacesListContext,
+  useFocusAtVisit,
+  useTreeReplacesList,
+  VisitFocusContext,
+} from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
+import { TreeWaits } from "../conversation-tree/tree-waits";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { useInShortReads } from "../issue-page/in-short-reads";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
@@ -78,7 +86,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
 import { issueDocuments } from "./issue-documents";
-import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, PageFrame, VerificationTreeProps } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { useQueriedInView } from "./queried-in-view";
@@ -294,6 +302,7 @@ function RoleDocumentPanel({
   waits?: boolean;
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  const [settledOn, setSettledOn] = useState<string>();
   return (
     <KeptPanel {...tabPanel(tab, active && !waits)} className={DOCUMENT_PANEL}>
       {children}
@@ -302,6 +311,7 @@ function RoleDocumentPanel({
           active={active}
           artifact={artifact}
           documentHasWords={waits ? undefined : documentHasWords}
+          documentSettled={artifact === undefined || settledOn === artifact.id}
           issueKey={issueKey}
         >
           {artifact === undefined ? null : (
@@ -314,6 +324,7 @@ function RoleDocumentPanel({
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
+              onSettled={() => setSettledOn(artifact.id)}
               onVersionChange={(version) => onVersionChange(artifact, version)}
               showDiff={false}
               version={undefined}
@@ -342,17 +353,19 @@ function SpecDocument({
   const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
     failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
-  const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  const [settledOn, setSettledOn] = useState<string>();
+  const notesBelow = documentProps.version === undefined && settledOn === documentProps.artifact.id;
   return (
     <div className="space-y-4">
       <ArtifactDocument
         {...documentProps}
         firstTextTiming={PANEL_CONTENT}
         onFirstText={setDocumentHasWords}
+        onSettled={() => setSettledOn(documentProps.artifact.id)}
         requirementCoverage={{ requirements }}
       />
-      {live && failed ? (
+      {notesBelow && failed ? (
         <QueryError
           error={coverage.error}
           message="Could not load the requirement coverage."
@@ -360,7 +373,7 @@ function SpecDocument({
           retrying={coverage.isFetching}
         />
       ) : null}
-      {live && !besideTree && requirements?.length === 0 ? (
+      {notesBelow && !besideTree && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -404,6 +417,10 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
   return under;
 }
 
+function PlainTree({ children }: VerificationTreeProps): ReactNode {
+  return children;
+}
+
 function IssueDetail({
   Decisions,
   Frame,
@@ -411,6 +428,7 @@ function IssueDetail({
   OverPanels,
   TabRow,
   Verification = VerificationTab,
+  VerificationTree = PlainTree,
   body,
   contentsInSheet,
   dashboard,
@@ -473,6 +491,7 @@ function IssueDetail({
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
@@ -546,6 +565,10 @@ function IssueDetail({
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
+  const treeReplacesList = useTreeReplacesList(
+    activatedTabs.conversation === true && conversationTree === false
+  );
+  const focusAtVisit = useFocusAtVisit();
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
@@ -803,15 +826,20 @@ function IssueDetail({
             conversationTree === undefined ? (
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
-              <React.Suspense fallback={null}>
-                <ConversationTreeTab
-                  contentsInSheet={contentsInSheet}
-                  isClosed={isClosed}
-                  issueKey={issueKey}
-                  target={treeRowOf(search)}
-                  {...(isItemRoute(route) ? { turn: route } : {})}
-                  visible={activeTab === "conversation"}
-                />
+              <React.Suspense fallback={<TreeWaits Loading={Loading} />}>
+                <TreeReplacesListContext.Provider value={treeReplacesList}>
+                  <VisitFocusContext.Provider value={focusAtVisit}>
+                    <ConversationTreeTab
+                      Loading={Loading}
+                      contentsInSheet={contentsInSheet}
+                      isClosed={isClosed}
+                      issueKey={issueKey}
+                      target={treeRowOf(search)}
+                      {...(isItemRoute(route) ? { turn: route } : {})}
+                      visible={activeTab === "conversation"}
+                    />
+                  </VisitFocusContext.Provider>
+                </TreeReplacesListContext.Provider>
               </React.Suspense>
             ) : (
               <ConversationTab
@@ -866,7 +894,11 @@ function IssueDetail({
           onVersionChange={selectDocumentVersion}
           tab="verification"
         >
-          {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
+          {documentsDrawn.verificationWithoutTree ? null : (
+            <VerificationTree active={activeTab === "verification"}>
+              {treeView("verification")}
+            </VerificationTree>
+          )}
         </RoleDocumentPanel>
         {planChart ? (
           <KeptPanel {...panelOf("plan")} className={DOCUMENT_PANEL}>

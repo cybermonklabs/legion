@@ -142,7 +142,9 @@ test("with the browser's font at 32 px the line that opens a check's earlier res
 });
 
 // SLOW(>=2s): the whole issue seeded with a second pass, the one page loaded and walked by the
-test("the Verification tab is worked by the keyboard alone, on the one page", async ({ page }) => {
+test("the Verification tab is worked by the keyboard alone, and a check draws its when in words, its command as code, its result's role and its screenshot as a picture, on the one page", async ({
+  page,
+}) => {
   const seeded = await seedWholeIssue();
   await recordCheckResult(
     seeded.key,
@@ -153,6 +155,7 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
       negative_control: "Removed the row's state and the run failed.",
       observed: "1 passed, a second time",
       run: "bun run e2e -- e2e/one-issue-page-verification.e2e.ts",
+      screenshots: [`dispatch://${seeded.key}/artifact/${seeded.documents.image}`],
       surface: "browser",
       verdict: "pass",
     },
@@ -178,6 +181,32 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
     new RegExp(`/issues/${seeded.key}/verification\\?issue_page=new$`)
   );
   await expect(rows.first(), "t k left the focus off the first check").toBeFocused();
+  await expect(
+    row.getByTestId("verification-check-when"),
+    "the passed check draws its when as a schema token"
+  ).toHaveText("before the merge");
+  const run = row.getByTestId("verification-check-run").locator("code");
+  await expect(run, "the passed check draws its command as other than code").toHaveText(command);
+  expect(
+    await run.evaluate((element) => getComputedStyle(element).fontFamily),
+    "the passed check's command is drawn in no monospace face"
+  ).toMatch(/mono/i);
+  await expect(
+    row.getByTestId("verification-result-role").first(),
+    "the passed check's newest result does not say its agent holds no role of the issue"
+  ).toHaveText("no role of this issue");
+  const picture = row.getByTestId("verification-result-picture").first().locator("img");
+  await expect(picture, "the newest result draws no picture of its screenshot").toBeVisible();
+  await picture.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        picture.evaluate((image: HTMLImageElement) => (image.complete ? image.naturalWidth : 0)),
+      {
+        message: "the screenshot's picture does not load",
+      }
+    )
+    .toBeGreaterThan(0);
 
   const walk = tabWalk(page, 60);
   await walk(

@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { focusAsLanding } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -113,7 +114,7 @@ function useLandAtAddress(addressed: boolean): RefObject<HTMLElement | null> {
     );
     const frame = requestAnimationFrame(() => {
       if (!landing.signal.aborted) {
-        section.current?.querySelector<HTMLElement>(TAKES_FOCUS)?.focus();
+        focusAsLanding(section.current?.querySelector<HTMLElement>(TAKES_FOCUS));
       }
       landing.abort();
     });

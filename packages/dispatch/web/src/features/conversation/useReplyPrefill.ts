@@ -1,7 +1,6 @@
 import { type RefObject, useEffect } from "react";
 
 import { quoteWaiting } from "../threads/quote-reply";
-import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
 import type { MentionFieldHandle } from "./MentionField";
 
@@ -13,11 +12,10 @@ interface ReplyPrefillInput {
   readonly mountedHeldRef: RefObject<boolean>;
   readonly keepsReplySeeds: boolean;
   readonly prefilledRef: RefObject<string | undefined>;
+  readonly prefillReply: (reply: ReplyTarget, keepsSeeds: boolean) => string;
   readonly previousBody: RefObject<string>;
   readonly previousReplyRef: RefObject<string | undefined>;
-  readonly replaceDraft: (draft: Draft) => void;
   readonly replyKept: boolean;
-  readonly replySeedsRef: RefObject<readonly SeededMention[]>;
   readonly replyTo: ReplyTarget | null;
   readonly standing: boolean;
 }
@@ -30,11 +28,10 @@ export function useReplyPrefill({
   mountedHeldRef,
   keepsReplySeeds,
   prefilledRef,
+  prefillReply,
   previousBody,
   previousReplyRef,
-  replaceDraft,
   replyKept,
-  replySeedsRef,
   replyTo,
   standing,
 }: ReplyPrefillInput): void {
@@ -71,10 +68,7 @@ export function useReplyPrefill({
     ) {
       return;
     }
-    const prefill = replyPrefill(replyTo);
-    if (keepsReplySeeds) replySeedsRef.current = prefillMentions(replyTo);
-    prefilledRef.current = prefill.body;
-    replaceDraft(prefill);
+    prefilledRef.current = prefillReply(replyTo, keepsReplySeeds);
     takeFocus();
   }, [
     composerName,
@@ -84,11 +78,10 @@ export function useReplyPrefill({
     mountedHeldRef,
     keepsReplySeeds,
     prefilledRef,
+    prefillReply,
     previousBody,
     previousReplyRef,
-    replaceDraft,
     replyKept,
-    replySeedsRef,
     replyTo,
     standing,
   ]);

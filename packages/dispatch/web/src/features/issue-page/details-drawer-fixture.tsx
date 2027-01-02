@@ -8,12 +8,8 @@ import { issue } from "../margin/margin-fixture";
 import { issueMarginCommentsKey } from "../margin/useMarginItems";
 import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
-import {
-  MarginSlotProvider,
-  OPEN_UNSEEN_MS,
-  useFillMarginSlot,
-  useMarginDrawerState,
-} from "./margin-slot";
+import { useMarginDrawerState } from "./margin-drawer-state";
+import { MarginSlotProvider, OPEN_UNSEEN_MS, useFillMarginSlot } from "./margin-slot";
 
 export function detailsDrawerClient(): QueryClient {
   const queryClient = new QueryClient({
