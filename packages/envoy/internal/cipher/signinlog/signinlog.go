@@ -19,9 +19,9 @@ type Line struct {
 	Hub        string `json:"hub,omitempty"`     // "native" at the new servers
 	Connection string `json:"connection"`        // the hub's public key for this connection alone
 	Server     string `json:"server"`            // the id of the hub's server
-	Kind       string `json:"kind"`              // session, service, clickhouse or none
+	Kind       string `json:"kind"`              // session, service, clickhouse, program or none
 	Name       string `json:"name,omitempty"`    // the connection's name, where it was let in
-	User       string `json:"user,omitempty"`    // the user that a service asked for, where it was let in
+	User       string `json:"user,omitempty"`    // the user that a service or a program asked for, where it was let in
 	Person     string `json:"person"`
 	MemberKind string `json:"member_kind"`
 	Reason     string `json:"reason"`
