@@ -120,6 +120,21 @@ func TestHost_AMessageIsHandledOnlyAfterTheProgramsWord(t *testing.T) {
 	})
 }
 
+func TestHost_AMessageForTheRecordAloneDoesNotReachTheProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		message := messageOf("ACME", "e-1")
+		message.RecordOnly = true
+		l.gives("it", message)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		l.wantsAnswers("it", "never")
+		if got := l.bodies(); len(got) != 0 {
+			t.Errorf("the program gets %q", got)
+		}
+	})
+}
+
 func TestHost_AGapOfAListIsStoredOnlyAfterTheProgramsWord(t *testing.T) {
 	gap := &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}
 	for name, run := range map[string]struct {
@@ -165,13 +180,22 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
 		at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
-		isUp := false
-		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) {
+		mayTake, taken := 0, []string(nil)
+		l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			if !isUp {
+			if len(taken) == mayTake {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
+			taken = append(taken, l.got[n-1].body)
+		}
+		takes := func(n int) {
+			l.mu.Lock()
+			mayTake = n
+			l.mu.Unlock()
+			time.Sleep(time.Minute)
+			synctest.Wait()
 		}
 		var stored []error
 		saves := func(missing ...nativeclient.MissingMail) {
@@ -187,14 +211,13 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 			t.Errorf("before the program takes the gaps the library hears %v", stored[1:])
 		}
 		refused := l.bodies()
-		l.mu.Lock()
-		isUp = true
-		l.mu.Unlock()
-		time.Sleep(time.Minute)
-		if synctest.Wait(); len(stored) != 2 || stored[1] != nil {
+		if takes(1); len(stored) != 1 {
+			t.Errorf("after the program took one of three gaps the library hears %v", stored[1:])
+		}
+		if takes(3); len(stored) != 2 || stored[1] != nil {
 			t.Errorf("after the program took the gaps the library hears %v", stored[1:])
 		}
-		got := l.bodies()[len(refused):]
+		got := taken
 		if len(got) != 3 || len(refused) < 2 || got[0] != refused[0] || refused[0] != refused[1] {
 			t.Fatalf("the program refuses %q and takes %q, want three gaps, the first as it came before", refused, got)
 		}
@@ -299,6 +322,13 @@ func TestHost_AProjectThatBecomesPrivateTakesItsMessagesBack(t *testing.T) {
 		close(release)
 		synctest.Wait()
 		l.wantsAnswers("first", "handled")
+		l.putOffs = 0
+		l.gives("from before", messageOf("OPS", "from before"))
+		l.putOffs = 0
+		l.gives("given again", again(messageOf("OPS", "given again")))
+		synctest.Wait()
+		l.wantsAnswers("from before", "not now")
+		l.wantsAnswers("given again", "handled")
 		if got := strings.Join(l.bodies(), ""); strings.Contains(got, "secret") || l.renewed != 1 {
 			t.Errorf("the program got %s, and the rights were given again %d times", got, l.renewed)
 		}

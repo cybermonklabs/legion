@@ -283,19 +283,23 @@ func TestNewerCopy_TheWholeListWaitsForAFreshWord(t *testing.T) {
 	})
 }
 
-func TestNewerCopy_AnOlderCopyStoresNoGapOfAList(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := newLibrary(t, pushes)
-		l.says(true, true)
-		var stored []error
-		l.host.Save(t.Context(), nativeclient.SessionNews{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}}, func(err error) { stored = append(stored, err) })
-		time.Sleep(time.Minute)
-		if synctest.Wait(); len(stored) != 0 || len(l.bodies()) != 0 {
-			t.Errorf("while the newer copy runs the library hears %v of the gap, and the program gets %q", stored, l.bodies())
-		}
-		l.stop()
-		if synctest.Wait(); len(stored) != 1 || !errors.Is(stored[0], errStopping) {
-			t.Errorf("at the stop the library hears %v, want that the gap is not stored", stored)
-		}
-	})
+func TestNewerCopy_AGapOfAListWaitsForAFreshWord(t *testing.T) {
+	for name, isKnown := range map[string]bool{"a newer copy runs": true, "Envoy does not say": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes)
+				l.says(isKnown, isKnown)
+				var stored []error
+				l.host.Save(t.Context(), nativeclient.SessionNews{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}}, func(err error) { stored = append(stored, err) })
+				time.Sleep(time.Minute)
+				if synctest.Wait(); len(stored) != 0 || len(l.bodies()) != 0 {
+					t.Errorf("the library hears %v of the gap, and the program gets %q", stored, l.bodies())
+				}
+				l.stop()
+				if synctest.Wait(); len(stored) != 1 || !errors.Is(stored[0], errStopping) {
+					t.Errorf("at the stop the library hears %v, want that the gap is not stored", stored)
+				}
+			})
+		})
+	}
 }

@@ -34,6 +34,13 @@ type item struct {
 	putOff                  func() uint64
 }
 
+func (i *item) String() string {
+	if i.topic == "" {
+		return "the gap " + i.eventID
+	}
+	return i.eventID + " of " + i.topic
+}
+
 type handover struct {
 	address string
 	client  *http.Client
@@ -182,13 +189,13 @@ func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 		err := h.post(ctx, i)
 		if err == nil {
 			if !named.IsZero() {
-				h.say(fmt.Sprintf("the program has taken %s of %s at try %d", i.eventID, i.topic, tries))
+				h.say(fmt.Sprintf("the program has taken %s at try %d", i, tries))
 			}
 			return true
 		}
 		if now := h.clock.Now(); ctx.Err() == nil && tries >= namedAfter && (named.IsZero() || now.Sub(named) >= namedEvery) {
 			named = now
-			h.say(fmt.Sprintf("the program has not taken %s of %s, tried %d times: %v; %d behind it wait", i.eventID, i.topic, tries, err, h.behind()))
+			h.say(fmt.Sprintf("the program has not taken %s, tried %d times: %v; %d behind it wait", i, tries, err, h.behind()))
 		}
 		if h.clock.Sleep(ctx, pause) != nil {
 			return false

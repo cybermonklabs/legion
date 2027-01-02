@@ -168,6 +168,16 @@ func TestTopicList_ATopicWithoutAnyAnswerIsNamed(t *testing.T) {
 	wantsChanges(t, "when such a topic has gone and comes again", takes(l, nativeclient.SessionNews{List: listOf(pushes, dropped)}), "end "+dropped)
 }
 
+func TestTopicList_ARefusedTopicThatIsFollowedLaterIsRefusedNoMore(t *testing.T) {
+	t.Parallel()
+	l := newTopicList([]string{pushes, team})
+	_, ids := saysOf(l.whole())
+	l.takes(nativeclient.SessionNews{List: listOf(pushes), Answered: ids, Refused: []nativeclient.TopicRefusal{{Topic: team, Reason: native.SessionTopicReasonPrivateProject}}})
+	wantsReport(t, "after the refusal", l, []string{pushes}, map[string]string{team: "private project"})
+	l.takes(nativeclient.SessionNews{List: listOf(pushes, team)})
+	wantsReport(t, "once the topic is followed", l, []string{pushes, team}, nil)
+}
+
 func TestTopicList_AChangeThatTheLibraryMakesWaitsForItsAnswerToo(t *testing.T) {
 	t.Parallel()
 	l := newTopicList([]string{pushes, team})

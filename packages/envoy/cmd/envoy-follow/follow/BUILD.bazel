@@ -43,5 +43,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
+        "//packages/envoy/program",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

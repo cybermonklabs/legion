@@ -78,6 +78,7 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		"no topic":                      {[]string{"--to", here}, wholeEnvironment(), 2, "topic"},
 		"no address":                    {[]string{pushes}, wholeEnvironment(), 2, "--to"},
 		"an address elsewhere":          {[]string{pushes, "--to", "http://billing.example.com/push"}, wholeEnvironment(), 2, "billing.example.com"},
+		"another machine's IP address":  {[]string{pushes, "--to", "http://10.0.0.5:8080/"}, wholeEnvironment(), 2, "10.0.0.5"},
 		"an address with encryption":    {[]string{pushes, "--to", "https://localhost/push"}, wholeEnvironment(), 2, "https://localhost/push"},
 		"an unknown flag":               {[]string{pushes, "--from", here}, wholeEnvironment(), 2, "-from"},
 		"no server":                     {good, with(serversSetting, ""), 2, serversSetting},
