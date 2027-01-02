@@ -4,7 +4,7 @@
  *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
  *  message, and the comment a reply writes. */
 
-import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
@@ -3740,6 +3740,34 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const path = `/api/v1/me/issues/${seeded.key}/state`;
+    const mark = `pinned_items:comment:${seeded.note}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holdingUnpin = false;
+    let sawUnpinAnswer = false;
+    const isHeldUnpin = (request: Request) => {
+      if (!holdingUnpin || request.method() !== "PUT" || new URL(request.url()).pathname !== path) {
+        return false;
+      }
+      const body = request.postDataJSON() as { dismissed?: unknown } | null;
+      return Array.isArray(body?.dismissed) && !body.dismissed.includes(mark);
+    };
+    page.on("response", (response) => {
+      if (response.ok() && isHeldUnpin(response.request())) sawUnpinAnswer = true;
+    });
+    await page.route(
+      (url) => url.pathname === path,
+      async (route) => {
+        if (!isHeldUnpin(route.request())) return route.fallback();
+        const response = await route.fetch();
+        if (response.ok()) {
+          held.resolve();
+          await release.promise;
+        }
+        await route.fulfill({ response });
+      }
+    );
     await watchParts(page, ACT_PARTS);
     const panel = page.locator("#issue-threads-panel");
     for (const [width, height] of [
@@ -3749,6 +3777,16 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       await page.setViewportSize({ height, width });
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
+        if (holdingUnpin) {
+          expect(sawUnpinAnswer, "desktop comment Unpin answered before opening the next thread").toBe(
+            true
+          );
+          holdingUnpin = false;
+          await testInfo.attach("held-unpin", {
+            body: "The optimistic Pin appeared while the real answer was held. The browser received the answer before navigation.",
+            contentType: "text/plain",
+          });
+        }
         await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
         const inMenu =
           item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
@@ -3807,10 +3845,18 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
           expect((await reopened).ok(), `Reopen saved for ${at}`).toBe(true);
         }
         const unpinned = waitForPinWrite(page, item.key, marker, false);
+        if (item.record === seeded.note && width === 1440) holdingUnpin = true;
         await pin("Unpin").click();
         await openMenu();
         await expect(pin("Pin")).toBeVisible();
         // The Pin label changes before the write lands, so wait before loading another page.
+        if (holdingUnpin) {
+          await held.promise;
+          expect(sawUnpinAnswer, "the real Unpin answer is held after the optimistic Pin").toBe(
+            false
+          );
+          release.resolve();
+        }
         await unpinned;
       }
       await page.goto(threadsAt(seeded.key));
