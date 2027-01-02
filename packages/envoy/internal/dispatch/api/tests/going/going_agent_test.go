@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -29,10 +30,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -865,7 +868,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 		var unfinished, cleared bool
 		var ends int
 		if err := db.Pool.QueryRow(ctx, `
-			select state, finished_at is null, lease_token is null and lease_owner is null and lease_ends_at is null,
+			select state, finished_at is null, lease_token is null and lease_owner is null and (lease_ends_at is null or lease_ends_at <= statement_timestamp()),
 			  (select count(*) from going_run_events where run_id = r.id and name = 'end')
 			from going_runs r where id = $1`, run).Scan(&state, &unfinished, &cleared, &ends); err != nil {
 			t.Fatal(err)
@@ -1100,4 +1103,81 @@ func agentCallGoroutines() (calls, claims int) {
 		}
 	}
 	return calls, claims
+}
+
+func approvedCommentEdit(t *testing.T, w testserver.CommandWitness) string {
+	t.Helper()
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+	apitest.RequireCommandStatus(t, "post the comment", posted, http.StatusCreated)
+	comment := apitest.DecodeBody[struct{ ID string }](t, posted).ID
+	path, _ := w.Propose(t, "Edit the comment", apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+comment+"/body", map[string]any{"body": "New words."}))
+	apitest.RequireCommandStatus(t, "approve the edit", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	return apitest.RunIDOf(path)
+}
+
+func TestAnApprovedRowThatCannotBeReadLeavesTheNextClaimToTheNewerRun(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	older := approvedCommentEdit(t, w)
+	started := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close the ferry issue"}, "")
+	apitest.RequireCommandStatus(t, "Bob starts a run", started, http.StatusCreated)
+	newer := apitest.DecodeBody[struct{ ID string }](t, started).ID
+	*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		core.WriteErrorForTest(out, r, apicode.EnvoyUnavailable, "the agent list is away")
+	})
+	_, listener := testserver.AgentOf(w.Server, t.Context())
+	var claims []string
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		claim, refusal := going.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+		cancel()
+		switch {
+		case refusal != nil:
+			claims = append(claims, "refused "+refusal.Code)
+		case claim.Run == nil:
+			claims = append(claims, "nothing")
+		case claim.Run.ID == older:
+			claims = append(claims, "the older run")
+		case claim.Run.ID == newer:
+			claims = append(claims, "the newer run")
+		}
+	}
+	if want := []string{"refused " + apicode.AgentCallFailed.FrameName(), "the newer run"}; !slices.Equal(claims, want) {
+		t.Fatalf("with the approved row of the older run unreadable, two claims answered %q; want %q", claims, want)
+	}
+}
+
+func TestARunWhoseApprovedRowCannotBeReadIsTriedAgainOnlyAfterTheAgentsPause(t *testing.T) {
+	t.Parallel()
+	const span, atMost = 3 * time.Second, 4
+	for _, tc := range []struct {
+		name  string
+		pause time.Duration
+		want  func(tries int) bool
+		says  string
+	}{
+		{"the agent's own pause", time.Hour, func(tries int) bool { return tries >= 1 && tries <= atMost }, fmt.Sprintf("from 1 to %d, one a second", atMost)},
+		{"the pause cut to a millisecond", time.Millisecond, func(tries int) bool { return tries > atMost }, fmt.Sprintf("more than %d", atMost)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			approvedCommentEdit(t, w)
+			*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				core.WriteErrorForTest(out, r, apicode.EnvoyUnavailable, "the agent list is away")
+			})
+			var logs logtest.Buffer
+			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *going.AgentListener) {
+				agent.Clock, agent.Log = testserver.PausesUpTo(agent.Clock, tc.pause), slog.New(slog.NewTextHandler(&logs, nil))
+			})
+			tries := func() int { return strings.Count(logs.String(), `msg="dispatch: claim a command-bar run"`) }
+			testwait.Until(t, "the first refused claim of the run", func() (string, bool) { return logs.String(), tries() > 0 })
+			first := tries()
+			testwait.Span(t, span, "a claim that is refused again sends no signal that a test can wait for")
+			if again := tries() - first; !tc.want(again) {
+				t.Fatalf("with %s, the only run, whose approved row cannot be read, was tried %d more times in %s; want %s", tc.name, again, span, tc.says)
+			}
+		})
+	}
 }
