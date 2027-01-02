@@ -14,9 +14,8 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db FAKE_ENVOY_PORT=9023 \
        Envoy listener it delivers through. The server must have been started with a bus
        (DISPATCH_E2E_NATS_URLS, which e2e/run-server.sh hands the server as its NATS_URLS):
        without one the publisher writes no delivered_to tuple and the delivery checks here
-       wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
-       from the same variable, to claim a role there, and the server must read the harness's
-       fake broker, e2e/fake-broker.ts, to take the token of a session it proves a person's.)
+       wait out their poll. The server must also read the harness's fake broker,
+       e2e/fake-broker.ts, to take the token of a session it proves a person's.)
 USAGE
 }
 

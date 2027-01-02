@@ -141,9 +141,9 @@ The `dispatch.acceptance.compose.yml` Compose file builds the `dispatchd-test` s
 `packages/envoy/docker/Dockerfile` from this tree and runs it for Playwright with its own Postgres
 volume and database.
 `FAKE_ENVOY_PORT` and
-`ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
-from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
-the fake listener on it.
+`ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its
+`DISPATCH_TEST_ENVOY_STAND_IN` from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe
+sets, and `e2e:deployed` starts the fake Envoy on it.
 
 ```bash
 cd packages/envoy/deploy/compose
