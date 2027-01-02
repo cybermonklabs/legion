@@ -11,7 +11,7 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskShortRow } from "./AskShortRow";
 import { answeredAsk, openAsk } from "./ask-card-fixture";
-import { InboxAskWrites } from "./Inbox";
+import { InboxAskWrites } from "./InboxAskWrites";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadShortRow } from "./ThreadShortRow";
 

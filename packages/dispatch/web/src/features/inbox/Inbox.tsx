@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+
 import { useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
@@ -31,15 +32,11 @@ import { ControlRow } from "../../components/list/ControlRow";
 import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import {
-  type ListAddress,
   ListPane,
-  type ListPaneState,
   type OwnSendHold,
   type PlacedRow,
   type Placement,
-  type RowFacts,
 } from "../../components/list-pane/ListPane";
-import { pickEntry } from "../../components/list-pane/pane-selection";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
 import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
@@ -86,10 +83,9 @@ import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
-import { useNotedPresses } from "../writes/second-press";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { pressStillReaders } from "../writes/write-store";
-import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
+import { AskAssignWritesContext } from "./AssignToMe";
 import { answerChangeUnderWay, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { changeFormIn, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
@@ -116,12 +112,7 @@ import {
 } from "./dismissed-window";
 import { inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
-import {
-  changedInboxViewFields,
-  type InboxEntryState,
-  inboxEntryState,
-  inboxSignInAddress,
-} from "./entry-state";
+import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
@@ -132,6 +123,7 @@ import {
   sortRows,
 } from "./grouping";
 import { priorityPickHere, priorityPicksOut, withHeld, withHeldBands } from "./held-rows";
+import { InboxAskWrites } from "./InboxAskWrites";
 import {
   emptyStateMessage,
   InboxWithoutFirstScreenContent,
@@ -152,6 +144,7 @@ import {
   inboxFilterCount,
   inboxFilterFields,
 } from "./inbox-filter-fields";
+import { type InboxListPane, inboxAddress, inboxRowFacts } from "./inbox-list-pane";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -170,7 +163,6 @@ import {
   AskClarificationWritesContext,
   AskDeclineWritesContext,
   AskReplyWritesContext,
-  useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton } from "./phone-controls";
@@ -194,8 +186,8 @@ import {
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { usePeopleRead } from "./use-people-read";
-import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
-import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
+import { AskHandOnWritesContext } from "./useAskHandOn";
+import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
@@ -260,60 +252,10 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 const askListRows = new WeakMap<InboxRow, InboxListRow>();
 
-type InboxListPane = ListPaneState<InboxListRow>;
-
-function inboxAddress(
-  filter: InboxRoute,
-  viewer: string | undefined,
-  entry: InboxEntryState,
-  navigate: ReturnType<typeof useAddressNavigate>
-): ListAddress {
-  return {
-    automatic: entry.inboxDefaultPick === true,
-    item: filter.item,
-    overList: entry.inboxOverList === true,
-    write: (id, how) => {
-      const written: InboxEntryState =
-        how === "push"
-          ? { inboxOverList: true }
-          : id === undefined
-            ? {}
-            : pickEntry(how === "column-default", viewer, entry.inboxOverList);
-      if (
-        id === filter.item &&
-        written.inboxDefaultPick === entry.inboxDefaultPick &&
-        written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
-        written.inboxOverList === entry.inboxOverList
-      ) {
-        return;
-      }
-      if (entry.inboxRememberedFor !== undefined)
-        written.inboxRememberedFor = entry.inboxRememberedFor;
-      if (entry.inboxRememberedFields !== undefined) {
-        written.inboxRememberedFields = entry.inboxRememberedFields;
-      }
-      navigate(buildInboxPath({ ...filter, item: id }), {
-        replace: how !== "push",
-        state: Object.keys(written).length === 0 ? undefined : written,
-      });
-    },
-  };
-}
-
 interface DrawnBands {
   readonly drawn: readonly { readonly band: InboxGroup; readonly rows: readonly InboxListRow[] }[];
   readonly ordinals: ReturnType<typeof askOrdinals>;
   readonly sectionDrawn: (row: InboxListRow) => InboxSection;
-}
-
-function inboxRowFacts(row: InboxListRow): RowFacts {
-  const answers = row.kind === "ask" && row.ask.kind !== "approval";
-  return {
-    answers,
-    copyOpens: row.kind === "ask",
-    options: answers ? (row.ask.options?.length ?? 0) : 0,
-    replies: row.kind === "thread",
-  };
 }
 
 /** What the Inbox keeps of a row a Snooze of the reader's is taking (`snoozedHere`): how many
@@ -427,39 +369,6 @@ export function Inbox({
         ) : null}
       </InboxAskWrites>
     </PeopleReads.Provider>
-  );
-}
-
-/**
- * Every write one Inbox holds by ask (`ask-writes.ts`, `AskAssignWritesProvider`): each row's
- * snooze and Assign to me, and the hand-on, the answer, the decline, the question back and the
- * reply of every card the Inbox draws, the document page's own cards in its reading column
- * included. A control can go while its write is out - the reading column's card goes
- * whenever the reader moves the selection - and the write, its row's hold and its refusal stay.
- * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
- * component alone: what it draws re-renders only when the writes it provides change.
- */
-export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
-  useNotedPresses();
-  const handOns = useAskHandOnWrites();
-  const answers = useOutstandingAnswerWrites();
-  const declines = useOutstandingAnswerWrites();
-  const clarifications = useOutstandingAnswerWrites();
-  const replies = useOutstandingAnswerWrites();
-  return (
-    <AskSnoozeWritesProvider>
-      <AskAssignWritesProvider>
-        <AskHandOnWritesContext value={handOns}>
-          <AskAnswerWritesContext value={answers}>
-            <AskDeclineWritesContext value={declines}>
-              <AskClarificationWritesContext value={clarifications}>
-                <AskReplyWritesContext value={replies}>{children}</AskReplyWritesContext>
-              </AskClarificationWritesContext>
-            </AskDeclineWritesContext>
-          </AskAnswerWritesContext>
-        </AskHandOnWritesContext>
-      </AskAssignWritesProvider>
-    </AskSnoozeWritesProvider>
   );
 }
 

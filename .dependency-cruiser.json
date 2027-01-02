@@ -194,7 +194,7 @@
           "^packages/dispatch/web/src/features/inbox/BlockedOnYou\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/BlockedOnYouLink\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/DefinePopover\\.tsx$",
-          "^packages/dispatch/web/src/features/inbox/Inbox\\.tsx$",
+          "^packages/dispatch/web/src/features/inbox/InboxAskWrites\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/PaneDocument\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/RewriteBadge\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/SnoozeControl\\.tsx$",

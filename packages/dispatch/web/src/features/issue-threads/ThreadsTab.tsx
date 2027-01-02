@@ -64,7 +64,7 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { useBackToTheRow } from "../inbox/back-to-the-row";
 import { inboxEntryState } from "../inbox/entry-state";
 import { HeadActsContext } from "../inbox/head-acts";
-import { InboxAskWrites } from "../inbox/Inbox";
+import { InboxAskWrites } from "../inbox/InboxAskWrites";
 import { ROW_SELECTOR } from "../inbox/inbox-row";
 import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import {
