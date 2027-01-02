@@ -5715,8 +5715,9 @@ A broker with
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
 3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
-the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is eight again. Give the broker a session-mode path to Postgres:
+the settings.
+With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and the count here is eight again.
+Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two `LISTEN` connections still
 boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
