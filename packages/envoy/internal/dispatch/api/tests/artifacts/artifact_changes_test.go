@@ -601,7 +601,6 @@ func TestAPictureReadAsADocumentAnswersTheCodeOfItsAPI(t *testing.T) {
 		"/api/v2/artifacts/" + picture + "/blocks/b1":                           "INVALID_INPUT",
 		"/api/v1/artifacts/" + picture + "/changes?from=1&to=2":                 "NOT_DOCUMENT",
 		"/api/v1/artifacts/" + picture + "/spec-form":                           "NOT_DOCUMENT",
-		"/api/v1/artifacts/" + picture + "/blocks/b1":                           "NOT_DOCUMENT",
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusBadRequest, code)
 	}

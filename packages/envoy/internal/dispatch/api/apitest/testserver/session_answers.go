@@ -161,7 +161,7 @@ func (f *AnswersFixture) Follow(t *testing.T, method, askID, session string) {
 func (f *AnswersFixture) Credit(t *testing.T, actor map[string]any) {
 	t.Helper()
 	session := actor["id"].(string)
-	response := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts/spec/edits", map[string]any{
+	response := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, f.Handler, f.Issue, "spec")+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line " + session + " wrote."}},
 		"summary": session + "'s line",
 		"actor":   actor,
