@@ -466,7 +466,8 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft ||
+		(review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
