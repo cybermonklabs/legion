@@ -29,6 +29,7 @@ var labelsAreWords = map[string][]string{
 	"GET /api/v2/artifacts/{id}/subscribers": nil,
 	"GET /api/v2/issues/{key}/artifacts":     nil,
 	"GET /api/v2/issues/{key}/step-tasks":    nil,
+	"GET /api/v2/issues/{key}/steps":         nil,
 	"GET /api/v2/issues/{key}/subscribers":   nil,
 	"GET /api/v2/lenses":                     nil,
 	"GET /api/v2/me/marks":                   nil,
