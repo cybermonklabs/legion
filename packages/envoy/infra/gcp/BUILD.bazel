@@ -105,6 +105,7 @@ go_library(
         "//packages/envoy/natsurl",
         "//packages/envoy/natsversion",
         "@com_github_distribution_reference//:reference",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/cloudrunv2",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
