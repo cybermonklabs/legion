@@ -111,9 +111,7 @@ func (s *Server) admitKeptParent(ctx context.Context, headers http.Header, calle
 			return (&apiaccess.Server{Server: s.Server}).RefuseUnseenRow(ctx, routing.ProjectPathArtifact, core.StepPath{"id": node.Document.ArtifactID})
 		}
 	}
-	unplaced := apicode.Refuse(apicode.AnswerNotKept, "Dispatch ran this request, but its answer is not replayed, since it names no issue and no document to judge it by")
-	unplaced.StatusOverride = http.StatusCreated
-	return unplaced
+	return nil
 }
 
 func (h nodeHandlers) withholdsKept(ctx context.Context, request *routing.Request, stored []byte) (bool, error) {
