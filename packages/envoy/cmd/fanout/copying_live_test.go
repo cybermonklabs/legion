@@ -129,6 +129,7 @@ func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubj
 			t.Fatal(err)
 		}
 	}
+	lastForged := c.sent[everybody][1].logSeq
 	delete(c.sent, everybody)
 	for session := range c.sessions {
 		instruction, err := native.AgentInputSubject("acme", session, native.AgentInputInstruction)
@@ -148,6 +149,10 @@ func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubj
 		return forged, forged == 2
 	})
 	keys := c.readState(t)
+	await(t, c, fmt.Sprintf("the slice of %s to have read the log up to %d", waits, lastForged), func() (uint64, bool) {
+		place, known := c.place(t, keys, c.sessions[waits])
+		return place.LogSeq, known && place.LogSeq >= lastForged
+	})
 	await(t, c, waits+" to be behind", func() (string, bool) {
 		mark, _, err := keys.ReadBehind(testwait.Context(t), c.sessions[waits], waits)
 		return fmt.Sprintf("%s %v", mark.Reason, err), err == nil && mark.Reason == native.FanoutBehindRightsNotReadable

@@ -35,6 +35,9 @@ Each identity control must fail in `TestMessageIDs`, at the row named below; the
 `envoy-report-called-forged.patch` judges what Envoy writes for no session, such as a wake report, by the same table, which has no row for it.
 `TestTheSourceCheckPassesWhatEnvoyWritesForNoSession` must fail at `a wake report`.
 
+`envoy-source-passes-everywhere.patch` lets each message that states Envoy as its source pass, whoever it reaches.
+The same test must fail at `a rate report stated as Envoy's` and at `an instruction stated as Envoy's`.
+
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest and does not count it as closed.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
 
