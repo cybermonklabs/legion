@@ -1,0 +1,363 @@
+package daemon
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+type capacityCloseAnswer struct {
+	Outcome   string `json:"outcome"`
+	Code      string `json:"code"`
+	Reason    string `json:"reason"`
+	RequestID string `json:"request_id"`
+}
+
+type capacityEvidence struct {
+	results, verified, merged, qualified int64
+	disposition                          string
+}
+
+// TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren runs one managing parent and its
+// children through a scratch Dispatch and the daemon's production fact handlers at capacity one.
+// The parent's proven architect cannot park a child still waiting in todo. That same child, once a
+// person starts it and its approved check passes, takes a verified close from the architect's
+// request. A second child still waiting in todo takes the architect's request with a reason as a
+// cancellation that stores the reason and adds no result, no verified close and no delivered merge,
+// so the issue that waits on it stays blocked in Dispatch and in the daemon's mirror, fed by the
+// real close event and by Dispatch's listing in either order. Through all of it the parent keeps
+// the one slot row it held, and the root waiting behind it gets none.
+func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T) {
+	t.Parallel()
+	const project, architect = "LEGION", "ses-capacity-architect"
+	const reason = "The parent no longer needs this work."
+	ctx := t.Context()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{github: parentWaitGitHub(t),
+		env: []string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS=" + project}})
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Capacity one"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]string{"default_repository": liveRepo}, nil)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	database, err := pgx.Connect(ctx, board.database)
+	if err != nil {
+		t.Fatalf("open the scratch Dispatch's database: %v", err)
+	}
+	defer database.Close(context.Background())
+	if _, err := database.Exec(ctx, `create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select true $$`); err != nil {
+		t.Fatalf("enable planned blocker delivery: %v", err)
+	}
+
+	parent := createBlockersIssue(t, board.base, project, "Parent", "", nil)
+	setDispatchStatus(t, board.base, parent, "in_progress")
+	behind := createBlockersIssue(t, board.base, project, "Root behind the parent", "", nil)
+	setDispatchStatus(t, board.base, behind, "todo")
+	if err := client.PutRoleHolders(ctx, parent, []dispatch.RoleHolder{{Role: "architect", Session: architect}}); err != nil {
+		t.Fatalf("publish the architect of %s: %v", parent, err)
+	}
+	child := func(title string) string {
+		t.Helper()
+		key := createDispatchIssue(t, board.base, title, map[string]any{"project": project, "title": title, "parent": parent}, asPerson)
+		setDispatchStatus(t, board.base, key, "todo")
+		return key
+	}
+	closed, waiting := child("Child the parent closes"), child("Child the parent cancels")
+	dependent := createBlockersIssue(t, board.base, project, "Work that waits on the cancelled child", "", []string{waiting})
+	setDispatchStatus(t, board.base, dependent, "todo")
+
+	asArchitect := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := sharedScratchBroker().mint(architect, project, false, keyThumbprint(t, key))
+		proven := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+		return dispatchAnswerWithClient(t, proven, board.base, method, path, body, func(request *http.Request) {
+			request.Header.Set("Authorization", "DPoP "+token)
+		})
+	}
+	requestClose := func(issue, reason string) (int, capacityCloseAnswer, []byte) {
+		t.Helper()
+		for attempt := 0; ; attempt++ {
+			state, err := client.ReadCloseState(ctx, issue)
+			if err != nil {
+				t.Fatalf("read the close of %s: %v", issue, err)
+			}
+			body := map[string]any{"request_id": uuid.NewString(), "expected_revision": state.Revision}
+			if reason != "" {
+				body["reason"] = reason
+			}
+			status, raw := asArchitect(http.MethodPost, "/api/v2/issues/"+issue+"/close", body)
+			var answer capacityCloseAnswer
+			if err := json.Unmarshal(raw, &answer); err != nil {
+				t.Fatalf("decode the close answer of %s from %s: %v", issue, raw, err)
+			}
+			if answer.Code != "CLOSE_REVISION_STALE" || attempt == 5 {
+				return status, answer, raw
+			}
+		}
+	}
+	evidence := func(issue string) capacityEvidence {
+		t.Helper()
+		var read capacityEvidence
+		if err := database.QueryRow(ctx, `select
+			(select count(*) from check_results where issue_key = $1),
+			(select count(*) from events where issue_key = $1 and type = 'issue.closed' and payload #>> '{close,disposition}' = 'verified'),
+			(select count(*) from pull_request_heads where issue_key = $1 and state = 'merged'),
+			(select coalesce(sum(qualified), 0)::bigint from issue_blocker_deliveries(array[$1]::text[])),
+			coalesce((select payload #>> '{close,disposition}' from events where issue_key = $1 and type = 'issue.closed'
+				order by seq desc limit 1), '')`, issue).
+			Scan(&read.results, &read.verified, &read.merged, &read.qualified, &read.disposition); err != nil {
+			t.Fatalf("read the results and delivery evidence of %s: %v", issue, err)
+		}
+		return read
+	}
+	eligibility := func(issue string) (bool, []string) {
+		t.Helper()
+		var read struct {
+			Eligible      *bool    `json:"eligible"`
+			UnmetBlockers []string `json:"unmet_blockers"`
+		}
+		dispatchCall(t, board.base, http.MethodGet, "/api/v2/issues/"+issue, nil, &read)
+		return read.Eligible != nil && *read.Eligible, read.UnmetBlockers
+	}
+	openChildren := func() []string {
+		t.Helper()
+		var read struct {
+			Blockers []struct {
+				Rule string   `json:"rule"`
+				Keys []string `json:"keys"`
+			} `json:"blockers"`
+		}
+		dispatchCall(t, board.base, http.MethodGet, "/api/v2/issues/"+parent+"/close", nil, &read)
+		for _, blocker := range read.Blockers {
+			if blocker.Rule == "CLOSE_CHILD_OPEN" {
+				return blocker.Keys
+			}
+		}
+		return nil
+	}
+
+	eventsBefore := scratchEventsOf(t, board.base, closed)
+	status, answer := asArchitect(http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "backlog"})
+	if status != http.StatusForbidden || refusalCode(answer) != "STATUS_WRITE_NOT_PERMITTED" {
+		t.Fatalf("the architect's move of the waiting %s to backlog answered %d %s, want 403 STATUS_WRITE_NOT_PERMITTED", closed, status, answer)
+	}
+	if got := scratchIssueOf(t, board.base, closed).Status; got != "todo" {
+		t.Fatalf("%s stands %s after the refused move to backlog, want todo", closed, got)
+	}
+	requireEventsUnchanged(t, board.base, closed, "the refused move to backlog", eventsBefore)
+	listedBefore, err := client.ListIssues(ctx, project, nil)
+	if err != nil {
+		t.Fatalf("list the issues of %s: %v", project, err)
+	}
+
+	setDispatchStatus(t, board.base, closed, "in_progress")
+	verification := (&personHandoverRig{t: t, baseURL: board.base}).uploadDocument(closed, "verification.md",
+		":::check{#delivery when=\"default_branch\"}\nThe child's work is on the default branch.\n:::\n")
+	(&personHandoverRig{t: t, baseURL: board.base}).approve(verification)
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+closed+"/results", map[string]any{
+		"check": "delivery", "verdict": "pass", "commit": parentWaitHead,
+		"observed":         "The default branch head carries the child's work.",
+		"negative_control": "The same read before the child's work found none of it.",
+	}, nil, asPerson)
+	status, answered, raw := requestClose(closed, "")
+	if status != http.StatusOK || answered.Outcome != "closed" || answered.Code != "" {
+		t.Fatalf("the architect's close of %s answered %d %s, want 200 closed", closed, status, raw)
+	}
+	if got := scratchIssueOf(t, board.base, closed).Status; got != "done" {
+		t.Fatalf("%s stands %s after its close, want done", closed, got)
+	}
+	if state, err := client.ReadCloseState(ctx, closed); err != nil || state.State != "closed" || state.Disposition != "verified" {
+		t.Fatalf("the close of %s reads %+v (%v), want closed and verified", closed, state, err)
+	}
+	if open := openChildren(); !slices.Equal(open, []string{waiting}) {
+		t.Fatalf("the close of %s counts the open children %v, want %s alone", parent, open, waiting)
+	}
+
+	before := evidence(waiting)
+	if before != (capacityEvidence{}) {
+		t.Fatalf("before its cancellation %s holds %+v, want no result, close or delivery", waiting, before)
+	}
+	if eligible, unmet := eligibility(dependent); eligible || !slices.Equal(unmet, []string{waiting}) {
+		t.Fatalf("before the cancellation %s reads eligible %t with unmet %v, want it blocked by %s", dependent, eligible, unmet, waiting)
+	}
+	status, answered, raw = requestClose(waiting, reason)
+	if status != http.StatusOK || answered.Outcome != "closed" || answered.Reason != reason {
+		t.Fatalf("the architect's close of %s with a reason answered %d %s, want 200 closed with %q", waiting, status, raw, reason)
+	}
+	if got := scratchIssueOf(t, board.base, waiting).Status; got != "done" {
+		t.Fatalf("%s stands %s after its cancellation, want done", waiting, got)
+	}
+	var mark struct {
+		Close struct {
+			Disposition string `json:"disposition"`
+			Reason      string `json:"reason"`
+			RequestID   string `json:"request_id"`
+		} `json:"close"`
+	}
+	events := scratchEventsOf(t, board.base, waiting)
+	at := slices.IndexFunc(events, func(event scratchEvent) bool { return event.Type == "issue.closed" })
+	if at < 0 || json.Unmarshal(events[at].Payload, &mark) != nil || mark.Close.Disposition != "cancelled" ||
+		mark.Close.Reason != reason || mark.Close.RequestID != answered.RequestID {
+		t.Fatalf("the close event of %s marks %+v, want a cancellation by request %s with %q", waiting, mark.Close, answered.RequestID, reason)
+	}
+	if after := evidence(waiting); after != (capacityEvidence{disposition: "cancelled"}) {
+		t.Fatalf("after its cancellation %s holds %+v, want only the cancelled close: no new result, no verified close, no delivery", waiting, after)
+	}
+	if eligible, unmet := eligibility(dependent); eligible || !slices.Equal(unmet, []string{waiting}) {
+		t.Fatalf("after the cancellation %s reads eligible %t with unmet %v, want it blocked by %s", dependent, eligible, unmet, waiting)
+	}
+	if open := openChildren(); len(open) != 0 {
+		t.Fatalf("the close of %s counts the open children %v after the cancellation, want none", parent, open)
+	}
+	listedAfter, err := client.ListIssues(ctx, project, nil)
+	if err != nil {
+		t.Fatalf("list the issues of %s: %v", project, err)
+	}
+
+	seqOf := func(key string) int64 {
+		at := slices.IndexFunc(listedBefore, func(s dispatch.IssueSummary) bool { return s.Key == key })
+		if at < 0 {
+			t.Fatalf("the listing of %s holds no %s", project, key)
+		}
+		return listedBefore[at].LastSeq
+	}
+	cancelledAt := events[at].Seq
+	for _, order := range []struct {
+		name   string
+		inputs []string
+	}{
+		{name: "the event, then the listing", inputs: []string{"the event", "the listing"}},
+		{name: "the listing, then the event", inputs: []string{"the listing", "the event"}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 1, project, quietLogger())
+			handlers := admit.Handlers(records, project, engine, admission)
+			held := record.Slot{Issue: parent, Index: 0, AdmittedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)}
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				for _, root := range []record.Issue{
+					{Key: parent, Tree: parent, Project: project, Title: "Parent", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+						DispatchStatus: "in_progress", Rank: "A", HandedOver: true, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, LastDispatchSeq: seqOf(parent)},
+					{Key: behind, Tree: behind, Project: project, Title: "Root behind the parent", Phase: phase.Admitted, Generation: 1, Status: "todo",
+						DispatchStatus: "todo", Rank: "B", HandedOver: true, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, LastDispatchSeq: seqOf(behind)},
+				} {
+					if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+						return err
+					}
+				}
+				if err := records.PutSlot(ctx, tx, held); err != nil {
+					return err
+				}
+				if err := openTreeTx(ctx, tx, project, parent); err != nil {
+					return err
+				}
+				return blockers.Reconcile(ctx, tx, records, project, listedBefore)
+			})
+			apply := func(key string) {
+				t.Helper()
+				raws, err := client.EventsAfter(ctx, key, seqOf(key))
+				if err != nil {
+					t.Fatalf("read the events of %s: %v", key, err)
+				}
+				for _, raw := range raws {
+					var event struct {
+						ID int64 `json:"id"`
+					}
+					if err := json.Unmarshal(raw, &event); err != nil {
+						t.Fatal(err)
+					}
+					fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
+					if err != nil {
+						t.Fatalf("decode %s: %v", raw, err)
+					}
+					if fact == nil {
+						continue
+					}
+					if _, err := intake.ApplyFact(ctx, pool, "dispatch", intake.DispatchEventID(event.ID), fact, handlers...); err != nil {
+						t.Fatalf("apply %s of %s: %v", raw, key, err)
+					}
+				}
+			}
+			keepsItsSlot := func(after string) {
+				t.Helper()
+				var slots []record.Slot
+				var root *record.Issue
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					var err error
+					if slots, err = records.Slots(ctx, tx); err != nil {
+						return err
+					}
+					root, err = records.Issue(ctx, tx, behind)
+					return err
+				})
+				if len(slots) != 1 || slots[0].Issue != held.Issue || slots[0].Index != held.Index || !slots[0].AdmittedAt.Equal(held.AdmittedAt) {
+					t.Fatalf("after %s the slots are %+v, want only the slot %s held before, %+v", after, slots, parent, held)
+				}
+				if root == nil || root.Status != "todo" {
+					t.Fatalf("after %s the root %s behind the parent reads %+v, want it still waiting in todo", after, behind, root)
+				}
+			}
+			stillWaits := func(after string) {
+				t.Helper()
+				var rows []record.DispatchIssueRow
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					var err error
+					rows, err = records.DispatchIssues(ctx, tx, project)
+					return err
+				})
+				if waits := blockers.Unfinished(blockers.Rows(rows), dependent); !slices.Contains(waits, waiting) {
+					t.Fatalf("%s waits on %v after %s, want it waiting on %s", dependent, waits, after, waiting)
+				}
+				at := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == waiting })
+				if at < 0 || rows[at].Status != record.DoneStatus || rows[at].CancelledCloseSeq != cancelledAt {
+					t.Fatalf("after %s the mirror holds %+v, want %s done and cancelled at sequence %d", after, rows, waiting, cancelledAt)
+				}
+			}
+
+			keepsItsSlot("the seed")
+			apply(closed)
+			keepsItsSlot("the verified close of " + closed)
+			for _, input := range order.inputs {
+				switch input {
+				case "the event":
+					apply(waiting)
+				case "the listing":
+					seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+						return blockers.Reconcile(ctx, tx, records, project, listedAfter)
+					})
+				}
+				stillWaits(input)
+				keepsItsSlot(input)
+			}
+			if _, err := intake.ApplyFact(ctx, pool, "owed-pass", fmt.Sprintf("owed-pass:%s:capacity", order.name), intake.OwedPass{Since: time.Now()}, handlers...); err != nil {
+				t.Fatalf("apply the owed admission pass: %v", err)
+			}
+			keepsItsSlot("the owed admission pass")
+		})
+	}
+}
