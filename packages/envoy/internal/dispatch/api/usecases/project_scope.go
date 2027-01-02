@@ -29,11 +29,24 @@ func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool)
 	case routing.ProjectPathComment:
 		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
 	case routing.ProjectPathMessage:
-		return requestkit.Of(s.Server).ProjectOfMessage, true
+		return s.projectOfMessage, true
 	case routing.ProjectPathResult:
 		return requestkit.Of(s.Server).ProjectOfCheckResult, true
 	}
 	return nil, false
+}
+
+func (s *Server) projectResolverFor(route core.ApiRoute) (core.ProjectResolver, bool) {
+	if hook := route.Hooks.Project; hook != nil {
+		return hookResolver(hook), true
+	}
+	return s.ResolverOf(route.ProjectOf)
+}
+
+func hookResolver(hook func(context.Context, routing.PathValues) (string, bool, error)) core.ProjectResolver {
+	return func(ctx context.Context, _ core.Queryer, path core.PathValues) (string, bool, error) {
+		return hook(ctx, path)
+	}
 }
 
 func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
@@ -41,6 +54,10 @@ func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResol
 		return checks.ProjectOfRetractedCheck
 	}
 	return nil
+}
+
+func (s *Server) projectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+	return conversations.CommentProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -105,13 +122,18 @@ func (s *Server) projectScopeRefusal(
 		return nil
 	}
 	delegatedWrite := writesByDelegation(token, route)
-	resolve, addressed := s.ResolverOf(route.ProjectOf)
+	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	reads, err := viewer(ctx)
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
+	}
+	if conversations.AnswersDelivery(*route) {
+		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
+			return err
+		}
 	}
 	reader := reads
 	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
@@ -122,7 +144,6 @@ func (s *Server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	// (WithinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
@@ -154,7 +175,7 @@ func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
 		switch route.Scope {
 		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
 		case routing.ScopeProject:
-			if _, addressed := s.ResolverOf(route.ProjectOf); !addressed {
+			if _, addressed := s.projectResolverFor(route); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}
 		default:

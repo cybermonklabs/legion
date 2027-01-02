@@ -67,6 +67,7 @@ type pullRequestPayload struct {
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
 	ChangedFiles   int           `json:"changed_files"`
+	Commits        int           `json:"commits"`
 	Locked         bool          `json:"locked"`
 	Head           struct {
 		Ref  string `json:"ref"`

@@ -31,6 +31,13 @@ const (
 	// MethodSessionHistory asks for a part of the lines, with SessionHistoryParams and a
 	// SessionHistoryResult.
 	MethodSessionHistory = "_session/history"
+	// MethodShell runs a command in the agent's directory, with ShellParams and a ShellResult. It has a
+	// KeyDeliveryID, and the same ID again runs nothing and gets the same answer.
+	MethodShell = "_session/shell"
+	// MethodRewind takes back a message and all that came after it, with RewindParams and a RewindResult.
+	// The turn that runs is stopped first. Files stay as they are. claude-agent-acp and codex-acp have the
+	// method too, for a client that they know, without KeyHeadSeq.
+	MethodRewind = "_session/rewind"
 )
 
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
@@ -39,9 +46,9 @@ const (
 	// KeyAccess is AccessWrite for a client that may write. Each other client only watches.
 	KeyAccess = Namespace + "/access"
 	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
-	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
-	// before the program opened its session have none: they are those of its saved conversation, and
-	// what it said while it started.
+	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. A line from
+	// before the program opened its session, such as one of its saved conversation, has the time that
+	// the launcher knows of it or that the program gives under this key, and else none.
 	KeyLine = Namespace + "/line"
 	KeyAt   = Namespace + "/at"
 	// KeyLog names the numbering of the lines, and is new after each start of the program.
@@ -59,6 +66,15 @@ const (
 	// KeySources is how the conversation began, as Sources. It stays the same for the conversation's
 	// whole life.
 	KeySources = Namespace + "/sources"
+	// KeyHeadSeq is on a MethodRewind: the number of the last line that the client had.
+	KeyHeadSeq = Namespace + "/headSeq"
+	// KeyFrom is on UpdateSessionRewound: the messages, the thoughts and the tool calls from the line with
+	// this number up to that update are no longer in the conversation.
+	KeyFrom = Namespace + "/from"
+	// KeyDeliveryIDs is on UpdateSessionRewound: the KeyDeliveryID of each message that went, in their order.
+	// A message without a known one is not in it, and without any the key is missing. One that waited for a later
+	// turn goes with that turn, so it can be in it with a line before KeyFrom.
+	KeyDeliveryIDs = Namespace + "/deliveryIds"
 )
 
 // The kinds of Sources. SourcesNone: a launcher of Legion opened the conversation new, with nothing
@@ -95,7 +111,16 @@ const (
 	UpdateSessionEnded = "_session_ended"
 	UpdateProgramState = "_program_state"
 	UpdateMessageState = "_message_state"
+	UpdateShellStarted = "_shell_started"
+	UpdateShellEnded   = "_shell_ended"
+
+	UpdateSessionRewound = "session_rewound"
 )
+
+// UpdateCursor is the kind of a session/update of the program that names a place in the conversation. The
+// launcher adds KeyDeliveryID to one with the capability "rewind": it lies before that message, and
+// MethodRewind takes it.
+const UpdateCursor = "cursor_update"
 
 // The states of UpdateProgramState: the program does not answer the launcher's own question, and it
 // answers again.
@@ -120,6 +145,31 @@ const (
 // ReasonPlanMode is why a message or a setting is refused that would bring the program into plan mode:
 // no tool of an agent of Legion leaves it.
 const ReasonPlanMode = "plan_mode"
+
+// ReasonTakenBack is why a message is refused that MethodRewind took out of the conversation, or that went
+// with another one.
+const ReasonTakenBack = "taken_back"
+
+// Why RewindResult says that nothing was taken back. ReasonNewerMessage: a message of somebody else came
+// after KeyHeadSeq. ReasonBackgroundWork: a job of the agent still runs, and the same request works when it
+// has ended. A program can have more reasons.
+const (
+	ReasonNewerMessage   = "newer_message"
+	ReasonBackgroundWork = "background_work"
+)
+
+// ReasonShellBusy is why MethodShell is refused while another command runs.
+const ReasonShellBusy = "shell_busy"
+
+// How a command of MethodShell ended. ShellExit: by itself. ShellLimit: the launcher ended it after 120
+// seconds. ShellClosing: the agent was being ended. ShellUnknown: the launcher does not know, because it
+// ended itself in between or could not start the command.
+const (
+	ShellExit    = "exit"
+	ShellLimit   = "limit"
+	ShellClosing = "closing"
+	ShellUnknown = "unknown"
+)
 
 // ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
 // ended in each of them.
@@ -226,6 +276,63 @@ type MessageState struct {
 	Reason        string             `json:"reason,omitempty"`
 	Prompt        []acp.ContentBlock `json:"prompt,omitempty"`
 	Meta          acp.Meta           `json:"_meta,omitempty"`
+}
+
+// RewindParams is MethodRewind's request. Cursor is that of an UpdateCursor.
+type RewindParams struct {
+	SessionID string   `json:"sessionId"`
+	Cursor    string   `json:"cursorId"`
+	Meta      acp.Meta `json:"_meta,omitempty"`
+}
+
+// RewindResult says whether the message was taken back, and if not, why. The conversation is then as it
+// was, but the turn that ran can be stopped.
+type RewindResult struct {
+	Rewound bool   `json:"rewound"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// SessionRewound is the update UpdateSessionRewound. Its _meta has KeyFrom, KeyDeliveryIDs and the
+// KeyActingFor of who took the message back.
+type SessionRewound struct {
+	SessionUpdate string   `json:"sessionUpdate"`
+	Cursor        string   `json:"cursorId"`
+	Meta          acp.Meta `json:"_meta"`
+}
+
+// ShellParams is MethodShell's request. The actor of the command, the KeyActingFor of its _meta or else
+// the one of the connection, is the person who gave it, and is never empty.
+type ShellParams struct {
+	SessionID string   `json:"sessionId"`
+	Command   string   `json:"command"`
+	Meta      acp.Meta `json:"_meta"`
+}
+
+// ShellResult is how the command ended, and at most 8,000 characters of what it wrote. ExitCode comes
+// with ShellExit only. It is 128 and the number of the signal when a signal ended the command.
+type ShellResult struct {
+	Output   string `json:"output"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Ended    string `json:"ended"`
+}
+
+// ShellStarted is the update UpdateShellStarted. Message is the KeyDeliveryID of the command, and _meta
+// has its KeyActingFor.
+type ShellStarted struct {
+	SessionUpdate string   `json:"sessionUpdate"`
+	Message       string   `json:"messageId"`
+	Command       string   `json:"command"`
+	Meta          acp.Meta `json:"_meta,omitempty"`
+}
+
+// ShellEnded is the update UpdateShellEnded. One with ShellUnknown also comes after a new start of the
+// launcher, for a command that ran when the launcher ended.
+type ShellEnded struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	Message       string `json:"messageId"`
+	Command       string `json:"command"`
+	ShellResult
+	Meta acp.Meta `json:"_meta,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

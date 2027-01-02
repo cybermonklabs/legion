@@ -126,17 +126,22 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 	return status == "done" || !open || ParkPlansStop(prior, status)
 }
 
-// IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
-// blockers. A write that can change what they wait for locks their owners with its own: a closed one
-// that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
-	`, blockers)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+// IssuesWaitingOn is every issue that a blocked_by link makes wait on one of blockers, closed ones and
+// those that the writer does not see too. A write that can change what they wait for locks their owners
+// with its own: a closed one that reopens beside it then reads the blocker after this write, or gets its
+// notice.
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) (waiting []string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
+		`, blockers)
+		if err != nil {
+			return fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
+		}
+		waiting, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return waiting, err
 }
 
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
@@ -217,7 +222,10 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Priority, read.PriorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
+	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, func() (string, error) {
+		project, _, err := core.IssueProject(ctx, q, call.Key)
+		return project, err
+	}); err != nil {
 		return core.IssueWriteRead{}, err
 	}
 	if read.Parent, read.ParentNamed, err = parseIssueParent(input.Parent); err != nil {
@@ -233,10 +241,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {
-		for i := range *input.ExternalLinks {
-			link := &(*input.ExternalLinks)[i]
-			link.Kind = lineending.ToLF(link.Kind)
-		}
+		*input.ExternalLinks = storedLinks(*input.ExternalLinks)
 	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
@@ -377,12 +382,15 @@ func (s *Server) writeIssueTransaction(
 		if err != nil {
 			return err
 		}
-		return w.open(ctx)
+		if err := w.open(ctx); err != nil {
+			return err
+		}
+		return w.lockAlone(ctx)
 	}
 	var tx pgx.Tx
 	var err error
 	if verifiedRead.readsExactBranches() {
-		tx, err = s.OpenWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+		tx, err = s.openWhileBranchesAreFresh(ctx, branchesConfirmed, open)
 	} else {
 		tx, err = s.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
@@ -476,6 +484,7 @@ type issueWriteColumns struct {
 	args       []any
 	rankPlaced boardrank.Placed
 	linksMoved bool
+	rankMoved  bool
 }
 
 type issueWritePrepared struct {
@@ -484,7 +493,7 @@ type issueWritePrepared struct {
 	above          reopenAbove
 	advice         *displaymodel.WriteAdvice
 	comment        *conversationkit.PreparedIssueComment
-	rankOrders     rankOrders
+	movedOrders    []string
 }
 
 type issueWriteRows struct {
@@ -528,13 +537,15 @@ func (s *Server) PrepareIssueWrite(
 	return w.prepare(ctx, prepared)
 }
 
-func (w *issueWrite) open(ctx context.Context) error {
-	for _, step := range []func(context.Context) error{w.planLocks, w.lockOwners, w.lockRest} {
-		if err := step(ctx); err != nil {
-			return err
-		}
+func (w *issueWrite) open(ctx context.Context) (err error) {
+	if err := w.planLocks(ctx); err != nil {
+		return err
 	}
-	return nil
+	if err := w.lockOwners(ctx); err != nil {
+		return err
+	}
+	w.found.before, err = w.server.LoadIssue(ctx, w.opened.Tx, w.call.Key)
+	return err
 }
 
 func (w *issueWrite) prepare(ctx context.Context, prepared func(PreparedIssueWrite) (IssueWriteResult, error)) (IssueWriteResult, error) {

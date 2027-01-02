@@ -33,7 +33,7 @@ func (a *Asks) Compare(
 		if err != nil {
 			return compare.Verdict{}, err
 		}
-		if above := ancestors.ForMembership(); len(above) > 0 {
+		if above := ancestors.Every(); len(above) > 0 {
 			parent = &above[0]
 		}
 	}

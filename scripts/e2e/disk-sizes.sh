@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # The size report of a pod's work disk on staging, when one path is too large to measure in time.
 #
-#   disk-sizes.sh --spec-file FILE --run-dir DIR
+#   disk-sizes.sh --spec-file FILE --run-dir DIR [--program NAME] [--case disk-sizes]
 #   disk-sizes.sh --self-test
 #
 # The issue is made, started and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
-# DISK_SIZES_POD is an absolute executable of the staging environment. It is called as
+# The script reaches the pod with DISK_SIZES_POD, an absolute executable of the environment. It is called as
 #   POD run ISSUE     runs the bash script on its standard input in the pod of ISSUE, as a user that may write in /legion
 #   POD told ISSUE    prints [VOLUME...]: the `volume` of each volume-near-full notice of ISSUE, as the daemon wrote it
+# Both calls have STAGING_RUN_MANIFEST, the manifest of the issue. Without DISK_SIZES_POD it is lib/disk-sizes-pod.sh,
+# which needs AGENT_STAGING and its settings.
+# --program names the agent program of the run. The report does not depend on it.
 #
 # DISK_SIZES_DIRS (default 1000000) is the number of directories in the large path, and DISK_SIZES_PERCENT (default 92)
-# how full the disk is made. It must be above the project's `high_percent`.
+# how full the disk is made. It must be above the project's `high_percent`. The run writes nothing where /legion lies on
+# a disk of more than DISK_SIZES_MAX_GIB GiB (default 16): it fills its disk, so the pod takes a disk of its own.
 #
 # Exit 0: the report is right. Exit 1: it is not. Exit 2: UNKNOWN, the run did not show the case, or NOT REMOVED, the
 # report is right and something that the run made is still there.
@@ -44,8 +48,11 @@ judge() {
     end'
 }
 
+# small BYTES: a disk of this size may be filled.
+small() { [[ $1 =~ ^[1-9][0-9]*$ ]] && [ "$1" -le $((${DISK_SIZES_MAX_GIB:-16} << 30)) ]; }
+
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
-pod() { env "$DISK_SIZES_POD" "$1" "$issue"; }
+pod() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$DISK_SIZES_POD" "$1" "$issue"; }
 finish() {
   local status=$? left=''
   trap '' INT TERM HUP
@@ -103,6 +110,11 @@ self_test() {
   expect "UNKNOWN the report has no list" 'null'
   expect "UNKNOWN the disk does not have the 13 paths" . 'del(.others[0])'
   expect "UNKNOWN the name of the large path" . '.large.path = "/legion/zzz"'
+  local size
+  for size in "yes 12884901888" "no 68719476736" "no "; do
+    [ "$(small "${size#* }" && echo yes || echo no)" = "${size% *}" ] ||
+      { echo "FAIL self-test, the disk of ${size#* } bytes: may it be filled? want ${size% *}" >&2; faults=1; }
+  done
   for code in 0 1; do
     mkdir "$work/$code"
     printf '%s\n' '#!/bin/sh' "[ \"\$1\" != run ] || cat >/dev/null" "exit $code" >"$work/$code/bun"
@@ -119,6 +131,27 @@ self_test() {
   ends 2 0 1 0
   ends 2 0 0 1
   ends 1 1 1 1
+  # lib/disk-sizes-pod.sh, with recorded answers of AGENT_STAGING and a kubectl that runs the script here.
+  mkdir "$work/pod"
+  printf '%s\n' '#!/bin/sh' "[ \"\$STAGING_RUN_MANIFEST\" = $work/manifest.json ] || exit 1" \
+    'case "$*" in' '"read X pod") echo "{\"name\":\"legion-x\"}" ;;' "\"read X published\") cat $work/pod/published ;;" \
+    '*) exit 1 ;;' 'esac' >"$work/pod/staging"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" >$work/pod/kubectl.args" 'exec bash' >"$work/pod/kubectl"
+  chmod +x "$work/pod/staging" "$work/pod/kubectl"
+  jq -cn '[{at: 1, to: "t", payload: {kind: "worker-idle", volume: {}}}, {at: 2, to: "t", payload: null},
+    {at: 3, to: "t", payload: {kind: "volume-near-full", volume: {sizesAt: "2027-01-02T00:00:00Z", sizes: []}}},
+    {at: 4, to: "t", payload: "not JSON"}]' >"$work/pod/published"
+  # reach CALL WANTED: what the executable prints for CALL.
+  reach() {
+    local said
+    said=$(echo 'echo here' | env PATH="$work/pod:$PATH" AGENT_STAGING="$work/pod/staging" AGENT_STAGING_CONTEXT=c \
+      AGENT_STAGING_NAMESPACE=n STAGING_RUN_MANIFEST="$work/manifest.json" "$root/scripts/e2e/lib/disk-sizes-pod.sh" "$1" X) || said="exit $?"
+    [ "$said" = "$2" ] || { printf 'FAIL self-test %s, want "%s", got "%s"\n' "$1" "$2" "$said" >&2; faults=1; }
+  }
+  reach told '[{"sizesAt":"2027-01-02T00:00:00Z","sizes":[]}]'
+  reach run here
+  [ "$(cat "$work/pod/kubectl.args")" = "--context c --namespace n exec -i legion-x -c roles -- bash" ] ||
+    { echo "FAIL self-test, kubectl was called as $(cat "$work/pod/kubectl.args")" >&2; faults=1; }
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -130,11 +163,17 @@ while [ $# -gt 0 ]; do
     --self-test) self_test; exit ;;
     --spec-file) spec=$2; shift 2 ;;
     --run-dir) dir=$2; shift 2 ;;
+    --program) shift 2 ;;
+    --case) [ "$2" = disk-sizes ] || unknown "case '$2'"; shift 2 ;;
     *) unknown "argument $1" ;;
   esac
 done
 [ -n "$dir" ] && [ -r "$spec" ] || unknown "--spec-file and --run-dir are needed"
-[ -x "${DISK_SIZES_POD:-}" ] || unknown "DISK_SIZES_POD names no executable"
+if [ -z "${DISK_SIZES_POD:-}" ]; then
+  [ -x "${AGENT_STAGING:-}" ] || unknown "neither DISK_SIZES_POD nor AGENT_STAGING names an executable"
+  DISK_SIZES_POD=$root/scripts/e2e/lib/disk-sizes-pod.sh
+fi
+[ -x "$DISK_SIZES_POD" ] || unknown "DISK_SIZES_POD names no executable"
 dirs=${DISK_SIZES_DIRS:-1000000} links=20 percent=${DISK_SIZES_PERCENT:-92}
 [[ $dirs =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]$ ]] || unknown "DISK_SIZES_DIRS or DISK_SIZES_PERCENT is no number that fits"
 
@@ -197,6 +236,8 @@ runner create --case disk-sizes --spec-file "$spec" || unknown "the issue was no
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 runner start || unknown "the issue was not started"
 within 1800 "the pod runs" runs || unknown "no pod of the issue runs"
+size=$(echo 'df -B1 --output=size /legion | sed -n 2p' | pod run | tr -d ' ') || unknown "the size of the pod's work disk cannot be read"
+small "$size" || unknown "/legion in the pod of $issue lies on a disk of ${size:-no} bytes: the run fills its disk, so it takes one of at most ${DISK_SIZES_MAX_GIB:-16} GiB"
 full=yes
 fill=$(plant) || unknown "the disk was not filled"
 planted "$fill" >"$dir/planted.json" || unknown "the bytes of the fill are no number: $fill"

@@ -7,13 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerWalksIssueTree},
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, rewrite} and rewrites " +
 			"in the background. rewrite is {state, by, at, original, reason?, instructions?} as every ask read carries it: " +
 			"rewriting while the rewrite runs. GET /asks/{id}/rewrite reads it, and streams its draft.\n\n" +

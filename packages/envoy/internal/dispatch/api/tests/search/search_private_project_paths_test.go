@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,18 +62,30 @@ func ofProject(hit displaymodel.SearchResult, project string) bool {
 	return hit.Owner.Project == project || strings.HasPrefix(hit.Owner.Key, project+"-")
 }
 
-func tiesAsSets(placed []string) []string {
-	held := slices.Clone(placed)
-	for start := 0; start < len(held); {
-		score, _, _ := strings.Cut(held[start], " ")
-		end := start + 1
-		for end < len(held) && strings.HasPrefix(held[end], score+" ") {
-			end++
+type hitsOfScore struct {
+	score float64
+	hits  []string
+}
+
+func tiesAsSets(t *testing.T, placed []string) []hitsOfScore {
+	t.Helper()
+	var sets []hitsOfScore
+	for _, line := range placed {
+		written, hit, _ := strings.Cut(line, " ")
+		score, err := strconv.ParseFloat(written, 64)
+		if err != nil {
+			t.Fatalf("the placed hit %q starts with no score: %v", line, err)
 		}
-		slices.Sort(held[start:end])
-		start = end
+		if len(sets) == 0 || sets[len(sets)-1].score != score {
+			sets = append(sets, hitsOfScore{score: score})
+		}
+		last := &sets[len(sets)-1]
+		last.hits = append(last.hits, hit)
 	}
-	return held
+	for _, set := range sets {
+		slices.Sort(set.hits)
+	}
+	return sets
 }
 
 func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, reader, target, baseline string, got, never apitest.ProjectAccessAnswer) {
@@ -89,7 +102,7 @@ func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, r
 		t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q at %s; %s reads %d, %d, %d, %q",
 			reader, len(got.Hits), got.Total, got.Reachable, got.Degraded, target, baseline, len(never.Hits), never.Total, never.Reachable, never.Degraded)
 	}
-	if !slices.Equal(tiesAsSets(got.Placed), tiesAsSets(never.Placed)) {
+	if !reflect.DeepEqual(tiesAsSets(t, got.Placed), tiesAsSets(t, never.Placed)) {
 		t.Errorf("%s reads hits placed %v at %s; %s reads %v (in answer order, those of one score as a set: their next keys, updated_at and id, differ between two worlds)",
 			reader, got.Placed, target, baseline, never.Placed)
 	}
