@@ -1261,6 +1261,7 @@
 #       census and the rankings, hnsw-m1.json, hnsw-m10.json, prepare.json (the instance, whose name
 #       is the prepared copy's; the dump's snapshot, as snapshot; each step's start and end;
 #       frozen_at; the database's size,
+#       its indexes (indexes: count, valid, bytes, names, and the names of those that are not valid, as invalid),
 #       the dropped graphs, the run's
 #       --dispatch-env, the restore's start (build_started_at) and --graph-build-timeout, the starts
 #       and the end of the search upkeep's first count (search_upkeep_count), and the records above) and
@@ -1379,6 +1380,8 @@
 #       derive.json (the instance cloned, the clone, each step's start and end, the database's size,
 #       and for the campaign's move route dump_snapshot, finished_at, the end of the checkpoint,
 #       frozen_at, the copy server's now() once the checkpoint ended,
+#       its indexes, as prepare.json has them: where --prepare-record's are more or fewer, or more of them
+#       valid, derive names them and writes no derive.json, so no run clones the copy,
 #       disk_type, the clone's dataDiskType, and shapes, --shapes: the shapes it serves, each of
 #       lower-case letters, digits and '-', once) to the Job's log; and down, which keeps the clone
 #       until --delete-after. Any failure after the clone runs down and leaves the clone for a person

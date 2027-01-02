@@ -4145,6 +4145,10 @@ case $sql in
     echo '{"waits": "CPU", "index_phase": null, "index_blocks": null, "index_rows": null, "vacuum_blocks": null, "copied_rows": null, "filled_rows": null, "database_bytes": 10737418240, "temp_bytes": 0, "wal_bytes": 7}'
     ;;
   "select pg_database_size('dispatch')") echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
+  "select json_build_object('count', count(*), 'valid', "*)
+    indexes='{"count": 2, "valid": 2, "bytes": 900, "names": ["public.a_key", "public.b_hnsw"], "invalid": []}'
+    echo "${FAKE_INDEXES:-$indexes}"
+    ;;
   "select to_char(now() at time zone 'UTC', "*) date -u +%Y-%m-%dT%H:%M:%S.%3NZ ;;
   "select (select coalesce(sum(write_bytes), 0)::bigint from pg_stat_io "*)
     [ -z "${FAKE_WRITTEN_FAIL:-}" ] || exit 1
@@ -5843,7 +5847,7 @@ pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a p
   printf '%s\n' '{"name":"example-instance"}' >"$RUN_DIR/instance.json"
   printf '%s\n' 'select true' >"$RUN_DIR/guard.sql"
   OPT[guard-sql]=$RUN_DIR/guard.sql
-  SCRATCH_STEPS='[]' SCRATCH_SIZE=42 PREPARE_SEED_FIXTURE=null PREPARE_GRAPH_BUILD_TIMEOUT=2h PREPARE_DISK='{"bytes":42}'
+  SCRATCH_STEPS='[]' SCRATCH_SIZE=42 SCRATCH_INDEXES='{"count":1}' PREPARE_SEED_FIXTURE=null PREPARE_GRAPH_BUILD_TIMEOUT=2h PREPARE_DISK='{"bytes":42}'
   SCRATCH_SETTINGS='{"track_io_timing":"on"}' SCRATCH_TRACK_IO='{"after":"on"}' PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
   PREPARE_SEARCH_INDEX='CREATE INDEX example' SCRATCH_FROZEN_AT=frozen PREPARE_MARK='{"sha256":"mark"}'
   PREPARE_GUARD_BEFORE=refused PREPARE_GUARD_AFTER=passed PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f
@@ -5858,7 +5862,7 @@ pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a p
     fail "prepare's writer rejected an oversized report: $(cat "$RUN_DIR/output.log")"
   jq -e --slurpfile payload "$RUN_DIR/payload.json" '
     .meaning_graphs_dropped == $payload[0] and .search_index_build == $payload[0]
-      and .before_multiply == [$payload[0]] and .database_size_bytes == 42
+      and .before_multiply == [$payload[0]] and .database_size_bytes == 42 and .indexes == {count: 1}
       and .databases_before_neighbours == ["dispatch","postgres"]
       and .search_items_before_multiply == {rows: {issue: 3}, eligible: {issue: 3}, queued: {issue: 0}}
       and .dispatch_env == {"DISPATCH_EXAMPLE":"on"}' "$RUN_DIR/prepare.json" >/dev/null ||
@@ -15384,6 +15388,27 @@ grep -qF "derive: the instance $inst holds the copy derived from $prep until $da
   fail "derive did not name the clone it keeps, or the prepare record whose rule it held: $(cat "$tmp/out")"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/psql-runs" "$run_dir" ||
   fail "the clone's password is on a command line or in a recorded file"
+
+local two='{"count": 2, "valid": 2, "bytes": 900, "names": ["public.a_key", "public.b_hnsw"], "invalid": []}'
+jq --argjson i "$two" '.indexes = $i' "$tmp/prepare-kept.json" >"$tmp/prepare-indexes.json"
+local indexes named
+for bad in 'gone|{"count": 1, "valid": 1, "bytes": 900, "names": ["public.a_key"], "invalid": []}|missing: public.b_hnsw' \
+  'invalid|{"count": 2, "valid": 1, "bytes": 900, "names": ["public.a_key", "public.b_hnsw"], "invalid": ["public.b_hnsw"]}|not valid: public.b_hnsw'; do
+  IFS='|' read -r bad indexes named <<<"$bad"
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-index-$bad
+  FAKE_INDEXES=$indexes run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-indexes.json"
+  ((RC == 1)) && grep -qF "the clone's indexes are not those of $prep, so derive.json is not written and no run clones it: $named" "$tmp/out" &&
+    [ ! -e "$fake/runner/work/steps/derive/derive.json" ] && [ ! -s "$fake/job-files-runs" ] && grep -qF -- "delete $inst" "$tmp/out" ||
+    fail "derive shipped a clone with an index $bad, or did not name the index and the clone's delete command: exit $RC: $(cat "$tmp/out")"
+done
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-index-smaller
+FAKE_INDEXES=${two/900/800} run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-indexes.json"
+((RC == 0)) && grep -qF "the clone has 2 indexes, 2 of them valid, in 800 bytes; its source had 2, 2 valid, in 900 bytes" "$tmp/out" &&
+  jq -e '.indexes.count == 2 and .indexes.valid == 2 and .indexes.bytes == 800' "$fake/runner/work/steps/derive/derive.json" >/dev/null ||
+  fail "derive refused a clone with every index and a smaller size, or did not show both sizes: exit $RC: $(cat "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-flags
