@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/dispatchops/approvals"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -13,7 +14,7 @@ import (
 // Dispatch cannot read; GET /artifacts/{id}/spec-form tells each caller what they see of these.
 func (s *Server) ProjectKeptApprovalRequest(ctx context.Context, route core.ApiRoute, stored []byte) ([]byte, error) {
 	switch route.Shape.Response.(type) {
-	case approvalRequestResponse, ApprovalRequestV2:
+	case approvalRequestResponse, approvals.ApprovalRequestV2:
 	default:
 		return stored, nil
 	}

@@ -442,8 +442,10 @@ A person must also approve changes to term definitions in the child's spec or Ve
 An issue whose parent belongs to another project also needs a person's approval.
 If a person requests changes, that decision stands until a person approves the document.
 Dispatch records no new approval on refusal and reports the document, version, and reason.
-Dispatch prints a notice instead of recording an approval if a document is missing, unreadable or at a different version.
-A refusal that needs a person takes priority over a notice.
+Dispatch also refuses an approval if a document is missing, unreadable or at a different version.
+That refusal says for the spec and for the test plan what stands in the way and what to do next.
+Of one that could be approved, it says that Dispatch can read the version, or that the version is approved already.
+A refusal that needs a person takes priority over that one.
 A parent approval leaves a person's open approval request unchanged.
 The architect can use `dispatch request-approval` to ask the person to approve that version, even after the parent approves.
 

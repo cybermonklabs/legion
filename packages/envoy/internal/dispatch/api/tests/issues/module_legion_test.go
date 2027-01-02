@@ -48,10 +48,10 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
 	"legion": {
-		issueKeyAnswered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
+		issueKeyAnswered("POST /api/v2/issues/{key}/parent-approvals", "divides{}", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
 			"divides": map[string]any{"r1": "dispatch://$/spec#b-r1"},
 		})),
-		issueKeyAnswered("POST /api/v2/issues/{key}/parent-approvals", "carries", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
+		issueKeyAnswered("POST /api/v2/issues/{key}/parent-approvals", "carries{}", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"verification_version": 1, "carries": map[string]any{"c1": "dispatch://$/verification-md#b-c1"},
 		})),
 		issueKeyRefused("PUT /api/v2/issues/{key}/plans/{id}", "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"child_issue": "$"})),

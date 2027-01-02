@@ -126,8 +126,8 @@
     },
     "question_document": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "reply_block": {

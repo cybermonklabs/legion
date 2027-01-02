@@ -398,8 +398,11 @@ type Written struct {
 // NewWritten returns the answer to a write that r makes. Its ReadBack fills it.
 func (h *Routes) NewWritten(r *http.Request) *Written {
 	caller, _ := h.Kit.Caller(r)
-	return &Written{routes: h, who: caller.Actor}
+	return h.WrittenBy(caller.Actor)
 }
+
+// WrittenBy is NewWritten for a write whose admitted caller is who.
+func (h *Routes) WrittenBy(who model.Actor) *Written { return &Written{routes: h, who: who} }
 
 // ReadBack is an asking.ReadBack.
 func (written *Written) ReadBack(ctx context.Context, reads *asks.Reads, id string) error {
@@ -414,12 +417,17 @@ func (written *Written) ReadBack(ctx context.Context, reads *asks.Reads, id stri
 	return nil
 }
 
-// Row is the ask as /api/v2 shows it to its writer.
+// Row is the ask as /api/v2 shows it to the writer of r.
 func (written *Written) Row(r *http.Request) (displaymodel.AskWriteV2, error) {
-	if err := written.routes.anchor(r.Context(), written.rows); err != nil {
+	return written.Shown(r.Context(), texttrees.Wanted(r))
+}
+
+// Shown is the ask as /api/v2 shows it to its writer, with its display trees where trees is set.
+func (written *Written) Shown(ctx context.Context, trees bool) (displaymodel.AskWriteV2, error) {
+	if err := written.routes.anchor(ctx, written.rows); err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
-	if err := finishV2(written.rows, written.routes.Kit.Trees(r.Context(), texttrees.Wanted(r))); err != nil {
+	if err := finishV2(written.rows, written.routes.Kit.Trees(ctx, trees)); err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
 	row := written.rows[0].AskWriteV2

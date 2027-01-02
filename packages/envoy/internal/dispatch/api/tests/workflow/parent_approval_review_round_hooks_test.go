@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,7 +41,7 @@ func TestParentApprovalTakesNewChecksWithoutReadingUnlinkedParentVerification(t 
 			}
 			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
 			if len(test.carries) != 0 {
-				requireParentApprovalNotice(t, response, parent.ID, "version 1", "cannot check")
+				requireUnrecordedParentApproval(t, response, apicode.DocNewerContent, parent.ID, "version 1", "cannot check")
 				if reviews := apitest.ListReviews(t, f.Rig.Handler, verification.Artifact.ID); len(reviews) != 0 {
 					t.Errorf("the unreadable linked document left reviews: %+v", reviews)
 				}

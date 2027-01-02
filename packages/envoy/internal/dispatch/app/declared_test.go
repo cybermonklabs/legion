@@ -7,26 +7,30 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestEachListReadFromTheRoutesNamesThePriorities holds each list that is read from a server's routes
+// TestEachListReadFromTheRoutesNamesTheOperations holds each list that is read from a server's routes
 // beside serving them to the operations on Huma: the words of the access log, the routes that
 // the request metrics time, the docs site's declarations of the routes and the conditions of its problem types.
-func TestEachListReadFromTheRoutesNamesThePriorities(t *testing.T) {
+func TestEachListReadFromTheRoutesNamesTheOperations(t *testing.T) {
 	t.Parallel()
 	background := app.MountAPI(http.NewServeMux(), t.Context(), core.Deps{})
 	testcleanup.Add(t, background.Wait)
 	words, timed := background.DeclaredRoutes, app.DeclaredRoutes()
 	declarations, refusals := app.RouteDeclarations(), app.V2RowRefusals()
-	operations := priorities.Operations.Operations()
-	if len(operations) != 4 {
-		t.Fatalf("the priorities are %d operations, want 4", len(operations))
+	var operations []routing.OperationFacts
+	for _, set := range humadoc.Sets() {
+		if len(set.Operations()) == 0 {
+			t.Errorf("a set of the document holds no operation: %+v", set)
+		}
+		operations = append(operations, set.Operations()...)
 	}
 	for _, operation := range operations {
 		route := api.MountedRoute{Method: operation.Ref.Method, Pattern: core.VersionPrefix(core.ApiV2) + operation.Ref.Path}

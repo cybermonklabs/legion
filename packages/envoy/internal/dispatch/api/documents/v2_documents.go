@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/jackc/pgx/v5"
-	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -267,17 +266,6 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, row)
 }
 
-type ApprovalRequestV2 struct {
-	Ask            *displaymodel.AskWriteV2              `json:"ask"`
-	ArtifactID     string                                `json:"artifact_id"`
-	Version        int                                   `json:"version"`
-	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
-	Coverage       []string                              `json:"coverage"`
-	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
-	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
-	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
-}
-
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
 	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -355,10 +343,6 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.ApplyEdits(w, r, core.V2Body[documentkit.EditArtifactInput](r), core.V2BodyBytes(r), model.RemovalNeedsToken)
-}
-
-func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
-	s.recordPlanReview(w, r, core.V2Body[CreatePlanReviewInput](r))
 }
 
 func (s *Server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -910,30 +894,4 @@ func FormUploadInput(body documentkit.JsonArtifactUpload, file *routing.UploadFi
 		File:         true,
 		FilePicker:   file.FilePicker,
 	}, nil
-}
-
-func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
-	document, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	written := apiasks.Of(s.Server).AskRoutes().NewWritten(r)
-	status, answer, answered := (&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, written.ReadBack)
-	if !answered {
-		return
-	}
-	reply := ApprovalRequestV2{
-		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed, SpecForm: answer.SpecForm,
-	}
-	if answer.Ask != nil {
-		ask, err := written.Row(r)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		reply.Ask = &ask
-	}
-	routing.WriteJSON(w, status, reply)
 }

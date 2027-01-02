@@ -5,16 +5,18 @@ package workflow_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/approvals"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -297,13 +299,19 @@ func TestParentApprovalReportsAnOldVersionAndTakesTheCurrentOne(t *testing.T) {
 		t.Fatalf("second upload = %+v, want v2 of %s", next, first.Artifact.ID)
 	}
 	old := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1})
-	requireParentApprovalNotice(t, old, first.Artifact.ID, "version 2")
+	requireUnrecordedParentApproval(t, old, apicode.ReviewVersionMoved, first.Artifact.ID, "version 2", "Review that version first.")
+	both := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": 9, "verification_version": 2})
+	requireUnrecordedParentApproval(t, both, apicode.ReviewVersionMoved, "spec.md (document "+child.PrimaryArtifactID+") is at version 1.",
+		"verification.md (document "+first.Artifact.ID+") is at version 2, and Dispatch can read that version.")
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 0 {
 		t.Fatalf("the old version received a review: %+v", reviews)
 	}
 	apitest.RequireTaken(t, "approve the current version", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
 		map[string]any{"verification_version": 2}), http.StatusCreated)
 	f.RequireReview(t, first.Artifact.ID, 2)
+	again := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": 9, "verification_version": 2})
+	requireUnrecordedParentApproval(t, again, apicode.ReviewVersionMoved, "spec.md (document "+child.PrimaryArtifactID+") is at version 1.",
+		"verification.md (document "+first.Artifact.ID+") is at version 2, which is approved already.")
 }
 
 func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing.T) {
@@ -314,7 +322,13 @@ func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing
 		"spec_version": 1, "verification_version": 1,
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	}
-	requireParentApprovalNotice(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), child.Key, "Verification")
+	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), apicode.NoVerificationDocument,
+		child.Key, "Write verification.md and review it first, or leave out verification_version.",
+		"spec.md (document "+child.PrimaryArtifactID+") is at version 1, and Dispatch can read that version.")
+	moved := maps.Clone(input)
+	moved["spec_version"] = 9
+	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, moved), apicode.ReviewVersionMoved,
+		"spec.md (document "+child.PrimaryArtifactID+") is at version 1.", child.Key+" has no Verification document to review.")
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, child.PrimaryArtifactID); len(reviews) != 0 {
 		t.Fatalf("the missing Verification left a partial spec approval: %+v", reviews)
 	}
@@ -392,19 +406,15 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 	})
 }
 
-func requireParentApprovalNotice(t *testing.T, response *httptest.ResponseRecorder, parts ...string) {
+func requireUnrecordedParentApproval(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, parts ...string) {
 	t.Helper()
-	apitest.RequireTaken(t, "report why no approval was recorded", response, http.StatusOK)
-	answer := apitest.DecodeBody[struct {
-		Reviews []model.ArtifactReview `json:"reviews"`
-		Notice  string                 `json:"notice"`
-	}](t, response)
-	if len(answer.Reviews) != 0 || answer.Notice == "" {
-		t.Fatalf("expected a notice with no review: %+v", answer)
+	refused, reason := testserver.RefusalOf(t, response)
+	if response.Code != code.Status() || refused != code.Name() || !strings.HasPrefix(reason, "No approval recorded. ") {
+		t.Fatalf("the unrecorded approval answered %d %s, want %d %s that says no approval was recorded", response.Code, response.Body, code.Status(), code.Name())
 	}
 	for _, part := range parts {
-		if !strings.Contains(answer.Notice, part) {
-			t.Fatalf("expected the notice to name %q: %s", part, answer.Notice)
+		if !strings.Contains(reason, part) {
+			t.Fatalf("expected the refusal to say %q: %s", part, reason)
 		}
 	}
 }
@@ -535,8 +545,7 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 		{},
 		{"spec_version": 0, "verification_version": 1},
 		{"spec_version": -1},
-		{"spec_version": nil, "verification_version": 1},
-		{"spec_version": 1, "divides": nil},
+		{"spec_version": nil, "verification_version": nil},
 		{"spec_version": 1, "divides": map[string]any{"read-title": nil}},
 		{"verification_version": "1"},
 		{"verification_version": 1, "divides": map[string]string{}},
@@ -545,8 +554,8 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 	} {
 		bad := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
 		apitest.RequireTaken(t, "the request shape does not describe document versions and maps", bad, http.StatusBadRequest)
-		if code, _ := testserver.RefusalOf(t, bad); code != "INVALID_JSON" {
-			t.Fatalf("invalid document input %v returned %q, want INVALID_JSON", input, code)
+		if code, _ := testserver.RefusalOf(t, bad); code != "INVALID_INPUT" {
+			t.Fatalf("invalid document input %v returned %q, want INVALID_INPUT", input, code)
 		}
 	}
 	for _, artifactID := range []string{child.PrimaryArtifactID, review.Artifact.ID} {
@@ -803,7 +812,7 @@ func TestParentApprovalLeavesBothPersonsApprovalRequestsOpen(t *testing.T) {
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	})
 	apitest.RequireTaken(t, "record reviews without resolving either person's request", response, http.StatusCreated)
-	recorded := apitest.DecodeBody[issues.ParentApprovalResponseForTest](t, response).Reviews
+	recorded := apitest.DecodeBody[approvals.ParentApprovalResponse](t, response).Reviews
 	if len(recorded) != 2 || recorded[0].ArtifactID != child.PrimaryArtifactID ||
 		recorded[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("response reviews = %+v, want one review of each submitted document", recorded)

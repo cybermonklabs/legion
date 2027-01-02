@@ -58,6 +58,7 @@ go_library(
         "kept_refusal_replay.go",
         "legion_fence.go",
         "list_answers.go",
+        "operation_hooks.go",
         "ownerless_comment_guard.go",
         "policy.go",
         "policy_names.go",
