@@ -133,11 +133,11 @@ func (f seedFinisher) waitImageBootWork(ctx context.Context, db pgSession) error
 			if imageReplacesBootWork(work.Name) {
 				continue
 			}
-			n, err := work.Owed(ctx, db)
+			n, err := f.owed(ctx, db, work)
 			if err != nil {
 				return 0, err
 			}
-			if n > f.never(work.Name) {
+			if n > 0 {
 				owed = append(owed, fmt.Sprintf("%s: %d", work.Name, n))
 			}
 		}
