@@ -1,0 +1,14 @@
+Fault: The issue read changes the reason a rated retro supplied (it appends words to it).
+Expect: the read gives attempt [0-9a-f-]+ as \{task:generated/retro/[^ ]*left[^ ]* kind:retro role:retro .* rating:4 reason:The split kept each merge small\. \(from the merge\)\}, want \{
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..212c0ade3d13 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -251,4 +251,7 @@ func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunc
+ 		step.Report, step.EndCommit = textOrNull(r.HandoffID), textOrNull(r.Commit)
+ 		step.Rating, step.RatingReason = r.Rating, r.RatingReason
++		if r.RatingReason != nil {
++			step.RatingReason = new(*r.RatingReason + " (from the merge)")
++		}
+ 		switch projection.workflow.byAttempt[a.ID].decision {
+ 		case report.TaskPass:

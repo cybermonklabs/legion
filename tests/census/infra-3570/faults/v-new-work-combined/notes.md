@@ -1,0 +1,1 @@
+- The map's row "none / case not found" for fault 8 (TestWithdrawDefectAnswersEachCase, DEFECT_WITHDRAW_NOT_OWNER) is removed: that case does not exist; the control rows of fault 8 on the real cases replace it.

@@ -1,0 +1,13 @@
+Fault: archive validation no longer refuses a module archive member whose path escapes its directory, so a malformed archive is accepted.
+Expect: ^escape: unexpected validation exit 0$
+diff --git a/.github/scripts/dispatch-ci-input-validate.sh b/.github/scripts/dispatch-ci-input-validate.sh
+index 5483518f7b1b..f4fd3e770945 100755
+--- a/.github/scripts/dispatch-ci-input-validate.sh
++++ b/.github/scripts/dispatch-ci-input-validate.sh
+@@ -63,5 +63,5 @@ try:
+             for member in contents.infolist():
+                 path = PurePosixPath(member.filename)
+-                if not path.parts or path.is_absolute() or '..' in path.parts:
++                if not path.parts or path.is_absolute():
+                     raise ValueError('invalid Go module path')
+                 if member.is_dir():

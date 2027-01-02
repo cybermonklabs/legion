@@ -1,0 +1,3 @@
+# v-records-combined: notes
+- Target labels: the map gives TestARatingBelongsToARetroRecordAlone the label //packages/envoy/internal/dispatch/api/tests/asks:asks_test, which is the whole sharded suite (shards = 2); the rows here use asks_test_shard_2, the shard label the map uses for the same package.
+- 4 (restore each former rating refusal): the refusals that the retro-rating-optional change removed are PLAN_RATING_REQUIRED (a retro completion with no rating) and PLAN_RATING_UNEXPECTED (a valid rating on another completion). RETRO_COMMIT_UNEXPECTED was removed in the same change but refuses a commit, not a rating; it is not split out here (see report questions).

@@ -1,0 +1,16 @@
+Fault: the controller's pod delete succeeds for an issue of another project
+Expect: issuepoddelete_test.go:96: status = 200, want 404
+diff --git a/packages/daemon/internal/api/issuepoddelete.go b/packages/daemon/internal/api/issuepoddelete.go
+index 8435b6bd86ee..f481b10a8202 100644
+--- a/packages/daemon/internal/api/issuepoddelete.go
++++ b/packages/daemon/internal/api/issuepoddelete.go
+@@ -50,9 +50,4 @@ func (s *server) deleteIssuePod(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+-	if !s.ownDispatchIssue(req.Issue) {
+-		s.writeFailure(w, r, http.StatusNotFound, "NO_POD", fmt.Sprintf(
+-			"%s is an issue of another project than this daemon's %s, so this daemon runs no pod of it", req.Issue, s.dispatchProject))
+-		return
+-	}
+ 	if s.stopped(w, r, "the delete of the pod of "+req.Issue) || s.releaseRefused(w, r, "the delete of the pod of "+req.Issue) {
+ 		return

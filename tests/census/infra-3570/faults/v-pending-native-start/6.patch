@@ -1,0 +1,13 @@
+Fault: the launch path does not see that the pod which refused the pending start is still the issue's live pod, so it tries the start again (a pod replacement) before the pod's update round
+Expect: a read while the refusing pod lives tried ([3-9]|[1-9][0-9]+) production starts in all, want 2
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..6f31be0b0e8d 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -963,5 +963,5 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
+ 	}
+ 	live, read := pods.IssuePod(c.Issue)
+-	return read && live != "" && live == podOf(awaited)
++	return !read && live != "" && live == podOf(awaited)
+ }
+ 

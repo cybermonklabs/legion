@@ -1,1 +1,3 @@
+- The map's row "none / no func at this commit" for TestControllerPromptHasNoDispatchRecords is removed: the test is a Bun test that exists at the base; its bazel rows (//packages/pi-legion:bun_test_plugin) replace it.
+- The map's row for the Bun title "a controller tool that is %s hits its native deadline and the same session continues" is replaced by one row per expanded case (held, abort-responsive), which a run can report.
 - Same sentence as v-engine-controller-feeds. Rows reuse fault 6 and the base check's patch; see notes/v-engine-controller-feeds.md.
