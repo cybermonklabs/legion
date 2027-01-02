@@ -125,7 +125,7 @@ func TrustedBrokerURL(raw string) bool {
 		return true
 	case "http":
 		host := u.Hostname()
-		if host == "localhost" {
+		if strings.EqualFold(host, "localhost") {
 			return true
 		}
 		addr, err := netip.ParseAddr(host)

@@ -107,6 +107,8 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	switch {
 	case len(args.MergeWindowRepos) > 0 && read.contentsProfile == "":
 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile is required for a broker-backed merge window")
+	case len(args.MergeWindowRepos) == 0 && args.MergeWindowContentsBrokerProfile != "":
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs a configured merge window")
 	case read.contentsProfile == read.profile:
 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile must differ from githubReadBrokerProfile")
 	}
