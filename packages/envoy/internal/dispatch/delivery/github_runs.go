@@ -183,67 +183,57 @@ func nonEmpty(s string) *string {
 	return &s
 }
 
+const (
+	minimumListingWindow = time.Second
+	githubResultCap      = 1000
+)
+
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
 // started (GitHub's event filter: merge_group, push, ...) and that was created in [since, until],
-// both ends included, oldest window first and in GitHub's order within a window. It splits the
-// range (walkWindowed, windows of at most githubResultCap runs), and it
+// both ends included, oldest window first and in GitHub's order within a window. It halves a range
+// of more than githubResultCap runs, which is all that GitHub lists of one range, and it
 // refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
 // day by its runs reads every one of them or none. A range that ends before the request is made
 // is a closed listing: a run created later is outside it, so no page moves under the walk. Its
 // pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
 // one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
-	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, githubResultCap, githubapp.WorkflowRunsPageSize)
-	named := 0
-	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		fetch, first := windows(since, until), true
-		return func() ([]FetchedRun, int, error) {
-			runs, total, err := fetch()
-			if first {
-				named, first = total, false
-			}
-			return runs, total, err
-		}
-	}
-	var runs []FetchedRun
-	err := walkWindowed(since, until, scope, githubResultCap, newFetcher, func(windowUntil time.Time, window []FetchedRun) error {
-		if len(window) < named {
-			return fmt.Errorf("%s: GitHub's listing of the window ending %s ended at %d of the %d runs it named",
-				scope, formatWindowBound(windowUntil), len(window), named)
-		}
-		runs = append(runs, window...)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return runs, nil
+	return listRunsInWindow(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, since, until)
 }
 
-func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, owner, repo, workflowPath, event string, maxRuns, perPage int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
-	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		splitAt := wholeWindowLimit(since, until, maxRuns)
-		consumed := false
-		return func() ([]FetchedRun, int, error) {
-			if consumed {
-				return nil, 0, nil
-			}
-			consumed = true
-			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, perPage, splitAt, askPage, func(body []byte) (int, int, error) {
-				var payload workflowRunsPayload
-				if err := json.Unmarshal(body, &payload); err != nil {
-					return 0, 0, err
-				}
-				for _, item := range payload.WorkflowRuns {
-					runs = append(runs, fetchedRunFromItem(item))
-				}
-				return len(payload.WorkflowRuns), payload.TotalCount, nil
-			})
-			return runs, total, err
+func listRunsInWindow(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
+	window := fmt.Sprintf("%s %s runs for %s/%s in [%s, %s]", workflowPath, event, owner, repo, since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339))
+	var runs []FetchedRun
+	named, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, githubapp.WorkflowRunsPageSize, githubResultCap, askPage, func(body []byte) (int, int, error) {
+		var payload workflowRunsPayload
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return 0, 0, err
 		}
+		for _, item := range payload.WorkflowRuns {
+			runs = append(runs, fetchedRunFromItem(item))
+		}
+		return len(payload.WorkflowRuns), payload.TotalCount, nil
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%s: %w", window, err)
+	case named > githubResultCap && until.Sub(since) < 2*minimumListingWindow:
+		return nil, fmt.Errorf("%s: GitHub names %d of them and lists %d, and the window cannot be narrowed further", window, named, githubResultCap)
+	case named > githubResultCap:
+		middle := since.Add(until.Sub(since) / 2)
+		earlier, err := listRunsInWindow(ctx, client, askPage, owner, repo, workflowPath, event, since, middle)
+		if err != nil {
+			return nil, err
+		}
+		later, err := listRunsInWindow(ctx, client, askPage, owner, repo, workflowPath, event, middle.Add(minimumListingWindow), until)
+		if err != nil {
+			return nil, err
+		}
+		return append(earlier, later...), nil
+	case len(runs) < named:
+		return nil, fmt.Errorf("%s: GitHub's listing ended at %d of the %d runs it named", window, len(runs), named)
 	}
+	return runs, nil
 }
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id}, whose
