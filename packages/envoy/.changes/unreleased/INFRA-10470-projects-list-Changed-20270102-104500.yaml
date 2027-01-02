@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v2/projects` counts and lists the projects in one snapshot, so `total` and `items` agree while a project
+  turns private. `limit=0` answers `total` alone; it was refused before.
+time: 2027-01-02T10:45:00Z
+custom:
+  Issue: INFRA-10470

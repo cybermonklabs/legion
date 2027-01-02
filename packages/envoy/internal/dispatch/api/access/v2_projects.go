@@ -6,9 +6,6 @@ import (
 
 	"fmt"
 	"net/http"
-	"slices"
-
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,27 +28,6 @@ const projectDefaultAssigneeText = "the person a project's unowned work lands on
 
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
-
-const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
-	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
-	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
-	"credential that proves it"
-
-type projectListV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"default_assignee"`
-}
-
-type projectV2 struct {
-	Key               string    `json:"key"`
-	Name              string    `json:"name"`
-	OpenAsks          int       `json:"open_asks"`
-	GatedSteps        []string  `json:"gated_steps"`
-	DefaultRepository *string   `json:"default_repository,omitempty"`
-	ProvenSessions    bool      `json:"proven_sessions"`
-	CreatedAt         time.Time `json:"created_at"`
-	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
-}
 
 var projectV2Select = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
@@ -91,32 +67,6 @@ func collectProjectsV2(rows pgx.Rows, withDefault bool) ([]projectV2, error) {
 		}
 		return project, nil
 	})
-}
-
-func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[projectListV2Query](r)
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	visibility := access.VisibilityArgument(viewer)
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	projects, err := collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }
 
 func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {

@@ -24,6 +24,7 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 	handle := projectHandlers{server}
 	writes := routing.Hooks{Project: handle.projectOf}
 	return []routing.Binding{
+		routing.Bind(projects.List, handle.list, routing.Hooks{}),
 		routing.Bind(projects.Read, handle.read, routing.Hooks{}),
 		routing.Bind(projects.SetSource, handle.setSource, writes),
 		routing.Bind(projects.RemoveSource, handle.removeSource, writes),

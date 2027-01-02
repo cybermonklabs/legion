@@ -31,6 +31,7 @@ go_library(
         "maintenance.go",
         "parent_status_repair.go",
         "parent_status_rule.go",
+        "project_list.go",
         "project_operations.go",
         "project_scope.go",
         "read_classes.go",
