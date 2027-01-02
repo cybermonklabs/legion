@@ -413,6 +413,7 @@ export function codexConversations() {
       readonly podSession?: string
       readonly signsIn?: boolean
       readonly brokerSays?: "legacy" | "native"
+      readonly brokerPlace?: number
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -477,7 +478,9 @@ export function codexConversations() {
           const paths = form.get("envoy_paths")
           tokenRequests.push({ session: form.get("session"), paths, token })
           if (paths !== null && options.brokerSays !== undefined) {
-            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+            const { brokerSays, brokerPlace = null } = options
+            const said = { envoy_path: brokerSays, envoy_path_place: brokerPlace }
+            return Response.json(pathGrant(token, said))
           }
           return Response.json({
             access_token: token,

@@ -103,6 +103,21 @@ test("without a server for the native path, the plugin's own program names only 
   expect(run.timesLogged("native module ")).toBe(1)
 })
 
+test("without one, a thread that was on the native path and whose answer names the relay with the number 0 hears once that messages may be missing", async () => {
+  const run = open(THREAD, { signsIn: true, brokerSays: "legacy", brokerPlace: 0 })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.until("the native path to open", () => run.native.hasOpened(THREAD))
+  for (let at = 0; at < 2; at += 1) {
+    await run.kill()
+    await run.start(journal, { env: NO_NATIVE_SERVER })
+    await run.until("the relay to serve the session", () => run.subscribed())
+    await run.until("the line to wait for the hook", () => run.waiting() > 0)
+  }
+  journal.append(turnStarted)
+  expect((await run.postToolUse()).split("may be missing")).toHaveLength(2)
+})
+
 test("where an answer names the native path and no server for it is set, neither path starts and Codex hears once why", async () => {
   const run = open(THREAD, { signsIn: true, brokerSays: "native" })
   const journal = run.rollout({ made: 1 })

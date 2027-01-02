@@ -36,6 +36,7 @@ export async function withPathsServer(
     readonly answer: object
     readonly hasNativeServer?: boolean
     readonly isLinkedLate?: boolean
+    readonly before?: (configDir: string) => Promise<void>
   },
   run: (paths: PathsServer) => Promise<void>,
 ): Promise<void> {
@@ -70,6 +71,7 @@ export async function withPathsServer(
   const directory = await modSocketScratch("claude-envoy-paths-")
   const tokenFile = join(directory, "projected-token")
   await writeFile(tokenFile, `${fixtureSecret("proj")}\n`)
+  await server.before?.(join(directory, ".claude"))
   const client = new Client({ name: "test", version: "0" })
   const transport = new StdioClientTransport({
     command: process.execPath,

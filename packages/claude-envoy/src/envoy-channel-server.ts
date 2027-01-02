@@ -81,6 +81,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
+import { tellsPathLoss } from "@legion/envoy-client/host/path-loss"
 import { wasNative } from "@legion/envoy-client/host/records-native"
 import {
   type RecordsOutage,
@@ -6562,6 +6563,20 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
         return read.kind === "found" && wasNative(read.value)
       },
+      onPath: tellsPathLoss({
+        async record() {
+          const binding = { sessionId: identity.id, journalId: identity.id }
+          return { binding, records: createClaudeHostRecords({ binding, configDir }) }
+        },
+        async show(text) {
+          const content = envoyNoticeText({ notice: text })
+          const show = () => notifier.notification({ content, session: identity.id })
+          await untilShown(show, () => stopping)
+          return !stopping
+        },
+        failed: (error) =>
+          serverStderr(`envoy-channel: a loss of messages was not told — ${messageFor(error)}\n`),
+      }),
       waits: true,
     }),
   })

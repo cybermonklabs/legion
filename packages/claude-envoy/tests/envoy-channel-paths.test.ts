@@ -1,7 +1,10 @@
 import { beforeEach, expect, test } from "bun:test"
 import { resolve } from "node:path"
+import { hostRecord } from "@legion/envoy-client/host/records"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { createClaudeHostRecords } from "../src/claude-host-records"
 import { withPathsServer } from "./channel-paths-server"
+import { PEOPLE } from "./stopped-session"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const NATIVE = { envoy_path: "native" }
@@ -58,5 +61,26 @@ test("without one, a session whose token says to try again takes one more trade,
   await withPathsServer({ entry, answer: TRY_AGAIN }, async (session) => {
     await session.untilOnRelay()
     expect(session.asked).toEqual(["legacy", null])
+  })
+})
+
+test("without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing", async () => {
+  const placeIn = async (configDir: string): Promise<number | undefined> => {
+    const read = await createClaudeHostRecords({ binding: PEOPLE, configDir }).read(PEOPLE)
+    return read.kind === "found" ? read.value.native.pathAnswer?.place : undefined
+  }
+  let config = ""
+  const before = async (configDir: string): Promise<void> => {
+    config = configDir
+    const was = hostRecord(PEOPLE, "native-session", { connectedAt: Date.now() }, Date.now())
+    const records = createClaudeHostRecords({ binding: PEOPLE, configDir })
+    expect((await records.append(PEOPLE, [was])).kind).toBe("committed")
+  }
+  const answer = { ...RELAY, envoy_path_place: 0 }
+  await withPathsServer({ entry, answer, before }, async (session) => {
+    await session.untilOnRelay()
+    await session.untilServed("the number to be saved", async () => (await placeIn(config)) === 0)
+    const told = session.told().filter((text) => text.includes("may be missing"))
+    expect(told).toHaveLength(1)
   })
 })

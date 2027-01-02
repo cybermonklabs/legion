@@ -273,6 +273,26 @@ describe("the servers of each path", () => {
     })
   );
 
+  test(
+    "without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing",
+    inRow(async () => {
+      let { host } = await start("lost-path");
+      for (const label of ["lost-path-relay", "lost-path-again"]) {
+        const journal = host.journal().reopened("all");
+        await host.kill();
+        const answers = [{ envoy_path: "legacy", envoy_path_place: 0 }];
+        ({ host } = await released(label, answers, { journal }));
+        const open = host;
+        await takesMail(open);
+        await until(
+          "the word about the lost mail",
+          rowProbe(() => open.shown("may be missing").length > 0)
+        );
+        expect(open.shown("may be missing")).toHaveLength(1);
+      }
+    })
+  );
+
   test.each(["the next start", "a /resume"])(
     "messages that the agent had no time to read wake it once at %s",
     async (back) =>

@@ -1,4 +1,4 @@
-import type { RecordView } from "./records";
+import { hostRecord, type RecordView } from "./records";
 import {
   missingSince,
   type NativeSessionPayload,
@@ -6,6 +6,7 @@ import {
   type ReplacedSession,
   type SessionPath,
 } from "./records-native";
+import type { OpenRecord } from "./session-mail-host";
 import { leftBehindWords } from "./session-mail-words";
 
 const hasOpenMail = ({ path, connectedAt, lossTold, answer }: ReplacedSession): boolean =>
@@ -43,4 +44,30 @@ export function newPathAnswer(
   if (lost.length === 0) return { pathAnswer };
   const id = PATH_LOSS + crypto.randomUUID();
   return { pathAnswer, notices: [{ id, text: lost.join(" ") }] };
+}
+
+export function tellsPathLoss(host: {
+  readonly record: () => Promise<OpenRecord | undefined>;
+  readonly show: (text: string) => Promise<boolean>;
+  readonly failed: (error: unknown) => void;
+}): (path: SessionPath, place: number | null) => void {
+  let told: string | undefined;
+  let work: Promise<void> = Promise.resolve();
+  const take = async (path: SessionPath, place: number | null): Promise<void> => {
+    const own = await host.record();
+    const read = await own?.records.read(own.binding);
+    if (own === undefined || read?.kind !== "found") return;
+    const answer = newPathAnswer(read.value, path, place);
+    if (answer === undefined) return;
+    const { pathAnswer, notices = [] } = answer;
+    const loss = JSON.stringify([own.binding.sessionId, pathAnswer]);
+    if (loss !== told)
+      for (const { text } of notices) if (!(await host.show(text))) return;
+    told = loss;
+    const saved = hostRecord(own.binding, "native-session", { pathAnswer }, Date.now());
+    await own.records.append(own.binding, [saved]);
+  };
+  return (path, place) => {
+    work = work.then(() => take(path, place)).catch(host.failed);
+  };
 }
