@@ -287,6 +287,11 @@ type window struct {
 	staleLandings map[landingChange]bool
 	running       []runningHold
 	replayed      int
+	// placed is, in a world of the replay that reads the queue place of a layer whose wait was that
+	// place, what the layer waits on at the place the world reads (world), which the take of a
+	// layer above it looks up (lowerTake). unreadLayer keeps the wait as read, which a member's
+	// own strict queue read at a shared head names in every world (judgeRun).
+	placed map[int]Readiness
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
 	peer          []bool
@@ -897,9 +902,8 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 		return "", lowerRefused
 	}
 	layer := w.unreadLayer[k]
-	if layer.Fact == UnreadQueue && !queuePlaceUnread(p) {
-		q := *p
-		_, layer = w.readLayer(&q, WindowReadiness(q, w.bases[q.BaseRef], w.s.Producer, w.s.Admission))
+	if at, read := w.placed[k]; read {
+		layer = at
 	}
 	switch {
 	case answered && take.Unread != "":
