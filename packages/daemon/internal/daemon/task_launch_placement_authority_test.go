@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,6 +156,8 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	type receipt struct{ dir, head string }
 	startedProcesses := make(map[string]runtime.Locator)
 	readMarkers := make(map[string][2]string)
+	receipts := make(map[string]receipt)
+	workerPIDs := make(map[string]int)
 	readStart := func(key string, role claim.Role, choice *string, revision string) receipt {
 		t.Helper()
 		token, loc := start(key, role, choice, revision)
@@ -176,8 +179,16 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 			readMarkers[key] = [2]string{parts[2], parts[3]}
 			return true
 		})
-		t.Logf("task %s started in pane %s, process %s, directory %s, HEAD %s",
-			key, loc.Tmux.Pane, loc.Incarnation, started.dir, started.head)
+		pid, args := placementWorkerOf(t, layout.Root, token)
+		chain := processAncestry(pid)
+		cwd, cwdErr := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
+		receipts[key], workerPIDs[key] = started, pid
+		if !slices.Contains(chain, panePID(*loc)) || !strings.Contains(args, string(token)) || cwdErr != nil || cwd != started.dir {
+			t.Errorf("task %s: the launch %q in pane %s (process %d) reached process %d with ancestry %v in %q (%v), want a process of that pane started for %s in %s",
+				key, args, loc.Tmux.Pane, panePID(*loc), pid, chain, cwd, cwdErr, token, started.dir)
+		}
+		t.Logf("task %s started in pane %s, process %s, worker %d, directory %s, HEAD %s",
+			key, loc.Tmux.Pane, loc.Incarnation, pid, started.dir, started.head)
 		return started
 	}
 	shared := readStart(writer, claim.RoleImplementer, nil, "")
@@ -186,7 +197,24 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		info, err := os.Stat(progress)
 		return err == nil && info.Size() > 0
 	})
+	sharedIntact := func(when string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(layout.Issue, "base.txt"))
+		if branch := layout.Do(layout.Issue, "git", "symbolic-ref", "--short", "HEAD"); branch != "operator-branch" ||
+			layout.Do(layout.Issue, "git", "rev-parse", "HEAD") != sharedHead || err != nil || string(data) != dirty {
+			t.Errorf("shared checkout changed %s: branch %q, base.txt %q (%v), want operator-branch at %s with %q", when, branch, data, err, sharedHead, dirty)
+		}
+	}
+	beforeAttach, err := os.Stat(progress)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attached := readStart("shared-check", claim.RoleTester, nil, "")
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the issue's implementer to go on writing across the shared attach", func() bool {
+		info, err := os.Stat(progress)
+		return err == nil && info.Size() > beforeAttach.Size()
+	})
+	sharedIntact("by the tester's attach")
 	a := readStart("isolated-a", claim.RoleImplementer, &worktree, headA)
 	b := readStart("isolated-b", claim.RoleImplementer, &worktree, headB)
 	if shared != (receipt{layout.Issue, sharedHead}) || attached != shared {
@@ -206,6 +234,49 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	_, bad := start("unavailable", claim.RoleImplementer, &worktree, missing)
 	if bad != nil || client.mismatch != "unavailable" {
 		t.Errorf("unavailable checkout started %+v and reported a mismatch for %q, want no process and a mismatch for unavailable", bad, client.mismatch)
+	}
+	unavailable, err := claim.AgentToken(r.project, custodyTestIssue, "unavailable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts, err := os.ReadFile(filepath.Join(layout.Root, "starts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var startedClaims, wantStarts []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(starts), "\n"), "\n") {
+		name, _, _ := strings.Cut(line, " ")
+		startedClaims = append(startedClaims, name)
+	}
+	for _, key := range []string{writer, "shared-check", "isolated-a", "isolated-b"} {
+		wantStarts = append(wantStarts, string(startedProcesses[key].Claim))
+	}
+	if !slices.Equal(startedClaims, wantStarts) || slices.Contains(startedClaims, string(unavailable)) {
+		t.Errorf("the process starts up to the failed checkout were %q, want only %q and none for %s", startedClaims, wantStarts, unavailable)
+	}
+	for _, key := range []string{writer, "isolated-a", "isolated-b"} {
+		loc := startedProcesses[key]
+		again := filepath.Join(layout.Root, string(loc.Claim)+".again")
+		if err := os.Remove(again); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(layout.Root, string(loc.Claim)+".reread"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "process "+key+" to read its checkout again", func() bool {
+			raw, _ = os.ReadFile(again)
+			return strings.Count(string(raw), "\n") == 4
+		})
+		parts := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		first := receipts[key]
+		cwd, cwdErr := os.Readlink(fmt.Sprintf("/proc/%d/cwd", workerPIDs[key]))
+		observed, probeErr := processes.Probe(ctx, loc)
+		if len(parts) != 4 || parts[0] != first.dir || parts[1] != first.head || [2]string{parts[2], parts[3]} != readMarkers[key] ||
+			cwdErr != nil || cwd != first.dir || probeErr != nil || observed.Kind != runtime.Alive || observed.Locator.Incarnation != loc.Incarnation {
+			t.Errorf("after the failed checkout task %s reads %q from process %d in %q (%v), probe %s (%v), want its first checkout %+v with markers %q in the same process",
+				key, parts, workerPIDs[key], cwd, cwdErr, observed.Kind, probeErr, first, readMarkers[key])
+		}
 	}
 	t.Run("pod-placement", func(t *testing.T) {
 		pod := "pod"
@@ -341,11 +412,7 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		after, err := os.Stat(progress)
 		return err == nil && after.Size() > before.Size()
 	})
-	data, err := os.ReadFile(filepath.Join(layout.Issue, "base.txt"))
-	if branch := layout.Do(layout.Issue, "git", "symbolic-ref", "--short", "HEAD"); branch != "operator-branch" ||
-		layout.Do(layout.Issue, "git", "rev-parse", "HEAD") != sharedHead || err != nil || string(data) != dirty {
-		t.Errorf("shared checkout changed: branch %q, base.txt %q (%v), want operator-branch at %s with %q", branch, data, err, sharedHead, dirty)
-	}
+	sharedIntact("after the failed checkout")
 }
 
 func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc runtime.Locator,
@@ -469,6 +536,7 @@ func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout 
 	}
 	worker := filepath.Join(layout.Root, "placement-worker")
 	script := `#!/bin/sh
+args="$*"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir) cd "$2" || exit 1; shift ;;
@@ -477,15 +545,24 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-dir=$(pwd -P) && head=$(git rev-parse HEAD) || exit 1
-a='<absent>'
-b='<absent>'
-if [ -e a.txt ]; then a=$(cat a.txt) || exit 1; fi
-if [ -e b.txt ]; then b=$(cat b.txt) || exit 1; fi
-printf '%s\n%s\n%s\n%s\n' "$dir" "$head" "$a" "$b" > ` + shellQuote(layout.Root) + `/"$claim.started"
+root=` + shellQuote(layout.Root) + `
+observe() {
+  dir=$(pwd -P) && head=$(git rev-parse HEAD) || exit 1
+  a='<absent>'
+  b='<absent>'
+  if [ -e a.txt ]; then a=$(cat a.txt) || exit 1; fi
+  if [ -e b.txt ]; then b=$(cat b.txt) || exit 1; fi
+  printf '%s\n%s\n%s\n%s\n' "$dir" "$head" "$a" "$b" > "$1"
+}
+printf '%s\n%s\n' "$$" "$args" > "$root/$claim.proc"
+printf '%s %s\n' "$claim" "$$" >> "$root/starts"
+observe "$root/$claim.started"
 while :; do
   if [ "$claim" = ` + shellQuote(string(token)) + ` ]; then
     printf 'writing\n' >> writer-progress
+  fi
+  if [ -e "$root/$claim.reread" ]; then
+    observe "$root/$claim.again.part" && mv "$root/$claim.again.part" "$root/$claim.again" && rm -f "$root/$claim.reread"
   fi
   sleep 0.05
 done
@@ -574,4 +651,44 @@ func (custodyPlacementSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (
 		}
 	}
 	return spec, err
+}
+
+func placementWorkerOf(t *testing.T, root string, token claim.Token) (int, string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, string(token)+".proc"))
+	if err != nil {
+		t.Fatalf("read the process record of %s: %v", token, err)
+	}
+	pidText, args, _ := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\n")
+	pid, err := strconv.Atoi(pidText)
+	if err != nil {
+		t.Fatalf("the process record of %s names no process: %q", token, raw)
+	}
+	return pid, args
+}
+
+func processAncestry(pid int) []int {
+	var chain []int
+	for pid > 1 && len(chain) < 64 {
+		chain = append(chain, pid)
+		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			break
+		}
+		text := string(raw)
+		fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:])
+		if len(fields) < 2 {
+			break
+		}
+		if pid, err = strconv.Atoi(fields[1]); err != nil {
+			break
+		}
+	}
+	return chain
+}
+
+func panePID(loc runtime.Locator) int {
+	text, _, _ := strings.Cut(loc.Incarnation, ":")
+	pid, _ := strconv.Atoi(text)
+	return pid
 }
