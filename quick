@@ -1,0 +1,11 @@
+fix(envoy-client): a message that waits for the agent is no silence (INFRA-8612)
+
+On Envoy's native path the library says that the session's mail stands still
+once a message has waited two minutes for the host's word. The host told the
+agent so too where the message had arrived and only waited behind a long tool
+call or after a Stop. It now keeps that line back while the harness has a
+message or a line for the agent, and tells it after the last of them where the
+mail still stands still.
+
+Legion-Role: implementer
+Omp-Session: 01a2b604-a276-760c-af99-2a1b00c8400f
