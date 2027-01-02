@@ -329,7 +329,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 			return settledAttempt{}, err
 		}
 		resolveError = in.answered.resolveError
-		if !superseded {
+		if !superseded || sessionID == nil {
 			sessionID = in.answered.sessionID
 		}
 	}

@@ -331,7 +331,7 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 			return settledAttempt{}, err
 		}
 		sessionID = in.answered.sessionID
-		if superseded {
+		if superseded && sessionID == nil {
 			sessionID, m.title = new(""), ""
 		}
 	}
