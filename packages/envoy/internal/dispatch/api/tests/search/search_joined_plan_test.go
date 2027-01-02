@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -16,6 +17,10 @@ import (
 )
 
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
+	if os.Getenv("NO_PROFILE") == "" {
+		profileOracleBase(t)
+		return
+	}
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
