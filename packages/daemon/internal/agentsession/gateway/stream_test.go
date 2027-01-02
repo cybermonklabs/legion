@@ -317,7 +317,7 @@ func TestToolInputSnapshotsKeepTheirOwnBuffer(t *testing.T) {
 	s.offerLive(snapshot(900 << 10))
 	s.offerLive(text)
 	if queued := s.takeLive(); len(queued) != 2 || s.dropped[step{1, 1}] || len(queued[1].text) != 200<<10 {
-		t.Fatalf("the reply's text was dropped behind a queued snapshot: %d queued, dropped %v", len(queued), s.dropped)
+		t.Errorf("the reply's text was dropped behind a queued snapshot: %d queued, dropped %v", len(queued), s.dropped)
 	}
 
 	c := newConn(t.Context(), nil, nil, event.Actor{})
@@ -326,16 +326,16 @@ func TestToolInputSnapshotsKeepTheirOwnBuffer(t *testing.T) {
 	c.draftBytes.Store(draftConnectionBytes - 200<<10)
 	s.offerLive(snapshot(650 << 10))
 	if err := context.Cause(c.ctx); err != nil {
-		t.Fatalf("replacing a queued snapshot closed the connection: %v", err)
+		t.Errorf("replacing a queued snapshot closed the connection: %v", err)
 	}
 	if queued := s.takeLive(); len(queued) != 1 || len(queued[0].call.rawInput) != 650<<10+2 {
-		t.Fatalf("the newer snapshot did not replace the queued one: %d queued", len(queued))
+		t.Errorf("the newer snapshot did not replace the queued one: %d queued", len(queued))
 	}
 
 	s = newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
 	s.offerLive(snapshot(liveBufferBytes))
 	if queued := s.takeLive(); len(queued) != 0 {
-		t.Fatalf("a first snapshot past the buffer was queued: %d queued", len(queued))
+		t.Errorf("a first snapshot past the buffer was queued: %d queued", len(queued))
 	}
 
 	c = newConn(t.Context(), nil, nil, event.Actor{})
@@ -343,11 +343,11 @@ func TestToolInputSnapshotsKeepTheirOwnBuffer(t *testing.T) {
 	c.draftBytes.Store(draftConnectionBytes - 100<<10)
 	s.offerLive(snapshot(200 << 10))
 	if err := context.Cause(c.ctx); err != nil {
-		t.Fatalf("a snapshot past the connection's share closed the connection: %v", err)
+		t.Errorf("a snapshot past the connection's share closed the connection: %v", err)
 	}
 	s.offerLive(text)
 	if queued := s.takeLive(); len(queued) != 1 || queued[0].call != nil || len(queued[0].text) != 200<<10 {
-		t.Fatalf("with the connection's share for snapshots full, %d updates were queued, want the text alone", len(queued))
+		t.Errorf("with the connection's share for snapshots full, %d updates were queued, want the text alone", len(queued))
 	}
 }
 
