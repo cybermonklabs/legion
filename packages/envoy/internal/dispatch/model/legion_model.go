@@ -151,6 +151,17 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
+// IssueRoleHolderSetRecord is one session that holds a role of an issue. DaemonProven says that its
+// writer proved to be the daemon of the issue's project, and no answer gives it.
+type IssueRoleHolderSetRecord struct {
+	Role         string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session      string    `json:"session"`
+	Claim        string    `json:"claim"`
+	WorksStep    bool      `json:"works_step"`
+	RecordedAt   time.Time `json:"recorded_at"`
+	DaemonProven bool      `json:"-" dispatch:"private"`
+}
+
 // IssueAttestations orders visible verdicts by generation, attested task, attesting task,
 // place, repository and pull request number, unnamed first. The latest plan of each generation
 // selects which task block identities are visible.

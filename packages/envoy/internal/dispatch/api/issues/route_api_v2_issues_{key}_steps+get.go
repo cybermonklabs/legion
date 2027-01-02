@@ -3,9 +3,9 @@ package issues
 import (
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - " +
 			"the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the " +
 			"order of its first run - and each task's runs in the order they ran: each " + stepRecordText +
-			". " + issuekit.HiddenRunText + issuekit.ContinuedRunText + "Each run's plan_document is the plan's {artifact_id, version} in force when it started, or null if no " +
+			". " + ops.HiddenRunText + ops.ContinuedRunText + "Each run's plan_document is the plan's {artifact_id, version} in force when it started, or null if no " +
 			"plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			"GET /api/v2/issues/{key}/step-tasks reads each task's document, needs and planned steps. A closed issue's " +
 			"read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; " +

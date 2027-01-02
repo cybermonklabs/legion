@@ -193,7 +193,7 @@ var (
 	ErrRequestKeyTakenOver         = wirekit.ErrRequestKeyTakenOver
 	ErrTransactionPastBound        = wirekit.ErrTransactionPastBound
 	ErrUploadTooLarge              = wirekit.ErrUploadTooLarge
-	FormNotServedAtACutRefusal     = wirekit.FormNotServedAtACutRefusal
+	FormNotServedAtACutRefusal     = apicode.FormNotServedAtACutRefusal
 	GitHubReadFailedRefusal        = wirekit.GitHubReadFailedRefusal
 	HandlerJSONBodyRefusals        = wirekit.HandlerJSONBodyRefusals
 	IssueClosedRefusal             = apicode.IssueClosedRefusal
