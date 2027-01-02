@@ -16,7 +16,6 @@ cp -RL "$TEST_SRCDIR/_main/." "$root/"
 chmod -R u+w "$root"
 cd "$root/$directory"
 # -B: the copy is new in each run, so bytecode written into it would never be read again.
-[ "$parts" -gt 1 ] || exec python3 -B -m unittest -v "$@"
 exec python3 -B -c '
 import sys
 import unittest
@@ -33,6 +32,21 @@ def cases(suite):
 part, parts, *names = sys.argv[1:]
 tests = list(cases(unittest.defaultTestLoader.loadTestsFromNames(names)))
 mine = tests[int(part) - 1::int(parts)]
-result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(mine))
+import time
+class Timed(unittest.TextTestResult):
+    def startTest(self, test):
+        self._t0 = self._ts = time.monotonic()
+        super().startTest(test)
+    def addSubTest(self, test, subtest, outcome):
+        now = time.monotonic()
+        print(f"TIMING-SUB {now - self._ts:.2f}s {subtest.id()}", file=sys.stderr, flush=True)
+        self._ts = now
+        super().addSubTest(test, subtest, outcome)
+    def stopTest(self, test):
+        print(f"TIMING {time.monotonic() - self._t0:.2f}s {test.id()}", file=sys.stderr, flush=True)
+        super().stopTest(test)
+t_start = time.monotonic()
+result = unittest.TextTestRunner(verbosity=2, resultclass=Timed).run(unittest.TestSuite(mine))
+print(f"TIMING-TOTAL {time.monotonic() - t_start:.2f}s", file=sys.stderr, flush=True)
 sys.exit(not tests or not result.wasSuccessful())
 ' "$part" "$parts" "$@"
