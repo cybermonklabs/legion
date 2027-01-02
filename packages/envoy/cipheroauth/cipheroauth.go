@@ -16,6 +16,7 @@ type (
 	Run               = oauthwire.Run
 	CIRun             = oauthwire.CIRun
 	PriorRegistration = oauthwire.PriorRegistration
+	IssuedLogin       = oauthwire.IssuedLogin
 )
 
 const (

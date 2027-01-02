@@ -68,13 +68,15 @@ var (
 	MemberUnknown = shared("member nobody signed in as", MemberNotFound)
 	// MemberStillOwns is a person made restricted while they own a project or an access group.
 	MemberStillOwns = Condition{"member still owns a project or a group"}
-	// AccessAccountMissing is an access answer read by a caller that is no verified service
-	// account DISPATCH_ACCESS_ACCOUNTS names.
+	// AccessAccountMissing is an access answer read, or a login recorded, by a caller that is no
+	// verified service account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountMissing   = Condition{"caller no access account"}
 	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
 	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
+	// IssuedLoginInvalid is a record of a login that names no session or no project.
+	IssuedLoginInvalid = Condition{"recorded login names no session or no project"}
 )
 
 var (

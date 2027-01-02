@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -20,10 +21,44 @@ import (
 )
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
+	return s.recordSessionUse(ctx, provenSessionUse(caller), nil)
+}
+
+func provenSessionUse(caller ciphertoken.Caller) store.SessionUse {
 	actor := BrokerSessionActor(caller)
 	use := namedSessionUse(actor, caller.Session)
 	use.Project, use.Broker = Deref(actor.Project), true
-	return s.recordSessionUse(ctx, use, nil)
+	return use
+}
+
+// RecordIssuedLogin records the use that the first request under login will be, so that the agent's row names
+// the login's projects before the agent can send or get a word. It tries once, and for no longer than a request
+// waits for such a record: its caller tells Dispatch again.
+func (s *Server) RecordIssuedLogin(ctx context.Context, login cipheroauth.IssuedLogin) error {
+	use := provenSessionUse(ciphertoken.Caller{
+		Session: login.Session, Person: login.Person, Projects: login.Projects, ProjectScope: login.ProjectScope,
+		ResultsOnly: login.ProjectScope == cipheroauth.ProjectScopeResults,
+	})
+	if s.SessionRecords.Recorded(use) {
+		return nil
+	}
+	settled, err := s.writeSessionUseBriefly(store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx))), use)
+	if err != nil {
+		if missedRecordReason(err) == "error" {
+			return err
+		}
+		return fmt.Errorf("%w: %w", Errorf(apicode.TransactionTimeout, "the login could not be recorded in time, so nothing was stored; send it again"), err)
+	}
+	if settled {
+		s.rememberSessionUse(use)
+	}
+	return nil
+}
+
+func (s *Server) rememberSessionUse(use store.SessionUse) {
+	s.SessionRecords.Mu.Lock()
+	defer s.SessionRecords.Mu.Unlock()
+	s.SessionRecords.Remember(use.Session).Use = use
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
@@ -103,9 +138,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 		}
 	}
 	if settled {
-		s.SessionRecords.Mu.Lock()
-		s.SessionRecords.Remember(use.Session).Use = use
-		s.SessionRecords.Mu.Unlock()
+		s.rememberSessionUse(use)
 	}
 	return nil
 }
