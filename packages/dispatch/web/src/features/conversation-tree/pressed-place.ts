@@ -174,13 +174,15 @@ export function pressedWords(press: {
 export function pressedOnText(words: Element, point: Point, touch: boolean): boolean {
   const around = touch ? FINGER : 0;
   let laidOut = false;
-  const among = (boxes: DOMRectList, of: Element) => {
+  const among = (boxes: DOMRectList, of: Element, open: boolean) => {
     const { fontSize, lineHeight } = getComputedStyle(of);
-    for (const box of boxes) {
+    const spare = Number.parseFloat(lineHeight) || 0;
+    const last = boxes.length - 1;
+    for (const [at, box] of [...boxes].entries()) {
       if (box.height === 0) continue;
       laidOut = true;
-      const above = Math.max(0, ((Number.parseFloat(lineHeight) || 0) - box.height) / 2) + around;
-      const past = box.width === 0 ? SPACE * Number.parseFloat(fontSize) : 0;
+      const above = Math.max(0, (spare - box.height) / 2) + around;
+      const past = at < last || open ? SPACE * Number.parseFloat(fontSize) : 0;
       if (
         point.clientX >= box.left - around &&
         point.clientX <= box.right + past + around &&
@@ -197,17 +199,12 @@ export function pressedOnText(words: Element, point: Point, touch: boolean): boo
   for (let node = nodes.nextNode(); node !== null; node = nodes.nextNode()) {
     if (node instanceof Element) {
       const { display } = getComputedStyle(node);
-      if (display.startsWith("inline") && among(node.getClientRects(), node)) return true;
+      if (display.startsWith("inline") && among(node.getClientRects(), node, false)) return true;
       continue;
     }
-    const parent = node.parentElement ?? words;
     range.selectNodeContents(node);
-    if (among(range.getClientRects(), parent)) return true;
-    for (const { index } of (node.nodeValue ?? "").matchAll(/\s/gu)) {
-      range.setStart(node, index);
-      range.setEnd(node, index + 1);
-      if (among(range.getClientRects(), parent)) return true;
-    }
+    const open = /\s$/u.test(node.nodeValue ?? "");
+    if (among(range.getClientRects(), node.parentElement ?? words, open)) return true;
   }
   return !laidOut;
 }
