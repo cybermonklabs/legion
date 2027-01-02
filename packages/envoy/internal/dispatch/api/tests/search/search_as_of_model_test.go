@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // At a cut the meaning arms read only the windows of the query embedder's model
@@ -17,7 +18,7 @@ import (
 // at the same cut.
 func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASMO", "Chart the reef", "The reef survey.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: core.MeaningVectorArmsOn}, "ASMO", "Chart the reef", "The reef survey.")
 	own := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the buoy line need new floats?")
 	foreign := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the anchor chain need fresh shackles?")
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+own, apitest.AngledVector(0.85, 2))

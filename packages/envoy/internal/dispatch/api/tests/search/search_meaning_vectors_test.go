@@ -43,7 +43,7 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	return buildVectorArmWorld(t, project, options)
 }
 
@@ -677,18 +677,16 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 }
 
-// TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone holds every
-// description a client reads of search to what search does since the vector arms: the committed
-// OpenAPI documents' GET /api/v1/search, GET /api/v1/search/results and GET /api/v2/search-results,
-// and the dispatch_search tool, each say comments and documents are found by meaning where their
-// project's meaning vector graph is read, and none says they are found by their words alone until
-// those kinds have vector indexes of their own (c-coverage-restored). The control is the
-// related-item route's description, which still says the related-item check finds them by their
-// words, as its statement walks no graph.
-func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
+// TestEveryPublishedSearchDescriptionSaysHowCommentsAndDocumentsAreFound holds every description a
+// client reads of search to what a search does. The committed OpenAPI documents' GET /api/v1/search,
+// GET /api/v1/search/results and GET /api/v2/search-results say that a comment or a document must
+// share a word with the query, and the dispatch_search tool that it finds them by keyword. None
+// says that they wait for vector indexes of their own. The control is the related-item route's
+// description, which says that its check finds them by their words alone.
+func TestEveryPublishedSearchDescriptionSaysHowCommentsAndDocumentsAreFound(t *testing.T) {
 	t.Parallel()
 	const stale, arms = "vector indexes of their own", "meaning vector arms"
-	described := map[string]string{}
+	described, byWords := map[string]string{}, map[string]string{}
 	related := ""
 	for _, document := range []struct {
 		version core.ApiVersion
@@ -707,6 +705,7 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		}
 		for _, path := range document.paths {
 			described["GET "+path] = read.Paths[path]["get"].Description
+			byWords["GET "+path] = "a comment or a document must share a word with the query"
 		}
 		if document.version == core.ApiV2 {
 			related = read.Paths["/api/v2/projects/{key}/related-searches"]["post"].Description
@@ -715,6 +714,7 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 	for _, tool := range toolspec.DispatchTools {
 		if tool.Name == "dispatch_search" {
 			described["tool dispatch_search"] = tool.Description
+			byWords["tool dispatch_search"] = "finds comments and documents by keyword"
 		}
 	}
 	if !strings.Contains(related, core.RelatedVectorArmsLead) {
@@ -724,8 +724,8 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}
 	for name, description := range described {
-		if strings.Contains(description, stale) || !strings.Contains(description, arms) {
-			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s that find them by meaning: %q", name, stale, arms, description)
+		if strings.Contains(description, stale) || !strings.Contains(description, arms) || !strings.Contains(description, byWords[name]) {
+			t.Errorf("%s's description says comments and documents wait for %q, never names the %s, or does not say %q: %q", name, stale, arms, byWords[name], description)
 		}
 	}
 }
