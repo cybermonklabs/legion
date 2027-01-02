@@ -537,8 +537,13 @@ func corpusFiles(t *testing.T, dir string) []string {
 	return files
 }
 
+//nolint:paralleltest // it passes the whole corpus between its two builds, which takes every CPU of its target, so the other direction beside it would slow both past the limit of a test.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
-	t.Parallel()
+	requireDocumentsCrossBuilds(t, func(previous, current documentSide) (writer, reader documentSide) { return previous, current })
+}
+
+func requireDocumentsCrossBuilds(t *testing.T, direct func(previous, current documentSide) (writer, reader documentSide)) {
+	t.Helper()
 	build := openPreviousBuild(t)
 	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
 	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
@@ -552,42 +557,33 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	for _, side := range sides {
 		side.process.requests = requests
 	}
-	var directions, projects [2]string
+	writer, reader := direct(sides[0], sides[1])
+	direction := writer.name + " writes, " + reader.name + " reads"
+	project := uniqueProjectKey(t, "DOC")
+	writer.process.createProject(t, project, "Two builds")
 	var running sync.WaitGroup
-	var afterCorpus [2]func(*testing.T)
-	for index, writer := range sides {
-		reader := sides[1-index]
-		directions[index] = writer.name + " writes, " + reader.name + " reads"
-		projects[index] = uniqueProjectKey(t, "DOC")
-		writer.process.createProject(t, projects[index], "Two builds")
-	}
-	for index, writer := range sides {
-		reader := sides[1-index]
-		running.Go(func() {
-			t.Run(directions[index]+" corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
+	var afterCorpus func(*testing.T)
+	running.Go(func() {
+		t.Run(direction+" corpus", func(t *testing.T) {
+			requireCorpusCrossesBuilds(t, builds, writer, reader, project)
+		})
+	})
+	running.Go(func() {
+		t.Run(direction, func(t *testing.T) {
+			t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
+				requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project, previousRecordsRoomState)
+			})
+			t.Run("approval carry", func(t *testing.T) {
+				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
+			})
+			t.Run("references", func(t *testing.T) {
+				afterCorpus = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
 			})
 		})
-		running.Go(func() {
-			t.Run(directions[index], func(t *testing.T) {
-				project := projects[index]
-				t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
-					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project, previousRecordsRoomState)
-				})
-				t.Run("approval carry", func(t *testing.T) {
-					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
-				})
-				t.Run("references", func(t *testing.T) {
-					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
-				})
-			})
-		})
-	}
+	})
 	running.Wait()
-	for index, requireRebuiltEdges := range afterCorpus {
-		if requireRebuiltEdges != nil {
-			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
-		}
+	if afterCorpus != nil {
+		t.Run(direction+" restores edges after rebuild", afterCorpus)
 	}
 }
 
@@ -795,7 +791,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
 	created := make([]corpusDocument, len(files))
-	const workers = 3
+	const workers = 6
 	t.Run("write corpus", func(t *testing.T) {
 		for worker := range workers {
 			t.Run(strconv.Itoa(worker), func(t *testing.T) {

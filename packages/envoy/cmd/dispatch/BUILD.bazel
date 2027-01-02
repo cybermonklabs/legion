@@ -586,6 +586,34 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestLoadCardCorpusExplainsTheGeneratedDocumentPlan"],
+        rule = dict(
+            name = "dispatch_card_corpus_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                "//packages/envoy/scripts:card_questions.py",
+                "//scripts/e2e/lib:dispatch_log_line.py",
+            ],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheProcessMountsNoAPIAddress"],
+        rule = dict(
+            name = "dispatch_process_mounts_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",
@@ -1409,6 +1437,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
@@ -2315,127 +2344,47 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     [
         "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
         "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
-        "TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves",
-        "TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal",
     ],
     [
         "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
         "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
-        "TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds",
-        "TestThePreviousBuildKeepsADueDateItDoesNotKnow",
     ],
     [
         "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
         "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-        "TestTwoConcurrentRowDeletionsMatchTheEarlierBuild",
-        "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
     ],
     [
         "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
         "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
-        "TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent",
-        "TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone",
-        "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
     ],
     [
         "TestTwoBuildsPassMessagesBothWays",
         "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
-        "TestTwoBuildsCommitOneOfAPlanWriteAndALinkThatCloseARing",
-        "TestThePreviousReleaseAgreesBesideThisBuild",
-        "TestTwoBuildsKeepADependencyBothWays",
     ],
-    [
-        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
-        "TestTheRollbackFloorAgreesBesideThisBuild",
-        "TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy",
-        "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
-        "TestThePreviousReleasesDocReadReadsWhichAsksAreDecided",
-    ],
+    ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
     [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
         "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
         "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
-        "TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms",
-        "TestTwoBuildsWriteCommentsInTurnAsTheOlderAlone",
-        "TestTheRollbackFloorAgreesAcrossTheMigration",
     ],
     [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
         "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
-        "TestBothBuildsWriteOneDatabaseAtOnce",
-        "TestTwoBuildsSerialiseOneOwnersWritersBothWays",
-        "TestTwoBuildsServeTheCommandBarInTurnAsTheOlderAlone",
     ],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
         "TestTwoBuildsKeepEachPostThroughTheMigrations",
-        "TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted",
-        "TestTwoBuildsCommitOneOfTwoWritesThatCloseARing",
-        "TestAnEndedKeyFillOfThePreviousReleaseStaysEnded",
     ],
     [
         "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
         "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
         "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
-        "TestTheCarriedHistoryReadsOnTheHeadAlone",
-        "TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther",
     ],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
         "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
-        "TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds",
-        "TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown",
-        "TestThePreviousReleaseAgreesAcrossTheMigration",
-    ],
-    [
-        "TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk",
-        "TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed",
-        "TestTwoBuildsWriteCommentsAtOnceAsTheOlderAlone",
-        "TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike",
-    ],
-    [
-        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
-        "TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark",
-        "TestARollbackBuildReadsEveryDeltaRowThisBuildWrote",
-        "TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether",
-    ],
-    [
-        "TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds",
-        "TestThePreviousReleaseAndThisOneAgreeOverHTTPAtOnce",
-        "TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand",
-        "TestAfterARollbackTheReleaseBeforeAdmitsItsOwnPagesToWrite",
-    ],
-    [
-        "TestTwoReleasesStoreATwoLineTitleOnceForEachEdit",
-        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
-        "TestRoleHoldersAcrossBuilds",
-        "TestTwoBuildsAnswerEachOthersCLI",
-    ],
-    [
-        "TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites",
-        "TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives",
-        "TestEachBuildReadsEveryVersionTheOtherWrites",
-        "TestTwoBuildsAnswerBlocksThatABackfillGivesTheirNodesAlike",
-    ],
-    [
-        "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
-        "TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt",
-        "TestTwoBuildsServeTheCommandBarAtOnceAsTheOlderAlone",
-        "TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves",
-    ],
-    [
-        "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
-        "TestTwoBuildsKeepTheRoomsInStep",
-        "TestAMainProcessLoadsWhatTheHeadStoredWithAMarker",
-        "TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone",
-    ],
-    [
-        "TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer",
-        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
-        "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
-        "TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick",
     ],
 ]
 
@@ -2455,108 +2404,20 @@ _RELEASE_ONE_MOVED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
-    [
-        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
-        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
-        "TestTwoBuildsKeepTheRoomsInStep",
-        "TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed",
-        "TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone",
-    ],
-    [
-        "TestTwoBuildsRoomWritersExcludeEachOther",
-        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
-        "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
-        "TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk",
-        "TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves",
-    ],
-    [
-        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
-        "TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites",
-        "TestTwoBuildsAnswerEachOthersCLI",
-        "TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone",
-        "TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves",
-    ],
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    ["TestTwoBuildsRoomWritersExcludeEachOther"],
+    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
     [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
-        "TestTwoBuildsSaveTheBlocksOfADocumentInTurn",
-        "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
-        "TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted",
-        "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
-    ],
-    [
-        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
-        "TestTwoBuildsAnswerBlocksThatABackfillGivesTheirNodesAlike",
-        "TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter",
-        "TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt",
-    ],
-    [
-        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
-        "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
-        "TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds",
-        "TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether",
-    ],
-    [
-        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
-        "TestTwoBuildsPassMessagesBothWays",
-        "TestAWriteOfEachBuildReachesALiveReaderOfTheOther",
-        "TestThePreviousBuildReadsAStoreHoldingReferencesPublished",
-    ],
-    [
-        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-        "TestARollbackBuildReadsEveryDeltaRowThisBuildWrote",
-        "TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone",
-        "TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick",
-    ],
-    [
-        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
-        "TestTwoBuildsCommitOneOfTwoWritesThatCloseARing",
-        "TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback",
-        "TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild",
-    ],
-    [
-        "TestBothBuildsWriteOneDatabaseAtOnce",
-        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-        "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
-        "TestTwoReleasesEditAPictureAfterEachOther",
-        "TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent",
-    ],
-    [
-        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-        "TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives",
-        "TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark",
-        "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
-    ],
-    [
-        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
-        "TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike",
-        "TestTheCarriedHistoryReadsOnTheHeadAlone",
-        "TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce",
-        "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
-    ],
-    [
-        "TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish",
-        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
-        "TestTwoBuildsKeepADependencyBothWays",
-        "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
-        "TestForwardRepairTransitionThroughBrokerCallout",
-    ],
-    [
-        "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
-        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
-        "TestTwoConcurrentRowDeletionsMatchTheEarlierBuild",
-        "TestTwoReleasesStoreATwoLineTitleOnceForEachEdit",
-    ],
-    [
-        "TestTwoBuildsCommitOneOfAPlanWriteAndALinkThatCloseARing",
-        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
-        "TestThePreviousReleasesDocReadReadsWhichAsksAreDecided",
-        "TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal",
     ],
 ]
 
 # keep
-_TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
+_TWOBUILD_DOCUMENTS = [
+    "TestThePreviousBuildReadsAndEditsThisBuildsDocuments",
+    "TestTwoBuildsReadAndEditEachOthersDocuments",
+]
 
 # keep
 dispatch_build_test(
@@ -2572,7 +2433,7 @@ dispatch_build_test(
                 "release-comparison",
                 "x86_64",
             ],
-            "test": _TWOBUILD_DOCUMENTS,
+            "tests": _TWOBUILD_DOCUMENTS,
         },
     },
     builds = {
@@ -2796,7 +2657,7 @@ dispatch_build_test(
                 "resources:memory:3700",
                 "x86_64",
             ],
-            "test": _TWOBUILD_DOCUMENTS,
+            "tests": _TWOBUILD_DOCUMENTS,
         },
     },
     builds = {
@@ -2998,22 +2859,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
-    srcs = glob(
-        ["**/*.go"],
-        exclude = [
-            "**/*_test.go",
-            "**/testdata/**",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api/tests/routes:__pkg__",
-        "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )
 

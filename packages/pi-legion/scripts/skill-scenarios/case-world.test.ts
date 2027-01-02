@@ -656,7 +656,10 @@ test("a merge-stacked case builds only with the record of its base pull request"
   };
   const withPull = (pull: object) => ({ ...stacked, world: { ...stacked.world, pull } });
   for (const [pull, refusal] of [
-    [stacked.world.pull, "world.pull: merge-stacked needs the recorded pull request of another issue"],
+    [
+      stacked.world.pull,
+      "world.pull: merge-stacked needs the recorded pull request of another issue",
+    ],
     [{ ...stacked.world.pull, baseIssue: "DEMO-6" }, "the record lacks baseNumber, baseHead"],
     [{ ...stacked.world.pull, ...record, baseIssue: "DEMO-7" }, "DEMO-7 is the case's own issue"],
     [{ ...stacked.world.pull, ...record, baseNumber: 17 }, "baseNumber 17 is the case's own"],

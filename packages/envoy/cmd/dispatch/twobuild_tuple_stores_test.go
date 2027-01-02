@@ -216,36 +216,21 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 func (s tupleStores) compare(t *testing.T, what string) {
 	t.Helper()
 	var answers [2][]string
-	s.readBoth(t, "after the step "+what, func(t *testing.T, index int, held *tupleStore) {
+	for index, held := range s {
 		held.endStep(t)
 		answers[index] = held.answers(t, len(held.cuts)-2)
-	})
+	}
 	requireTheSameLines(t, "after the step "+what, s, answers)
-}
-
-func (s tupleStores) readBoth(t *testing.T, when string, read func(t *testing.T, index int, held *tupleStore)) {
-	t.Helper()
-	var both sync.WaitGroup
-	for index, held := range s {
-		both.Go(func() {
-			// Not parallel: a parallel subtest gives this test's place under -test.parallel to a test that waits for one.
-			t.Run(when+", the store of the "+held.name, func(t *testing.T) { read(t, index, held) })
-		})
-	}
-	both.Wait()
-	if t.Failed() {
-		t.FailNow()
-	}
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
 	var past [2][]string
-	s.readBoth(t, "at the end of each step", func(t *testing.T, index int, held *tupleStore) {
+	for index, held := range s {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
-	})
+	}
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
 }
 
@@ -629,8 +614,8 @@ func (s *tupleStore) labels(t *testing.T) tupleLabels {
 		select id, kind || ' ' || row_number() over (partition by kind order by made_at, id)
 		from graph_nodes where id ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$'
 		union all
-		(select distinct on (block_id) block_id, 'block ' || left(text, 60)
-		from document_block_texts where text is not null order by block_id, version)
+		(select distinct on (block_id) block_id, 'block ' || left(kept_text, 60)
+		from document_block_text_store where kept_text is not null order by block_id, version)
 		union all
 		select id::text, 'document ' || ref_key from artifacts where ref_key is not null`)
 	if err != nil {
