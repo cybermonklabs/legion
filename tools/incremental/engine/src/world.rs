@@ -1072,6 +1072,14 @@ impl Walk<'_> {
                     return None;
                 }
             };
+            // The kernel goes on from no part that is no directory, also where `..` comes after it: the path leads nowhere. What
+            // is there now came after the moment where its time says so, and then the path may have led somewhere before.
+            if !there.is_dir() && !there.is_symlink() && parts.peek().is_some() {
+                if self.changed(&there) && !(is_made_up && self.is_known) {
+                    self.see(Since::CannotTell);
+                }
+                return None;
+            }
             if there.is_symlink() {
                 if self.changed(&there) && !is_made_up {
                     self.see(Since::Changed);

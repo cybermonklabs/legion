@@ -780,3 +780,30 @@ fn what_a_host_read_is_not_what_somebody_wrote_after_the_look_at_it() {
     let read = engine.as_read(then, at, vec![file("a/in")]).unwrap();
     assert_eq!(read[0].1, None, "the host read \"1\"");
 }
+
+/// `r` reads `d/../in` while `d` is a directory. While `r` runs, after that read, somebody puts a file at `d`, and `in` stays as
+/// it was. The kernel goes on from no part of a path that is no directory, so the path leads nowhere now, and the next run has
+/// `r` run again. Before, the engine's look went up out of `d` by the text of the path and found `in` as it was, so `r` was kept.
+#[test]
+fn a_path_that_goes_up_out_of_a_directory_that_became_a_file_while_the_unit_ran_leads_nowhere() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("d")).unwrap();
+    scratch.write("in", "1");
+    let runs = Cell::new(0);
+    let run = |name: &str| {
+        runs.set(runs.get() + 1);
+        scratch.write("r.out", &at(&scratch, "d/../in"));
+        if runs.get() == 1 {
+            sleep(Duration::from_millis(60));
+            fs::remove_dir(scratch.path("d")).unwrap();
+            scratch.write("d", "a file");
+        }
+        with_path(done(name, vec![Asked::Alone(file("d/../in"))]), "out", "r.out")
+    };
+    let mut plugin = Closures::new(vec![unit("r")], |_, asked| yes(asked), run);
+    let first = scratch.drive(&mut plugin);
+    assert_eq!(runs.get(), 1, "{first:?}");
+    sleep(Duration::from_millis(60));
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("r.out"), at(&scratch, "d/../in"), "{first:?} then {ends:?}");
+}
