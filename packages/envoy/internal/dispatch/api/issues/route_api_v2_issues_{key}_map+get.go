@@ -12,7 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/map", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightPath,
+		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}},
+		Sight:    routing.SightPath,
 		Description: "Read the map of one issue tree in one request: drawn cards in lanes, their arrows, and the outside issues the cards wait on. " +
 			"The cards are the issue's children and grandchildren, at most 200; more answer too_many.cards and empty lanes, arrows and outside lists. " +
 			"Each drawn issue carries its status, claim, own and resolved priority, the resolved priority's source issue " +
@@ -29,7 +30,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routing.StatusBody{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
-		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
-		RefusalForm: routing.RefusalProblem,
+		Refusals: []apicode.Refusal{documentkit.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
 	}
 })

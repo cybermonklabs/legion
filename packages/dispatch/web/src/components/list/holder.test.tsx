@@ -24,7 +24,7 @@ import {
 import { MarginProvider } from "../../features/margin/margin-context";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
-import { writesOf } from "../../features/writes/write-store";
+import { writesOf } from "../../features/writes/useWrites";
 import { claimIsTakeable } from "./holder";
 
 beforeAll(async () => {
@@ -83,7 +83,7 @@ function header(
 }
 
 test("a claimed issue names its holder and releases the claim from the header", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -114,7 +114,7 @@ test("a claimed issue names its holder and releases the claim from the header", 
 });
 
 test("a holder confirmed gone by the issue read has a takeable claim", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
   );
@@ -135,7 +135,7 @@ test("a holder confirmed gone by the issue read has a takeable claim", async () 
 });
 
 test("a release that fails says so and offers a retry", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -158,7 +158,7 @@ test("a release that fails says so and offers a retry", async () => {
 });
 
 test("the claim shows the holder's live title, not the one stamped on the claim", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Live registry title" })])
   );
@@ -174,7 +174,7 @@ test("the claim shows the holder's live title, not the one stamped on the claim"
 });
 
 test("over the holder's name the claim chip's own tooltip shows, not the name alone", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -195,7 +195,7 @@ test("over the holder's name the claim chip's own tooltip shows, not the name al
 });
 
 test("an unclaimed issue shows no holder and nothing to release", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = header(base);
   try {
@@ -210,7 +210,7 @@ test("an unclaimed issue shows no holder and nothing to release", async () => {
 });
 
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - 6 * 60_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -261,7 +261,7 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
 });
 
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -294,7 +294,7 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
 });
 
 test("the issue read's own holder_state outranks an agent list that does not name the holder", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const lastSeen = new Date(Date.now() - 6 * 60_000).toISOString();
   const takeableAt = new Date(Date.now() + 14 * 60_000).toISOString();
@@ -393,7 +393,7 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
 }
 
 test("a release the reader stopped says that it may have been made, and not that a Retry is harmless", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -419,7 +419,7 @@ test("a release the reader stopped says that it may have been made, and not that
 });
 
 test("a pin the reader stopped says Retry sends it again, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
   const state = spyOn(api, "getMyState").mockResolvedValue({});
@@ -447,7 +447,7 @@ test("a pin the reader stopped says Retry sends it again, not that it failed", a
 });
 
 test("a stopped pin's line goes once the shell's Retry of it lands", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
   const state = spyOn(api, "getMyState").mockResolvedValue({});
@@ -483,7 +483,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 });
 
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([planner]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [planner] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(dropped());
   const view = header(base);
@@ -505,7 +505,9 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
 
 test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, and the count drops the agent", async () => {
   let listed: Subscriber[] = [planner];
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: listed,
+  }));
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     listed = [];

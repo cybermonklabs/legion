@@ -330,13 +330,13 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 // Dispatch's, so the denies name both where this table names that listener.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wanted := map[string]string{
-		"$KV.envoy_fanout.>":                 "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
+		"$KV.envoy_fanout.>":                 "the deny covers the notes of a loss too, which the operator ends outside a hold",
 		"notifications.envoy.kept.for.>":     "the deny covers the cursors too, which role-move writes",
 		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
 		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",
 	}
 	wantReviewedAlone := []string{
-		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
+		"$KV.envoy_fanout.sign.*", "$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
 	}
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
@@ -353,7 +353,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
 		"DispatchListener": IdentityDispatchListener,
 		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
-		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": "operator", "Operator(released)": "operator", "Topology": IdentityTopology,
+		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": IdentityOperator, "Operator(released)": IdentityOperator, "Topology": IdentityTopology,
 	}
 	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }

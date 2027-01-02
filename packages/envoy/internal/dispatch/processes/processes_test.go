@@ -1794,7 +1794,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		got, err := liveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
-	if result, returned := storetest.WaitForQueuedBehind(t, gate, store.BackendPID(recovery), read); returned {
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, storetest.ConnOf(recovery).PgConn().PID(), read); returned {
 		t.Fatalf("capability read returned before registration released the gate: %+v", result)
 	}
 	if err := gate.Commit(ctx); err != nil {
