@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"mime"
@@ -76,32 +75,6 @@ const artifactUploadRoleText = "An issue's plan and Verification document are al
 	"earlier upload stored a file or an image makes it that document as its next version, its earlier versions still " +
 	"served as the files they are. A new artifact whose name gives the slug of the issue's decisions document " +
 	"is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec."
-
-const artifactChangesText = "both versions read " +
-	"from their stored markdown with every ask block cut out, so the block index's deferred pass is never waited for. " +
-	"Exactly one of three holds: decision_only, true when the two stored texts differ and cut to the same text; " +
-	"unchanged, true when the two differ in nothing any section or block holds (the stored texts are the same, or the " +
-	"cut texts name nothing and are not decision-only); or sections and blocks name at least one item. sections and " +
-	"blocks are empty when decision_only or unchanged is true. sections is each top-level unit whose text differs, " +
-	"that moved, or that one version alone holds: a `##` section by heading and occurrence (the heading's text as a " +
-	"heading anchor reads it, without markdown's syntax and with a line break in it as a line feed; 0 for the first " +
-	"section of that heading, so a `##` heading with no words counts from occurrence 1), and a run of the text outside " +
-	"every `##` section (the title and what stands above the first `##`, or what follows a `#` heading up to the next " +
-	"`##`) under heading \"\" and occurrence 0 with its place: place before_first_section, or place after_section " +
-	"with after_heading and after_occurrence naming the `##` section directly before the run, in the later version for " +
-	"a changed, added or moved run and in the earlier for a removed one. A `#` or `##` heading that holds a line " +
-	"break, which is stored in setext form with no `#`, cuts the document as any heading of its level does. blocks is " +
-	"each typed block but an ask whose text or any attribute differs, by id and type. Each unit and block is marked " +
-	"changed, added or removed, and a unit whose text is the same is marked moved when its place among the " +
-	"document's top-level units is another: it stands outside one longest common subsequence of the two versions' " +
-	"orders of the units both hold, and of several that long the one kept holds the later version's earliest units, " +
-	"so of two units that swapped places the later version's second is moved. Both versions hold a run when both hold " +
-	"its text at the same place, and then, among the runs left in each version, the n-th run of one text in each is " +
-	"one run in both, so adding or removing one copy of a repeated run moves no other copy's match; a run the other " +
-	"version does not hold pairs with that version's unpaired run at the same place and is marked changed, and a run " +
-	"left unpaired is added or removed. A block is never marked moved. Each list holds the later version's items in " +
-	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
-	"order."
 
 type artifactListV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
@@ -255,29 +228,6 @@ type ApprovalRequestV2 struct {
 	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
 
-func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
-		return
-	}
-	blockID := r.PathValue("block_id")
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, blockID)
-	if errors.Is(err, pmdoc.ErrTargetNotFound) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, path)
-}
-
 type artifactCommentsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 }
@@ -336,14 +286,6 @@ func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
 	s.recordPlanReview(w, r, core.V2Body[CreatePlanReviewInput](r))
-}
-
-func (s *Server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	s.rebuildDocument(w, r, actor, core.V2Body[rebuildArtifactInput](r))
 }
 
 type artifactReferencesV2Query struct {
@@ -581,28 +523,6 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		Blocks:         slices.Contains(query.Include, "blocks"),
 		TaskIdentities: query.TaskIdentities,
 	}, missing)
-}
-
-type artifactChangesV2Query struct {
-	VersionFrom *int `query:"version_from" min:"1" max:"2147483647"`
-	VersionTo   *int `query:"version_to" min:"1" max:"2147483647"`
-}
-
-func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
-	if !ok {
-		return
-	}
-	query := core.V2Query[artifactChangesV2Query](r)
-	switch {
-	case query.VersionFrom == nil || query.VersionTo == nil:
-		core.WriteError(w, r, apicode.InvalidInput, "version_from and version_to name the two versions compared; both are required")
-		return
-	case *query.VersionFrom >= *query.VersionTo:
-		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
-		return
-	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo, apicode.VersionNotFound, apicode.InvalidInput)
 }
 
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
