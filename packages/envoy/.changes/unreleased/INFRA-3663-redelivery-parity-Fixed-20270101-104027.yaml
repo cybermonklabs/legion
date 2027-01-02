@@ -29,29 +29,40 @@ body: |-
   names from those the listener notes, so a listener that takes the lease back puts no page it wrote
   after one another listener read later, and the listener keeps them aside for its own next save,
   which puts first those no save placed since the write where it cannot read `validator.used` or the
-  key left them out for want of room. Named limit: a page read less than 10 seconds before its
-  listener stops or stalls without a write of it before the hook's lease passes on (a kill; a write
-  that fails; or a stall past the lease's 5 minutes, in which another process takes the lease and
-  saves first), and, past 32,767 pages read since the last save, each but the newest 32,767 where
-  another listener saves, or the listener stops, before the listener's next save, keep the place the
-  last save gave them: at most 1 charged full GET per such page, only where the byte bound or the
-  count evicts it before its next read. Dispatch, which ran the sweep, kept every place across a
-  stop of the listener; a stop of Dispatch lost every kept answer, which the bucket keeps across it,
-  so Dispatch shares a stop of the listener only where it stopped too. Named limit, recency, failed
-  writes: where this process's writes of validator.used fail (a read or compare-and-set of the key
-  fails, another writer's write overtakes it, or the write's end passes before it is sent or before
-  its reply comes: validatorUsedEvery after the Load that set a timed write,
+  key left them out for want of room. A save puts the pages of `validator.used` first only where no
+  save wrote the index after the key's last write, and a write of the key keeps them only then too,
+  reading the index's first key from the stream's leader where the listener has not written the
+  index, or read it so, since it started or last let the lease pass: so no page goes first again
+  after a save that placed it, or whose read of the key failed, ahead of pages saved since. A save
+  that fails and whose clean-up writes the index notes its pages again. Named limit: a page read
+  less than 10 seconds before its listener stops or stalls without a write of it before the hook's
+  lease passes on (a kill; a write that fails; or a stall past the lease's 5 minutes, in which
+  another process takes the lease and saves first), and, past 32,767 pages read since the last save,
+  each but the newest 32,767 where another listener saves, or the listener stops, before the
+  listener's next save, keep the place the last save gave them: at most 1 charged full GET per such
+  page, only where the byte bound or the count evicts it before its next read. Dispatch, which ran
+  the sweep, kept every place across a stop of the listener; a stop of Dispatch lost every kept
+  answer, which the bucket keeps across it, so Dispatch shares a stop of the listener only where it
+  stopped too. Named limit, recency, failed writes: where this process's writes of validator.used
+  fail (a read or compare-and-set of the key, or a read of the index's first key from the stream's
+  leader (latestIndex), fails, another writer's write overtakes it, or the write's end passes before
+  it is sent or before its reply comes: validatorUsedEvery after the Load that set a timed write,
   githubapp.DurableReadTimeout after the start of the write before the lease passes on; a write
   whose reply came late may still be stored), or a Save's read of that key fails, the pages this
   process loaded since its last Save and has not written, and the pages that key names, keep the
   places the last Save gave them until a write of the key lands or a Save places them: this
   process's next Save places those it has not written, and those it wrote that no Save placed since
-  (unplaced), and the next Save whose read of the key lands places the key's. A stop of this process
-  before then, or another process's Save in that time, leaves them in those places. Each failure is
-  logged at WARN, and a failed timed write runs again validatorUsedEvery less
-  githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per such
-  page at its next read, only where the byte bound or the count evicts it before that read, on the
-  listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
+  (unplaced), and the next Save whose read of the key lands places the key's, where no Save wrote
+  the index after the key's last write (recentPages.at). So a Save whose read of the key fails
+  leaves the pages the key names that this process did not write, another process's, in the places
+  the last Save gave them: no later Save places them, since a later place would put them ahead of
+  the pages saved since; and a write of the key by a process whose lease lapsed that lands between a
+  Save's read of the key and its write of the index leaves the pages it adds in those places too. A
+  stop of this process before then, or another process's Save in that time, leaves them in those
+  places. Each failure is logged at WARN, and a failed timed write runs again validatorUsedEvery
+  less githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
+  such page at its next read, only where the byte bound or the count evicts it before that read, on
+  the listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
   Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main kept,
   not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET per
   page the byte bound or the count evicts in that hour. The bounds evict at most 461,558 pages of a
@@ -122,7 +133,9 @@ body: |-
   read a page and 1 more for each URL a redirect names, 4 reads and 2 writes for each page it saves,
   3 reads and 2 writes for each refresh, and at most 1 read and 1 write of `validator.used` per 8
   seconds of reads, 1 of each at the end of each pass, and 1 of each at a stop after a pass whose
-  last write failed; each read of `validator.used` is one STREAM.MSG.GET the stream's leader
+  last write failed, and 1 read of the index's first key, one STREAM.MSG.GET the stream's leader
+  answers, before a write of `validator.used` that finds pages the listener did not read, at most
+  one that lands a pass; each read of `validator.used` is one STREAM.MSG.GET the stream's leader
   answers, in place of one direct get, within the save's 2-second limit, and the time it adds over a
   direct get is not measured; none of these NATS requests is a GitHub request.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with

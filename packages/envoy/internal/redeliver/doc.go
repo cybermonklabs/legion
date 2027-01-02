@@ -246,29 +246,36 @@
 //     write that succeeded writes nothing, and a write that succeeds drops the pages it names from
 //     those its listener notes. A Save reads it from the stream's leader, as each write of it does,
 //     puts first in the index the pages its listener wrote since its last Save that no Save placed
-//     since, then the key's pages, then those its listener noted and has not written, and then
-//     deletes it by compare-and-set, so a page read before a restart keeps its place, and a page
-//     its listener wrote keeps it where the Save cannot read the key. The listener writes
-//     validator.<page> by compare-and-set over the revision it last read, so an answer saved from
-//     an older read never replaces a newer one, and only once that write won writes validator, by
-//     compare-and-set, naming the page at the revision its write answered, and only while
-//     validator.<page>, which it reads after each read of the index, is still at that revision;
-//     where that index write fails it deletes the page's keys and writes validator once, without
-//     the page where it names the page at that revision or an earlier one, and as it read it
-//     otherwise, so a Save that read the index before loses its compare-and-set and reads the page
-//     again. It deletes an evicted page's keys only where its first key is still at the revision
-//     the index named. It reads a page's keys before each page, and those of a URL a redirect names
-//     between the trips of the page's request, with the request's end moved as late as that read
-//     took, and, where the answer is an hour old or more, saves it again; after each full answer
-//     that carries an ETag, after a 304 that changes the Link GitHub pages by, and after a 304 for
-//     a page the bucket holds no answer for, it reads the page's first key, writes the page's keys,
-//     reads validator.used from the stream's leader, reads the index and the page's first key,
-//     writes the index, deletes validator.used where it named pages and deletes the keys of the
-//     pages it evicts: for pages of one key, 1 read a page, and 1 more for each URL a redirect
-//     names, and 4 reads and 2 writes for each page it saves, a refresh 3 reads and 2 writes, and
-//     at most 1 read and 1 write of validator.used per 8 seconds of Loads that find answers, 1 of
-//     each at the end of each pass, and 1 of each at a stop after a pass whose last write failed.
-//     Dispatch and the operator's command neither read nor write them.
+//     since, then the key's pages, where no Save wrote the index after the key's last write, then
+//     those its listener noted and has not written, and then deletes it by compare-and-set, so a
+//     page read before a restart keeps its place, a page its listener wrote keeps it where the Save
+//     cannot read the key, and no page of a key a Save placed, or could not read, goes first again,
+//     ahead of pages saved since. A write keeps the key's pages only where no Save wrote the index
+//     after the key's last write, as its listener last wrote the index, or read its first key from
+//     the stream's leader, since it started or last let the lease pass, and otherwise as it then
+//     reads that key from the leader. A Save that fails and whose clean-up writes the index notes
+//     again the pages it would have placed first. The listener writes validator.<page> by
+//     compare-and-set over the revision it last read, so an answer saved from an older read never
+//     replaces a newer one, and only once that write won writes validator, by compare-and-set,
+//     naming the page at the revision its write answered, and only while validator.<page>, which it
+//     reads after each read of the index, is still at that revision; where that index write fails
+//     it deletes the page's keys and writes validator once, without the page where it names the
+//     page at that revision or an earlier one, and as it read it otherwise, so a Save that read the
+//     index before loses its compare-and-set and reads the page again. It deletes an evicted page's
+//     keys only where its first key is still at the revision the index named. It reads a page's
+//     keys before each page, and those of a URL a redirect names between the trips of the page's
+//     request, with the request's end moved as late as that read took, and, where the answer is an
+//     hour old or more, saves it again; after each full answer that carries an ETag, after a 304
+//     that changes the Link GitHub pages by, and after a 304 for a page the bucket holds no answer
+//     for, it reads the page's first key, writes the page's keys, reads validator.used from the
+//     stream's leader, reads the index and the page's first key, writes the index, deletes
+//     validator.used where it named pages and deletes the keys of the pages it evicts: for pages of
+//     one key, 1 read a page, and 1 more for each URL a redirect names, and 4 reads and 2 writes
+//     for each page it saves, a refresh 3 reads and 2 writes, and at most 1 read and 1 write of
+//     validator.used per 8 seconds of Loads that find answers, 1 of each at the end of each pass,
+//     and 1 of each at a stop after a pass whose last write failed, and 1 read of the index's first
+//     key from the stream's leader before a write that finds pages its listener did not note, at
+//     most one that lands a pass. Dispatch and the operator's command neither read nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch claimed, then counted, on its
 //     GitHub rate counter (bus.DispatchRedeliveryRequest.Batch). Before it counts the report, an
 //     attempt of Dispatch's creates the key holding "claimed <token> <ms>", its own token and the
