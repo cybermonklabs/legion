@@ -7,9 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +26,7 @@ type searchBootConfig struct {
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
-	MeaningVectorsFillPacing duty.Pacing
+	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
@@ -39,7 +42,7 @@ func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settin
 
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.MeaningVectorArms, err = meaningVectorArms(env)
+	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
 	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
 	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
 		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
@@ -98,14 +101,14 @@ func fileSearch(env settingValues) (store.FileSearch, error) {
 	}
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.Pacing {
-	pacing := duty.DefaultPacing
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.FillPacing {
+	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
-		share, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(share >= duty.MinDuty && share <= 1) {
+		duty, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(duty >= search.FillMinDuty && duty <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
-			pacing.Duty = share
+			pacing.Duty = duty
 		}
 	}
 	rate, set, err := integerSetting(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
@@ -181,7 +184,7 @@ func validateGraphBuildMemory(bytes int64, workers int) error {
 	case workers > 0 && bytes > graphBuildMemoryCeiling:
 		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB, with %d build workers: on the production tier a "+
 			"parallel HNSW build's shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB "+
-			"was refused with SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers)
+			"was refused with SQLSTATE %s, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers, pgerrcode.DiskFull)
 	}
 	return nil
 }

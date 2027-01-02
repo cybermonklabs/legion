@@ -61,6 +61,52 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 		})
 }
 
+// AwaitLeaderInterest waits until member i holds the subscription of the global account's stream's
+// leader to each subject of that stream, so a message that enters member i reaches the leader.
+// MoveStreamLeader does not wait for this: a new leader subscribes only after it leads, and the
+// other members hear of it over their routes. AwaitInterest does not tell either, since the
+// subscription it finds can be the former leader's.
+func (c *Cluster) AwaitLeaderInterest(t testing.TB, stream string, i int) {
+	t.Helper()
+	untilErr(t, boundOf(t), fmt.Sprintf("member %s to hold the leader's subscription to each subject of stream %s", c.Name(i), stream), func() (error, bool) {
+		err := c.leaderInterest(stream, i)
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) leaderInterest(stream string, i int) error {
+	lead := c.agreedLead(stream)
+	if lead.err != nil {
+		return lead.err
+	}
+	const account = natsserver.DEFAULT_GLOBAL_ACCOUNT
+	leader, srv := c.Name(lead.member), c.Servers[i].natsServer()
+	detail, held, err := ownStream(c.Servers[lead.member].natsServer(), account, stream)
+	if err != nil {
+		return fmt.Errorf("the leader %s unread: %w", leader, err)
+	}
+	if !held {
+		return fmt.Errorf("the leader %s holds no stream %s", leader, stream)
+	}
+	holds := func(subject string) (bool, error) {
+		if lead.member == i {
+			return ownSubscription(srv, account, subject)
+		}
+		peers, err := routedFrom(srv, account, subject)
+		return peers[leader], err
+	}
+	for _, subject := range detail.Config.Subjects {
+		held, err := holds(subject)
+		if err != nil {
+			return fmt.Errorf("the subscriptions of %s unread: %w", c.Name(i), err)
+		}
+		if !held {
+			return fmt.Errorf("%s lacks the subscription of the leader %s to %s", c.Name(i), leader, subject)
+		}
+	}
+	return nil
+}
+
 const (
 	stepDownWait  = time.Second
 	stepDownRetry = 2 * time.Second

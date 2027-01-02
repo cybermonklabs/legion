@@ -24,7 +24,6 @@
 ["TestAKeyReusedForAnotherRequestIsRefused"]	300
 ["TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt"]	300
 ["TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound"]	300
-["TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound"]	300
 ["TestAKeyedHandlerRunsUnderTheServersOwnBound"]	300
 ["TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked"]	300
 ["TestAKeyedWriteNeverRunsUnkeyed"]	300

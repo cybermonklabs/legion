@@ -1400,7 +1400,7 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
     await editor.getByRole("link", { name: "Read the current issue" }).click();
     await expect(page).toHaveURL(destination);
     release.resolve();
-    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1`);
+    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1#b-replay`);
     expect(await tab.evaluate(() => window.opener === null)).toBe(true);
     await expect(page).toHaveURL(destination);
     await tab.close();

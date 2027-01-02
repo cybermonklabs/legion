@@ -143,18 +143,18 @@ func steadyMailAnswers(verb string) []steadyAnswer {
 				w.box.paged(c.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now)
 			}
 		}
-		risesElsewhere := func(change func(p *native.SessionMailPage)) func(*mailWorld, airCall) {
+		isHigherElsewhere := func(change func(p *native.SessionMailPage)) func(*mailWorld, airCall) {
 			return func(w *mailWorld, c airCall) {
 				page(func(p *native.SessionMailPage) {
 					change(p)
-					p.Through["ses_b"] = spotOf(c.number)
+					p.Through["ses_b"] = spotOf(7)
 				})(w, c)
 			}
 		}
 		answers = append(answers,
-			steadyAnswer{"more, and only another session's place rises", inAMinute, inTen, risesElsewhere(func(p *native.SessionMailPage) { p.More = true }), false},
-			steadyAnswer{"more, and only another session's place is named", inAMinute, inTen, risesElsewhere(func(p *native.SessionMailPage) { p.More, p.Through = true, map[string]native.SessionPlace{} }), false},
-			steadyAnswer{"nothing, below the number that the read named, and another session's place rises", inAMinute, inTen, risesElsewhere(func(*native.SessionMailPage) {}), false},
+			steadyAnswer{"more, and only another session's place is higher", inAMinute, inTen, isHigherElsewhere(func(p *native.SessionMailPage) { p.More = true }), false},
+			steadyAnswer{"more, and only another session's place is named", inAMinute, inTen, isHigherElsewhere(func(p *native.SessionMailPage) { p.More, p.Through = true, map[string]native.SessionPlace{} }), false},
+			steadyAnswer{"nothing, below the number that the read named, and another session's place is higher", inAMinute, inTen, isHigherElsewhere(func(*native.SessionMailPage) {}), false},
 			steadyAnswer{"more, with nothing on the page", inAMinute, inTen, page(func(p *native.SessionMailPage) { p.More = true }), false},
 			steadyAnswer{"nothing, and a wait of 15 seconds", 4, 40, page(func(p *native.SessionMailPage) { p.RetryAfterMs = 15000 }), false},
 			steadyAnswer{"a full record that shows no gap", 4, 40, page(func(p *native.SessionMailPage) { p.GapsFull, p.RetryAfterMs = true, 15000 }), false},
@@ -231,11 +231,13 @@ func steadyMailAnswers(verb string) []steadyAnswer {
 						store = otherOf[store]
 					}
 					said := places(w, c)
+					_, namesOther := said["ses_b"]
+					w.isSetBack = w.isSetBack || namesOther && !isOther
 					if !isOther {
 						w.saidPlace = max(w.saidPlace, said[me].Seq)
 					}
 					w.box.receipted(c.number, &native.SessionCallAnswer[native.SessionPlaces]{Result: &native.SessionPlaces{MailboxID: store, LogID: w.log, Places: said}}, w.now)
-				}, false})
+				}, name == "another session's place"})
 			}
 		}
 		slices.SortStableFunc(answers, func(a, b steadyAnswer) int { return strings.Compare(a.name, b.name) })
@@ -408,8 +410,9 @@ func mostWithin(times []time.Time, span time.Duration) (most int) {
 	return most
 }
 
-func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, moments [][]string) {
+func holdsSteadily(t *testing.T, search *Search, held []heldAnswer, starts map[string][]string, moments [][]string) {
 	t.Helper()
+	ends := search.Part()
 	perMinute, perTen, most, mostInTen, feedsAll := 0, 0, 0, 0, false
 	for _, h := range held {
 		short, long := h.inAMinute, h.inTen
@@ -428,17 +431,21 @@ func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, 
 		for at, moment := range moments {
 			pause := steadyPauses[(at+plays/len(moments))%len(steadyPauses)]
 			plays++
+			search.Plays.Add(1)
+			play := func() string {
+				return fmt.Sprintf("%v held from %q, then %q, with pauses at %s", held, name, strings.Join(moment, "; "), pause.name)
+			}
 			sent, twice, isLeft := playSteadily(starts[name], held, moment, 0, pause)
 			if len(twice) > 0 {
-				t.Errorf("from %q, then %q, with pauses at %s: the host is given %q again, which it has handled", name, strings.Join(moment, "; "), pause.name, twice)
+				search.Complains(t, 1, fmt.Sprintf("the host is given %q again, which it has handled", twice), play())
 			}
 			if isLeft != "" {
-				t.Errorf("from %q, then %q, with pauses at %s: four minutes after all is sound again %s", name, strings.Join(moment, "; "), pause.name, isLeft)
+				search.Complains(t, 1, "four minutes after all is sound again "+isLeft, play())
 			}
 			for call, times := range sent {
 				short, long := mostWithin(times, time.Minute), len(times)
 				if short > 2*perMinute+4 || long > perTen+2*perMinute+heartbeats {
-					t.Fatalf("from %q, then %q, with pauses at %s: %s goes %d times in a minute and %d times in ten", name, strings.Join(moment, "; "), pause.name, call, short, long)
+					search.Stops(t, fmt.Sprintf("%s goes %d times in a minute and %d times in ten", call, short, long), play())
 				}
 				verb := call[:4]
 				minute[verb], ten[verb] = max(minute[verb], short), max(ten[verb], long)
@@ -446,6 +453,7 @@ func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, 
 		}
 	}
 	t.Logf("%d plays; most in a minute %v, in ten %v", plays, minute, ten)
+	ends()
 }
 
 var steadyVerbs = []string{"read", "receipt", "refusal", "heartbeat"}
@@ -460,6 +468,7 @@ func fewStarts() map[string][]string {
 func TestInbox_NoCallGoesRoundForOneWrongAnswer(t *testing.T) {
 	t.Parallel()
 	starts := fewStarts()
+	search := NewSearch(t, "one wrong answer held for each kind of call, from %d starts", len(starts))
 	for _, verb := range steadyVerbs {
 		answers := steadyMailAnswers(verb)
 		if sound := slices.IndexFunc(answers, func(a steadyAnswer) bool { return a.name == "the sound one" }); sound >= 0 {
@@ -472,7 +481,7 @@ func TestInbox_NoCallGoesRoundForOneWrongAnswer(t *testing.T) {
 		for _, answer := range answers {
 			t.Run(verb+"/"+answer.name, func(t *testing.T) {
 				t.Parallel()
-				holdsSteadily(t, []heldAnswer{{verb, false, answer}}, starts, steadyMoments[len(steadyMoments)-1:])
+				holdsSteadily(t, search, []heldAnswer{{verb, false, answer}}, starts, steadyMoments[len(steadyMoments)-1:])
 			})
 		}
 	}
@@ -505,9 +514,10 @@ func TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong(t *testing.T) {
 		"the page comes", "a copy is stored", "the live copy is lost", "a copy is stored", "the live copy arrives", "the mailbox store is restored",
 	}
 	last, startsOfPairs := steadyMoments[len(steadyMoments)-1:], fewStarts()
-	if *everyMailOrder {
+	if *EverySearch {
 		startsOfPairs = starts
 	}
+	search := NewSearch(t, "wrong answers held, alone and in turn from each of %d starts, and two kinds at once from %d", len(starts), len(startsOfPairs))
 	for _, run := range []struct {
 		name    string
 		held    [][]heldAnswer
@@ -517,7 +527,7 @@ func TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong(t *testing.T) {
 		for _, held := range run.held {
 			t.Run(run.name+"/"+fmt.Sprint(held), func(t *testing.T) {
 				t.Parallel()
-				holdsSteadily(t, held, run.starts, run.moments)
+				holdsSteadily(t, search, held, run.starts, run.moments)
 			})
 		}
 	}

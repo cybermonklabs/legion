@@ -216,7 +216,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywo
 	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
 }
 
-func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.OpenFilled(t, readerCostFilled(t))

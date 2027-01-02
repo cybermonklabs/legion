@@ -16,10 +16,10 @@ import {
   getEndpoint,
   UnmodelledQuery,
   UnmodelledRequest,
-} from "./endpoint";
-import { shellEndpoints } from "./endpoints/shell";
+} from "../../fake/endpoint";
+import { shellEndpoints } from "../../fake/endpoints/shell";
+import type { Project, World } from "../../fake/world";
 import { fixtured } from "./fixtured";
-import type { Project, World } from "./world";
 
 interface LayoutInput {
   readonly project: Project;

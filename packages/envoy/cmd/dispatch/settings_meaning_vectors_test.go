@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MEANING_FILL_DUTY": func(t *testing.T) {
-		for value, want := range map[string]float64{"": duty.DefaultPacing.Duty, " ": duty.DefaultPacing.Duty,
+		for value, want := range map[string]float64{"": search.DefaultMeaningVectorsPacing.Duty, " ": search.DefaultMeaningVectorsPacing.Duty,
 			"0.5": 0.5, " 1 ": 1, "0.01": 0.01, "0.001": 0.001} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_DUTY": value}); boot.MeaningVectorsFillPacing.Duty != want {
 				t.Errorf("DISPATCH_MEANING_FILL_DUTY=%q: got %v, want %v", value, boot.MeaningVectorsFillPacing.Duty, want)
@@ -22,8 +22,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
-		for value, want := range map[string]int64{"": duty.DefaultPacing.WALBytesPerSecond,
-			" ": duty.DefaultPacing.WALBytesPerSecond, "1048576": 1048576, " 1 ": 1} {
+		for value, want := range map[string]int64{"": search.DefaultMeaningVectorsPacing.WALBytesPerSecond,
+			" ": search.DefaultMeaningVectorsPacing.WALBytesPerSecond, "1048576": 1048576, " 1 ": 1} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value}); boot.MeaningVectorsFillPacing.WALBytesPerSecond != want {
 				t.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q: got %v, want %v", value, boot.MeaningVectorsFillPacing.WALBytesPerSecond, want)
 			}

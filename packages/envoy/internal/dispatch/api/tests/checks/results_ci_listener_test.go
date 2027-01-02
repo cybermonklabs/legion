@@ -46,8 +46,8 @@ func readBridgeGateChecks(t *testing.T, served *api.ServerForTest, repo string, 
 			return mergebot.IssueResults{Read: true}, readErr
 		},
 	}}
-	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	if got := view.WouldTake(t.Context(), snapshot, pr); !called {
+	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{mergebot.CIOKCheck}}
+	if got := view.WouldTake(t.Context(), snapshot, pr, mergewindow.BaseHeads(snapshot)[pr.BaseRef]); !called {
 		t.Fatalf("merge window did not read the issue checks: would take=%+v", got)
 	}
 	return body, readErr
@@ -883,16 +883,14 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 	}
 }
 
-func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
+func TestCIAtAMergedHeadReadsUnreadOnceTheListenersRecordExpired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, conclusion string
-		mark             bool
+		name, marked string
 	}{
-		{"failure_sparse_only", "failure", false},
-		{"success_sparse_only", "success", false},
-		{"failure_with_marker", "failure", true},
-		{"success_with_marker", "success", true},
+		{"no marker", ""},
+		{"failure marker", "failure"},
+		{"success marker", "success"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -907,33 +905,18 @@ func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
 			if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
-			if row.mark {
-				f.Set(settledBridgeFixture(row.conclusion), true, nil)
+			if row.marked != "" {
+				f.Set(settledBridgeFixture(row.marked), true, nil)
 				settler := *apidelivery.NewCheckStatesSettlerForTest2(apidelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
 				if _, err := apidelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 			}
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "merged", issue.Key)
-			if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settledBridgeFixture("failure"), "settlement"); err != nil {
-				t.Fatal(err)
-			}
-			if row.conclusion == "success" {
-				rerun := settledBridgeFixture("success")
-				run := rerun.Checks["runme"]
-				run.CheckRunID++
-				rerun.Checks["runme"] = run
-				if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, rerun, "settlement"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, held, err := delivery.MergedHeadCI(t.Context(), database.Pool, repo, apitest.HeadCommit); err != nil || !held {
-				t.Fatalf("the fixture did not retain the final-head runs: held=%t err=%v", held, err)
-			}
 			f.Set(cirecord.State{}, false, nil)
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture")
 			if check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {
-				t.Errorf("after expiry at the merged head: CI=%+v, standing=%+v; sparse %s history must prove no verdict", check.CI, check.PassStands, row.conclusion)
+				t.Errorf("after the listener's record of the merged head expired: CI=%+v, standing=%+v; want unread, and a pass that is unknown", check.CI, check.PassStands)
 			}
 		})
 	}

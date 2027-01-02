@@ -13,6 +13,7 @@ import (
 type FillLoop struct {
 	Fill                                 func(context.Context) (int64, error) `json:"-" dispatch:"private"`
 	Done                                 func(context.Context) (bool, error)  `json:"-" dispatch:"private"`
+	Again                                bool                                 `json:"-" dispatch:"private"`
 	Gone                                 error                                `json:"-" dispatch:"private"`
 	Table                                string                               `json:"-" dispatch:"private"`
 	ExpectedRetry                        error                                `json:"-" dispatch:"private"`
@@ -22,14 +23,23 @@ type FillLoop struct {
 func RunLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, retry time.Duration, fill FillLoop) {
 	for {
 		finished, gone := TryLeasedFill(ctx, leases, lease, fill)
-		if finished || gone || ctx.Err() != nil {
+		if gone || finished && !fill.Again || ctx.Err() != nil {
 			return
 		}
+		if !fill.waitUntilOwed(ctx, c, retry) {
+			return
+		}
+	}
+}
+
+func (fill FillLoop) waitUntilOwed(ctx context.Context, c clock.Clock, retry time.Duration) bool {
+	for {
 		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
-			return
+			return false
 		}
-		if owed, _ := fill.Owed(ctx); !owed {
-			return
+		owed, gone := fill.Owed(ctx)
+		if owed || gone || !fill.Again || ctx.Err() != nil {
+			return owed
 		}
 	}
 }
@@ -76,6 +86,9 @@ func (fill FillLoop) ProgressRowGone(err error) bool {
 	return true
 }
 
+// FillMinDuty is the smallest Duty that a setting may give a fill.
+const FillMinDuty = 0.001
+
 func KeyFillWait(share float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration {
-	return duty.Pacing{Duty: share, WALBytesPerSecond: walBytesPerSecond}.Pause(elapsed, walBytes)
+	return duty.FillPacing{Duty: share, WALBytesPerSecond: walBytesPerSecond}.Pause(elapsed, walBytes)
 }

@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Provision creates the operator-managed buckets and the fixture marker (bustest.Provision) on
-// the test's server at uri, at the copies env asks for (ENVOY_NATS_REPLICAS, else one).
+// Provision creates the operator-managed buckets and fixture marker on the test's server at uri,
+// at the copies env asks for (ENVOY_NATS_REPLICAS, else one).
 // It acts once per server, so a test that deletes a bucket and starts a listener again on the
 // same server still finds the bucket missing.
 // It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
@@ -44,12 +44,12 @@ func Provision(t testing.TB, uri string, env []string) {
 		bustest.ProvisionURL(t, uri, replicas)
 		return
 	}
-	conn, err := testnats.ConnectSeed(t, uri, seed)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed)
 	if err != nil {
 		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
+	if err := bustest.ProvisionOn(t, conn, replicas); err != nil {
 		t.Fatalf("provision the listener's NATS server %s with the operator-managed buckets: %v", uri, err)
 	}
 }

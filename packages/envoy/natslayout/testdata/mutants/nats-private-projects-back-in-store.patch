@@ -24,6 +24,6 @@
  	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
 -	bucket(bus.PrivateProjectsBucket, CIStateAccount, todaysCalls)
 +	bucket(bus.PrivateProjectsBucket, StoreAccount, todaysCalls)
- 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
- 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
+ 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, noCalls)
+ 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, noCalls)
  	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)

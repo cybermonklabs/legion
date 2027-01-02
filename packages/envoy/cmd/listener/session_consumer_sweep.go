@@ -56,10 +56,10 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
-		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
+		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps, nil) })
 	}
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
-		delivery.retryFailedDeletes(ctx, deps)
+		delivery.retryFailedDeletes(ctx, deps, nil)
 		sweep.pass(ctx)
 	})
 }
@@ -203,7 +203,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if fromTerm {
 			info = nil
 		}
-		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, nil) {
 		case consumerDeleted:
 			deleted++
 		case consumerFailed:

@@ -46,7 +46,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
 
-- The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) come from `@legion/design/dom`, which loads no React.
+- The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) and the frame of the line that says how to leave the text come from `@legion/design/dom`, which loads no React.
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
 
@@ -92,13 +92,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Every workspace declares those packages with `catalog:`.
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport requests the same itself as its page becomes visible, since a tab can come to the front without a window focus.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
   A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
   The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
   Any message ends the time for the first one.
   The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
-  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  That time starts again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  A focus while the first message is awaited gives only the rest of that message's time, which starts again in the same way; where no time is left, it replaces the socket at once, also while bytes leave it.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
@@ -119,6 +121,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
   The first wait stays short, because a connection that died without a close looks the same as a slow one.
   A connection that a focus replaced lengthens no later wait.
+
+- A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
+  A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
+  A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
+  A page that becomes visible asks its connection one question, and the silence from before does not count.
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
@@ -147,6 +155,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Two who type at one place would then each be carried along behind the other's last letter, and their words would be torn.
   Behind its own last letter each goes on where it wrote, and both words stay whole, in whichever order.
   The earlier end of a selection stays in front of its first letter, so a selection holds its words and no others, and the next key takes those alone.
+
+- The selection that a person's own edit saves with its step of the shared Undo is held in the same way, so the one that comes back holds no letter that somebody else has written behind it since (`holdThePlaceOfAnUndo`, `src/caret-through-their-changes.ts`).
+  The step that an Undo or a Redo itself saves, and the two places that a list key saves, are not held.
+  The page holds it once, as it writes the step: a view that is updated without a change writes again, and by then the step's own words are gone.
+  A bare caret keeps the place that y-prosemirror saves, because one held in front of somebody else's words makes the next key write those words anew, and what is typed into them at that moment is lost.
+  An error while it holds a place is caught: Yjs calls `beforeTransaction` outside its own `try`, so an error there leaves the document's transaction open, and the page sends nothing any more.
 
 - What a page writes goes into Yjs at the caret, also beside an equal letter (`textChange` in the patch of `y-prosemirror`).
   A comparison of two texts cannot tell a space typed in front of a space from one typed behind it, and the caret stays behind the letter that the page wrote.

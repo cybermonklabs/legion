@@ -31,12 +31,12 @@ const leastCompactionDuty = 0.05
 // each takes longer than its period, the next is due at once, and the whole table would get no batch.
 // A list of changed documents that fails is asked for again retry after the pause that follows it, so
 // the pass over the whole table goes on in between, however long the failed list took.
-func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
+func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.FillPacing, retry time.Duration) {
 	pacing.LeastDuty = leastCompactionDuty
 	s.runBlockTextCompaction(ctx, clock.Real(), leases, pacing, retry)
 }
 
-func (s *Service) runBlockTextCompaction(ctx context.Context, c clock.Clock, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
+func (s *Service) runBlockTextCompaction(ctx context.Context, c clock.Clock, leases duty.Leases, pacing duty.FillPacing, retry time.Duration) {
 	retry = cmp.Or(retry, time.Minute)
 	saidPaused := false
 	for ctx.Err() == nil {
@@ -55,7 +55,7 @@ func (s *Service) runBlockTextCompaction(ctx context.Context, c clock.Clock, lea
 type blockTextCompactionRun struct {
 	service        *Service
 	clock          clock.Clock
-	pacing         duty.Pacing
+	pacing         duty.FillPacing
 	retry          time.Duration
 	changed, whole *blockTextCompactionProgress
 	listAgain      time.Time

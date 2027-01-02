@@ -5,6 +5,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -51,28 +52,85 @@ func TestTheBatchesOfAFanOutLetTheWritesGoFirstForOneTime(t *testing.T) {
 	})
 }
 
-func TestASweepOfTheMergeWindowLetsTheWritesGoFirstForOneTime(t *testing.T) {
+func TestEachReadOfTheMergeWindowLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	r.broker = events.NewBroker()
-	ctx := t.Context()
-	seedLinkIssues(t, ctx, r.pool, 2)
-	for number, issue := range map[int]string{20: "LINK-1", 21: "LINK-2"} {
-		seedReadHead(t, ctx, r.pool, "acme/widgets", number, "open", "")
-		fake.mu.Lock()
-		fake.rest[number] = linkTestPull(number, issue+": the work")
-		fake.mu.Unlock()
+	for _, read := range []struct {
+		name string
+		run  func(*WindowReconcile, context.Context) error
+	}{
+		{"a sweep", (*WindowReconcile).Pass},
+		{"a refresh", (*WindowReconcile).Refresh},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.broker = events.NewBroker()
+			ctx := t.Context()
+			seedLinkIssues(t, ctx, r.pool, 2)
+			for number, issue := range map[int]string{20: "LINK-1", 21: "LINK-2"} {
+				seedReadHead(t, ctx, r.pool, "acme/widgets", number, "open", "")
+				fake.mu.Lock()
+				fake.rest[number] = linkTestPull(number, issue+": the work")
+				fake.mu.Unlock()
+			}
+			for _, number := range []int{20, 21} {
+				markLinks(t, ctx, r.pool, windowAttributor(), fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number))
+			}
+			storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: r.pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
+				if err := read.run(r, ctx); err != nil {
+					return err
+				}
+				if reads := windowRESTReads(fake); reads["acme/widgets#20"] != 1 || reads["acme/widgets#21"] != 1 {
+					return fmt.Errorf("%s read %v from GitHub, want #20 and #21 once each", read.name, reads)
+				}
+				return nil
+			})
+		})
 	}
-	for _, number := range []int{20, 21} {
-		markLinks(t, ctx, r.pool, windowAttributor(), fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number))
-	}
-	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: r.pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
-		if err := r.Pass(ctx); err != nil {
-			return err
+}
+
+func TestTheStoredPullsOfACommitLetTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedLinkIssues(t, ctx, pool, 2)
+	pulls := CommitPulls{Heads: []PullRequestHead{
+		readHeadOf(t, ctx, pool, "acme/widgets", 20, "open", "LINK-1"),
+		readHeadOf(t, ctx, pool, "acme/widgets", 21, "open", "LINK-2"),
+	}}
+	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
+		written, err := StoreCommitPulls(ctx, pool, events.NewBroker(), pulls)
+		if err == nil && written != len(pulls.Heads) {
+			err = fmt.Errorf("%d heads were stored, want %d", written, len(pulls.Heads))
 		}
-		if reads := windowRESTReads(fake); reads["acme/widgets#20"] != 1 || reads["acme/widgets#21"] != 1 {
-			return fmt.Errorf("the pass read %v from GitHub, want #20 and #21 once each", reads)
-		}
+		return err
+	})
+}
+
+func TestAReconcileLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	refreshed, closed := seedHeadIssue(t, ctx, pool, 56), seedHeadIssue(t, ctx, pool, 57)
+	seedUnreadHead(t, ctx, pool, 56)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"GET /repos/acme/widgets/pulls/56": func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, linkTestPull(56, refreshed+": the work"))
+		},
+		"GET /repos/acme/widgets/pulls/56/commits": func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, []any{})
+		},
+	})
+	broker := events.NewBroker()
+	head := readHeadOf(t, ctx, pool, deliveryRepo, 57, "closed", closed)
+	reconcile := NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).ClosePullRequests(
+		testPullRequestCloser(func(ctx context.Context, _ time.Time) error { return UpsertPullRequestHead(ctx, pool, broker, head) }))
+	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner(refreshed), store.IssueOwner(closed), func(ctx context.Context) error {
+		reconcile.runOnce(ctx)
 		return nil
 	})
+	for number, issue := range map[int]string{56: refreshed, 57: closed} {
+		if got, want := headIssue(readHead(t, ctx, pool, deliveryRepo, number)), issue+", read"; got != want {
+			t.Errorf("after the pass #%d = %s, want %s", number, got, want)
+		}
+	}
 }

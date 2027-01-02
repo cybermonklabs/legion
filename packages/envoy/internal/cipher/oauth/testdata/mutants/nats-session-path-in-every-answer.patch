@@ -7,8 +7,8 @@
  		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
  	}
  	form := request.GetRequestForm()
--	answered := actor || form.Has(oauthwire.FormPaths)
+-	answered := form.Has(oauthwire.FormPaths)
 +	answered := true
  	asked := sessionpath.TokenRequest{
  		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
- 		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
+ 		Programs: programPaths(form), Replaces: replacedSessions(form),

@@ -1,0 +1,18 @@
+# nats-loss-late-no-such-project-kept: an answer that there is no such project is kept though a loss overtook it, so everybody sees the secret requests of a private project while Dispatch is away.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALossEndsThatThereIsNoSuchProject/a_person_loses_it_while_that_is_on_its_way
+# must fail: TestALossEndsThatThereIsNoSuchProject/it_becomes_private_while_that_is_on_its_way
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -54,10 +54,8 @@
+ 		return err
+ 	}
+ 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+-		if moved, err := overtaken(ctx, tx, person, project, counts); err != nil {
++		if _, err := overtaken(ctx, tx, person, project, counts); err != nil {
+ 			return err
+-		} else if moved {
+-			return accesscount.ErrMoved
+ 		}
+ 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, keepMissingProjectLock); err != nil {
+ 			return err

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
@@ -57,7 +57,16 @@ const TASK = "Legion task: implement INFRA-1573 and report.";
 
 const COLD_PANE_GUARD_MS = 300_000;
 
-const OUTAGE_PHASE_ATTEMPTS = 2 * LISTENER_CALL_ATTEMPTS;
+// The Envoy outage a worker starts into has three stages: Envoy refuses, then does not
+// answer, then answers 503. The worker's own registration retries ask Envoy too, so a count of
+// requests does not say which stage the claim met. The outage goes on to its next stage only
+// when the claim reports that it met the present one.
+const OUTAGE_STAGES = [
+  { stage: "refused", met: "ECONNREFUSED" },
+  { stage: "unanswered", met: "TimeoutError" },
+  { stage: "starting", met: "service starting" },
+] as const;
+const OUTAGE_STAGE_HEADER = "x-claim-boot-order-outage-stage";
 const UNANSWERED_MS = 500;
 
 const cleanup: Cleanup = [];
@@ -201,7 +210,6 @@ async function startWorker(options: {
   };
   let roleHolder = options.predecessor ?? "";
   let grants = 0;
-  let sessionRegistrations = 0;
   let claimCount = 0;
   const claimPaths: string[] = [];
   const answer = async (url: URL, body: Record<string, unknown>, request: globalThis.Request) => {
@@ -259,13 +267,13 @@ async function startWorker(options: {
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     if (url.pathname === "/v1/interests/subscribe" && options.envoyOutageAt !== undefined) {
       if (options.takeover) roleHolder = "ses_other";
-      sessionRegistrations += 1;
-      if (sessionRegistrations <= OUTAGE_PHASE_ATTEMPTS) {
+      const stage = request.headers.get(OUTAGE_STAGE_HEADER);
+      if (stage === "unanswered") {
         const gaveUp = Promise.withResolvers<void>();
         request.signal.addEventListener("abort", () => gaveUp.resolve(), { once: true });
         await gaveUp.promise;
       }
-      if (sessionRegistrations <= 2 * OUTAGE_PHASE_ATTEMPTS) {
+      if (stage === "unanswered" || stage === "starting") {
         return Response.json({ error: "service starting" }, { status: 503 });
       }
     }
@@ -357,16 +365,30 @@ globalThis.fetch = async (input, init) => {
     await writeFile(
       preload,
       `const fetchOnWire = globalThis.fetch;
-let attempts = 0;
+const logOnConsole = console.error;
+const stages = ${JSON.stringify(OUTAGE_STAGES)};
+let now = 0;
+console.error = (...args) => {
+  logOnConsole(...args);
+  const line = args.map(String).join(" ");
+  if (
+    now < stages.length &&
+    line.includes(${JSON.stringify(`claim of Envoy role ${CLAIM_TOKEN}`)}) &&
+    line.includes(stages[now].met)
+  )
+    now += 1;
+};
 globalThis.fetch = (input, init) => {
   if (String(input) !== ${JSON.stringify(`${base}/v1/interests/subscribe`)})
     return fetchOnWire(input, init);
-  attempts += 1;
-  if (attempts <= ${OUTAGE_PHASE_ATTEMPTS})
-    return fetchOnWire(${JSON.stringify(options.envoyOutageAt)}, init);
-  if (attempts > ${2 * OUTAGE_PHASE_ATTEMPTS}) return fetchOnWire(input, init);
+  const stage = stages[now]?.stage;
+  if (stage === undefined) return fetchOnWire(input, init);
+  if (stage === "refused") return fetchOnWire(${JSON.stringify(options.envoyOutageAt)}, init);
+  const headers = new Headers(init?.headers);
+  headers.set(${JSON.stringify(OUTAGE_STAGE_HEADER)}, stage);
+  if (stage !== "unanswered") return fetchOnWire(input, { ...init, headers });
   const signals = [AbortSignal.timeout(${UNANSWERED_MS}), init?.signal].filter(Boolean);
-  return fetchOnWire(input, { ...init, signal: AbortSignal.any(signals) });
+  return fetchOnWire(input, { ...init, headers, signal: AbortSignal.any(signals) });
 };
 `
     );
@@ -773,8 +795,8 @@ test.skipIf(skip)(
     const failedTries = (await worker.stderrAtExit())
       .split("\n")
       .filter((line) => line.includes(`claim of Envoy role ${CLAIM_TOKEN}`));
-    for (const reason of ["ECONNREFUSED", "TimeoutError", "service starting"]) {
-      expect(failedTries).toContainEqual(expect.stringContaining(reason));
+    for (const { met } of OUTAGE_STAGES) {
+      expect(failedTries).toContainEqual(expect.stringContaining(met));
     }
   },
   60_000

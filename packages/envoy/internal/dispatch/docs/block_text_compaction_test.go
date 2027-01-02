@@ -71,7 +71,7 @@ func TestBlockTextCompactionLoopStartsPausedResumesAndRepeats(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.runBlockTextCompaction(ctx, c, leases, duty.Pacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, time.Minute)
+		service.runBlockTextCompaction(ctx, c, leases, duty.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, time.Minute)
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the block-text loop to stop", done) }()
 	armed := c.AwaitArmed(t, "the paused block-text loop", 1)
@@ -206,7 +206,7 @@ func TestBlockTextCompactionLoopNamesWhatItSkips(t *testing.T) {
 	}
 }
 
-var steppedPacing = duty.Pacing{Duty: 1, WALBytesPerSecond: 1 << 20}
+var steppedPacing = duty.FillPacing{Duty: 1, WALBytesPerSecond: 1 << 20}
 
 type compactionLoop struct {
 	t       *testing.T
@@ -222,7 +222,7 @@ func startCompactionLoop(t *testing.T, database *store.Store) *compactionLoop {
 	return startPacedCompactionLoop(t, database, steppedPacing)
 }
 
-func startPacedCompactionLoop(t *testing.T, database *store.Store, pacing duty.Pacing) *compactionLoop {
+func startPacedCompactionLoop(t *testing.T, database *store.Store, pacing duty.FillPacing) *compactionLoop {
 	t.Helper()
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -474,7 +474,7 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	database := storetest.Open(t)
 	document, value := blockTextCompactionDocument(t, database, 1)
 	unpauseCompaction(t, database)
-	loop := startPacedCompactionLoop(t, database, duty.Pacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
+	loop := startPacedCompactionLoop(t, database, duty.FillPacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
 	loop.untilFinished(1)
 	makeWholeAgain(t, database, document, value)
 	holder, err := database.Pool.Begin(t.Context())
@@ -520,7 +520,7 @@ func TestTheBlockTextCompactionGoesOnBesideABusyLog(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunBlockTextCompaction(ctx, leases, duty.Pacing{Duty: 1, WALBytesPerSecond: 1}, time.Minute)
+		service.RunBlockTextCompaction(ctx, leases, duty.FillPacing{Duty: 1, WALBytesPerSecond: 1}, time.Minute)
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the block-text loop to stop", stopped) }()
 	testwait.Eventually(t, "the second batch of a pass whose log is far above its rate", func() bool {
