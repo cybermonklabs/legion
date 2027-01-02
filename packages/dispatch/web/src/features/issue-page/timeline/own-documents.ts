@@ -31,6 +31,8 @@ export function showsWork(read: IssueTimeline, own: ReadonlySet<string>): boolea
   return (
     read.tasks.length > 0 ||
     read.child_issues.length > 0 ||
+    read.outside_writes === null ||
+    read.outside_writes.length > 0 ||
     read.outputs.some((output) => output.kind !== "document" || !own.has(output.ref))
   );
 }

@@ -703,6 +703,7 @@ func (m GitHubApp) base() string {
 }
 
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+	// arch: sends id=broker-github-app in="Secrets broker" to="GitHub" via="HTTP or HTTPS" crosses="GitHub installation access tokens and broker-executed App operations" direction="two-way" when="a github-app or github-app-kms secret"
 	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(response *http.Response, body []byte, whole bool) {
 		logGitHubMintAnswer(request, response, budget, mint.app, body, whole, m.now())
 	})

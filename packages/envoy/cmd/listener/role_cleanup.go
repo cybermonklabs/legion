@@ -49,7 +49,7 @@ func newRoleCleanup(d *listenerDeps, logger *logging.Logger) *roleCleanup {
 }
 
 func (c *roleCleanup) note(hold *edgeTopicHold) {
-	if c == nil || hold == nil || c.d.sides.listenerServesAll() {
+	if c == nil || hold == nil || hold.scopeIsUnknown() || c.d.sides.listenerServesAll() {
 		return
 	}
 	projects := hold.projects
