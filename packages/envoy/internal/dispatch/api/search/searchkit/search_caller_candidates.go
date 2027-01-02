@@ -99,7 +99,7 @@ func keepCallerCandidates(ctx context.Context, tx pgx.Tx, parameters SearchParam
 		if err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
-		if len(gone.ids) == 0 {
+		if len(gone.ids) == 0 || rounds > 0 {
 			noteCallerScreen(ctx, "pick", rounds, len(dropped.ids))
 			return kept, nil
 		}
