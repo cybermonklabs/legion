@@ -29,6 +29,7 @@ paths:
   - packages/envoy/cmd/merge-window
   - packages/envoy/cmd/merge-window-replay
   - packages/envoy/cmd/merge-groups
+  - packages/envoy/dispatchops/basemerges
   - packages/envoy/internal/dispatch/cievents
   - packages/envoy/internal/dispatch/lanerepair
   - packages/envoy/internal/dispatch/delivery
