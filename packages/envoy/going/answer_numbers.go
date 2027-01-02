@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 func answerNumbers(text string) iter.Seq[int64] {
@@ -172,7 +174,7 @@ func givesACount(text string, counts map[int64]bool) bool {
 var (
 	numberForm    = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
 	groupedDigits = regexp.MustCompile(`^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$`)
-	notNumbers    = regexp.MustCompile(`\]\([^()\s]*\)|(?:\[[0-9]+\])+(?:[^(0-9]|$)|[A-Za-z][A-Za-z0-9+.-]*://[^\s|)]+|\b[A-Z][A-Z0-9]*-[0-9]+\b|\b[A-Za-z][A-Za-z0-9]*_\w+\b|` +
+	notNumbers    = regexp.MustCompile(`\]\([^()\s]*\)|(?:\[[0-9]+\])+(?:[^(0-9]|$)|[A-Za-z][A-Za-z0-9+.-]*://[^\s|)]+|\b` + keyshape.ProjectNumberShape + `\b|\b[A-Za-z][A-Za-z0-9]*_\w+\b|` +
 		`\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|(?:\b|T)[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?`)
 	hexIDs = regexp.MustCompile(`\b[0-9a-f]*[a-f][0-9a-f]*\b`)
 )
