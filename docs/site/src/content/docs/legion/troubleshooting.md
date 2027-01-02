@@ -933,6 +933,13 @@ is left behind, by `legion claims retry --fresh-session` or the controller's `fr
 Only after one of those can another notice go. The architect's notice is the claim's own, so two
 claims of one issue each tell their architect.
 
+**An agent whose program the launcher runs** gets its new tries from that launcher. When they run out
+on a child's own architect, the architect above that child hears it once, as `provider-errors on <KEY>`,
+with the last error. The child's architect keeps its process and its session, and the next message to it
+starts one more try. Another notice can go only after one of its turns went well, or in a fresh session.
+The root's architect is told to nobody here too, and a worker ends `exhausted` and is told as such. A
+fresh session has all its new tries, whatever the session before it used up.
+
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the
 claim's row holds, the state the daemon tried to write, the SQLSTATE and the constraint. A refusal

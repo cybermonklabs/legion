@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A fresh session of an agent whose program the launcher runs now has all its new tries after a model error.
+  Before, it went on with the count of the session before it: after a session that had used up its tries, the
+  first model error ended a worker as exhausted, and nothing that waited for the agent started a turn by itself.
+time: 2027-01-02T14:43:30Z
+custom:
+  Issue: INFRA-8609

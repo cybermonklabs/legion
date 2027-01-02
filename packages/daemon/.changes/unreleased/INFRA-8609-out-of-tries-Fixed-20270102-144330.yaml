@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The architect above an issue now hears, once, when the turns of that issue's own architect end in errors of
+  its model and its launcher tries no more by itself. The notice has the last error. Before, only the daemon's
+  log said it, and that architect stood still until somebody wrote to it. This is for an agent whose program
+  the launcher runs. It is told again only after a turn went well, or in a fresh session.
+time: 2027-01-02T14:43:30Z
+custom:
+  Issue: INFRA-8609

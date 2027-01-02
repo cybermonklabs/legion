@@ -1098,6 +1098,36 @@ func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
 	want("after a completed turn", Retry{})
 }
 
+func TestTheFailedTriesOfAConversationAreNotThoseOfAnother(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want Retry) {
+		t.Helper()
+		if got, failed := r.Retry(); got != want || failed != (want.Failures > 0) {
+			t.Errorf("%s: Retry = %+v, %v, want %+v", when, got, failed, want)
+		}
+	}
+	first, second := Conversation{ID: "conversation-1", Directory: "/work"}, Conversation{ID: "conversation-2", Directory: "/work"}
+	r.must(r.SetConversation(first))
+	r.fail(r.begin(""), start.Add(time.Minute))
+	owed := r.fail(r.begin(""), start.Add(2*time.Minute))
+	tried := Retry{Failures: 2, Due: start.Add(2 * time.Minute)}
+	want("in the first conversation", tried)
+
+	r.must(r.SetConversation(second))
+	r.reopen()
+	want("in the second conversation", Retry{})
+	r.must(r.SetConversation(first))
+	want("back in the first conversation", tried)
+	if debt, owes := r.Owed(); !owes || debt.End.Turn != owed.Turn {
+		t.Errorf("back in the first conversation the launcher owes %+v, %v, want the new try of %s", debt, owes, owed.Turn)
+	}
+
+	r.must(r.SetConversation(second))
+	r.fail(r.begin(""), start.Add(3*time.Minute))
+	want("after the first failure in the second conversation", Retry{Failures: 1, Due: start.Add(3 * time.Minute)})
+}
+
 func TestANewRunDropsEachConfirmedEndButTheNewest(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

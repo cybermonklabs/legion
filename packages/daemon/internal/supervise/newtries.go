@@ -13,8 +13,8 @@ import (
 // try clears its error. Detail is that error. CannotClear says that the next message would meet the error
 // too, which fails the claim of each role. It is not set for a refusal of the content by the model. That
 // one and new tries that ran out end a worker as exhausted, and an architect keeps its process and its
-// state, so its next message gets a new try. The launcher sends the end of a turn again until the daemon
-// answers, so the same fact can come more than once.
+// state, so its next message gets a new try. ArchitectOutOfTries of Deps tells the issue above. The launcher sends the
+// end of a turn again until the daemon answers, so the same fact can come more than once.
 type NewTriesSpent struct {
 	Claim       claim.Token
 	Generation  uint64
@@ -33,7 +33,10 @@ func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 	} else if !m.exhausts() {
 		m.log.Warn("supervise: the launcher tries no more after a model error on the architect; an architect does not end for it",
 			"generation", spent.Generation, "turn", spent.Turn, "error", spent.Detail)
-		return nil
+		if m.deps.ArchitectOutOfTries == nil {
+			return nil
+		}
+		return m.deps.ArchitectOutOfTries(ctx, m.current(), spent)
 	}
 	if spent.Detail != "" {
 		why += ": " + spent.Detail

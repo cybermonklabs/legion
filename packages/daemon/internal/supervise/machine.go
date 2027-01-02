@@ -473,6 +473,9 @@ type Deps struct {
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	ProviderErrorRunReached func(c Claim, reason string)
+	// ArchitectOutOfTries takes each turn of an architect after which its launcher tries no more by itself. The launcher
+	// sends the turn again until it returns nil.
+	ArchitectOutOfTries func(ctx context.Context, c Claim, spent NewTriesSpent) error
 	// RoleFailed takes each failed start and each lost process of the claim's launches once the claim's write
 	// that counted it is made, for the issue's record in Dispatch. It runs on the machine, so it must not wait
 	// for Dispatch. Nil records nothing.

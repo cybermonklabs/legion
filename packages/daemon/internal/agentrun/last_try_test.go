@@ -40,6 +40,38 @@ func TestOnlyTheFailureThatUsesUpTheNewTriesIsTheLastTry(t *testing.T) {
 	})
 }
 
+func TestAFreshConversationHasAllItsNewTries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return agentruntest.Overloaded()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(2 * time.Hour)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		before, conversation := len(r.daemon.ends()), r.opened
+		r.opened = ""
+		r.launch()
+		if r.opened == "" || r.opened == conversation {
+			t.Fatalf("the new start opened the conversation %q, want one beside %q", r.opened, conversation)
+		}
+		r.turn("m2", "Do it anew.").next()
+		pass(2 * time.Hour)
+		ends := r.daemon.ends()[before:]
+		if got, want := len(ends), 1+r.settings.NewTries; got != want {
+			t.Fatalf("the fresh conversation got %d ends, want %d: %+v", got, want, ends)
+		}
+		if first := ends[0]; first.LastTry || first.NextTry.IsZero() {
+			t.Fatalf("its first failure says last try %t with the new try at %s, want a new try", first.LastTry, first.NextTry)
+		}
+	})
+}
+
 func TestAFailedTurnThatSavedAReportAtTheLimitIsNoLastTry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
