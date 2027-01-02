@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -90,20 +92,14 @@ func KnownMergeAction(action string) bool {
 }
 
 const (
-	RefusedByGitHub         = "github_refused"
-	RefusedStackMergeFailed = "stack_merge_failed"
-	RefusedMergedOutside    = "merged_outside_landing"
+	RefusedByGitHub         = wire.RefusedByGitHub
+	RefusedStackMergeFailed = wire.RefusedStackMergeFailed
+	RefusedMergedOutside    = wire.RefusedMergedOutside
 )
 
-var Refusals = []struct{ Kind, Meaning string }{
-	{RefusedByGitHub, "GitHub refused the bot's merge call"},
-	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
-	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
-}
-
 var RefusalKinds = func() []string {
-	kinds := make([]string, len(Refusals))
-	for i, refusal := range Refusals {
+	kinds := make([]string, len(wire.Refusals))
+	for i, refusal := range wire.Refusals {
 		kinds[i] = refusal.Kind
 	}
 	return kinds
