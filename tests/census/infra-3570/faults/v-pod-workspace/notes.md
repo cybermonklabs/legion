@@ -12,12 +12,13 @@ patch (named test red at the named assertion) and without it (same test green).
   names the wrong directory in all four of its cases.
 - 4 (revisions no longer match their tasks) is shown as a task copy opened at another revision than
   the one assigned to it: a launch carries one placement for one attempt, so no single product change
-  can exchange the revisions of two tasks. One patch, two control rows: in
+  can exchange the revisions of two tasks. One patch, three control rows: in
   `TestNativeTaskLaunchUsesSeparateWorkingCopies` only the revision assertion fails ("native worktree
   heads A=... B=..."), the directory and start assertions stay green; in the pod copy test
   `TestAPodTaskCopyStartedAgainAtAnotherRevisionKeepsItsWork` (added as a `treatment` row) it fails at
-  "the new copy starts at ..., want the named revision ...". The patch's `Expect` is the alternation of
-  the two messages. An earlier row for 4 named the workspace test
+  "the new copy starts at ..., want the named revision ..."; in the two-pod-task test
+  `TestTwoTaskCopiesInOnePodKeepTheirOwnFiles` it fails at "a task's copy is not at its own revision".
+  The patch's `Expect` is the alternation of the three messages. An earlier row for 4 named the workspace test
   `TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone`, which this patch leaves green; that row was
   corrected.
 - 5 (shared directory on failure) leaves the directory and revision assertions green and fails only the
@@ -60,11 +61,16 @@ patch (named test red at the named assertion) and without it (same test green).
   two pod tasks at distinct revisions, reads each one's directory, revision and file, and requires the
   issue's shared copy untouched is `TestTwoTaskCopiesInOnePodKeepTheirOwnFiles`
   (`//packages/daemon/internal/launcher:launcher_task_copy_test`); it is added as a `treatment` row.
-  This pod cannot run it: the role's namespace cannot mount its own /proc here ("mount the role's own
-  /proc: operation not permitted"; a plain `unshare --user --mount --pid` mount of proc is refused
-  too), so it fails on the unchanged tree for that reason alone and no red/green pair for it comes from
-  this session; it has no control row. The pod-side control that was run is 4's second row above, on
-  the pod task copy.
+  This dev pod cannot run it (the role's namespace cannot mount its own /proc here: "operation not
+  permitted"), and a native build pod refuses even the mount propagation of a new user namespace. It
+  was run on the build cluster in a gVisor build pod, where `unshare --user --mount --pid` and a proc
+  mount work, with `go test -race -v` and `LEGION_TEST_REQUIRE_ROLE_NAMESPACES=1` as its Bazel target
+  sets, at ref d570c8d76cc0 of infra-3570/faults-12 (product code of main): it passes without a patch,
+  and with 4.patch applied in the same kind of job it fails at "a task's copy is not at its own
+  revision" (the patch's `Expect` matches). So it carries a `control` row for 4. The Bazel target is
+  tagged `requires-userns`: the proof job runs on ubuntu-24.04 with the setup-bazel action, which sets
+  `kernel.apparmor_restrict_unprivileged_userns=0`; the remote runner's `--bazel` mode runs such a
+  target only with `--grade-docker`, which this session's account may not start.
 - Tests searched for the two-pod-process observation (every `_test.go` under packages/daemon/internal
   that sets a `runtime.TaskWorktree` or asserts a task's own copy or revision): the sandbox runtime tests
   (`task_launch_recovery_test.go`, `actor_start_parity_test.go`) and `actors/actorstart` check one task
