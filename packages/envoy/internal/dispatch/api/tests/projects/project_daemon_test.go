@@ -34,7 +34,6 @@ func patchProject(t *testing.T, handler http.Handler, project string, body any) 
 	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project, body, "alice")
 }
 
-// storedDaemon is the address of project's daemon and who first set it, or "none".
 func storedDaemon(t *testing.T, database *store.Store, project string) string {
 	t.Helper()
 	var stored string

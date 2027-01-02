@@ -158,8 +158,6 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	routing.WriteJSON(w, http.StatusOK, source)
 }
 
-// saveArchitectureSource stores branch as the one that project key imports repo from. check and branchHead are
-// GitHub's answer for it. kept says that the stored import is of branchHead already, so that none is owed.
 func (s *Server) saveArchitectureSource(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo, branch string, check githubapp.Source, branchHead string,
 ) (source model.ArchitectureSource, event model.Event, kept bool, err error) {
@@ -230,7 +228,6 @@ func (s *Server) saveArchitectureSource(
 	return source, event, kept, nil
 }
 
-// removeArchitectureSource deletes the source and its components. It answers pgx.ErrNoRows where there is none.
 func (s *Server) removeArchitectureSource(ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo string) (model.Event, error) {
 	source, err := architecture.ScanSource(tx.QueryRow(ctx, `
 		delete from architecture_sources where project_key = $1 and repo = $2

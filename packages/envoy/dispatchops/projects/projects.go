@@ -1,6 +1,7 @@
-// Package projects declares the operations on one project of Dispatch and on its sources, the repositories
-// that it reads its architecture and its spec from. Package usecases of internal/dispatch/api holds the
-// handlers (ProjectOperations).
+// Package projects declares the operations on one project of Dispatch, on its people and on its sources, the
+// repositories that it reads its architecture and its spec from. In internal/dispatch/api package access holds the
+// handlers of the people, package checks those of the sources and package usecases the read of the project, each
+// under ProjectOperations.
 package projects
 
 import (
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -157,7 +159,7 @@ type RemoveSourceInput struct {
 	Key   string `path:"key"`
 	Owner string `path:"owner"`
 	Repo  string `path:"repo"`
-	Body  *SourceRemoval
+	Body  *resource.ActorInput
 }
 
 type PersonInput struct {
@@ -182,10 +184,6 @@ type SourceBranch struct {
 	Branch string `json:"branch" required:"true" doc:"The name of a branch. The space around it is not kept."`
 }
 
-type SourceRemoval struct {
-	Actor *model.Actor `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
-}
-
 type Project struct {
 	Key string `json:"key"`
 	*Facts
@@ -194,7 +192,7 @@ type Project struct {
 	Labels          *[]string `json:"labels,omitempty" nullable:"false" doc:"With include=labels, each label of an open or closed issue of the project once, in the order of the project's issue list."`
 	*DaemonPart
 	*ControllerPart
-	LeftOut []string `json:"left_out,omitempty" nullable:"false" enum:"name,open_asks,gated_steps,default_repository,proven_sessions,created_at,default_assignee" doc:"The members that the caller may not read, which the answer does not hold. Absent where there are none."`
+	LeftOut []string `json:"left_out" nullable:"false" enum:"name,open_asks,gated_steps,default_repository,proven_sessions,created_at,default_assignee" doc:"The members that the caller may not read, which the answer does not hold."`
 }
 
 // Facts is embedded, so that the answer to a limited member can leave it out whole.
@@ -206,6 +204,9 @@ type Facts struct {
 	ProvenSessions    bool      `json:"proven_sessions" required:"false" doc:"Whether a role counts a writer's session only on a credential that proves it."`
 	CreatedAt         time.Time `json:"created_at" required:"false"`
 }
+
+// LeftOutOfLimited is what left_out names for a limited member: each member of Facts, and default_assignee.
+var LeftOutOfLimited = []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
 
 // DaemonPart is embedded, so that an answer can leave daemon out and can give it as null too.
 type DaemonPart struct {

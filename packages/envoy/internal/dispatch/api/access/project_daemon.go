@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// patchedProjectV2 has the member daemon only where the patch names it.
 type patchedProjectV2 struct {
 	projectV2
 	*projects.DaemonPart
@@ -27,16 +27,12 @@ type ProjectDaemonInput struct {
 	StateURL string `json:"state_url" required:"true"`
 }
 
-// daemonPatch is the change of a project's Legion daemon that a patch asks for: the daemon at stateURL, or none
-// where stateURL is empty.
 type daemonPatch struct {
 	stateURL string
 	written  *legion.Settings
 	changed  bool
 }
 
-// daemonPatchOf is the change that sent, the member daemon of a patch, asks for, and nil where the patch has no
-// such member.
 func daemonPatchOf(sent json.RawMessage) (*daemonPatch, error) {
 	if len(sent) == 0 {
 		return nil, nil
@@ -66,7 +62,6 @@ func (patch *daemonPatch) write(ctx context.Context, tx pgx.Tx, project string, 
 	return err
 }
 
-// announce tells the open boards of a change that is committed. The change stands where that fails.
 func (patch *daemonPatch) announce(ctx context.Context, pool *store.Pool, project string) {
 	if !patch.changed {
 		return
@@ -80,9 +75,23 @@ func (patch *daemonPatch) answer(ctx context.Context) *projects.DaemonPart {
 	if patch.written == nil {
 		return &projects.DaemonPart{}
 	}
+	return daemonPart(ctx, *patch.written)
+}
+
+// ReadProjectDaemon is the Legion daemon that project key names, or null for none.
+func ReadProjectDaemon(ctx context.Context, q core.Queryer, key string) (*projects.DaemonPart, error) {
+	held, err := legion.GetSettings(ctx, q, key)
+	if errors.Is(err, legion.ErrNoSettings) {
+		return &projects.DaemonPart{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return daemonPart(ctx, held), nil
+}
+
+func daemonPart(ctx context.Context, held legion.Settings) *projects.DaemonPart {
 	return &projects.DaemonPart{Daemon: &projects.Daemon{
-		StateURL:  patch.written.StateURL,
-		CreatedBy: core.VisibleActor(ctx, patch.written.Project, patch.written.CreatedBy),
-		UpdatedAt: patch.written.UpdatedAt,
+		StateURL: held.StateURL, CreatedBy: core.VisibleActor(ctx, held.Project, held.CreatedBy), UpdatedAt: held.UpdatedAt,
 	}}
 }

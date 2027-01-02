@@ -168,9 +168,9 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	change := s.AddProjectPerson
+	change := s.addProjectPerson
 	if remove {
-		change = s.RemoveProjectPerson
+		change = s.removeProjectPerson
 	}
 	answer, err := change(r.Context(), by, r.PathValue("key"), r.PathValue("email"))
 	if err != nil {
@@ -180,8 +180,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-// AddProjectPerson names the person of email on the list of project key, as by.
-func (s *Server) AddProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
+func (s *Server) addProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
 	if err := s.mayChangeAccess(ctx, by, key); err != nil {
 		return model.ProjectAccess{}, err
 	}
@@ -198,8 +197,7 @@ func (s *Server) AddProjectPerson(ctx context.Context, by model.Actor, key, emai
 	})
 }
 
-// RemoveProjectPerson takes the person of email off the list of project key, as by.
-func (s *Server) RemoveProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
+func (s *Server) removeProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
 	if err := s.mayChangeAccess(ctx, by, key); err != nil {
 		return model.ProjectAccess{}, err
 	}
@@ -265,8 +263,6 @@ func (s *Server) ownsAccess(ctx context.Context, by model.Actor, key string, own
 	return nil
 }
 
-// changeProjectAccess runs write under the locks of project key's access, after it has judged by again there: the
-// project can have another owner than before the locks. removed is the person that write takes off the list, or "".
 func (s *Server) changeProjectAccess(ctx context.Context, by model.Actor, key, removed string,
 	write func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, error) {
 	var owner *string
@@ -297,7 +293,6 @@ func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 	s.WriteHandlerError(w, r, accessRefusal(err))
 }
 
-// accessRefusal is err with the code that it has in an answer, and err itself where it has none of its own.
 func accessRefusal(err error) error {
 	for _, refusal := range []struct {
 		match error

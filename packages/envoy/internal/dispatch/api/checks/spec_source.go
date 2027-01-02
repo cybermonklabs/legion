@@ -125,7 +125,6 @@ func (s *Server) saveSpecSource(ctx context.Context, tx pgx.Tx, actor model.Acto
 	return source, event, err
 }
 
-// removeSpecSource answers pgx.ErrNoRows where the project has no such source.
 func (s *Server) removeSpecSource(ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo string) (model.Event, error) {
 	source, err := scanSpecSource(tx.QueryRow(ctx, `
 		delete from spec_sources where project_key = $1 and repo = $2

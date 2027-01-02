@@ -36,12 +36,10 @@ func nullableBodyFaults(registry huma.Registry, schema *huma.Schema, raw []byte)
 	}
 	path := huma.NewPathBuffer(nil, 0)
 	path.Push("body")
-	return NullableChildFaults(registry, schema, path, value)
+	return nullableChildFaults(registry, schema, path, value)
 }
 
-// NullableChildFaults uses Huma's schemas to check required null children that its validator skips
-// inside a present nullable object. It leaves optional children and children whose schemas admit null alone.
-func NullableChildFaults(registry huma.Registry, schema *huma.Schema, path *huma.PathBuffer, value any) []error {
+func nullableChildFaults(registry huma.Registry, schema *huma.Schema, path *huma.PathBuffer, value any) []error {
 	for schema.Ref != "" {
 		schema = registry.SchemaFromRef(schema.Ref)
 	}
@@ -55,12 +53,13 @@ func NullableChildFaults(registry huma.Registry, schema *huma.Schema, path *huma
 			}
 			stated := schema.Properties[name]
 			path.Push(name)
+			// Huma's validator passes over a required null child of an object whose schema admits null.
 			if schema.Nullable && child == nil && slices.Contains(schema.Required, name) && !stated.ReadOnly {
 				result := &huma.ValidateResult{}
 				huma.Validate(registry, stated, path, huma.ModeWriteToServer, child, result)
 				faults = append(faults, result.Errors...)
 			}
-			faults = append(faults, NullableChildFaults(registry, stated, path, child)...)
+			faults = append(faults, nullableChildFaults(registry, stated, path, child)...)
 			path.Pop()
 		}
 		if additional, ok := schema.AdditionalProperties.(*huma.Schema); ok {
@@ -69,7 +68,7 @@ func NullableChildFaults(registry huma.Registry, schema *huma.Schema, path *huma
 					continue
 				}
 				path.Push(name)
-				faults = append(faults, NullableChildFaults(registry, additional, path, value[name])...)
+				faults = append(faults, nullableChildFaults(registry, additional, path, value[name])...)
 				path.Pop()
 			}
 		}
@@ -77,7 +76,7 @@ func NullableChildFaults(registry huma.Registry, schema *huma.Schema, path *huma
 		if schema.Items != nil {
 			for index, child := range value {
 				path.PushIndex(index)
-				faults = append(faults, NullableChildFaults(registry, schema.Items, path, child)...)
+				faults = append(faults, nullableChildFaults(registry, schema.Items, path, child)...)
 				path.Pop()
 			}
 		}

@@ -94,8 +94,8 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 			return
 		}
 		read := apitest.DecodeStrict[projects.Project](t, answer)
-		if read.Key != project || !slices.Equal(read.LeftOut, as.leftOut) {
-			t.Errorf("%s: the key %q without %q, want %q without %q", who, read.Key, read.LeftOut, project, as.leftOut)
+		if read.Key != project || read.LeftOut == nil || !slices.Equal(read.LeftOut, as.leftOut) {
+			t.Errorf("%s: %s, want the key %q and the list left_out with %q", who, answer.Body, project, as.leftOut)
 		}
 		if shown := read.Facts != nil; shown == slices.Contains(as.leftOut, "name") {
 			t.Errorf("%s: the answer holds the project's own members: %t, and left_out is %q", who, shown, read.LeftOut)
@@ -182,6 +182,23 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	apitest.RequireRefused(t, full[0].send(path(apitest.BrokerTestProject)), http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
 
+// A member of Facts that left_out did not name would be hidden from a limited member without a word.
+func TestLeftOutNamesEachMemberOfTheFacts(t *testing.T) {
+	t.Parallel()
+	var members []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[projects.Facts]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		members = append(members, name)
+	}
+	if want := append(members, "default_assignee"); !slices.Equal(projects.LeftOutOfLimited, want) {
+		t.Errorf("a limited member reads left_out %q, want %q: each member of Facts, and default_assignee", projects.LeftOutOfLimited, want)
+	}
+	field, _ := reflect.TypeFor[projects.Project]().FieldByName("LeftOut")
+	if enum := strings.Split(field.Tag.Get("enum"), ","); !slices.Equal(enum, projects.LeftOutOfLimited) {
+		t.Errorf("the document lists %q for left_out, want %q", enum, projects.LeftOutOfLimited)
+	}
+}
+
 func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
@@ -193,10 +210,13 @@ func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
 		return apitest.DecodeBody[map[string]any](t, answer)
 	}
 	plain := members("")
-	for _, member := range []string{"sources", "labels", "daemon", "controller", "left_out"} {
+	for _, member := range []string{"sources", "labels", "daemon", "controller"} {
 		if value, held := plain[member]; held {
 			t.Errorf("the project alone holds %s = %v", member, value)
 		}
+	}
+	if list, ok := plain["left_out"].([]any); !ok || len(list) != 0 {
+		t.Errorf("left_out is %v for a caller who reads every member, want an empty list", plain["left_out"])
 	}
 	empty := members("?include=sources,labels,daemon,controller")
 	daemon, held := empty["daemon"]

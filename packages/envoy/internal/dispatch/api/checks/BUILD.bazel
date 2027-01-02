@@ -12,6 +12,7 @@ go_library(
         "deps_checks.go",
         "display_trees.go",
         "handler_errors.go",
+        "project_operations.go",
         "project_sources.go",
         "results_retract.go",
         "results_supersession.go",
@@ -58,6 +59,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/projects",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/access",
@@ -65,6 +67,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/apirefusal",

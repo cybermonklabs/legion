@@ -281,7 +281,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/SourceRemoval"
+            "$ref": "#/components/schemas/ActorInput"
           }
         }
       }

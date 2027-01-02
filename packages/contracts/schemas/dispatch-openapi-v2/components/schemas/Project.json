@@ -46,7 +46,7 @@
       "type": "array"
     },
     "left_out": {
-      "description": "The members that the caller may not read, which the answer does not hold. Absent where there are none.",
+      "description": "The members that the caller may not read, which the answer does not hold.",
       "items": {
         "enum": [
           "name",
@@ -81,7 +81,8 @@
     }
   },
   "required": [
-    "key"
+    "key",
+    "left_out"
   ],
   "type": "object"
 }

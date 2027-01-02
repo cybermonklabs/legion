@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   `GET /api/v2/projects/{key}` answers one project. `include` adds its `sources`, its `labels` and its Legion `daemon`.
-  `left_out` names each member that the caller may not read: a limited member gets the key and what `include` adds, and `default_assignee` needs the person scope.
+  `left_out` names each member that the caller may not read, and is `[]` where there is none: a limited member gets the key and what `include` adds, and `default_assignee` needs the person scope.
   `PUT` and `DELETE /api/v2/projects/{key}/sources/{owner}/{repo}` set and remove what the project reads from one repository, its `architecture` and its `spec` together.
   The addresses under `architecture-sources`, `spec-sources`, `labels` and `legion/daemon` stay, and the same callers may use both.
   The new addresses answer an unknown query key with `400 QUERY_KEY_UNKNOWN`, which `legion/daemon` passes over.
