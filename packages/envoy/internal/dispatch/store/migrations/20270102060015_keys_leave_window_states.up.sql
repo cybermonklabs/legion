@@ -1,5 +1,5 @@
 -- 20270102060015_keys_leave_window_states.up.sql: a change of a document, a question, a comment or a message passes its keys on to
--- embedding_window_states no more, and the key fill walks that table no more. The next file drops it. This file comes first,
+-- embedding_window_states no more, and the key fill walks that table no more. A later file drops it. This file comes first,
 -- because it locks no table.
 --
 -- The row of key_fills stays, as ended: a server of an earlier release adds a missing one again at each start, and the fill
@@ -512,8 +512,6 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_document_search', (coalesce(nullif(current_setting('dispatch.keys_passed_document_search', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-end if;
-end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'file_text' = any(started)) then
 update public.file_text t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 get diagnostics passed = row_count;
@@ -860,8 +858,6 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ask_rewrites', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_rewrites', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-end if;
-end if;
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'ask' and p.id::text = (t.data ->> 'id');
 get diagnostics passed = row_count;
@@ -965,7 +961,6 @@ return null;
 end
 $$;
 revoke all on function public.asks_row_security_propagate() from public;
-
 create or replace function public.comments_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[]; passed bigint;
@@ -980,7 +975,7 @@ else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then return null; end if;
   if (old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null)) or (old.target_project_keys is null and new.target_project_keys is not null and new.project_key is not distinct from old.project_key and new.owner is not distinct from old.owner and new.parties is not distinct from old.parties and new.id is not distinct from old.id and new.broadcast_id is not distinct from old.broadcast_id) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['comments', 'going_request_sources', 'going_request_posts', 'search_text_versions', 'broadcasts', 'embeddings', 'comment_block_state', 'comment_block_texts', 'comment_blocks', 'comment_fallback_copies', 'comment_mentions', 'comment_thread_follows', 'going_events', 'item_person_mentions', 'kept_delivery_expiries', 'search_items', 'user_threads', 'write_suggestions']) then return null; end if;
+    if not (started && array['comments', 'going_request_sources', 'going_request_posts', 'search_text_versions', 'broadcasts', 'embeddings', 'comment_acceptances', 'comment_block_state', 'comment_block_texts', 'comment_blocks', 'comment_fallback_copies', 'comment_mentions', 'comment_send_request_keys', 'comment_thread_follows', 'going_events', 'item_person_mentions', 'kept_delivery_expiries', 'search_items', 'user_agent_comment_thread_dismissed', 'user_threads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.comments held where held.ctid = new.ctid for update;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
@@ -1109,6 +1104,20 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'comment_acceptances' = any(started)) then
+update public.comment_acceptances t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_acceptances', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_acceptances', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_acceptances' = any(started)) then
+update public.comment_acceptances t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_acceptances', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_acceptances', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'comment_block_state' = any(started)) then
 update public.comment_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 get diagnostics passed = row_count;
@@ -1179,6 +1188,20 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_comment_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_mentions', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'comment_send_request_keys' = any(started)) then
+update public.comment_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_send_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_send_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_send_request_keys' = any(started)) then
+update public.comment_send_request_keys t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_send_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_send_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'comment_thread_follows' = any(started)) then
 update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 get diagnostics passed = row_count;
@@ -1191,8 +1214,6 @@ update public.comment_thread_follows t set "project_key" = t."project_key" from 
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_comment_thread_follows', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_thread_follows', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
 end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
@@ -1249,6 +1270,20 @@ update public.search_items t set "subject_project" = t."subject_project" from (s
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'user_agent_comment_thread_dismissed' = any(started)) then
+update public.user_agent_comment_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_agent_comment_thread_dismissed', (coalesce(nullif(current_setting('dispatch.keys_passed_user_agent_comment_thread_dismissed', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_agent_comment_thread_dismissed' = any(started)) then
+update public.user_agent_comment_thread_dismissed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_agent_comment_thread_dismissed', (coalesce(nullif(current_setting('dispatch.keys_passed_user_agent_comment_thread_dismissed', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
@@ -1425,8 +1460,6 @@ update public.embeddings t set "subject_project" = t."subject_project" from (sel
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
 end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then

@@ -9,7 +9,7 @@ const windowStatesTable = "embedding_window_states"
 const windowStatesMigration = "20270102060015_keys_leave_window_states"
 
 const windowStatesHead = `-- ` + windowStatesMigration + `.up.sql: a change of a document, a question, a comment or a message passes its keys on to
--- embedding_window_states no more, and the key fill walks that table no more. The next file drops it. This file comes first,
+-- embedding_window_states no more, and the key fill walks that table no more. A later file drops it. This file comes first,
 -- because it locks no table.
 --
 -- The row of key_fills stays, as ended: a server of an earlier release adds a missing one again at each start, and the fill

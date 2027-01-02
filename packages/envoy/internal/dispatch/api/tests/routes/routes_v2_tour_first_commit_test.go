@@ -57,7 +57,7 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/artifacts/{id}/asks: dry run":                                     recordsAComparison,
 	"POST /api/v2/issues/{key}/asks: dry run":                                       recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
-		Tables: []string{"message_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
+		Tables: []string{"comment_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
 	},
 	"PUT /api/v2/going-runs/{id}/reversal": {
 		Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",

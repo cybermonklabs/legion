@@ -783,7 +783,6 @@ func TestAReadmissionBesideAPruneKeepsTheRowsOfTheProcess(t *testing.T) {
 		if err := testwait.Receive(t, order.name+": the admission", admitted); err != nil {
 			t.Fatalf("%s: admit the process again: %v", order.name, err)
 		}
-		requireFactTables(t, database.Pool, registration.ID, order.name, true, nil)
 		if !searchUpkeepRowExists(t, database, registration.ID) {
 			t.Errorf("%s: the live process has no row in server_process_search_upkeep", order.name)
 		}

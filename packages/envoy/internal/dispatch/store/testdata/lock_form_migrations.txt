@@ -1,4 +1,4 @@
-# The migrations that hold up the saves or the reads of a standing table in one of the two lock forms: one table under a
+# The migrations that hold up the saves or the reads of a standing table in one of the lock forms: one table under a
 # lock_timeout of at most 3 s, or several at once with nowait. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
 # a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
@@ -36,6 +36,9 @@
 20261230191500_search_text_versions_ended_at.up.sql
 20261230194435_merge_window_base_rewritten_at.up.sql
 20261230194436_merge_window_owed_moves_uncertain.up.sql
+20261230200008_comments_broadcast_id_fkey.up.sql
+20261230200016_comments_moved.up.sql
+20261230200017_comments_answer_target.up.sql
 20261230231800_merge_window_repairs_read_owed.up.sql
 20261230233510_merge_window_owed_moves_pushed_at.up.sql
 20261230233511_merge_window_current_lists_owed_moves.up.sql
@@ -71,6 +74,7 @@
 20270101140034_direct_post_policy_comment_block_state.up.sql
 20270101153000_graph_tuples_left_out_rows.up.sql
 20270101165000_comment_block_refs_owner.up.sql
+20270101182000_comment_note.up.sql
 20270101183000_agreements.up.sql
 20270101183001_agreements_documents.up.sql
 20270101183002_agreements_decisions.up.sql
@@ -81,6 +85,7 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102060001_drop_issues_search_term_queue_trigger.up.sql
 20270102060002_drop_document_search_term_queue_trigger.up.sql
