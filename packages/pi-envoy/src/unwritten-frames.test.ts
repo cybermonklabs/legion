@@ -2536,6 +2536,72 @@ describe("the room that Envoy cards take in a context", () => {
     }
   );
 
+  test("a closed relay's accepted send on an untagged host keeps its bytes charged until its line is seen", async () => {
+    const { frames, state, handed, written } = harness();
+    const stale = githubOf(1000);
+    const oldClaim = notingClaim();
+    const sending = Promise.withResolvers<void>();
+    let oldRelayOpen = true;
+    state.rejectHand = (identity) => (identity === stale ? sending.promise : undefined);
+    frames.sendCard("s1", "a".repeat(CARD_MAX), "aside", stale, oldClaim.claim, undefined, false, {
+      isCurrent: () => oldRelayOpen,
+    });
+    oldRelayOpen = false;
+    Object.assign(state, { takesCardsBack: true, answer: "taken" });
+    sendEvents(frames, 100, 65_000);
+    const before = handed.length;
+    expect(unwrittenBytes(handed, 0) + CARD_MAX).toBeLessThanOrEqual(UNWRITTEN_MAX);
+
+    sending.resolve();
+    await settled();
+    for (let beat = 0; beat < 3; beat++) frames.handBackWithdrawn();
+    await settled();
+    expect(handed).toHaveLength(before);
+
+    state.lines = [{ card: stale }];
+    frames.handBackWithdrawn();
+    expect(handed.length).toBeGreaterThan(before);
+    expect(unwrittenBytes(handed, 0)).toBeLessThanOrEqual(UNWRITTEN_MAX);
+    expect(written).toEqual([]);
+    expect(oldClaim.became).toEqual(["released"]);
+    frames.releaseOtherSessions("s2");
+  });
+
+  test.each([false, true])(
+    "a closed relay's lone send accepted on a host that tags cards %p keeps its bytes through idle heartbeats",
+    async (takesCardsBack) => {
+      const { frames, state, handed } = harness();
+      const stale = githubOf(1000);
+      const oldClaim = notingClaim();
+      const sending = Promise.withResolvers<void>();
+      let oldRelayOpen = true;
+      Object.assign(state, { takesCardsBack, answer: "taken" });
+      state.rejectHand = (identity) => (identity === stale ? sending.promise : undefined);
+      frames.sendCard(
+        "s1",
+        "a".repeat(CARD_MAX),
+        "aside",
+        stale,
+        oldClaim.claim,
+        undefined,
+        false,
+        {
+          isCurrent: () => oldRelayOpen,
+        }
+      );
+      oldRelayOpen = false;
+      frames.handBackWithdrawn();
+      expect(oldClaim.became).toEqual(["released"]);
+      sending.resolve();
+      await settled();
+      for (let beat = 0; beat < 3; beat++) frames.handBackWithdrawn();
+      sendEvents(frames, 100, 65_000);
+      expect(handed.length).toBeGreaterThan(0);
+      expect(unwrittenBytes(handed, 0) + CARD_MAX).toBeLessThanOrEqual(UNWRITTEN_MAX);
+      frames.releaseOtherSessions("s2");
+    }
+  );
+
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",
     async (deliverAs) => {

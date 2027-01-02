@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
@@ -13,9 +14,17 @@ import {
   admissionAnswer as answer,
   admissionRequest as request,
 } from "../test/admission-socket-client";
-import { personMail, sessionMail } from "../test/confirmed-host";
+import { personMail, RECORDED_SESSION, sessionMail } from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import type { EnvoyModule } from "../test/envoy-module";
+import {
+  createPi,
+  ledgerSeam,
+  rowProbe,
+  sessionContext,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import {
   inRow,
   response as jsonResponse,
@@ -30,6 +39,7 @@ useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
   root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
 });
+const fanoutScratch = temporaryDirectories("fanout");
 
 const ended: (() => void)[] = [];
 afterEach(() => {
@@ -904,6 +914,140 @@ describe("on Envoy's native path", () => {
           await settled("the word on the card", word);
         } finally {
           host.journal().release();
+        }
+      })
+    );
+  }
+
+  for (const [budgetFull, childStep] of [
+    [false, "handed"],
+    [true, "handed"],
+    [true, "saving"],
+  ] as const) {
+    test(
+      `a shared frame whose child ${childStep === "handed" ? "has the card unwritten" : "saves its line"} keeps an idle session busy${budgetFull ? " when the parent's inert room is full" : ""}`,
+      withAdmissionSocket(async (socket) => {
+        const folder = fanoutScratch();
+        writeFileSync(join(folder, `${RECORDED_SESSION}.jsonl`), "");
+        mkdirSync(join(folder, RECORDED_SESSION));
+        const childFile = join(folder, RECORDED_SESSION, "Child.jsonl");
+        writeFileSync(childFile, "");
+        const { host, envoy } = await start(
+          `shared-${childStep}-${budgetFull}`,
+          new StandInEnvoy(),
+          {
+            sessionDirectory: folder,
+            pendingWork: idleWork,
+          }
+        );
+        const subject = "notifications.github.acme.widgets.pr.42.checks";
+        const pending: {
+          readonly details?: { readonly subagentIdentity?: { eventId?: string } };
+        }[] = [];
+        const rows: unknown[] = [];
+        const gate = Promise.withResolvers<void>();
+        let isSaving = false;
+        const child = createPi();
+        const base = sessionContext("ses_fanout_child");
+        const context = Object.assign(base, {
+          pendingWork: idleWork,
+          sessionManager: {
+            ...base.sessionManager,
+            getSessionFile: () => childFile,
+            getEntries: () => [...child.entries, ...rows],
+            getBranch: () => [...child.entries, ...rows],
+            flushSyncThenConfirm: async () => {
+              if (rows.length === 0) return;
+              isSaving = true;
+              await gate.promise;
+            },
+          },
+        });
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?fanout-child");
+        await envoyExtension({
+          ...child.pi,
+          sendMessage: (message) => {
+            const shown = message as (typeof pending)[number];
+            if (shown.details?.subagentIdentity !== undefined) pending.push(shown);
+          },
+        });
+        await child.handlers.get("session_start")?.({}, context);
+        const handOver = (name: string) => (row: { readonly type?: unknown }) =>
+          row.type === "custom" &&
+          JSON.stringify(row).includes('"kind":"hand-over"') &&
+          JSON.stringify(row).includes(`evt-${name}"`);
+        const payload = JSON.stringify("x".repeat(64_000));
+        try {
+          expect((await host.follow(subject)).isError).toBeFalsy();
+          const follow = child.tools.find(({ name }) => name === "envoy_subscribe");
+          const followed = await follow?.execute(
+            "",
+            { topics: [subject] },
+            undefined,
+            undefined,
+            context
+          );
+          expect(followed?.isError).toBeFalsy();
+          let passive = 0;
+          for (let n = 0; budgetFull && passive === 0 && n < 65; n++) {
+            const name = `inert-fill-${String(n).padStart(3, "0")}`;
+            const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+            void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+            await until(
+              `the hand-over of ${name}`,
+              rowProbe(() => host.journal().rows.some(handOver(name)))
+            );
+            await settle();
+            if (host.shown(`evt-${name}`).length === 0) passive += 1;
+          }
+          expect(passive).toBe(budgetFull ? 1 : 0);
+          expect((await request(socket, "status")).turn_running).toBe(false);
+
+          const label = `shared-${childStep}`;
+          const raw = sessionMail(label, {
+            source: "github",
+            source_session: undefined,
+            payload,
+            topic: subject,
+          });
+          let wire = "pending";
+          void envoy.library
+            .give(label, raw, { mail: { handled_elsewhere: "yes" } })
+            .then((answer) => {
+              wire = answer;
+            });
+          await until(
+            "the child to be handed the card",
+            rowProbe(() =>
+              pending.some(({ details }) => details?.subagentIdentity?.eventId === `evt-${label}`)
+            )
+          );
+          await until(
+            `the hand-over of ${label}`,
+            rowProbe(() => host.journal().rows.some(handOver(label)))
+          );
+          if (childStep === "saving") {
+            for (const message of pending) {
+              rows.push({ type: "custom_message", ...message });
+              await child.handlers.get("message_end")?.(
+                { message: { role: "custom", ...message } },
+                context
+              );
+            }
+            await until(
+              "the child's save to start",
+              rowProbe(() => isSaving)
+            );
+          }
+          const status = await request(socket, "status");
+          const closed = await request(socket, "close");
+          await request(socket, "open");
+          expect(wire).toBe("pending");
+          expect(status.turn_running).toBe(true);
+          expect(closed.turn_running).toBe(true);
+        } finally {
+          gate.resolve();
+          await child.handlers.get("session_shutdown")?.({}, context);
         }
       })
     );

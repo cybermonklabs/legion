@@ -785,14 +785,14 @@ export class UnwrittenFrames {
   }
 
   #takeBackCard(
-    { hostTag, handed, identity }: UnwrittenCard,
+    { hostTag, handed, identity, claim }: UnwrittenCard,
     answers: Map<string, HostAnswer>,
     lines: CardLines
   ): "free" | "in-session" | "with-run" {
     if (handed === undefined) return "free";
     if (hostTag === undefined || handed.pending) {
       if (this.#savedLine(hostTag, identity, lines)) return "in-session";
-      return handed.pending ? "with-run" : "free";
+      return handed.pending || claim === RESERVED ? "with-run" : "free";
     }
     const answer = answers.get(hostTag) ?? this.#host.withdraw(hostTag, false);
     answers.set(hostTag, answer);
