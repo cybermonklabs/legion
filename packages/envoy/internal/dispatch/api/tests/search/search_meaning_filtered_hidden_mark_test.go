@@ -251,6 +251,9 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 				}
 				got, _ := subject.marksOf(t, want.of, row.login)
 				compared++
+				if row.login != filteredAuthor {
+					t.Logf("MARKS %s | T %d R %d | want %s | got %s", want.form, want.of.exact, want.of.rows, want.marks, got)
+				}
 				if strings.Contains(want.marks, searchkit.SearchCauseFilterBudget) {
 					marked++
 				}
