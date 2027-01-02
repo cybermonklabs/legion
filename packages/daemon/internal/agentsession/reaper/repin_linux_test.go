@@ -49,7 +49,7 @@ func TestARestartedReaperNeverCoversACloneItCannotSee(t *testing.T) {
 				}
 			}
 			held := map[uuid.UUID]*attempt{id: {state: tc.state, cloned: true, leafID: tc.leafID}}
-			repinLeaves(&Instance{path: dir}, held)
+			repinLeaves(&Instance{path: dir}, held, Pin)
 			if held[id].leaf != nil {
 				t.Fatalf("a leaf that is not a cgroup was pinned for attempt %s", id)
 			}
@@ -66,6 +66,82 @@ func TestARestartedReaperNeverCoversACloneItCannotSee(t *testing.T) {
 			}
 			if !errors.Is(err, errCallUnobservable) {
 				t.Fatalf("callsEnded answered %v; want errCallUnobservable", err)
+			}
+		})
+	}
+}
+
+// The same rule as TestARestartedReaperPinsOnlyTheLeafItCloned, on a leg with no cgroup v2: the
+// pin reads an ordinary directory laid out as a leaf (cgroup.events and cgroup.kill) and gives it
+// the kernel id 7. A cloned line that names another id must leave the directory unpinned, so the
+// drain's kill never writes its cgroup.kill and the removed leaf covers the clone. Control: a
+// cloned line that names id 7 pins it, the drain reads it populated, and the kill writes it. Pin by
+// path alone, as before, and the first case fails at "the kill reached".
+func TestARestartedReaperPinsOnlyTheLeafItClonedByItsID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		leafID uint64
+	}{
+		{name: "a_directory_of_another_id_at_its_name", leafID: 8},
+		{name: "control_the_leaf_of_its_id", leafID: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// repinLeaves walks only the instance's path, and KillCalls only asks that one is held.
+			instanceDir := t.TempDir()
+			instance := &Instance{path: instanceDir}
+			id := uuid.New()
+			leafPath := filepath.Join(instanceDir, callLeafPrefix+id.String())
+			if err := os.Mkdir(leafPath, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(leafPath, "cgroup.events"), []byte("populated 1\nfrozen 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(leafPath, "cgroup.kill"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// An Instance over the directory's descriptor, read and killed through it as a pinned
+			// cgroup is, with the kernel id 7.
+			pinAs7 := func(path string) (*Instance, error) {
+				dir, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+				if err != nil {
+					return nil, err
+				}
+				t.Cleanup(func() { _ = dir.Close() })
+				return &Instance{path: path, dir: dir, KernelID: 7}, nil
+			}
+			held := map[uuid.UUID]*attempt{id: {state: StateClaimed, cloned: true, leafID: tc.leafID}}
+			repinLeaves(instance, held, pinAs7)
+			at := held[id]
+			s := &Supervisor{sealed: true, attempts: held, instance: instance}
+			killErr := s.KillCalls()
+			killed, err := os.ReadFile(filepath.Join(leafPath, "cgroup.kill"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended, endErr := s.callsEnded()
+			if tc.leafID != 7 {
+				if at.leaf != nil || !at.leafGone || at.leafUnread != nil {
+					t.Fatalf("a directory of another id at the leaf's name was taken as the leaf: pinned %v, gone %v, unread %v", at.leaf != nil, at.leafGone, at.leafUnread)
+				}
+				if killErr != nil || len(killed) != 0 {
+					t.Fatalf("the kill reached a cgroup that is not the attempt's: wrote %q, %v", killed, killErr)
+				}
+				if endErr != nil || !ended {
+					t.Fatalf("callsEnded answered %v, %v for a clone whose leaf the kernel removed; want true, nil", ended, endErr)
+				}
+				return
+			}
+			if at.leaf == nil || at.leafGone || at.leafUnread != nil {
+				t.Fatalf("the leaf of the cloned line's id was not pinned again: gone %v, unread %v", at.leafGone, at.leafUnread)
+			}
+			if killErr != nil || string(killed) != "1" {
+				t.Fatalf("the kill did not reach the attempt's own leaf: wrote %q, %v", killed, killErr)
+			}
+			if endErr != nil || ended {
+				t.Fatalf("callsEnded answered %v, %v while the attempt's leaf reads populated; want false, nil", ended, endErr)
 			}
 		})
 	}
@@ -141,7 +217,7 @@ func TestARestartedReaperPinsOnlyTheLeafItCloned(t *testing.T) {
 			})
 
 			held := map[uuid.UUID]*attempt{id: {state: StateClaimed, cloned: true, leafID: leafID}}
-			repinLeaves(instance, held)
+			repinLeaves(instance, held, Pin)
 			at := held[id]
 			if at.leafUnread != nil {
 				t.Fatalf("the leaf could not be read: %v", at.leafUnread)

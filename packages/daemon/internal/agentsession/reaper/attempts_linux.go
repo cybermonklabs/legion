@@ -208,7 +208,8 @@ func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
 // was removed while unpopulated (attempt.leafGone says why that covers it), and nothing at its
 // name is pinned, so the drain never kills or reads a cgroup that is not this attempt's. A leaf
 // that cannot be read keeps why on the attempt, and callsEnded refuses to answer while it does.
-func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
+// pin is Pin in production; a test passes a pin that reads an ordinary directory as a leaf.
+func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt, pin func(string) (*Instance, error)) {
 	if instance == nil {
 		return
 	}
@@ -224,7 +225,7 @@ func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
 			at.leafUnread = fmt.Errorf("reaper: read the leaf %s of attempt %s: %w", path, id, err)
 			continue
 		}
-		leaf, err := Pin(path)
+		leaf, err := pin(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			at.leafGone = true
