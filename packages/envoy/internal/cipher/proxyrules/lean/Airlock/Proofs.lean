@@ -331,15 +331,59 @@ theorem prefixOK_trans {a b c : String} (h1 : prefixOK a b = true) (h2 : prefixO
     | nil => simp [hd] at hnext
     | cons x xs => simp_all
 
+/-- A row `checkRow` takes names a route: `checkRow` refuses a row `routeError` names no route
+for before it reads anything else. -/
+theorem routeValid_of_checkRow {a : Allow} (h : (checkRow a).isNone = true) :
+    routeValid a = true := by
+  unfold checkRow at h
+  unfold routeValid
+  by_cases hr : (routeError a).isEmpty = true
+  · exact hr
+  · simp [hr] at h
+
+/-- When the route of `o` covers the route of `row` (`coversRoute`), every path and query `row`'s
+route holds, `o`'s route holds: a prefix holds an exact path or a prefix it holds, and an exact
+row of no query, or of `row`'s query, holds `row`'s exact path with the query `row` requires. -/
+theorem coversRoute_path {o row : Allow} {r : Request} (hc : coversRoute o row = true)
+    (hr : (if row.pathExact.isEmpty then prefixOK row.pathPrefix r.path
+      else row.pathExact == r.path && (row.queryExact.isNone || row.queryExact == some r.query)) = true) :
+    (if o.pathExact.isEmpty then prefixOK o.pathPrefix r.path
+      else o.pathExact == r.path && (o.queryExact.isNone || o.queryExact == some r.query)) = true := by
+  unfold coversRoute allowPath at hc
+  by_cases ho : o.pathExact.isEmpty = true
+  · rw [if_pos ho] at hc ⊢
+    by_cases hre : row.pathExact.isEmpty = true
+    · rw [if_pos hre] at hc hr
+      exact prefixOK_trans hc hr
+    · rw [if_neg hre] at hc hr
+      simp only [Bool.and_eq_true, beq_iff_eq] at hr
+      rw [← hr.1]
+      exact hc
+  · rw [if_neg ho] at hc ⊢
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hc ⊢
+    obtain ⟨hpe, hq⟩ := hc
+    have hre : ¬row.pathExact.isEmpty = true := by rw [← hpe]; exact ho
+    rw [if_neg hre] at hr
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hr
+    obtain ⟨hrp, hrq⟩ := hr
+    refine ⟨hpe.trans hrp, ?_⟩
+    rcases hq with hn | heq
+    · exact Or.inl hn
+    · rw [heq]
+      exact hrq
+
 /-- One row of `old` that `covers` names for `row` allows every request `row` allows: the same
-method, a host that is none or `row`'s own, and a prefix that holds `row`'s. -/
+method, a host that is none or `row`'s own, a route `routeValid` takes, and a route that covers
+`row`'s. -/
 theorem covers_row {o row : Allow} {r : Request}
     (hm : o.method = row.method)
     (hh : (o.host.getD "").isEmpty = true ∨ lowerAscii (o.host.getD "") = lowerAscii (row.host.getD ""))
-    (hp : prefixOK o.pathPrefix row.pathPrefix = true) (hr : rowOK row r = true) : rowOK o r = true := by
-  simp only [rowOK, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hr ⊢
-  obtain ⟨⟨hrm, hrh⟩, hrp⟩ := hr
-  refine ⟨⟨hm.trans hrm, ?_⟩, prefixOK_trans hp hrp⟩
+    (hv : routeValid o = true) (hc : coversRoute o row = true) (hr : rowOK row r = true) :
+    rowOK o r = true := by
+  unfold rowOK at hr ⊢
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hr ⊢
+  obtain ⟨⟨⟨hrm, hrh⟩, -⟩, hrp⟩ := hr
+  refine ⟨⟨⟨hm.trans hrm, ?_⟩, hv⟩, coversRoute_path hc hrp⟩
   rcases hh with ho | ho
   · exact Or.inl ho
   · rcases hrh with hre | hre
@@ -361,8 +405,8 @@ theorem covers_sound {kindAllow : Option (List Allow)} {rows : List Allow}
     obtain ⟨row, hrow, hok⟩ := ha
     have := hc row hrow
     simp only [covers, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at this
-    obtain ⟨o, ho, ⟨⟨hm, hh⟩, hp⟩, _⟩ := this
-    exact ⟨o, ho, covers_row hm hh hp hok⟩
+    obtain ⟨-, o, ho, ⟨⟨⟨hchk, hm⟩, hh⟩, -⟩, hcr⟩ := this
+    exact ⟨o, ho, covers_row hm hh (routeValid_of_checkRow hchk) hcr hok⟩
 
 def operationAllows (bodyOK : String → Prop) (operation : String) : Prop :=
   operation = "" ∨ bodyOK operation
@@ -381,8 +425,8 @@ theorem covers_body_sound (bodyOK : String → Prop) {kindAllow : Option (List A
     obtain ⟨row, hrow, hr, hb⟩ := ha
     have h := hc row hrow
     simp only [covers, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-    obtain ⟨o, ho, ⟨⟨hm, hh⟩, hp⟩, hop⟩ := h
-    refine ⟨o, ho, covers_row hm hh hp hr, ?_⟩
+    obtain ⟨-, o, ho, ⟨⟨⟨hchk, hm⟩, hh⟩, hop⟩, hcr⟩ := h
+    refine ⟨o, ho, covers_row hm hh (routeValid_of_checkRow hchk) hcr hr, ?_⟩
     rcases hop with hempty | heq
     · exact Or.inl (String.isEmpty_iff.mp hempty)
     · simpa only [heq] using hb
@@ -443,12 +487,43 @@ theorem namesUnique_cons (n : String) (ns : List String) :
     namesUnique (n :: ns) = true ↔ n ∉ ns ∧ namesUnique ns = true := by
   simp [namesUnique]
 
+/-- Go's `checkRoutes` answers no refusal exactly when every row names a route. -/
+theorem checkRoutes_eq_none (i : Nat) (rows : List Allow) :
+    checkRoutes i rows = none ↔ rows.all routeValid = true := by
+  induction rows generalizing i with
+  | nil => simp [checkRoutes]
+  | cons a rest ih =>
+    simp only [checkRoutes, List.all_cons, Bool.and_eq_true]
+    by_cases h : (routeError a).isEmpty = true
+    · simp [h, ih, routeValid]
+    · simp [h, routeValid]
+
+/-- The rows of a list name routes exactly when `checkRoutes` refuses none of them. -/
+theorem routesValid_iff (rows : Option (List Allow)) :
+    routesValid rows = true ↔ checkRoutes 0 (rows.getD []) = none :=
+  (checkRoutes_eq_none 0 (rows.getD [])).symm
+
+/-- `checkRoutes` refuses a row exactly when some row names no route. -/
+theorem routesValid_false {rows : Option (List Allow)} {e : String}
+    (h : checkRoutes 0 (rows.getD []) = some e) : routesValid rows = false := by
+  cases hv : routesValid rows
+  · rfl
+  · rw [(routesValid_iff rows).mp hv] at h; cases h
+
+/-- `hostsOKError` refuses exactly when `hostsOK` is false. -/
+theorem hostsOK_false {at_ : String} {hs : List String} {e : String}
+    (h : hostsOKError at_ hs = some e) : hostsOK hs = false := by
+  cases hh : hostsOK hs
+  · rfl
+  · rw [(hostsOKError_eq_none _ _).mpr hh] at h; cases h
+
 /-- The first loop of `validateError` answers its names exactly when no kind repeats a name seen
-before it or one after it, and each kind's name is one lowercase word and its hosts pass. -/
+before it or one after it, and each kind's name is one lowercase word, its hosts pass and its rows
+name routes. -/
 theorem validateKinds_ok (i : Nat) (seen : List String) (ks : List Kind) :
     (∃ s, validateKinds i seen ks = .ok s) ↔
       (∀ k ∈ ks, k.name ∉ seen) ∧ namesUnique (ks.map (·.name)) = true ∧
-        ks.all (fun k => kindNameOK k.name && hostsOK k.hostList) = true := by
+        ks.all (fun k => kindNameOK k.name && hostsOK k.hostList && routesValid k.allow) = true := by
   induction ks generalizing i seen with
   | nil => simp [validateKinds, namesUnique]
   | cons k ks ih =>
@@ -463,23 +538,25 @@ theorem validateKinds_ok (i : Nat) (seen : List String) (ks : List Kind) :
       · simp only [hn, Bool.not_true, Bool.false_eq_true, ite_false]
         cases he : hostsOKError s!"kinds[{i}] {goQuote k.name}" k.hostList with
         | some e =>
-          have : hostsOK k.hostList = false := by
-            cases hh : hostsOK k.hostList
-            · rfl
-            · rw [(hostsOKError_eq_none _ _).mpr hh] at he; cases he
-          simp [this]
+          simp [hostsOK_false he]
         | none =>
           have hok := (hostsOKError_eq_none _ _).mp he
-          rw [ih]
-          simp only [List.mem_cons, forall_eq_or_imp, not_or, List.map_cons, namesUnique_cons,
-            List.all_cons, hn, hok, Bool.and_self, Bool.true_and, List.mem_map]
-          constructor
-          · rintro ⟨h1, h2, h3⟩
-            refine ⟨⟨hns, fun k' hk' => (h1 k' hk').2⟩, ⟨?_, h2⟩, h3⟩
-            rintro ⟨k', hk', hname⟩
-            exact (h1 k' hk').1 hname
-          · rintro ⟨⟨-, h1⟩, ⟨h2, h3⟩, h4⟩
-            exact ⟨fun k' hk' => ⟨fun hname => h2 ⟨k', hk', hname⟩, h1 k' hk'⟩, h3, h4⟩
+          cases hr : checkRoutes 0 (k.allow.getD []) with
+          | some e =>
+            simp [routesValid_false hr]
+          | none =>
+            have hrv : routesValid k.allow = true := (routesValid_iff k.allow).mpr hr
+            dsimp only
+            rw [ih]
+            simp only [List.mem_cons, forall_eq_or_imp, not_or, List.map_cons, namesUnique_cons,
+              List.all_cons, hn, hok, hrv, Bool.and_self, Bool.true_and, List.mem_map]
+            constructor
+            · rintro ⟨h1, h2, h3⟩
+              refine ⟨⟨hns, fun k' hk' => (h1 k' hk').2⟩, ⟨?_, h2⟩, h3⟩
+              rintro ⟨k', hk', hname⟩
+              exact (h1 k' hk').1 hname
+            · rintro ⟨⟨-, h1⟩, ⟨h2, h3⟩, h4⟩
+              exact ⟨fun k' hk' => ⟨fun hname => h2 ⟨k', hk', hname⟩, h1 k' hk'⟩, h3, h4⟩
       · simp [hn]
 
 /-- What the first loop of `validateError` answers: every kind's name, after the names seen
@@ -496,15 +573,18 @@ theorem validateKinds_eq {i : Nat} {seen : List String} {ks : List Kind} {s : Li
     · cases h
     split at h
     · cases h
+    split at h
+    · cases h
     rw [ih h]
     simp
 
 /-- The condition `validate` puts on one binding, which the second loop of `validateError` reads
-as its own three refusals. -/
+as its own refusals. -/
 def bindingOK (declared : List String) (b : Binding) : Bool :=
-  match b.inline with
-  | some k => b.kind.isEmpty && hostsOK k.hostList
-  | none => declared.contains b.kind
+  routesValid b.allow &&
+    (match b.inline with
+     | some k => b.kind.isEmpty && hostsOK k.hostList && routesValid k.allow
+     | none => declared.contains b.kind)
 
 /-- The second loop of `validateError` answers no refusal exactly when no binding repeats a name
 seen before it or one after it, and each binding passes `bindingOK`. -/
@@ -536,41 +616,71 @@ theorem validateNames_none (declared : List String) (i : Nat) (seen : List Strin
           exact (h1 b' hb').1 hname
         · rintro ⟨⟨-, h1⟩, ⟨h2, h3⟩, hb, h4⟩
           exact ⟨⟨fun b' hb' => ⟨fun hname => h2 ⟨b', hb', hname⟩, h1 b' hb'⟩, h3, h4⟩, hb⟩
+      have hbad : bindingOK declared b = false →
+          ¬((∀ b' ∈ b :: bs, b'.name ∉ seen) ∧ namesUnique ((b :: bs).map (·.name)) = true ∧
+            (b :: bs).all (bindingOK declared) = true) := by
+        rintro hb ⟨-, -, hall⟩
+        simp [List.all_cons, hb] at hall
+      have hgood : bindingOK declared b = true →
+          (validateNames declared (i + 1) (b.name :: seen) bs = none ↔
+            ((∀ b' ∈ b :: bs, b'.name ∉ seen) ∧ namesUnique ((b :: bs).map (·.name)) = true ∧
+              (b :: bs).all (bindingOK declared) = true)) := by
+        intro hb
+        have := hrest (validateNames declared (i + 1) (b.name :: seen) bs = none) Iff.rfl
+        simpa only [hb, and_true] using this
       cases hin : b.inline with
       | some k =>
         by_cases hk : b.kind = ""
         · simp only [Option.isSome_some, hk, bne_self_eq_false, Bool.and_false,
             Bool.false_eq_true, ite_false, Option.isNone_some, Bool.false_and]
-          have hbok : bindingOK declared b = hostsOK k.hostList := by simp [bindingOK, hin, hk]
-          cases he : hostsOKError s!"names[{i}] {goQuote b.name}" k.hostList with
+          cases hr : checkRoutes 0 (b.allow.getD []) with
           | some e =>
-            have : hostsOK k.hostList = false := by
-              cases hh : hostsOK k.hostList
-              · rfl
-              · rw [(hostsOKError_eq_none _ _).mpr hh] at he; cases he
-            simp [List.all_cons, hbok, this]
+            have hb : bindingOK declared b = false := by simp [bindingOK, routesValid_false hr]
+            simp only [reduceCtorEq, false_iff]
+            exact hbad hb
           | none =>
-            have hok := (hostsOKError_eq_none _ _).mp he
-            have := hrest (validateNames declared (i + 1) (b.name :: seen) bs = none) Iff.rfl
-            simp only [hbok, hok, and_true] at this
-            simpa [Option.or] using this
+            have hrb : routesValid b.allow = true := (routesValid_iff b.allow).mpr hr
+            dsimp only
+            cases he : hostsOKError s!"names[{i}] {goQuote b.name}" k.hostList with
+            | some e =>
+              have hb : bindingOK declared b = false := by
+                simp [bindingOK, hin, hostsOK_false he]
+              simp only [reduceCtorEq, false_iff]
+              exact hbad hb
+            | none =>
+              have hok := (hostsOKError_eq_none _ _).mp he
+              cases hr2 : checkRoutes 0 (k.allow.getD []) with
+              | some e =>
+                have hb : bindingOK declared b = false := by
+                  simp [bindingOK, hin, routesValid_false hr2]
+                simp only [reduceCtorEq, false_iff]
+                exact hbad hb
+              | none =>
+                have hrk : routesValid k.allow = true := (routesValid_iff k.allow).mpr hr2
+                exact hgood (by simp [bindingOK, hin, hk, hrb, hok, hrk])
         · have hne : (b.kind != "") = true := by simpa using hk
-          have hbok : bindingOK declared b = false := by
+          have hb : bindingOK declared b = false := by
             simp [bindingOK, hin, String.isEmpty_iff, hk]
-          simp [hne, List.all_cons, hbok]
+          simp only [Option.isSome_some, hne, Bool.and_self, ite_true, reduceCtorEq, false_iff]
+          exact hbad hb
       | none =>
         simp only [Option.isSome_none, Bool.false_and, Bool.false_eq_true, ite_false,
           Option.isNone_none, Bool.true_and]
         by_cases hd : declared.contains b.kind = true
-        · have hbok : bindingOK declared b = true := by simp only [bindingOK, hin]; exact hd
-          simp only [hd, Bool.not_true, Bool.false_eq_true, ite_false]
-          have := hrest (validateNames declared (i + 1) (b.name :: seen) bs = none) Iff.rfl
-          simp only [hbok, and_true] at this
-          exact this
-        · have hbok : bindingOK declared b = false := by
-            simp only [bindingOK, hin]; simpa using hd
-          have hdm : b.kind ∉ declared := fun h => hd (List.contains_iff_mem.mpr h)
-          simp [hdm, List.all_cons, hbok]
+        · simp only [hd, Bool.not_true, Bool.false_eq_true, ite_false]
+          cases hr : checkRoutes 0 (b.allow.getD []) with
+          | some e =>
+            have hb : bindingOK declared b = false := by simp [bindingOK, routesValid_false hr]
+            simp only [reduceCtorEq, false_iff]
+            exact hbad hb
+          | none =>
+            have hrb : routesValid b.allow = true := (routesValid_iff b.allow).mpr hr
+            exact hgood (by simp only [bindingOK, hin, hrb, hd, Bool.and_self])
+        · have hd' : declared.contains b.kind = false := by simpa using hd
+          have hb : bindingOK declared b = false := by
+            simp only [bindingOK, hin, hd', Bool.and_false]
+          simp only [hd, Bool.not_false, ite_true, reduceCtorEq, false_iff]
+          exact hbad hb
 
 /-- `validate` is `validateError`'s answer of nothing: the Boolean restatement the proofs read
 and the copy of Go's `Validate` that the comparison holds to the Go agree on every rules file. -/
@@ -591,17 +701,19 @@ theorem validate_iff (rules : Rules) : validateError rules = none ↔ validate r
     rw [validateKinds_eq hd, validateNames_none]
     obtain ⟨hu, hall⟩ := hk.mp ⟨declared, hd⟩
     have hv : validate rules = (namesUnique (rules.kinds.map (fun k : Kind => k.name)) &&
-        rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList) &&
+        rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList && routesValid k.allow) &&
         namesUnique (rules.names.map (fun b : Binding => b.name)) &&
         rules.names.all (bindingOK (rules.kinds.map (fun k : Kind => k.name)))) := rfl
     have hb : bindingOK ((rules.kinds.map (fun k : Kind => k.name)).reverse ++ []) =
         bindingOK (rules.kinds.map (fun k : Kind => k.name)) := by
       funext b
       unfold bindingOK
-      split
-      · rfl
-      · rw [List.append_nil, Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem,
-          List.mem_reverse]
+      cases b.inline with
+      | some k => rfl
+      | none =>
+        rw [List.append_nil]
+        congr 1
+        rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem, List.mem_reverse]
     rw [hv, hu, hall, hb]
     simp only [List.not_mem_nil, not_false_eq_true, implies_true, true_and, Bool.true_and,
       Bool.and_eq_true]

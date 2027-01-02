@@ -161,6 +161,18 @@ func withProfileOperations(c profileCase, data []byte) profileCase {
 	return c
 }
 
+// withExactRoutes is c with the kind's rows and the profile's redrawn by exactRow and its request
+// pointed at one of the exact rows by exactRequest. It reads data again after its first byte, so
+// a committed seed keeps what it means for genProfileCase.
+func withExactRoutes(c profileCase, data []byte) profileCase {
+	s := &src{b: data}
+	s.u8()
+	c.Kind.Allow = s.exactRows(c.Kind.Allow)
+	c.Profile = s.exactRows(c.Profile)
+	c.Request = s.exactRequest(c.Request, append(append([]Allow{}, c.Profile...), c.Kind.Allow...))
+	return c
+}
+
 func operationProbes() []probe {
 	path := "/graphql"
 	unrestricted := Allow{Method: "POST", PathPrefix: path}
@@ -208,6 +220,7 @@ func profileProbes(c profileCase) []probe {
 	for _, row := range c.Profile {
 		probes = append(probes, probeCovers(k.Allow, row), probeCovers(nil, row), probeCheckRow(row), probePathUnder(row.PathPrefix, c.Request))
 	}
+	probes = append(probes, probeRowOrders(append(append([]Allow{}, c.Profile...), k.Allow...))...)
 	for _, h := range k.Hosts {
 		probes = append(probes, probeHostShapeOK(h))
 	}
@@ -229,7 +242,9 @@ func FuzzKindProfiles(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c := genProfileCase(data)
 		airlockCopy.Compare(t, profileProbes(c))
-		airlockCopy.Compare(t, profileProbes(withProfileOperations(c, data)))
+		c = withProfileOperations(c, data)
+		airlockCopy.Compare(t, profileProbes(c))
+		airlockCopy.Compare(t, profileProbes(withExactRoutes(c, data)))
 	})
 }
 
@@ -252,14 +267,18 @@ func TestAirlockAgreesOnFixedSeeds(t *testing.T) {
 	compared := 0
 	for _, seed := range seeds {
 		for _, data := range leanwire.FixedInputs(seed, cases) {
-			compare(t, genCase(data))
-			c := genProfileCase(data)
-			airlockCopy.Compare(t, profileProbes(c))
-			airlockCopy.Compare(t, profileProbes(withProfileOperations(c, data)))
-			compared += 3
+			c := genCase(data)
+			compare(t, c)
+			compare(t, exactCase(c, data))
+			p := genProfileCase(data)
+			airlockCopy.Compare(t, profileProbes(p))
+			p = withProfileOperations(p, data)
+			airlockCopy.Compare(t, profileProbes(p))
+			airlockCopy.Compare(t, profileProbes(withExactRoutes(p, data)))
+			compared += 5
 		}
 	}
-	if total := 3 * cases * len(seeds); compared != total {
+	if total := 5 * cases * len(seeds); compared != total {
 		t.Fatalf("compared %d cases, want %d", compared, total)
 	}
 	t.Logf("compared %d cases from %d seeds", compared, len(seeds))

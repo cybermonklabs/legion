@@ -1,7 +1,9 @@
 package proxyrules
 
 import (
+	"bytes"
 	"encoding/base64"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,6 +96,21 @@ func probeCanonicalScope(k Kind) probe {
 	return probe{Call: map[string]any{"fn": "CanonicalScope", "kind": k}, Answer: k.CanonicalScope()}
 }
 
+func probeCompareExactRoutes(a, b Allow) probe {
+	return probe{Call: map[string]any{"fn": "CompareExactRoutes", "a": a, "b": b}, Answer: CompareExactRoutes(a, b)}
+}
+
+// probeRowOrders compares CompareExactRoutes on every ordered pair of rows.
+func probeRowOrders(rows []Allow) []probe {
+	var probes []probe
+	for _, a := range rows {
+		for _, b := range rows {
+			probes = append(probes, probeCompareExactRoutes(a, b))
+		}
+	}
+	return probes
+}
+
 func probeOperation(rules Rules, g Grant, r *Request) probe {
 	return probe{Call: map[string]any{"fn": "Operation", "rules": rules, "grant": g, "request": r}, Answer: Operation(rules, g, r)}
 }
@@ -182,6 +199,7 @@ func caseProbes(c wireCase) []probe {
 		probes = append(probes, probeKind(rules, k.Name), probeCheckKind(k), probeHeaderNames(k),
 			probeHostBound(k.Hosts, r.ConnectHost), probeAllowHosts(k.Allow), probeSwapForScan(k, g.Placeholder, r))
 		probes = append(probes, probeCanonicalScope(k))
+		probes = append(probes, probeRowOrders(k.Allow)...)
 		for _, row := range k.Allow {
 			probes = append(probes, probeCheckRow(row), probePathUnder(row.PathPrefix, r))
 		}
@@ -512,6 +530,120 @@ func (c exactRouteTrial) caseFor(onProfile bool) wireCase {
 
 const exactSeedPrefix = "exact:"
 
+// queryPool is the raw queries an exact row requires and a request carries: none, one parameter,
+// another value of it, two parameters, an escaped byte, a method override parameter and a
+// repeated parameter.
+var queryPool = []string{"", "view=full", "view=summary", "a=1&b=2", "view=%66ull", "_method=DELETE", "view=full&view=full"}
+
+// exactRow draws a form of row: row itself one draw in two; an exact row three draws in eight,
+// its exact path row's prefix or a pick of pathPool where it has none, with an unset query, an
+// empty one or a pick of queryPool; and otherwise a row Validate and CheckRow refuse, with both
+// paths, with neither or with a query beside a prefix.
+func (s *src) exactRow(row Allow) Allow {
+	switch d := s.u8() % 16; {
+	case d < 8:
+		return row
+	case d < 14:
+		path := row.PathPrefix
+		if path == "" {
+			path = s.pick(pathPool)
+		}
+		row.PathPrefix, row.PathExact = "", path
+		switch s.u8() % 3 {
+		case 1:
+			row.QueryExact = NewExactQuery("")
+		case 2:
+			row.QueryExact = NewExactQuery(s.pick(queryPool))
+		}
+	default:
+		switch s.u8() % 3 {
+		case 0:
+			row.PathExact = s.pick(pathPool)
+		case 1:
+			row.PathPrefix, row.PathExact = "", ""
+		default:
+			row.QueryExact = NewExactQuery(s.pick(queryPool))
+		}
+	}
+	return row
+}
+
+// exactRows is rows with each row redrawn by exactRow, in a new slice; a nil list stays nil.
+func (s *src) exactRows(rows []Allow) []Allow {
+	if rows == nil {
+		return nil
+	}
+	out := make([]Allow, len(rows))
+	for i, row := range rows {
+		out[i] = s.exactRow(row)
+	}
+	return out
+}
+
+// exactRequest points a copy of r at one exact row of rows two draws in three: the row's method,
+// its exact path, or that path with a segment or a character after it, and the row's query,
+// another pick of queryPool or none. A nil request stays nil.
+func (s *src) exactRequest(r *Request, rows []Allow) *Request {
+	var exact []Allow
+	for _, row := range rows {
+		if row.PathExact != "" {
+			exact = append(exact, row)
+		}
+	}
+	if r == nil || len(exact) == 0 || s.u8()%3 == 0 {
+		return r
+	}
+	out := *r
+	out.Headers = slices.Clone(r.Headers)
+	row := exact[int(s.u8())%len(exact)]
+	out.Method, out.Path = row.Method, row.PathExact
+	switch s.u8() % 4 {
+	case 1:
+		out.Path += "/x"
+	case 2:
+		out.Path += "s"
+	}
+	out.RawPath = out.Path
+	switch s.u8() % 3 {
+	case 0:
+		out.Query, _ = row.QueryExact.Value()
+	case 1:
+		out.Query = s.pick(queryPool)
+	default:
+		out.Query = ""
+	}
+	return &out
+}
+
+// exactCase is c with the rows of its kinds, bindings and inline rules redrawn by exactRow and
+// its request pointed at one of the exact rows by exactRequest. It reads data again after its
+// first byte, so a committed seed keeps what it means for genCase.
+func exactCase(c wireCase, data []byte) wireCase {
+	s := &src{b: data}
+	s.u8()
+	rules := Rules{Kinds: make([]Kind, len(c.Rules.Kinds)), Names: make([]Binding, len(c.Rules.Names))}
+	var rows []Allow
+	for i, k := range c.Rules.Kinds {
+		k.Allow = s.exactRows(k.Allow)
+		rules.Kinds[i] = k
+		rows = append(rows, k.Allow...)
+	}
+	for i, b := range c.Rules.Names {
+		b.Allow = s.exactRows(b.Allow)
+		rows = append(rows, b.Allow...)
+		if b.Inline != nil {
+			inline := *b.Inline
+			inline.Allow = s.exactRows(inline.Allow)
+			b.Inline = &inline
+			rows = append(rows, inline.Allow...)
+		}
+		rules.Names[i] = b
+	}
+	c.Rules = rules
+	c.Request = s.exactRequest(c.Request, rows)
+	return c
+}
+
 func genCase(data []byte) wireCase {
 	s := &src{b: data}
 	if draws, ok := bytes.CutPrefix(data, []byte(exactSeedPrefix)); ok {
@@ -601,7 +733,9 @@ func FuzzAirlock(f *testing.F) {
 	}
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		compare(t, genCase(data))
+		c := genCase(data)
+		compare(t, c)
+		compare(t, exactCase(c, data))
 	})
 }
 

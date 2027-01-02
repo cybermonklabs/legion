@@ -1,4 +1,4 @@
-# go-covers-starts-with: Covers holds a row to an old row by a plain starts-with instead of
+# go-covers-starts-with: Covers holds a row to an old prefix row by a plain starts-with instead of
 # prefixOK, so a profile row of "/storage-limitX" passes a kind row of "/storage-limit", another
 # route. The negative control of check v-compare. Caught by the comparison over the committed
 # seed corpus (FuzzKindProfiles): the Lean copy still refuses a row beside the "/" boundary.
@@ -6,12 +6,12 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/airlock.go
 +++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
-@@ -509,7 +509,7 @@
- 		return true
+@@ -592,7 +592,7 @@
+ 	if a.PathExact != "" {
+ 		return a.PathExact == row.PathExact && (!a.QueryExact.set || a.QueryExact == row.QueryExact)
  	}
- 	for _, o := range old {
--		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && prefixOK(o.PathPrefix, row.PathPrefix) &&
-+		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && strings.HasPrefix(row.PathPrefix, o.PathPrefix) &&
- 			(o.Operation == "" || o.Operation == row.Operation) {
- 			return true
- 		}
+-	return prefixOK(a.PathPrefix, row.path())
++	return strings.HasPrefix(row.path(), a.PathPrefix)
+ }
+ 
+ func Outside(old, rows []Allow) []Allow {

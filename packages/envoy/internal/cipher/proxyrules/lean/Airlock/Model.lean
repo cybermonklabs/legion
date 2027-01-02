@@ -710,21 +710,10 @@ def checkWays : List String → List String → Option String
     else if seen.contains w then some s!"ways names {goQuote w} twice"
     else checkWays (w :: seen) ws
 
-def legionFullSuiteStatusPrefix : String := "/repos/cybermonklabs/legion/statuses/"
-
-def checkRow (a : Allow) : Option String :=
-  if a.operation.isEmpty then none
-  else if a.operation == "legion-full-suite-status" then
-    if a.method == "POST" && a.pathPrefix == legionFullSuiteStatusPrefix then none
-    else some s!"allow row {a.method} {a.pathPrefix} names {a.operation}, which requires POST {legionFullSuiteStatusPrefix}"
-  else if a.operation == "query" then
-    if a.method == "POST" then none
-    else some s!"allow row {a.method} {a.pathPrefix} names the operation {a.operation}, which a GraphQL request carries on a POST alone"
-  else some s!"allow row {a.method} {a.pathPrefix} names the unknown operation {goQuote a.operation}"
-
+/-- One row of `CheckKind`'s loop: a kind's row names no host, and then `CheckRow` takes it. -/
 def checkKindRow (a : Allow) : Option String :=
   if (a.host.getD "").isEmpty then checkRow a
-  else some s!"allow row {a.method} {a.pathPrefix} names the host {goQuote (a.host.getD "")}: a kind's row binds every host of its kind, and only a profile's row names one"
+  else some s!"allow row {a.method} {allowPath a} names the host {goQuote (a.host.getD "")}: a kind's row binds every host of its kind, and only a profile's row names one"
 
 /-- Go's `CheckKind`'s `max_grant` rule: a `max_grant` that `time.ParseDuration` refuses or reads
 as less than a second. -/

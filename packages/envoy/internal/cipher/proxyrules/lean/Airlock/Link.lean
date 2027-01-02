@@ -20,14 +20,22 @@ open LeanWire
 
 /-! ## Reading the Go types -/
 
+/-- One row. `pathPrefix`, `pathExact`, `host` and `operation` are `omitempty` in Go, so an absent
+key is the empty string. `queryExact` is Go's `ExactQuery`, written `omitzero`: an absent key is an
+unset query and a string is a set one, the empty string included. -/
 def readAllow (j : J) (at_ : String) : Except String Allow := do
   let host ← match j.get "host" with
     | .null => pure none
     | .str h => pure (some h)
     | _ => throw s!"{at_}.host: expected a string"
+  let queryExact ← match j.get "queryExact" with
+    | .null => pure none
+    | .str q => pure (some q)
+    | _ => throw s!"{at_}.queryExact: expected a string"
   return { method := ← (j.get "method").str? s!"{at_}.method",
-           pathPrefix := ← (j.get "pathPrefix").str? s!"{at_}.pathPrefix",
-           host, operation := ← (j.get "operation").strOr s!"{at_}.operation" }
+           pathPrefix := ← (j.get "pathPrefix").strOr s!"{at_}.pathPrefix",
+           pathExact := ← (j.get "pathExact").strOr s!"{at_}.pathExact",
+           queryExact, host, operation := ← (j.get "operation").strOr s!"{at_}.operation" }
 
 def readStr (j : J) (at_ : String) : Except String String := j.str? at_
 
@@ -101,7 +109,9 @@ private def readOperationRequest (rules : Rules) (g : Grant) (j : J) (at_ : Stri
 
 def allowJ (a : Allow) : J :=
   let host := a.host.getD ""
-  .object [("method", .str a.method, true), ("pathPrefix", .str a.pathPrefix, true),
+  .object [("method", .str a.method, true), ("pathPrefix", .str a.pathPrefix, !a.pathPrefix.isEmpty),
+    ("pathExact", .str a.pathExact, !a.pathExact.isEmpty),
+    ("queryExact", .ofOption .str a.queryExact, a.queryExact.isSome),
     ("host", .str host, !host.isEmpty), ("operation", .str a.operation, !a.operation.isEmpty)]
 
 def kindJ (k : Kind) : J :=
@@ -136,6 +146,9 @@ def dispatch (call : J) : Except String J := do
   | "CheckRow" => return errorJ (checkRow (← arg "row" readAllow))
   | "ShellName" => return .bool (shellName (← arg "name" readStr))
   | "CanonicalScope" => return kindJ (canonicalScope (← arg "kind" readKind))
+  | "CompareExactRoutes" =>
+    let order := compareExactRoutes (← arg "a" readAllow) (← arg "b" readAllow)
+    return .num (match order with | .lt => -1 | .eq => 0 | .gt => 1)
   | "Operation" =>
     let rules ← arg "rules" readRules
     let grant ← arg "grant" readGrant
