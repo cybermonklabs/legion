@@ -127,14 +127,14 @@ func TestNormalMixStillSendsSessionMessages(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agents/session-1/messages" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/api/v1/agents/pane%2F1/messages" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.EscapedPath())
 		}
 		calls.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"session-1"},
+	st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"pane/1"},
 		lg: newLogger("test", io.Discard)}
 	st.mix = newMixRun(&mixSetup{}, st.lg)
 	st.openWindow(time.Now())
