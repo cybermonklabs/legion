@@ -19,6 +19,7 @@ import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
+import { loadTodaysFrame } from "../features/issue-page/todays-frame-load";
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { loadDialogParts } from "../features/shell/dialog-parts-store";
@@ -43,6 +44,7 @@ expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
 await loadDialogParts();
+await loadTodaysFrame();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
