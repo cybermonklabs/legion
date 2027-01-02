@@ -32,6 +32,7 @@ interface Child {
 export interface AgentStreamChildrenOptions {
   readonly describeTools?: (record: string) => AgentStreamToolDescriber;
   readonly describeFailure?: AgentStreamFailureDescriber;
+  readonly ended?: (record: string) => boolean;
 }
 
 export class AgentStreamChildren {
@@ -40,10 +41,12 @@ export class AgentStreamChildren {
   readonly #paged = new Set<Child>();
   readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
   readonly #describeFailure: AgentStreamFailureDescriber | undefined;
+  readonly #ended: ((record: string) => boolean) | undefined;
 
   constructor(options: AgentStreamChildrenOptions = {}) {
     this.#describeTools = options.describeTools;
     this.#describeFailure = options.describeFailure;
+    this.#ended = options.ended;
   }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
@@ -124,6 +127,9 @@ export class AgentStreamChildren {
         `${CHILD_PREFIX}${child.token}.`
       );
       child.pages = { publisher, sessionID };
+    }
+    if (this.#ended?.(child.record) === true) {
+      child.pages.publisher.hostJobs(sessionID, () => [], true);
     }
     child.pages.publisher.noteViewer();
     return child.pages.publisher;

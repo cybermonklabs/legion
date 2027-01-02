@@ -1,5 +1,4 @@
 import { PersonAvatar } from "@legion/design/forms";
-import { CONTROL_TARGET } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
@@ -9,10 +8,8 @@ import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/c
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "./badge-select";
@@ -63,14 +60,19 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? `${badgeSelectHeaderWrapper} gap-2` : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={
+          variant === "header"
+            ? `${badgeSelectHeaderWrapper} gap-2`
+            : page === null
+              ? badgeSelectWrapper
+              : badgeSelectPageWrapper
+        }
         {...badgeReachHandlers(() => setWanted(true))}
       >
         {variant === "header" && assignee !== null ? (
           <PersonAvatar solid value={{ kind: "person", name: assignee }} />
         ) : null}
         <PeoplePicker
-          chevron={false}
           disabled={disabled}
           label={assigneeControlName(issueKey)}
           mode="single"
@@ -81,11 +83,7 @@ export function AssigneeControl({
           open={open}
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
           rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
-          triggerClassName={
-            variant === "header"
-              ? `${badgeSelectHeaderTrigger} ${CONTROL_TARGET}`
-              : badgeSelectPageTrigger
-          }
+          triggerLook="bare"
           value={value}
           wanted={wanted}
         >
