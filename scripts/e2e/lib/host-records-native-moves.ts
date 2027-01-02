@@ -133,7 +133,9 @@ async function comesByTheRelay(session: NativeSession, words: string): Promise<v
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
   const frames = relayFrames(session, [session.id()], [words]);
   const isSettled = await session.relay.settled(session.id(), words).then(() => true, () => false);
-  const copies = (await (await storesOf(session)).entries("ENVOY_MAILBOXES", words, "notifications.envoy.mailbox.")).length;
+  // Another session that follows the same topic has a copy of its own, and the services' own check leaves such a one.
+  const stores = await storesOf(session);
+  const copies = (await stores.copies(words)).length + (await stores.entries("ENVOY_MAILBOXES", words, "notifications.envoy.mailbox.role.")).length;
   note(session, "native-relay-arrival", { words, afterMs, relayFrames: frames, isSettled, copies });
   assert(frames > 0 && isSettled, `The session did not take ${words} from the relay: ${frames} frames, answered: ${isSettled}`);
   assert.equal(copies, 0, `A mailbox of native also holds ${words}`);
