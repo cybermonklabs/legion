@@ -629,49 +629,54 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 			directPostRequestKeysStep: {"the answer kept for the broadcast"},
 		}},
 	} {
-		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
-			t.Run(state.name+"/without "+without, func(t *testing.T) {
-				t.Parallel()
-				database := openMigratedTestStore(t, before)
-				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
-				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
-				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
-				}
-				changeRow(t, database, unpauseKeyFill)
-				writeOlderDirectPosts(t, database)
-				migrateAbove(t, database, before, latestVersion)
-				var paused bool
-				if err := database.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != state.ended {
-					t.Errorf("the migration leaves the fill paused %t (%v), want %t", paused, err, state.ended)
-				}
-				changeRow(t, database, unpauseKeyFill)
-				copyMovedPostWriters(t, database, 0)
-				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
-				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
-					t.Fatal(err)
-				}
-				for _, row := range namesDirectPost {
-					var held bool
-					if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
-						from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
-						t.Fatalf("read %s: %v", row.name, err)
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			seeded := openMigratedTestStore(t, before)
+			changeRow(t, seeded, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
+			changeRow(t, seeded, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
+			if state.ended {
+				changeRow(t, seeded, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+			}
+			changeRow(t, seeded, unpauseKeyFill)
+			writeOlderDirectPosts(t, seeded)
+			migrateAbove(t, seeded, before, latestVersion)
+			var paused bool
+			if err := seeded.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != state.ended {
+				t.Errorf("the migration leaves the fill paused %t (%v), want %t", paused, err, state.ended)
+			}
+			changeRow(t, seeded, unpauseKeyFill)
+			copyMovedPostWriters(t, seeded, 0)
+			seeded.Pool.Close()
+			for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
+				t.Run("without "+without, func(t *testing.T) {
+					t.Parallel()
+					database := openTemplateCopy(t, adminDatabaseURL(t), seeded.Pool.Config().ConnConfig.Database)
+					fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
+					if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+						t.Fatal(err)
 					}
-					if lacks := slices.Contains(state.lacks[without], row.name); held == lacks {
-						t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
+					for _, row := range namesDirectPost {
+						var held bool
+						if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
+							from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
+							t.Fatalf("read %s: %v", row.name, err)
+						}
+						if lacks := slices.Contains(state.lacks[without], row.name); held == lacks {
+							t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
+						}
 					}
-				}
-				if without != directPostsStep {
-					requireDirectPostsStep(t, database, "without "+without, without == "no step")
-				}
-				if without == "no step" {
-					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
-					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
-						t.Errorf("a second pass over every step writes %d rows, want none", written)
+					if without != directPostsStep {
+						requireDirectPostsStep(t, database, "without "+without, without == "no step")
 					}
-				}
-			})
-		}
+					if without == "no step" {
+						requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+						if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
+							t.Errorf("a second pass over every step writes %d rows, want none", written)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
