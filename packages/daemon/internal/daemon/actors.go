@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -70,11 +73,29 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	move, err := readActorMove(cfg, block)
-	if err != nil {
+	start := actorStartInput(cfg, block)
+	if start.OMPModels, err = readActorModelRoutes(block); err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators, move: move}, nil
+	return actorReads{block: block, verifier: verifier, start: start, operators: operators}, nil
+}
+
+// readActorModelRoutes reads the operator's Oh My Pi model-routes file that the block names, which
+// each Oh My Pi start in an actor copies. Config refuses an actors block that names none; a block
+// built in code with none gets none, and its Oh My Pi starts write no models.yml.
+func readActorModelRoutes(block *config.Actors) (actorstart.OMPModels, error) {
+	if block.ModelRoutesFile == "" {
+		return actorstart.OMPModels{}, nil
+	}
+	data, err := os.ReadFile(block.ModelRoutesFile)
+	if err != nil {
+		return actorstart.OMPModels{}, fmt.Errorf("runtime.actors.model_routes_file: %w", err)
+	}
+	models, err := actorstart.ParseOMPModels(data, block.Egress.ModelGateway.Origin())
+	if err != nil {
+		return actorstart.OMPModels{}, fmt.Errorf("runtime.actors.model_routes_file %s: %w", block.ModelRoutesFile, err)
+	}
+	return models, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -360,6 +381,17 @@ type actorOwners struct {
 }
 
 var _ actors.Owners = actorOwners{}
+
+// OweResume writes a wake of the quiet key, an issue or the controller's claim token, into the live owner record of its
+// actor in the wake's transaction tx, and answers whether the record owes the actor's resume now
+// (store.OweActorResume).
+func (a actorOwners) OweResume(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	kind, owner := store.ActorOwnerIssue, key
+	if claim.Token(key).IsController() {
+		kind, owner = store.ActorOwnerController, a.project
+	}
+	return a.st.OweActorResume(ctx, tx, a.project, kind, owner)
+}
 
 func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
 	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{

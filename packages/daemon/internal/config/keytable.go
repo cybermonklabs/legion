@@ -334,12 +334,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
-			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. This release refuses a non-empty list: no runtime of this daemon keeps a selected issue's workspace for a Codex implementer of that issue alone. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and its request tags with `LEGION_CODEX_TAGS_COMMAND` as `worker_backends` says.",
+			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. The Codex thread lives on the issue's volume, so the key needs a runtime that keeps that volume for the issue's life: actors, where each issue's actor keeps its volume until the issue's cleanup, so a selected issue needs nothing more of its own; the tmux runtime refuses it. `runtime.actors.env` must name the gateway by an https `LEGION_CODEX_BASE_URL`, because each actor's model token goes to it. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and its request tags with `LEGION_CODEX_TAGS_COMMAND` as `worker_backends` says.",
 			Read:        readCodexIssues,
 		},
 		{
 			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, or `claude`; Codex is refused. With `implementer` listed, `codex_issues` must be empty. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Each such agent presents the token of `dispatch_token_file` to Dispatch. Under tmux, for a role on Claude Code, the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, or `claude`; Codex is refused. With `implementer` listed, `codex_issues` must be empty. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Under `runtime.actors` the controller runs on Oh My Pi only. Each such agent presents the token of `dispatch_token_file` to Dispatch. Under tmux, for a role on Claude Code, the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
 			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{
@@ -397,12 +397,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
-			Description: "How many issues may hold an open pod-update round at once, a round being the ask, to each role of its issue that it waits for, to push its work, let its subagents and background jobs finish or stop them, push what they made and wait.",
+			Description: "How many issues may hold an open pod-update round at once, a round being the ask, to each role of its issue that it waits for, to push its work, let its subagents and background jobs finish or stop them, push what they made and wait. Refused unless the runtime is `kubernetes`: no other runtime runs a pod for a round to replace.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateMaxOpenRounds = v }),
 		},
 		{
 			Name: "pod_update_rounds_per_minute", Default: "no limit at all: a sweep opens as many rounds as it has issues for", RequiredBy: "no",
-			Description: "How many pod-update rounds one sweep of the daemon opens; a sweep within 50 seconds of the last opening opens none.",
+			Description: "How many pod-update rounds one sweep of the daemon opens; a sweep within 50 seconds of the last opening opens none. Refused unless the runtime is `kubernetes`: no other runtime runs a pod for a round to replace.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateRoundsPerMinute = v }),
 		},
 		{
@@ -684,6 +684,8 @@ var nestedKeys = []memberGroup{
 			Description: "The clean absolute path, in the daemon's own pod, of the file that holds the project's actor database login for its own session database, one line `postgres://` URL: the daemon reads it at each role start, so a rotation reaches the next start, and sends it with the start to the role's launcher, which writes it at `session_dsn_file`. A start whose file is missing, empty or more than one line is refused, and no log or error holds the URL."},
 		{Name: "env", Default: "an actor's roles are told only what the runtime tells them", RequiredBy: "no",
 			Description: "Plain variables every role of an actor is told: the model route's `PI_CONFIG_FILES` and endpoint settings among them. A credential-shaped name is refused: an actor's roles sign in with its actor token."},
+		{Name: "model_routes_file", Default: "none: a block that names no file is refused", RequiredBy: "yes",
+			Description: "The clean absolute path, in the daemon's own pod, of the operator's Oh My Pi model-routes file (`models.yml`): a top-level `providers` mapping, each provider a mapping that names its `baseUrl`. The daemon reads it at boot and refuses to start while it is missing, is not such a file, names a provider with no `baseUrl`, or names a `baseUrl` (of a provider, a model or a model override) whose host and port are not `egress.model_gateway`, the one model host an actor's egress passes. Each Oh My Pi start in an actor writes its own copy, every other key kept, at `/home/legion/.omp/profiles/legion/agent/models.yml` in the role's own home before Oh My Pi starts: each provider's and model's `apiKey` is the command that GETs `token_routes.model_gateway`'s actor token, and a header whose value was the provider's `apiKey` is that command too. A change reaches the starts after the daemon's next boot. Every actors project names it: only Oh My Pi may run the architect, so every project runs Oh My Pi."},
 		{Name: "plugins", Default: "a relaunch installs the pair the release workflow linked into this binary", RequiredBy: "no",
 			Description: "The exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into an actor's role, in place of the template image's own copies."},
 		{Name: "actor_token_issuers", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
@@ -801,7 +803,7 @@ var nestedKeys = []memberGroup{
 		{Name: "prices", Default: "none: a block that names a provider and prices no model is refused", RequiredBy: "when `providers` names a provider",
 			Description: "The USD price per million tokens of each model the loop may answer on, by the id its conversation names (`<provider>/<model>`), at least one and each a model of a provider `providers` names; a conversation on a model with no price is not answered on (`no_price`)."},
 		{Name: "conversation_store", Default: "none: the loop reads each conversation where the runtime keeps it", RequiredBy: "no",
-			Description: "The daemon's own way into the database the conversations live in. `runtime: tmux` refuses the block, and so does `runtime: actors` in this release."},
+			Description: "The daemon's own way into the database the conversations live in. `runtime: tmux` and `runtime: actors` refuse the block, since under both the daemon reads every conversation from the database the runtime names (`runtime.tmux.session_dsn_file`, `runtime.actors.daemon_session_dsn_file`)."},
 		{Name: "bounds", Default: "every bound at its own default", RequiredBy: "no",
 			Description: "The loop's limits: per answer its time, its model calls and each call's output tokens; per `gh` or `dispatch` call its time and how much of its output the model reads; the calls of each tool per answer; conversations answered at once; and USD the project spends a UTC day."},
 		{Name: "web_search", Default: "none: the loop offers no `web_search` tool", RequiredBy: "no",

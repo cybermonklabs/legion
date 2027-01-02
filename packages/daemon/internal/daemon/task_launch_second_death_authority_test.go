@@ -117,6 +117,14 @@ func TestANativeTaskRecoversItsNoticeAfterAnUnstartedCheckout(t *testing.T) {
 }
 
 func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.T) {
+	testTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t, sandboxTaskRun)
+}
+
+// testTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch has the recovery process of a task start at
+// its place under a launcher, lose its checkout there, and pass the claim's recovery notice on to the
+// next launch, once its exact process end is restored.
+func testTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.T, place taskRunPlace) {
+	t.Helper()
 	t.Parallel()
 	for _, fromProbe := range []bool{false, true} {
 		name := "claim process end"
@@ -126,30 +134,25 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newSecondDeathRepair(t, func(_ *issueRig, builder *specs) {
-				builder.runtimeName = "kubernetes"
+				builder.runtimeName = place.name
 			})
-			f.rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: f.rig.rt}}
+			f.rig.sup.deps.Runtime = place.runtime(f.rig.rt)
 			f.rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 			loc := func(generation uint64) runtime.Locator {
-				return runtime.Locator{
-					Claim: f.second.Claim, Runtime: runtime.RuntimeSandbox,
-					Incarnation: runtime.SandboxIncarnation("recovery-pod", generation),
-					Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: "recovery-pod",
-						Container: runtime.IssuePodContainer, Generation: generation},
-				}
+				return place.at(f.second.Claim, f.dead.Role, generation)
 			}
 			spawns := f.spawns()
 			scriptPreparedSandboxSpawn(f.rig.rt, loc(f.dead.Generation+1))
 			f.reconcile("spawn the recovery replacement before the launcher opens its checkout")
 			spawned, live := f.latest(), f.persisted()
 			if f.spawns() != spawns+1 || spawned.Launch != 3 || spawned.ProcessLocator == nil ||
-				spawned.ProcessGeneration <= f.dead.Generation || spawned.ProcessLocator.Sandbox == nil ||
+				spawned.ProcessGeneration <= f.dead.Generation || !reflect.DeepEqual(*spawned.ProcessLocator, loc(spawned.ProcessGeneration)) ||
 				spawned.Session != "" || spawned.RecoveryNotice != f.notice || live.State != supervise.StateLaunching {
-				t.Fatalf("expected a new, unregistered Sandbox process under the standalone notice, got launch %+v, state %s", spawned, live.State)
+				t.Fatalf("expected a new, unregistered process in %s under the standalone notice, got launch %+v, state %s", place.says, spawned, live.State)
 			}
 			start := f.rig.rt.CallsOf("Spawn")[spawns].Spec
 			if start.TaskWorktree == nil || start.TaskWorktree.Name == "" || start.TaskWorktree.Revision != secondDeathHead {
-				t.Fatalf("the issued Sandbox start has worktree %+v, want an assignment at %s", start.TaskWorktree, secondDeathHead)
+				t.Fatalf("the start issued in %s has worktree %+v, want an assignment at %s", place.says, start.TaskWorktree, secondDeathHead)
 			}
 			f.snapshot.Attempts[0].Launches[1].Retired = true
 			f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{
@@ -180,12 +183,10 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 			}
 			if fromProbe {
 				foreign := death
-				wrong := *foreign.Locator.Sandbox
-				wrong.Name = "foreign-sandbox"
-				foreign.Locator.Sandbox = &wrong
+				foreign.Locator = runElsewhere(death.Locator)
 				err := f.w.recordObservedTaskLaunchExit(f.ctx, spawned, foreign)
 				if err == nil {
-					t.Error("the checkout observation with a foreign Sandbox locator was accepted")
+					t.Errorf("the checkout observation in %s was accepted for the process in %s", foreign.Locator.Label(), place.says)
 				} else if !errors.Is(err, store.ErrTaskCustodyChanged) {
 					t.Fatal(err)
 				} else if err := f.w.recordObservedTaskLaunchExit(f.ctx, spawned, death); err != nil {
@@ -208,8 +209,7 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				t.Fatalf("a different recovery notice reached confirmation or spawn: launch=%+v confirms=%d", held, f.client.confirms[4])
 			}
 			f.markRecovery(f.notice)
-			foreign := loc(spawned.ProcessGeneration)
-			foreign.Sandbox.Name = "foreign-sandbox"
+			foreign := runElsewhere(loc(spawned.ProcessGeneration))
 			if _, err := f.st.Pool().Exec(f.ctx, `update task_agent_launches set process_locator = $2 where binding_id = $1`,
 				ended.BindingID, foreign); err != nil {
 				t.Fatal(err)
@@ -217,7 +217,7 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 			if err := f.st.MarkTaskRecoveryNotice(f.ctx, held, f.notice); !errors.Is(err, store.ErrTaskCustodyChanged) {
 				t.Fatalf("the store accepted a foreign process locator: %v", err)
 			}
-			f.reconcile("refuse a different Sandbox locator even when its notice matches")
+			f.reconcile("refuse a process in another pod or actor even when its notice matches")
 			if f.client.confirms[4] != 0 || f.spawns() != spawns+1 {
 				t.Fatal("a foreign process reached confirmation or spawn")
 			}
@@ -226,7 +226,7 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				t.Fatal(err)
 			}
 			scriptPreparedSandboxSpawn(f.rig.rt, loc(spawned.ProcessGeneration+1))
-			f.t.Logf("launch %d recorded its exact Sandbox locator and retired as %s while holding %s", spawned.Launch, report.CheckoutMismatch, f.notice)
+			f.t.Logf("launch %d recorded its exact locator in %s and retired as %s while holding %s", spawned.Launch, place.says, report.CheckoutMismatch, f.notice)
 			f.reconcile("the exact checkout is restored and its recovery notice can continue")
 			next, current := f.latest(), f.persisted()
 			if next.Launch != 4 || next.BindingID != held.BindingID || next.TeamRun != spawned.TeamRun ||

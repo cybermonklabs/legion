@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Under runtime actors, a task's start in an actor now binds its launch, as a start in a pod does.
+  Before, the daemon refused the actor's locator when it bound the start that the actor prepared, so
+  no task could start in an actor. The daemon's boot now also restores and ends a task start that it
+  prepared in an actor and did not record, and a task process in an actor whose launcher could not
+  prepare its checkout now ends its launch with no process and passes the recovery notice on to the
+  next launch. Each of these took only a pod's locator before.
+time: 2027-01-02T06:13:11Z
+custom:
+  Issue: INFRA-9380

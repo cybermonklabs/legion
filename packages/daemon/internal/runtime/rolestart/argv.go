@@ -6,19 +6,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func pluginsRoot(stateHome string) string {
-	return stateHome + "/legion-plugins"
+	return launcher.RolePluginsRoot(stateHome)
 }
 
 // PluginGenDir is the directory that the start script of the generation installs the role's
-// plugins into.
+// plugins into (launcher.RolePluginGenDir).
 func PluginGenDir(stateHome string, generation uint64) string {
-	return pluginsRoot(stateHome) + "/" + shimwire.GenerationDir(generation)
+	return launcher.RolePluginGenDir(stateHome, generation)
 }
 
 func bunSpec(pkg, source string) string {

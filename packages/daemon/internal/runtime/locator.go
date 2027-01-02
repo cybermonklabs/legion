@@ -208,6 +208,21 @@ func (l Locator) LauncherGeneration() (uint64, bool) {
 	return 0, false
 }
 
+// SameLauncherRun says whether l and o name one run of one launcher: the same pod member, or the same
+// actor and role generation. The claim names the role an actor's run takes, so the role is not
+// compared: a search after a restart names it from the claim's slot (actors.Runtime.FindTaskProcess),
+// where the start named the claim's role. A pane, or no member, names no launcher's run.
+func (l Locator) SameLauncherRun(o Locator) bool {
+	switch {
+	case l.Sandbox != nil:
+		return o.Sandbox != nil && *l.Sandbox == *o.Sandbox
+	case l.Actor != nil:
+		a, b := l.Actor, o.Actor
+		return b != nil && a.Atespace == b.Atespace && a.Name == b.Name && a.UID == b.UID && a.RoleGeneration == b.RoleGeneration
+	}
+	return false
+}
+
 func SandboxIncarnation(podUID string, generation uint64) string {
 	return podUID + "/" + strconv.FormatUint(generation, 10)
 }

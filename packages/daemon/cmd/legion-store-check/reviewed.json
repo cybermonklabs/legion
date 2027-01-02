@@ -551,6 +551,11 @@
       "effect": "adds"
     },
     {
+      "name": "actor_owner_quiet_opens",
+      "sha256": "955dce918b6a77e2737666c7ffcfd0c847cd574b23ba87c94edc00dd83f28a27",
+      "effect": "adds"
+    },
+    {
       "name": "sandbox_moves",
       "sha256": "1d9ce1f93e7fe31d051471963ec01d2456914168731612e22c4a10e6201ecb6d",
       "effect": "adds"

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -50,6 +51,15 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
+	}
+	// The quiet decision of the agent's actor takes the wake: the wake's transaction writes it into the actor's owner
+	// record, so that an actor that sleeps, or is in a transition, resumes, also after the daemon stops. The key is the
+	// one that the quiet decision keys the actor by: the issue of an issue role, or the controller's claim token.
+	key, ok := runtime.QuietKey(named.Token)
+	if ok && e.cfg.IssueWake != nil {
+		if err := e.cfg.IssueWake(ctx, tx, key); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if woke, err := e.sessionWake(ctx, tx, named, fact); err != nil || woke {
 		return intake.Result{}, err

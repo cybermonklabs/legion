@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Under runtime actors, a task start that the daemon prepared in an actor and never recorded no longer
+  holds its launch for ever after a restart. The actor runtime now prepares each task start with the
+  connection of the role's launcher and reads such a start at boot, as the Agent Sandbox runtime reads
+  one prepared in a pod: when the same launcher, on a later connection, holds no start of that
+  generation and proves its scope ended, or the actor is gone, the boot clears the launch and the task
+  can start again. Before, the boot retried the launch at each sweep and told only its log.
+time: 2027-01-02T08:37:24Z
+custom:
+  Issue: INFRA-9380

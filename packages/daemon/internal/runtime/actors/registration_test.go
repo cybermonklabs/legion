@@ -456,6 +456,11 @@ func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
 	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || called {
 		t.Errorf("ReplacePod = %v with its due check called %t; want runtime.ErrNoPodReplacement naming %s and no call", err, called, spec.Claim)
 	}
+	// Nor does it list the project's pods, so the daemon refuses a project release under it, and
+	// config refuses pod_update_grace_minutes, which bounds a release, with the round limits.
+	if _, lists := any(g.r).(runtime.ProjectPods); lists {
+		t.Errorf("the actor runtime is a runtime.ProjectPods; a project release would move its pods, and config's refusal of the pod-update keys under runtime actors (checkPodUpdateRuntime) must go")
+	}
 }
 
 // A task's start in an issue's actor keeps the actor the daemon selected. The runtime places a task
@@ -1571,5 +1576,114 @@ func TestTheOwnerReadsNoActorOverItsLife(t *testing.T) {
 	}
 	if reads := g.reads.Load(); reads != 1 {
 		t.Fatalf("control: one ListActors on the runtime's connection counted %d reads, want one", reads)
+	}
+}
+
+// After a daemon restart, the actor runtime reads what became of a task start it prepared in an actor
+// and whose process the claim did not record (runtime.PreparedTaskPodReader), as the Agent Sandbox
+// runtime reads one prepared in a pod. The start is prepared with the connection of the role's
+// launcher (PreparedOn), which the recorded locator does not keep. It is found while the launcher runs
+// its generation. A generation that never started is neither found nor absent on the connection it was
+// prepared on, and the same launcher on a later connection with no start of it proves it absent by a
+// stop that proves its scope ended. The controls: a start prepared with no connection proves nothing
+// there, and an actor with no owner record is absent. Before, the runtime read no prepared start, and
+// the daemon's boot held such a launch bound for ever (boot_relaunch.go readPreparedTaskStarts).
+func TestAPreparedTaskStartInAnActorIsReadAfterARestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-1"
+	reader, reads := any(g.r).(runtime.PreparedTaskPodReader)
+	if !reads {
+		t.Fatal("the actor runtime is no runtime.PreparedTaskPodReader, so the daemon's boot reads no task start prepared in an actor")
+	}
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleArchitect, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	task := g.spec(testIssue, claim.RoleTester, 1)
+	task.TaskPodUID = owner.UID
+	var prepared runtime.Locator
+	task.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error { prepared = loc; return nil }
+	loc, err := g.r.Spawn(g.ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcherID := "role-" + string(claim.RoleTester) + "-" + owner.UID
+	if on := prepared.PreparedOn; on == nil || on.LauncherID != launcherID || on.ConnectionID == "" || on.PreparedAt.IsZero() || loc.PreparedOn != nil {
+		t.Fatalf("the start was prepared on %+v and recorded with %+v, want it prepared on a connection of the launcher %s and recorded with none",
+			prepared.PreparedOn, loc.PreparedOn, launcherID)
+	}
+	read := func(r runtime.PreparedTaskPodReader, loc runtime.Locator) (found, absent bool) {
+		t.Helper()
+		found, absent, err := r.ReadPreparedTaskStart(g.ctx, loc)
+		if err != nil {
+			t.Fatalf("ReadPreparedTaskStart(%s generation %d) = %v", loc.Claim, loc.Actor.RoleGeneration, err)
+		}
+		return found, absent
+	}
+	testwait.Until(t, "the read of the prepared start that its launcher runs", func() (bool, bool) {
+		found, absent := read(reader, prepared)
+		return found, found && !absent
+	})
+	never := prepared
+	later := *prepared.Actor
+	later.RoleGeneration = 2
+	never.Actor, never.Incarnation = &later, runtime.ActorIncarnation(owner.UID, 2)
+	if found, absent := read(reader, never); found || absent {
+		t.Errorf("a prepared start of a generation that never started, read on the connection it was prepared on, is found %t and absent %t, want neither", found, absent)
+	}
+
+	restarted, err := New(g.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := restarted.LauncherResolver()
+	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
+	if _, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
+		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue}); refusal != "" {
+		t.Fatalf("the restarted daemon refused the actor link that names its adoption: %s", refusal)
+	}
+	conn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(claim.RoleTester),
+		LauncherID: launcherID, ActivationUID: "act-1"})
+	if refusal != "" {
+		t.Fatalf("the restarted daemon refused the tester's launcher on its later connection: %s", refusal)
+	}
+	proofs := make(chan shimwire.LauncherStop, 4)
+	go func() {
+		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+		_ = writer.WriteFrame(shimwire.LauncherState{})
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			if frame, err := shimwire.Decode(line); err == nil {
+				if stop, ok := frame.(shimwire.LauncherStop); ok {
+					proofs <- stop
+					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true, ScopeEnded: true})
+				}
+			}
+		}
+	}()
+	if _, err := restarted.Launchers().Await(g.ctx, task.Claim, owner.UID); err != nil {
+		t.Fatal(err)
+	}
+	noConnection := prepared
+	noConnection.PreparedOn = nil
+	if found, absent := read(restarted, noConnection); found || absent {
+		t.Errorf("control: a start prepared with no connection is found %t and absent %t after the restart, want neither: nothing names the launcher's earlier connection", found, absent)
+	}
+	if found, absent := read(restarted, prepared); found || !absent {
+		t.Errorf("the prepared start that the tester's launcher, on its later connection, holds no start of is found %t and absent %t, want absent", found, absent)
+	}
+	if stop := testwait.Receive(t, "the stop that proves the prepared start's scope ended", proofs); !stop.ProveScope || stop.Generation != 1 {
+		t.Errorf("the launcher was sent the stop %+v, want one of generation 1 that proves its scope", stop)
+	}
+	gone := prepared
+	elsewhere := *prepared.Actor
+	elsewhere.UID = "uid-of-no-actor"
+	gone.Actor, gone.Incarnation = &elsewhere, runtime.ActorIncarnation(elsewhere.UID, 1)
+	if found, absent := read(restarted, gone); found || !absent {
+		t.Errorf("control: a prepared start in an actor with no owner record is found %t and absent %t, want absent", found, absent)
 	}
 }

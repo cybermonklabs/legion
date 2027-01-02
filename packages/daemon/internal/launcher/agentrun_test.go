@@ -54,6 +54,32 @@ func TestTheStateOfARunSaysThatItsLauncherHoldsAnEnd(t *testing.T) {
 	}
 }
 
+// The state of a run carries the run's work outside a turn as the runner tells it, so that the daemon starts an issue's
+// quiet period only when the last of it ends.
+//
+// Control (run first): a launcher that leaves any of the three out of its state fails a case.
+func TestTheStateOfARunCarriesItsWorkOutsideATurn(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+	for i, told := range []agentrun.State{
+		{Conversation: "ses-1", JobsRunning: true},
+		{Conversation: "ses-1", ResultWaiting: true},
+		{Conversation: "ses-1", WorkOwed: true},
+		{Conversation: "ses-1"},
+	} {
+		daemon.Changed(told)
+		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
+		sent := decodeStates(t, out.String())[i].Child
+		if sent == nil || sent.Agent == nil || sent.Agent.JobsRunning != told.JobsRunning || sent.Agent.ResultWaiting != told.ResultWaiting ||
+			sent.Agent.WorkOwed != told.WorkOwed {
+			t.Errorf("the runner told %+v, and the launcher sent the state %#v", told, sent)
+		}
+	}
+}
+
 func TestTheStateOfARunSaysWhetherItsTurnHasAskedTheModel(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}

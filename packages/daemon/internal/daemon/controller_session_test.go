@@ -29,6 +29,8 @@ func sessionAged(now time.Time, age time.Duration) string {
 	return fmt.Sprintf("%08x-%04x-7abc-8def-0123456789ab", ms>>16, ms&0xffff)
 }
 
+// keptController keeps a controller's claim in c's state; each option changes the supervisor before the claim's
+// machine is made, which copies its dependencies.
 func keptController(t *testing.T, c supervise.Claim, options ...func(*supervisor)) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
 	return keptControllerAged(t, c, 72*time.Hour, options...)

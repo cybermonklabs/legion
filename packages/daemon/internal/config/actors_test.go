@@ -2,9 +2,13 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const actorsBlock = `runtime:
@@ -17,6 +21,7 @@ const actorsBlock = `runtime:
     worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
     session_dsn_file: /var/run/legion/session-store/dsn
     daemon_session_dsn_file: /etc/legion/actor-store/dsn
+    model_routes_file: /etc/legion/operator-route/models.yml
     env:
       PI_CONFIG_FILES: /etc/legion/operator.json
       LEGION_MODEL_ROUTE: gateway
@@ -78,6 +83,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem",
 		SessionDSNFile:     "/var/run/legion/session-store/dsn",
 		DaemonDSNFile:      "/etc/legion/actor-store/dsn",
+		ModelRoutesFile:    "/etc/legion/operator-route/models.yml",
 		Env:                map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []ActorTokenIssuer{
 			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
@@ -142,6 +148,60 @@ func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
 	keyed := actorsFile(t, "", "") + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}\n"
 	if _, err := LoadForValidation(writeConfigFile(t, keyed), noEnv); err == nil || !strings.Contains(err.Error(), "provider_keys is not used when runtime is actors") {
 		t.Fatalf("LoadForValidation of an actors file with provider_keys = %v, want the refusal naming provider_keys", err)
+	}
+}
+
+// The actors block always needs model_routes_file: each Oh My Pi start in an actor writes its copy
+// as models.yml, where Oh My Pi reads its model routes, and every project runs Oh My Pi whatever
+// worker_backends says, since only Oh My Pi may run the architect (runtime.Backends). The control is
+// the same file with the key, under the same worker_backends, which loads.
+func TestTheActorsModelRoutesFileIsRequiredOfEveryProject(t *testing.T) {
+	t.Parallel()
+	// Claude Code runs only the phase workers (runtime.Backends): the architect and the controller,
+	// which claim.RolesByCommand also holds, are not among its roles.
+	var entries []string
+	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+		entries = append(entries, string(role)+": claude")
+	}
+	if len(entries) == 0 {
+		t.Fatal("runtime.Backends names no role that Claude Code runs, so the control would put no worker on it")
+	}
+	for _, role := range claim.Roles {
+		if role != claim.RoleArchitect && !runtime.Backends[runtime.BackendClaude].Runs(role) {
+			t.Fatalf("Claude Code does not run the %s, so the control would not put every phase worker on it", role)
+		}
+	}
+	claudeWorkers := "worker_backends: {" + strings.Join(entries, ", ") + "}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+claudeWorkers), noEnv)
+	if err != nil {
+		t.Fatalf("control: the block with the model routes file while every phase worker runs Claude Code: %v", err)
+	}
+	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
+		t.Fatalf("Backends() = %v with every phase worker on Claude Code; want Oh My Pi among them, for the architect", cfg.Backends())
+	}
+	withoutRoutes := actorsFile(t, "    model_routes_file: /etc/legion/operator-route/models.yml\n", "")
+	if _, err := LoadForValidation(writeConfigFile(t, withoutRoutes+claudeWorkers), noEnv); err == nil ||
+		!strings.Contains(err.Error(), "runtime.actors.model_routes_file is required under runtime actors") {
+		t.Fatalf("a block with no model routes file while every phase worker runs Claude Code: %v, want the refusal naming the key", err)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_backends: {architect: claude}\n"), noEnv); err == nil ||
+		!strings.Contains(err.Error(), "worker_backends.architect is claude") {
+		t.Fatalf("a block that runs the architect on Claude Code: %v, want the refusal naming the architect, which is why every project runs Oh My Pi", err)
+	}
+}
+
+// Runtime actors refuses dispatch_token_transition_file by its own name: the file holds the shared
+// Dispatch token of a pod built before dispatch_token_broker, and an actors daemon starts no pod.
+// The control is the same actors file without the key, which loads.
+func TestTheActorsRuntimeRefusesTheDispatchTokenTransitionFileByName(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no transition file: %v", err)
+	}
+	const want = "dispatch_token_transition_file is not used when runtime is actors: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a daemon under runtime actors starts no pod; remove dispatch_token_transition_file"
+	file := actorsFile(t, "", "") + "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION\n"
+	if _, err := LoadForValidation(writeConfigFile(t, file), noEnv); err == nil || err.Error() != want {
+		t.Fatalf("LoadForValidation of an actors file with dispatch_token_transition_file = %v, want %q", err, want)
 	}
 }
 
@@ -217,6 +277,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a session DSN file outside the fixed root", "/var/run/legion/session-store/dsn", "/work/session-store/dsn", "which is not a file in a directory of its own directly under /var/run/legion"},
 		{"no daemon session DSN file", "    daemon_session_dsn_file: /etc/legion/actor-store/dsn\n", "", "runtime.actors.daemon_session_dsn_file is required"},
 		{"a daemon session DSN file that is relative", "/etc/legion/actor-store/dsn", "actor-store/dsn", "daemon_session_dsn_file is \"actor-store/dsn\", which is not a clean absolute path in the daemon's pod"},
+		{"no model routes file", "    model_routes_file: /etc/legion/operator-route/models.yml\n", "",
+			"runtime.actors.model_routes_file is required under runtime actors"},
+		{"a model routes file that is relative", "/etc/legion/operator-route/models.yml", "operator-route/models.yml",
+			"runtime.actors.model_routes_file must be a clean absolute path"},
 		{"an env that is no mapping", "    env:\n      PI_CONFIG_FILES: /etc/legion/operator.json\n      LEGION_MODEL_ROUTE: gateway\n", "    env: [PI_CONFIG_FILES]\n", "runtime.actors.env must be a mapping of variable to value"},
 		{"an env that sets a credential", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      GITHUB_TOKEN: ghp_x", "runtime.actors.env entry 3 sets a credential-shaped variable: an actor's roles sign in with its actor token"},
 		{"an env that names a variable twice", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      PI_CONFIG_FILES: /etc/other.json", "runtime.actors.env entry 3 names a variable an earlier entry names"},

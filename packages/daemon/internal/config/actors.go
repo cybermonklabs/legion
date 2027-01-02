@@ -33,6 +33,10 @@ const (
 	// The old cluster of the project's Agent Sandbox runtime, and its copy pod's placement.
 	actorsMoveKey          = actorsKey + ".move_from"
 	actorsMovePlacementKey = actorsMoveKey + ".copy_placement"
+	// The operator's Oh My Pi model-routes file, which every Oh My Pi start in an actor copies.
+	actorsModelRoutesKey = actorsKey + ".model_routes_file"
+	// The daemon's login for the project's session database, which it sends with each role start.
+	actorsDaemonDSNKey = actorsKey + ".daemon_session_dsn_file"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -61,7 +65,12 @@ const (
 // start and sends it with the start. TokenRoutes are the HTTPS origins of the actor-token routes,
 // one for each audience, which the gateway inspects, and Egress names the other hosts an actor
 // reaches. Env is the operator's plain variables that every role of an actor is told, the model
-// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's.
+// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's. ModelRoutesFile is
+// the file in the daemon's own pod that holds the operator's Oh My Pi model-routes file
+// (models.yml), which a pod mounts in Oh My Pi's agent directory: the daemon reads it at boot, and
+// each Oh My Pi start in an actor writes its own copy there, with the actor's model-gateway token
+// command as each provider's key. Every actors project names it: only Oh My Pi may run the
+// architect, so every project runs Oh My Pi whatever worker_backends says.
 type Actors struct {
 	APIAddress         string
 	APITokenFile       string
@@ -71,6 +80,7 @@ type Actors struct {
 	WorkerStreamCAFile string
 	SessionDSNFile     string
 	DaemonDSNFile      string
+	ModelRoutesFile    string
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
@@ -265,6 +275,11 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	if dir := filepath.Dir(block.SessionDSNFile); filepath.Dir(dir) != actorFixedRoot {
 		return nil, fmt.Errorf("%s.session_dsn_file is %q, which is not a file in a directory of its own directly under %s: role-init mounts a memory filesystem of the role's own over that directory",
 			actorsKey, block.SessionDSNFile, actorFixedRoot)
+	}
+	if fields["model_routes_file"] != nil {
+		if block.ModelRoutesFile, err = cleanAbsolutePath(fields["model_routes_file"], actorsModelRoutesKey); err != nil {
+			return nil, err
+		}
 	}
 	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
 		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {

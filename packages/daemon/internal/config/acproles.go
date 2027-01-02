@@ -14,7 +14,10 @@ import (
 const acpRolesKey = "acp_roles"
 
 // ACPRole reports whether this role's agent runs the way in which the launcher speaks to its
-// program and the agent reads its task from Dispatch.
+// program: an issue role's agent reads its task from Dispatch, and the controller's, which runs only
+// on Oh My Pi in its actor, reads none and takes its messages alone. The launcher closes and opens
+// the turn admission only of such a program, so a quiet suspend of the controller's actor needs the
+// controller named here.
 func (c Config) ACPRole(role claim.Role) bool {
 	return slices.Contains(c.ACPRoles, role)
 }
@@ -62,6 +65,9 @@ func checkACPRoles(cfg Config) error {
 		case role == claim.RoleController && cfg.ControllerLaunch != ControllerLaunchDaemon:
 			return fmt.Errorf("%s names %s, which needs controller: daemon: a controller that a person starts runs in that person's own Oh My Pi",
 				acpRolesKey, role)
+		case role == claim.RoleController && cfg.Runtime.Name == RuntimeActors && cfg.BackendFor(role) != runtime.BackendOmp:
+			return fmt.Errorf("%s names the %s, whose program runs on %s only under runtime.%s, where the actor's start runs it (worker_backends.%s is %s)",
+				acpRolesKey, role, runtime.BackendOmp, RuntimeActors, role, cfg.BackendFor(role))
 		case runtime.Backends[cfg.BackendFor(role)].AgentProgram == "":
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s, %s or %s (it is %s)",
 				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendCodex, runtime.BackendOmp, cfg.BackendFor(role))

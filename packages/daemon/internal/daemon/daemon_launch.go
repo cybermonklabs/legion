@@ -121,9 +121,13 @@ func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	}
 }
 
+// noPluginInstallWithAdmission is noPluginInstall, and also true for the implementer of an issue
+// admitted for codex_issues: its launch runs Codex, which takes no Oh My Pi plugin, where the
+// configured implementer is Oh My Pi. It reads the admission under every runtime whose roles run
+// under a launcher, Kubernetes and actors, as noPluginInstall reads the configured backend there.
 func noPluginInstallWithAdmission(cfg config.Config, policy *codexIssuePolicy) func(supervise.Claim) bool {
 	configured := noPluginInstall(cfg)
-	if cfg.Runtime.Name != "kubernetes" || policy == nil {
+	if !cfg.Runtime.RunsLaunchers() || policy == nil {
 		return configured
 	}
 	return func(c supervise.Claim) bool {

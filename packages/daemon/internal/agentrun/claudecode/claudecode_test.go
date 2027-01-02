@@ -202,31 +202,43 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 	list := func(tasks ...string) string {
 		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
 	}
+	notice := func(fields string) string {
+		return `{"type":"system","subtype":"task_notification",` + fields + `,"status":"completed","output_file":"/tmp/o","summary":"done","uuid":"u","session_id":"` + conversation + `"}`
+	}
 	claude, settings := prepare(t)
 	if claude.Busy() {
 		t.Fatal("the program is busy before Claude Code named a task")
 	}
 	for _, step := range []struct {
 		message string
-		busy    bool
+		// busy is the program's state after the message, and jobs whether the message says that its jobs changed:
+		// each list that it reads does, and so does each notice of a task's end.
+		busy, jobs bool
 	}{
-		{list(command), true},
-		{list(command, subagent), true},
-		{list(subagent), true},
-		{list(watcher), false},
-		{list(watcher, subagent), true},
-		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true},
-		{list(), false},
-		{list("null"), true},
-		{list(), false},
-		{list(unclear), true},
-		{list(), false},
-		{list(command), true},
+		{list(command), true, true},
+		{list(command, subagent), true, true},
+		{list(subagent), true, true},
+		{list(watcher), false, true},
+		{list(watcher, subagent), true, true},
+		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{list(), false, true},
+		{list("null"), true, true},
+		{list(), false, true},
+		{list(unclear), true, true},
+		{list(), false, true},
+		{list(command), true, true},
+		{list(), false, true},
+		{notice(`"task_id":"m1","ambient":true`), false, true},
+		{notice(`"task_id":"b1"`), true, true},
 	} {
-		if signal := raw(claude, step.message); !reflect.ValueOf(signal).IsZero() {
+		signal := raw(claude, step.message)
+		if signal.Jobs != step.jobs {
+			t.Errorf("the message %s says that the jobs changed: %t, want %t", step.message, signal.Jobs, step.jobs)
+		}
+		if signal.Jobs = false; !reflect.ValueOf(signal).IsZero() {
 			t.Errorf("the message %s says %+v of the turn, want nothing", step.message, signal)
 		}
 		if got := claude.Busy(); got != step.busy {

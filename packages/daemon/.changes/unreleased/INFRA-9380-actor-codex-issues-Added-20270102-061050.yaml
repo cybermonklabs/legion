@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  `codex_issues` works under `runtime: actors`. A listed issue that Legion admits
+  fresh runs its built-in implementer on Codex in the issue's actor, and every
+  other issue's implementer keeps the configured Oh My Pi. The issue's actor keeps
+  its volume, and the Codex thread on it, until the issue's cleanup, so a listed
+  issue needs no microVM and no disk workspace setting of its own. The loader
+  checks what it checks for a project-wide Codex implementer under actors:
+  `runtime.actors.env` must name the Responses gateway by an https
+  `LEGION_CODEX_BASE_URL` and a model in `LEGION_CODEX_MODEL` that Codex runs.
+  Each entry must still belong to `project`, and `worker_backends.implementer`
+  must still be Oh My Pi. tmux still refuses the key.
+
+  Under actors, the launch of an admitted listed implementer counts as one that
+  installs no Oh My Pi plugin, as under Kubernetes. So `claimsToRefresh` in the
+  state does not count it, and a registration on an older plugin contract logs
+  that its launch installs no plugin.
+time: 2027-01-02T06:10:50Z
+custom:
+  Issue: INFRA-9380

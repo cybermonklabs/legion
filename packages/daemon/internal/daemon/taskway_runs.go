@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/quiet"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -79,6 +80,8 @@ type taskwayRuns struct {
 	refusals      *taskCustodyRefusals
 	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
 	opening       agentOpening
+	quiet         *quiet.Decider
+	quietOwe      quietOwe
 
 	controllerOpened chan struct{}
 }
@@ -330,6 +333,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
+	t.quietTold(token, podUID, connection, child)
 	if child.Generation == 0 {
 		return
 	}
@@ -804,6 +808,8 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 
 type agentWay struct{ program, oldPod string }
 
+// agentPrograms gives the program that the launcher runs for a role that moves to the way of agent programs, and none
+// for a role that keeps its start.
 func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
 	return func(role claim.Role) string {
 		if moves == nil || !moves(role) {

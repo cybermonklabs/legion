@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Under `runtime: actors` the daemon suspends the actor of a quiet issue after 10 quiet minutes, and resumes the same actor, with the same processes, when a message comes for one of its agents or roles. An issue is quiet while each agent's launcher reports no turn, no compaction and no end of a turn still to send, and no agent waits for its own job. Before the suspend the daemon closes each agent's turn admission, has the programs beside each agent give back its roles and registration, and reads the admission again: a turn, a background job, a job's result, owed work, an end of a turn, a declared wait or a saved report still to send, or input since the close calls the suspend off. The actor's owner record holds each phase of the transition, so a daemon that starts again finishes it by its phase: it calls off a suspend that did not reach its call, sends a suspend or a resume that did again until Agent Substrate answers, and never reverts one.
+  The launcher takes a fourth admission op, `release`, which needs a closed gate, and its answers say `endsUnsent`, `waitsUnsent`, `reportsUnsent` and `released`. An open after a release starts the programs beside the agent again with `AGENT_ACP_RESUMED=1`.
+  A wake writes the resume that it owes into the owner record in its own transaction, so it is kept when the daemon stops; a wake before the suspend's call calls the suspend off. A cleanup or a delete of an actor whose record is in a phase of a recovery waits for the recovery. Under the Agent Sandbox runtime no pod sleeps.
+time: 2027-01-01T17:04:31Z
+custom:
+    Issue: INFRA-9380

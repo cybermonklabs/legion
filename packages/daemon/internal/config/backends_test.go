@@ -355,6 +355,64 @@ func TestScopedCodexConfigRefusals(t *testing.T) {
 	}
 }
 
+// codex_issues under actors: an issue's actor keeps its volume, and the Codex thread on it, for the
+// issue's life, so a listed issue needs no microVM and no disk workspace of its own, as an issue
+// Sandbox does, and no Kubernetes block. The listed issues' implementers run on Codex, and every
+// other issue's on the configured Oh My Pi. The refusals that hold on any runtime still hold, and so
+// do the actors case's Codex checks: the block's env names an https gateway and a model Codex runs.
+// tmux, which keeps no volume of an issue, still refuses the key.
+func TestScopedCodexOnTheActorsRuntime(t *testing.T) {
+	t.Parallel()
+	const route = "      LEGION_MODEL_ROUTE: gateway\n"
+	const listed = "codex_issues: [DEMO-123, DEMO-124]\n"
+	gateway := func(base, model string) string {
+		return route + "      LEGION_CODEX_BASE_URL: " + base + "\n      LEGION_CODEX_MODEL: " + model + "\n"
+	}
+	actors := func(env, tail string) string { return actorsFile(t, route, env) + tail }
+	served := gateway("https://models.example/v1", "openai/gpt-example:xhigh")
+	cfg, err := LoadForValidation(writeConfigFile(t, actors(served, listed)), noEnv)
+	if err != nil {
+		t.Fatalf("codex_issues beside an Oh My Pi implementer under actors: %v", err)
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
+		t.Fatalf("runtime = %s, Kubernetes block %t, implementer %s; want actors, none and omp",
+			cfg.Runtime.Name, cfg.Runtime.Kubernetes != nil, cfg.BackendFor(claim.RoleImplementer))
+	}
+	if got := cfg.Backends(); !slices.Equal(got, []runtime.Backend{runtime.BackendOmp, runtime.BackendCodex}) {
+		t.Errorf("Backends() = %v, want [omp codex]", got)
+	}
+	for _, tc := range []struct {
+		issue string
+		role  claim.Role
+		want  runtime.Backend
+	}{
+		{"DEMO-123", claim.RoleImplementer, runtime.BackendCodex},
+		{"DEMO-124", claim.RoleImplementer, runtime.BackendCodex},
+		{"DEMO-125", claim.RoleImplementer, runtime.BackendOmp},
+		{"DEMO-123", claim.RoleArchitect, runtime.BackendOmp},
+		{"DEMO-123", claim.RoleReviewer, runtime.BackendOmp},
+	} {
+		if got := cfg.BackendForIssue(tc.issue, tc.role); got != tc.want {
+			t.Errorf("BackendForIssue(%s, %s) = %s, want %s", tc.issue, tc.role, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"another project", actors(served, "codex_issues: [OTHER-123]\n"), "must belong to project DEMO"},
+		{"project-wide Codex", actors(served, listed+"worker_backends: {implementer: codex}\n"), "requires worker_backends.implementer to be omp"},
+		{"no gateway", actors(route, listed), runtime.CodexURLVariable},
+		{"an http gateway", actors(gateway("http://models.example/v1", "openai/gpt-example:xhigh"), listed), "https"},
+		{"a model Codex cannot run", actors(gateway("https://models.example/v1", "anthropic/example"), listed), runtime.CodexModelVariable},
+		{"tmux", minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n" +
+			"      LEGION_CODEX_MODEL: openai/gpt-example:xhigh\n      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n" + listed,
+			"requires Kubernetes or actors"},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err == nil ||
+			!strings.Contains(err.Error(), codexIssuesKey) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: LoadForValidation = %v, want a codex_issues refusal naming %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 func TestCodexArchitectIsRefused(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_backends: {architect: codex}\n"), noEnv)
 	if err == nil || !strings.Contains(err.Error(), "which runs only implementer") {

@@ -41,7 +41,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// testActorsBlock is an actors block as the config reads one: each passthrough host of its egress is named (or takes
+// the config's default), since an actor reaches no host that its egress policy leaves out, and Agent Substrate
+// refuses a policy with a rule of no host or port.
 func testActorsBlock() *config.Actors {
+	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
@@ -53,8 +57,10 @@ func testActorsBlock() *config.Actors {
 			Cipher: "https://cipher-token.legion.example",
 		},
 		Egress: config.ActorEgress{
-			EnvoyWSS: config.ActorEndpoint{Host: "envoy-wss.legion.example", Port: 443}, EnvoyListener: config.ActorEndpoint{Host: "envoy.legion.example", Port: 443},
-			Dispatch: config.ActorEndpoint{Host: "dispatch.legion.example", Port: 443}, CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			EnvoyWSS: endpoint("envoy-wss.legion.example"), EnvoyListener: endpoint("envoy.legion.example"),
+			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
+			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
 		},
 	}
 }
@@ -172,6 +178,56 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil || opts.TaskBranches == nil || opts.ClaimProcess == nil {
 		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t, running task branches %t, stored processes %t; want each",
 			opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil, opts.TaskBranches != nil, opts.ClaimProcess != nil)
+	}
+}
+
+// The daemon reads the operator's Oh My Pi model-routes file at boot, which every Oh My Pi start in
+// an actor then writes as its own models.yml: a block that names the file gives each start its
+// routes, and the boot refuses a file that is missing or that routes a provider past the model
+// gateway, the one model host an actor's egress passes. A block built in code that names no file
+// (config refuses one) gives the starts none.
+func TestTheDaemonReadsTheActorsModelRoutesAtBoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	routes := "providers:\n  anthropic:\n    baseUrl: https://model-gateway.legion.example\n    apiKey: '!cat /var/run/model-gateway-key/key'\n" +
+		"    models:\n      - {id: claude-fable-5}\n"
+	boot := func(file string) (actorReads, error) {
+		block := testActorsBlock()
+		block.Egress.ModelGateway = config.ActorEndpoint{Host: "model-gateway.legion.example", Port: 443}
+		block.ModelRoutesFile = file
+		return readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors, Actors: block}})
+	}
+	reads, err := boot(write("models.yml", routes))
+	if err != nil {
+		t.Fatalf("readActors of a block whose model routes reach the model gateway: %v", err)
+	}
+	written, err := reads.start.OMPModels.StartFile("!key", nil)
+	if err != nil || !strings.Contains(written, "baseUrl: https://model-gateway.legion.example\n") || !strings.Contains(written, "claude-fable-5") {
+		t.Fatalf("the starts' model routes write %q, %v; want the operator's providers", written, err)
+	}
+	for name, file := range map[string]string{
+		"a missing file":                filepath.Join(dir, "absent.yml"),
+		"a provider past the gateway":   write("public.yml", strings.Replace(routes, "model-gateway.legion.example", "api.anthropic.com", 1)),
+		"a file with no providers":      write("empty.yml", "equivalence: {}\n"),
+		"a provider that names no base": write("nobase.yml", strings.Replace(routes, "    baseUrl: https://model-gateway.legion.example\n", "", 1)),
+	} {
+		if _, err := boot(file); err == nil || !strings.Contains(err.Error(), "runtime.actors.model_routes_file") {
+			t.Errorf("%s: readActors = %v, want a refusal that names runtime.actors.model_routes_file", name, err)
+		}
+	}
+	reads, err = boot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reads.start.OMPModels.StartFile("!key", nil); err == nil {
+		t.Error("a block that names no model routes file gives the starts routes, want none")
 	}
 }
 
@@ -596,7 +652,10 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	for _, sleep := range sleeps {
 		got[sleep.Owner.UID] = sleep.Sleep
 	}
-	if len(got) != 2 || got["uid-1"] != suspending || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+	issueSleep := got["uid-1"]
+	sameSuspend := issueSleep.Suspended && issueSleep.Transition == suspending.Transition && issueSleep.Phase == suspending.Phase &&
+		len(issueSleep.Opens) == 0 && !issueSleep.ResumeOwed
+	if len(got) != 2 || !sameSuspend || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
 		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
 	}
 	if _, ok := got["uid-2"]; ok {

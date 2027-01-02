@@ -17,7 +17,7 @@ import (
 
 const ProjectReleaseRoute = "/legion/v1/operator/project/release"
 
-const ProjectReleaseRunsNoPod = "the tmux runtime runs no pod; a project release moves Kubernetes pods"
+const ProjectReleaseRunsNoPod = "this daemon's runtime runs no pod; a project release moves the pods of runtime.kubernetes, and a daemon under runtime tmux or actors refuses it"
 
 var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 

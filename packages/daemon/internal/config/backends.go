@@ -99,8 +99,30 @@ func (c Config) checkCodexRole(field string, scoped, launched bool) error {
 	return nil
 }
 
+// checkScopedCodex checks that each listed issue can keep its implementer's Codex thread, which
+// lives on the issue's volume beside its workspace, for the issue's whole life. Under actors each
+// issue's actor keeps its volume, and the workspace on it, from the actor's create until the issue's
+// cleanup or an operator's rescue, and no launch deletes it, so only the project of each entry is
+// checked. A Kubernetes issue Sandbox keeps its volume only on a microVM with a disk workspace. A tmux
+// pane runs on the daemon's host and has no volume of the issue to keep.
 func (c Config) checkScopedCodex() error {
-	return fmt.Errorf("%s is not used: no runtime of this daemon keeps a selected issue's workspace for a Codex implementer of that issue alone; remove %s", codexIssuesKey, codexIssuesKey)
+	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
+		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
+	}
+	for _, role := range claim.RolesByCommand {
+		if c.BackendFor(role) == runtime.BackendCodex {
+			return fmt.Errorf("%s runs Codex in a way of its own, and worker_backends.%s is %s: take one of the two settings out", codexIssuesKey, role, runtime.BackendCodex)
+		}
+	}
+	if c.Runtime.Actors == nil {
+		return fmt.Errorf("%s requires actors, whose issue actor keeps the selected issue's workspace", codexIssuesKey)
+	}
+	for index, issue := range c.CodexIssues {
+		if claim.ProjectOfKey(issue) != c.Project {
+			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, index+1, c.Project)
+		}
+	}
+	return nil
 }
 
 func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
