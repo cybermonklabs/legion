@@ -121,13 +121,9 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 		shape, _ := shapes.ShapeOf(id)
 		t.Errorf("the comment of %q differs from its message: %s", shape, difference)
 	}
-	marks := `select count(*) from (select kind, id from block_grammar_owed union all select kind, id from refs_grammar_owed
-		union all select kind, id from refs_forms_owed union all select kind, id from refs_decisions_forms_owed
-		union all select kind, id from refs_decisions_forms_seed_owed union all select kind, id from refs_result_forms_owed
-		union all select kind, id from refs_store_forms_owed union all select kind, id from refs_one_source_owed
-		union all select kind, id from refs_one_source_seed_owed) owed where kind = 'comment' and id = $1`
-	if owed := queryOne[int](t, ctx, database, "the owed marks", marks, shapes[storetest.ShapeOwedMark][0]); owed != 9 {
-		t.Errorf("%d queues owe the comment of the message every queue owes, want 9", owed)
+	const marks = `select count(*) from refs_forms_owed where kind = 'comment' and id = $1`
+	if owed := queryOne[int](t, ctx, database, "the owed marks", marks, shapes[storetest.ShapeOwedMark][0]); owed == 0 {
+		t.Error("refs_forms_owed does not owe the comment of the message that every queue owes")
 	}
 	thread := shapes[storetest.ShapeReplyToAReply]
 	for _, want := range []struct{ what, sql, id, want string }{

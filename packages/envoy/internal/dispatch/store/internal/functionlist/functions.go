@@ -102,11 +102,11 @@ func Source(classes map[string]sqlclass.Class) ([]byte, error) {
 	}{
 		{"writingSQLFunctions", sqlclass.Write}, {"lockingSQLFunctions", sqlclass.Lock},
 	} {
-		fmt.Fprintf(&out, "\nvar %s = map[string]struct{}{\n", entry.name)
+		fmt.Fprintf(&out, "\nvar %s = nameSet(\n", entry.name)
 		for _, name := range namesOf(classes, entry.class) {
-			fmt.Fprintf(&out, "\t%q: {},\n", name)
+			fmt.Fprintf(&out, "\t%q,\n", name)
 		}
-		out.WriteString("}\n")
+		out.WriteString(")\n")
 	}
 	return format.Source([]byte(out.String()))
 }

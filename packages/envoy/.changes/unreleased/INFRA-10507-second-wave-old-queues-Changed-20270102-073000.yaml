@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Nine more tables that no supported build uses are gone: the eight queues of texts to index again that `refs_forms_owed` replaced, and `refs_one_source_seed_cursor`. `refs_forms_owed` can now hold a text for more than one rule at a time. A later build with a new rule can then owe a text without taking it from a build that knows only the rules before.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-10507

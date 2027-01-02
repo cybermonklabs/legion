@@ -783,6 +783,39 @@ func TestTheFormsQueueKeepsARowWhoseRuleThisBuildDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestASaveOwesATextThatALaterRuleOwesToo(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedRefsIssue(t, database)
+	var comment string
+	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'First') returning id::text`).Scan(&comment); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	settleFormsQueue(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id, rule) values ('comment', $1, $2)`, comment, RefsFormsRule+1); err != nil {
+		t.Fatalf("owe the comment by the rule after this build's: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update comments set body = 'See CORE-1.' where id = $1`, comment); err != nil {
+		t.Fatalf("save the comment: %v", err)
+	}
+	owed, err := ListOwedAfter(ctx, database.Pool, Owed{}, 10)
+	if err != nil || len(owed) != 1 || owed[0].ID != comment {
+		t.Fatalf("after the save this build reads %+v (%v), want the comment alone", owed, err)
+	}
+	if _, err := SettleOwed(ctx, database.Pool, owed[0]); err != nil {
+		t.Fatalf("settle the comment: %v", err)
+	}
+	var rules []int64
+	if err := database.Pool.QueryRow(ctx, `select array(select rule from refs_forms_owed where kind = 'comment' and id = $1)`, comment).Scan(&rules); err != nil {
+		t.Fatalf("read the rules that still owe the comment: %v", err)
+	}
+	if !slices.Equal(rules, []int64{RefsFormsRule + 1}) {
+		t.Errorf("after this build settled the comment, the rules %v owe it, want the later one alone", rules)
+	}
+}
+
 func TestRebuildRefsKeepsAScopeOwedSinceItStarted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

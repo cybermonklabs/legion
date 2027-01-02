@@ -34,20 +34,24 @@ class LoadPlanTest(unittest.TestCase):
                                 input=statement, text=True, capture_output=True, env=self.environment, check=True)
         return result.stdout.strip()
 
-    def test_loading_a_document_clears_its_reindex_queues_and_keeps_other_documents_owed(self):
-        self.check_load(one_source=True, text_store=True)
+    def test_loading_a_document_clears_its_reindex_queue_and_keeps_other_documents_owed(self):
+        self.check_load(old_queues=False, text_store=True)
 
-    def test_loading_on_a_build_before_the_one_source_queue_still_works(self):
-        self.check_load(one_source=False, text_store=True)
+    def test_loading_on_a_build_with_the_old_queues_clears_them_too(self):
+        self.check_load(old_queues=True, text_store=True)
 
     def test_loading_on_a_build_before_the_block_text_view_writes_the_table(self):
-        self.check_load(one_source=True, text_store=False)
+        self.check_load(old_queues=True, text_store=False)
 
-    def check_load(self, one_source, text_store):
+    def check_load(self, old_queues, text_store):
         document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
         other = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a11"
-        queues = ["refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
-                  "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"]
+        cursor = "refs_one_source_seed_cursor"
+        queues = ["refs_forms_owed"]
+        if old_queues:
+            queues += ["refs_grammar_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
+                       "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed",
+                       "refs_one_source_owed", "refs_one_source_seed_owed"]
         self.sql("""
             create table artifacts (id uuid, issue_key text, project_key text, slug text, name text, kind text,
                 is_primary boolean, created_by jsonb, created_at timestamptz, ref_key text, role text);
@@ -66,18 +70,16 @@ class LoadPlanTest(unittest.TestCase):
                       for queue in queues))
         texts, column = ("document_block_text_store", "kept_text") if text_store else ("document_block_texts", "text")
         self.sql("create table %s (artifact_id uuid, block_id text, version integer, %s text)" % (texts, column))
-        tables = []
-        if one_source:
+        if old_queues:
             self.sql("""
-                create table refs_one_source_owed (kind text, id uuid, primary key (kind, id));
+                create table refs_one_source_seed_cursor (kind text primary key, done_at timestamptz);
+                insert into refs_one_source_seed_cursor (kind) values ('artifact'), ('ask');
                 create function relay() returns trigger language plpgsql as $$ begin
-                    insert into refs_one_source_owed select gone.kind, gone.id from gone; return null; end $$;
+                    insert into refs_one_source_owed select gone.kind, gone.id from gone
+                    on conflict do nothing; return null; end $$;
                 create trigger relay after delete on refs_forms_owed referencing old table as gone
                     for each statement execute function relay();
-                insert into refs_one_source_owed values ('artifact', '%s');
-            """ % other)
-            tables = ["refs_one_source_owed"]
-            queues += tables
+            """)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
             corpus = Path(directory)
             item = {"kind": "document", "id": document, "read_at": "2026-12-29T00:00:00Z",
@@ -87,7 +89,7 @@ class LoadPlanTest(unittest.TestCase):
             (corpus / "items.jsonl").write_text(json.dumps(item) + "\n")
             result = subprocess.run(["python3", str(Path(__file__).with_name("card_questions.py")), "load-plan",
                                      "--corpus", str(corpus), "--text-store", str(text_store).lower(),
-                                     "--one-source-tables", *tables],
+                                     "--old-queues", *(queues[1:] + [cursor] if old_queues else [])],
                                     text=True, capture_output=True, check=True)
             statements = [step["sql"] for line in result.stdout.splitlines() if "sql" in (step := json.loads(line))]
             self.sql("begin;" + "\n".join("explain (analyze false) " + statement + "\n" + statement
@@ -95,6 +97,8 @@ class LoadPlanTest(unittest.TestCase):
         for queue in queues:
             with self.subTest(queue=queue):
                 self.assertEqual(self.sql("select id from " + queue), other)
+        if old_queues:
+            self.assertEqual(self.sql("select kind from %s where done_at is not null" % cursor), "artifact")
         self.assertEqual(self.sql("select version from document_indexed_versions where artifact_id = '%s'" % document), "1")
         self.assertEqual(self.sql("select artifact_id, block_id, version, %s from %s" % (column, texts)),
                          document + "|b1|1|A loaded block.")

@@ -204,9 +204,6 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	drain()
 	write("rename the question block", `update asks set block_id = 'q2' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, scope)
-
-	assertOwedIn(t, store, "refs_grammar_owed", scope)
-	assertOwedIn(t, store, "block_grammar_owed")
 }
 
 func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {

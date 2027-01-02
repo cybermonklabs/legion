@@ -306,8 +306,8 @@ def load_plan(args):
     re-index deletes their blocks. In a database the release before migrated, a
     delete from refs_forms_owed relays its row into refs_one_source_owed, so that queue is cleared
     after it, and the seed's artifact cursor is ended, or that release's server would seed the
-    loaded documents. --one-source-tables names those tables the database has, since an older
-    build migrates none. A block's text goes to document_block_text_store,
+    loaded documents. --old-queues names the queues of an earlier build that the database has:
+    this build's database has none. A block's text goes to document_block_text_store,
     or to the table under it, document_block_texts, in a database from before that view."""
     block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
                    else "document_block_texts (artifact_id, block_id, version, text)")
@@ -416,16 +416,13 @@ def load_plan(args):
 
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
-        for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
-                      "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"):
+        cursor = "refs_one_source_seed_cursor"
+        for queue in ["refs_forms_owed"] + [name for name in args.old_queues if name != cursor]:
             out.append("delete from %s where id = any(%s);" % (queue, ids))
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
-        for queue in ("refs_one_source_owed", "refs_one_source_seed_owed"):
-            if queue in args.one_source_tables:
-                out.append("delete from %s where kind = 'artifact' and id = any(%s);" % (queue, ids))
-        if "refs_one_source_seed_cursor" in args.one_source_tables:
-            out.append("update refs_one_source_seed_cursor set done_at = coalesce(done_at, now()) where kind = 'artifact';")
+        if cursor in args.old_queues:
+            out.append("update %s set done_at = coalesce(done_at, now()) where kind = 'artifact';" % cursor)
     out += stated
     for step in out:
         sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
@@ -875,7 +872,7 @@ def main():
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
     loading.add_argument("--text-store", required=True, choices=("true", "false"))
-    loading.add_argument("--one-source-tables", nargs="*", default=[])
+    loading.add_argument("--old-queues", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

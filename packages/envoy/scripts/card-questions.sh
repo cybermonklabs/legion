@@ -164,13 +164,12 @@ case "$command" in
     text_store="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regclass('public.document_block_text_store') is not null)::text" 2>"${workdir}/text-store.err")" ||
       { cat "${workdir}/text-store.err" >&2; unknown "the read of whether the database has the block text view failed"; }
-    one_source="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
-      "select t.name from unnest(array['refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)
-       where to_regclass('public.' || t.name) is not null" 2>"${workdir}/one-source.err")" ||
-      { cat "${workdir}/one-source.err" >&2; unknown "the read of which one-source tables the database has failed"; }
-    # shellcheck disable=SC2086 # one_source is a list of table names, one argument each
-    python3 "$measure" load-plan --corpus "$corpus" --text-store "$text_store" \
-      --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
+    old_queues="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select t.name from unnest(array['block_grammar_owed', 'refs_decisions_forms_owed', 'refs_decisions_forms_seed_owed', 'refs_grammar_owed', 'refs_one_source_owed', 'refs_one_source_seed_cursor', 'refs_one_source_seed_owed', 'refs_result_forms_owed', 'refs_store_forms_owed']) as t(name)
+       where to_regclass('public.' || t.name) is not null" 2>"${workdir}/old-queues.err")" ||
+      { cat "${workdir}/old-queues.err" >&2; unknown "the read of which queues of an earlier build the database has failed"; }
+    # shellcheck disable=SC2086 # old_queues is a list of table names, one argument each
+    python3 "$measure" load-plan --corpus "$corpus" --text-store "$text_store" --old-queues $old_queues >"${workdir}/load-plan.jsonl"
     accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }

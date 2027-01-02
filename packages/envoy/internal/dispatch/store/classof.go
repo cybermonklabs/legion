@@ -20,6 +20,14 @@ const (
 	Bookkeeping = sqlclass.Bookkeeping
 )
 
+func nameSet(names ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		set[name] = struct{}{}
+	}
+	return set
+}
+
 // MigrationFunctionClass is what a call of the SQL function name does to rows, for a function that
 // a migration defines: a Write where one of the functions of that name writes, and a Lock where one
 // locks and none writes. Any other name is a Read.

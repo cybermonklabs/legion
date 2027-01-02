@@ -60,10 +60,6 @@ func waitingMarks(t *testing.T, database *store.Store, id string) []string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'ask_block_state' from ask_block_state where ask_id = $1::text::uuid and owed_at is not null
 		union all select 'refs_forms_owed' from refs_forms_owed where kind = 'ask' and id = $1::text::uuid
-		union all select 'refs_decisions_forms_owed' from refs_decisions_forms_owed where kind = 'ask' and id = $1::text::uuid
-		union all select 'refs_store_forms_owed' from refs_store_forms_owed where kind = 'ask' and id = $1::text::uuid
-		union all select 'refs_result_forms_owed' from refs_result_forms_owed where kind = 'ask' and id = $1::text::uuid
-		union all select 'refs_one_source_owed' from refs_one_source_owed where kind = 'ask' and id = $1::text::uuid
 	`, id)
 	if err != nil {
 		t.Fatalf("read the marks of ask %s: %v", id, err)

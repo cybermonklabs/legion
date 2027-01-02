@@ -28,7 +28,7 @@ var stillOpenToRequests = []string{
 	"merge_window_file_failures", "merge_window_mergeable_attempts", "merge_window_passes",
 	"merge_window_post_attempts", "merge_window_readiness_check_runs", "merge_window_readiness_policy_fences",
 	"merge_window_reconcile_attempts", "merge_window_repairs", "merge_window_verdicts", "pull_request_closes",
-	"pull_request_texts", "refs_one_source_seed_cursor",
+	"pull_request_texts",
 }
 
 // openRoleRules are the policies that reach dispatch_open, by name or as a member of another role.

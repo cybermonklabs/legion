@@ -241,8 +241,12 @@ restore_data() {
 }
 
 forget_indexed_texts() {
-  sql_dispatch -c 'truncate refs_grammar_owed, refs_forms_owed, refs_decisions_forms_owed, refs_decisions_forms_seed_owed,
-    refs_store_forms_owed, refs_result_forms_owed, refs_one_source_owed, refs_one_source_seed_owed' >/dev/null ||
+  sql_dispatch -c "do \$\$ declare queue text; begin
+      foreach queue in array array['refs_forms_owed', 'refs_grammar_owed', 'refs_decisions_forms_owed', 'refs_decisions_forms_seed_owed',
+        'refs_store_forms_owed', 'refs_result_forms_owed', 'refs_one_source_owed', 'refs_one_source_seed_owed'] loop
+        if to_regclass('public.' || queue) is not null then execute format('truncate public.%I', queue); end if;
+      end loop;
+    end \$\$" >/dev/null ||
     fail "could not empty the queues of the texts whose references the seed indexed"
 }
 

@@ -40,10 +40,9 @@ const baseBlockExcerptRunes = 480
 // a kept one moved, a removed one given no position and `at` as its removed_at, the links of
 // mentions written in message_block_refs, and the state row recording the body's sum, owing no
 // index and owing the windows the base's window arm then writes (WindowBaseMessage). It settles
-// what the base's write settles for the message in the same writes: its row of the whole
-// grammar's queue (refs_grammar_owed), which the base's reconciliation of the message's own
-// references settles, and its rows of the forms' queues, refs_forms_owed first and then the
-// queues a delete from it relays into. A body equal to the one last indexed writes no block.
+// what the base's write settles for the message in the same writes: its rows of refs_forms_owed
+// first, and then those of the base's other queues of references where w's schema still has them:
+// later migrations drop those queues. A body equal to the one last indexed writes no block.
 func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at time.Time, origins text.Origins, mentions ...BaseMessageMention) error {
 	var body string
 	if err := w.QueryRow(ctx, `select body from messages where id = $1::uuid`, id).Scan(&body); err != nil {
@@ -144,17 +143,36 @@ func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at ti
 		}
 	}
 	if err := exec("record the blocks indexed", `
-		with grammar as (delete from refs_grammar_owed where kind = 'message' and id = $1::uuid),
-		     forms as (delete from refs_forms_owed where kind = 'message' and id = $1::uuid)
+		with forms as (delete from refs_forms_owed where kind = 'message' and id = $1::uuid)
 		update message_block_state set body_sha256 = $2, owed_at = null, windows_owed_at = coalesce(windows_owed_at, now())
 		where message_id = $1::uuid`, id, bodySum); err != nil {
 		return err
 	}
-	return exec("settle the relayed forms queues", `
-		with seed as (delete from refs_decisions_forms_seed_owed where kind = 'message' and id = $1::uuid),
-		     decisions as (delete from refs_decisions_forms_owed where kind = 'message' and id = $1::uuid),
-		     store as (delete from refs_store_forms_owed where kind = 'message' and id = $1::uuid)
-		delete from refs_result_forms_owed where kind = 'message' and id = $1::uuid`, id)
+	queues, err := standingQueues(ctx, w, "refs_grammar_owed", "refs_decisions_forms_seed_owed", "refs_decisions_forms_owed",
+		"refs_store_forms_owed", "refs_result_forms_owed")
+	if err != nil {
+		return err
+	}
+	for _, queue := range queues {
+		if err := exec("settle "+queue, `delete from `+queue+` where kind = 'message' and id = $1::uuid`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func standingQueues(ctx context.Context, w BaseMessageWriter, queues ...string) ([]string, error) {
+	rows, err := w.Query(ctx, `
+		select name from unnest($1::text[]) with ordinality as queue (name, place)
+		where to_regclass('public.' || name) is not null order by place`, queues)
+	if err != nil {
+		return nil, fmt.Errorf("read which queues of references stand: %w", err)
+	}
+	standing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which queues of references stand: %w", err)
+	}
+	return standing, nil
 }
 
 // WindowBaseMessage writes in w the windows of message id that a base build's window arm writes

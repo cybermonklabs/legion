@@ -225,15 +225,15 @@ func (w *shapeWriter) unrequestedShapes() {
 		        'message:' || $3, 'asks_word_meaning', 'done', '{seed}')`, on.Login, on.IssueKey, answered)
 
 	owed := w.message(ShapeOwedMark, seededMessage{issue: issue, author: w.person, body: "A message every queue owes, citing #b-1."})
-	w.exec("the mark of block_grammar_owed", `insert into block_grammar_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_grammar_owed", `insert into refs_grammar_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_forms_owed", `insert into refs_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_decisions_forms_owed", `insert into refs_decisions_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_decisions_forms_seed_owed", `insert into refs_decisions_forms_seed_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_result_forms_owed", `insert into refs_result_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_store_forms_owed", `insert into refs_store_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_one_source_owed", `insert into refs_one_source_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	w.exec("the mark of refs_one_source_seed_owed", `insert into refs_one_source_seed_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	queues, err := standingQueues(w.ctx, w.database.Pool, "block_grammar_owed", "refs_grammar_owed", "refs_forms_owed",
+		"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_result_forms_owed", "refs_store_forms_owed",
+		"refs_one_source_owed", "refs_one_source_seed_owed")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, queue := range queues {
+		w.exec("the mark of "+queue, `insert into `+queue+` (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	}
 
 	ask := w.id("the rewritten ask", `
 		insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Ship it?') returning id::text`, on.IssueKey, w.sessions[0])

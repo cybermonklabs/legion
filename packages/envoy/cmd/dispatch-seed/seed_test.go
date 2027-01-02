@@ -446,7 +446,7 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
-		alter table refs_forms_owed drop column rule;
+		alter table refs_forms_owed drop constraint refs_forms_owed_pkey, drop column rule, add constraint refs_forms_owed_pkey primary key (kind, id);
 		drop trigger search_text_versions_end_kept on search_text_versions;
 		drop function search_text_versions_end_kept();
 		drop trigger search_text_versions_inserted on search_text_versions;

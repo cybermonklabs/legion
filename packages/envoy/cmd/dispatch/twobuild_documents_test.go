@@ -1378,8 +1378,7 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 			                   and b.store_owed_at is null
 			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
 			       coalesce((select string_agg(o.kind, ', ' order by o.kind) from refs_forms_owed o
-			                 where o.id = $1::uuid and (o.kind <> 'scope'
-			                   or exists (select from refs_grammar_owed g where g.kind = o.kind and g.id = o.id))), '')
+			                 where o.id = $1::uuid), '')
 		`, artifactID).Scan(&indexed, &owed); err != nil {
 			return fmt.Sprintf("read what the document %s owes: %v", artifactID, err), false
 		}
