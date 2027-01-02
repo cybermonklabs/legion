@@ -130,23 +130,32 @@ export async function everyIssue(
   };
 
   const statuses = statusesIn(filters);
-  for (let walk = 0; walk < 3; walk += 1) {
+  const count = () => read(() => pages.first({ ...filters, limit: 0, sort: "created" }, ends));
+  const inParts = () =>
+    Promise.all(statuses.map((status) => readPart({ ...filters, status: [status] }, status)));
+  const partsWhereLarge = async (): Promise<boolean> => {
+    if (statuses.length < 2 || filters.pinned || context.purpose === "background") return false;
+    const large = (await count()).total > MAX_ISSUE_PAGE_LIMIT;
+    if (large) await inParts();
+    return large;
+  };
+  const inOrder = () => [...rows.values()].sort(inIssueListOrder);
+
+  const [only, parted] = await Promise.all([
+    readPart(filters, statuses.length === 1 ? statuses[0] : undefined),
+    partsWhereLarge(),
+  ]);
+  if (!parted) {
+    if (only.next === null && rows.size === only.total) return inOrder();
+    if (statuses.length > 1) await inParts();
+  }
+  if (rows.size === (await count()).total) return inOrder();
+  for (let again = 0; again < 2; again += 1) {
     rows.clear();
-    const first =
-      walk === 0
-        ? await readPart(filters, statuses.length === 1 ? statuses[0] : undefined)
-        : await firstOf({ ...filters, sort: "created" });
-    if (first.next === null && rows.size === first.total) {
-      return [...rows.values()].sort(inIssueListOrder);
-    }
-    if (walk === 0 && statuses.length > 1) {
-      await Promise.all(
-        statuses.map((status) => readPart({ ...filters, status: [status] }, status))
-      );
-    }
-    if (walk > 0) await fromBothEnds(filters, first);
-    const counted = await read(() => pages.first({ ...filters, limit: 0, sort: "created" }, ends));
-    if (rows.size === counted.total) return [...rows.values()].sort(inIssueListOrder);
+    const first = await firstOf({ ...filters, sort: "created" });
+    if (first.next === null && rows.size === first.total) return inOrder();
+    await fromBothEnds(filters, first);
+    if (rows.size === (await count()).total) return inOrder();
   }
   throw new Error("The issues kept changing while they were read. Try again.");
 }

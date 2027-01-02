@@ -4,10 +4,10 @@
  *  whose description cites an issue, an issue by its key, an ask, a comment and a document, with
  *  the editor's library held in the browser, so it runs against a recording rather than against a
  *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { expect } from "@playwright/test";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { ISSUE_PAGE_ROWS } from "../web/src/api/issue-pages";
 import {
   createAsk,
   createComment,
@@ -86,7 +86,7 @@ test("the priority page's first row stays where it first stood while the descrip
     (url) =>
       url.pathname === "/api/v2/issues" &&
       url.searchParams.has("advances") &&
-      url.searchParams.get("limit") !== String(ISSUE_PAGE_ROWS),
+      url.searchParams.get("limit") === String(MAX_ISSUE_PAGE_LIMIT),
     async (route) => {
       wholeHeld.push(new URL(route.request().url()).search);
       await wholeRead.promise;

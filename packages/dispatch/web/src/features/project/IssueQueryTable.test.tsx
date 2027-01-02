@@ -45,6 +45,7 @@ function answerIssues(
 ) {
   return spyOn(api, "get").mockImplementation(async (path, _, filters, options) => {
     if (path !== "/api/v2/issues") throw new Error(`Unexpected read ${path}`);
+    if ((filters as Filters).limit === 0) return page() as never;
     return (await answer(filters as Filters, options?.signal)) as never;
   });
 }
@@ -231,7 +232,9 @@ for (const owner of ["editor", "Markdown reader"] as const) {
       const row = await within(table).findByRole("link", { name: "CORE-1 Untouched issue" });
       expect(sent).toHaveLength(2);
       expect(sent).toContainEqual(expect.objectContaining({ status: ["todo"], sort: "created" }));
-      expect(sent).toContainEqual(expect.objectContaining({ label: ["untouched"], sort: "created" }));
+      expect(sent).toContainEqual(
+        expect.objectContaining({ label: ["untouched"], sort: "created" })
+      );
       expect(within(table).getByTestId("list2-scroll")).toBeDefined();
 
       jest.useFakeTimers();
@@ -267,7 +270,9 @@ for (const owner of ["editor", "Markdown reader"] as const) {
 
       await tick(150);
       expect(sent.slice(2)).toHaveLength(2);
-      expect(sent.slice(2)).toContainEqual(expect.objectContaining({ priority: ["0"], sort: "created" }));
+      expect(sent.slice(2)).toContainEqual(
+        expect.objectContaining({ priority: ["0"], sort: "created" })
+      );
       expect(sent.slice(2)).toContainEqual(
         expect.objectContaining({
           project: ["CORE", "OTHER"],
@@ -282,7 +287,12 @@ for (const owner of ["editor", "Markdown reader"] as const) {
       await tick(0);
       expect(sent).toHaveLength(5);
       expect(sent[4]).toEqual(
-        expect.objectContaining({ label: ["ready"], status: ["done"], priority: ["2"], sort: "closed_at" })
+        expect.objectContaining({
+          label: ["ready"],
+          status: ["done"],
+          priority: ["2"],
+          sort: "closed_at",
+        })
       );
       const changed = within(
         screen.getByRole("region", { name: "Issues: Project CORE, OTHER; Label ready" })

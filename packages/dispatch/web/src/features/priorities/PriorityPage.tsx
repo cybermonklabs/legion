@@ -1,9 +1,9 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { ChipText, DisclosureButton } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { usePrefetchQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { prioritiesQuery } from "../../api/queries";
+import { prioritiesQuery, userStateQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -62,6 +62,7 @@ export function PriorityPage(): ReactNode {
 
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  usePrefetchQuery(userStateQuery());
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   useKeymapScope("project");

@@ -1,5 +1,5 @@
 import { TabPanel, Tabs } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { usePrefetchQuery, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
@@ -10,7 +10,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import { prioritiesQuery } from "../../api/queries";
+import { prioritiesQuery, userStateQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -96,6 +96,7 @@ const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABEL
 function FaultTable(
   props: Omit<ComponentProps<typeof PriorityIssuesTable>, "openRead">
 ): ReactNode {
+  usePrefetchQuery(userStateQuery());
   const openRead = useListingRead(props.listing, true);
   return (
     <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>

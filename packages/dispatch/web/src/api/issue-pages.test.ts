@@ -8,7 +8,7 @@ import { inIssueListOrder } from "../lib/issue-order";
 import { issueStatuses } from "../lib/issue-status";
 import { everyIssue, type IssueFilters, type IssuePages } from "./issue-pages";
 import { routeUrl } from "./paths";
-import { claimedRead, readingAs } from "./read-purpose";
+import { backgroundRead, claimedRead, readingAs } from "./read-purpose";
 
 const NOW = Date.parse("2027-01-02T00:00:00Z");
 const MINUTE_MS = 60_000;
@@ -113,10 +113,14 @@ test.each<[string, IssueFilters, Partial<Record<IssueStatus, number>>]>([
   }
 );
 
-test("a list of one page is one request, a list of two has a final count, and both ends of a longer one share its pages", async () => {
+test("a list of one page is one request in the background and a count more for a person, a list of two has a final count, and both ends of a longer one share its pages", async () => {
   const one = server(spread({ backlog: 250 }));
-  await everyIssue(one.pages, { open: true });
+  await readingAs(backgroundRead(), () => everyIssue(one.pages, { open: true }));
   expect(one.asked).toHaveLength(1);
+  await everyIssue(one.pages, { open: true });
+  expect(one.asked.slice(1).map((params) => params.get("limit"))).toEqual(["250", "0"]);
+  await everyIssue(one.pages, { pinned: true });
+  expect(one.asked).toHaveLength(4);
   const two = server(spread({ todo: 500 }));
   await everyIssue(two.pages, { status: ["todo"] });
   expect(two.asked).toHaveLength(3);
@@ -217,7 +221,7 @@ test("an unread issue that moves into a status already read is recovered without
   const issues = await everyIssue(pages, { open: true });
   expect(keysOf(issues).sort()).toEqual(keysOf(dispatch.rows()).sort());
   expect(issues.find(({ key }) => key === moved.key)?.status).toBe("backlog");
-  expect(dispatch.asked.filter((query) => query.get("limit") === "0")).toHaveLength(2);
+  expect(dispatch.asked.filter((query) => query.get("limit") === "0")).toHaveLength(3);
 });
 
 const size = 2 * 250 + 320;
@@ -348,6 +352,17 @@ test("background reads that get no answer leave a person's list its own places",
   expect(await second).toHaveLength(2_801);
 });
 
+test("the parts of a large list start before its first page is in", async () => {
+  const dispatch = heldServer();
+  const list = everyIssue(dispatch.pages, { open: true });
+  await turn();
+  dispatch.out[1]?.resolve();
+  await turn();
+  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(7);
+  await dispatch.answerEach();
+  expect(await list).toHaveLength(1_501);
+});
+
 test("a failed page fails the read at once, stops the pages that are out, and starts no later one", async () => {
   const dispatch = heldServer();
   const failure = new Error("refused");
@@ -357,7 +372,7 @@ test("a failed page fails the read at once, stops the pages that are out, and st
     (error: unknown) => ended.push(error)
   );
   await turn();
-  dispatch.out[0]?.resolve();
+  dispatch.out[1]?.resolve();
   await turn();
   expect(dispatch.asked).toHaveLength(9);
   dispatch.out[1]?.reject(failure);
@@ -391,7 +406,7 @@ test("a failed first page keeps its error and starts no later page", async () =>
     { open: true }
   );
   await expect(list).rejects.toBe(failure);
-  expect(asked).toBe(1);
+  expect(asked).toBe(2);
 });
 
 test("the caller's signal stops the pages that are out and every later one", async () => {
@@ -399,7 +414,7 @@ test("the caller's signal stops the pages that are out and every later one", asy
   const caller = new AbortController();
   const list = everyIssue(dispatch.pages, {}, caller.signal).catch((error: unknown) => error);
   await turn();
-  dispatch.out[0]?.resolve();
+  dispatch.out[1]?.resolve();
   await turn();
   const left = new Error("the page left");
   caller.abort(left);
