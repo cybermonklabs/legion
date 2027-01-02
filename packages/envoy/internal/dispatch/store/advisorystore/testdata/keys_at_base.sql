@@ -715,10 +715,10 @@ select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 
--- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
+-- 4a975a39f108 internal/dispatch/api/core/workkit/issue_parent.go:120, the deployment's dependency lock, shared
 begin;
 select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
+\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/workkit/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
 select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 

@@ -804,6 +804,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `core/eventkit` holds how a page of events is read, and what of an event its reader sees; it needs no `Server`.
   `core/messagekit` holds the shapes of comments, messages and reviews, and who reads them; it needs no `Server`.
   `core/statekit` holds the state that a server keeps for each group of routes, and what each group needs from outside; it needs no `Server`.
+  `core/workkit` holds the rules of issues and plans that several subjects ask; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
@@ -5488,7 +5489,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A new attempt of a write route finds what the last one left in a variable, a pointer or a context value, though Postgres rolled that attempt back.
   So a value that the handler, a commit callback or a row callback sets is made inside the attempt.
-  Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
+  Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/workkit/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
 
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.

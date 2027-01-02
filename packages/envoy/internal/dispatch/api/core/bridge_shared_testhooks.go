@@ -69,12 +69,6 @@ type CheckStatePullRequestFieldsForTest struct {
 	WholeRead string
 }
 
-const CloseOutcomeClosedForTest = closeOutcomeClosed
-
-const CloseOutcomeRefusedForTest = closeOutcomeRefused
-
-type ComponentsInputForTest = ComponentsInput
-
 var DeclaredRouteForTest = declaredRoute
 
 const DeliveryCauseChangeForTest = deliveryCauseChange
@@ -137,8 +131,6 @@ var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
 var EncodeLiveEventForTest = EncodeLiveEvent
 
-var ErrReportStaleForTest = ErrReportStale
-
 var EventDisplayTreesForTest = eventDisplayTrees
 
 type HeldRequestKeyFieldsForTest struct {
@@ -163,10 +155,6 @@ func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 
 type HubTimerForTest = HubTimer
 
-type IssueCloseRecordForTest = IssueCloseRecord
-
-type IssueDesignGateForTest = IssueDesignGate
-
 type KeyedRouteForTest = KeyedRoute
 
 type LegionBoardCardForTest = legionBoardCard
@@ -181,11 +169,7 @@ const LegionBoardViewForTest = LegionBoardView
 
 type LegionIssueReadForTest = legionIssueRead
 
-var LegionDaemonSessionOfForTest = LegionDaemonSessionOf
-
 const LegionIssueViewForTest = legionIssueView
-
-var LegionManagedStatusForTest = LegionManagedStatus
 
 type LiveKindFieldsForTest struct {
 	Resumes bool
@@ -269,15 +253,9 @@ func NewRouteRegistryForTest(f RouteRegistryFieldsForTest) *routeRegistry {
 	return &routeRegistry{Defaults: f.Defaults, Module: f.Module, rows: f.Rows}
 }
 
-func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
-	return &RuleCaller{Actor: f.Actor, Broker: f.Broker, Credential: f.Credential, Human: f.Human, Viewer: f.Viewer}
-}
-
 func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
-
-const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 	return OutsideProjectScopeError(TiedTo(covers))
@@ -285,15 +263,11 @@ func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 
 var PackageRegistriesForTest = PackageRegistries
 
-var ParentStatusRuleActorForTest = ParentStatusRuleActor
-
 type ParentStatusRuleFieldsForTest struct {
 	Projects []string
 }
 
 var ParseDeliveryLiveViewForTest = parseDeliveryLiveView
-
-var ParseIssueRepoForTest = ParseIssueRepo
 
 type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
@@ -322,14 +296,6 @@ type ReasoningNodeFieldsForTest struct {
 	Tuples     []graphstore.Tuple
 	Visibility string
 }
-
-func RosterCacheMuForTest(v *RosterCache) *sync.Mutex { return &v.mu }
-
-func RosterCacheSilenceTTLForTest(v *RosterCache) *time.Duration { return &v.SilenceTTL }
-
-func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeout }
-
-func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
 type RouteDeclForTest = RouteDecl
 
@@ -362,25 +328,9 @@ func RouteRegistryModuleForTest(v *routeRegistry) string { return v.Module }
 
 var RouteRegistryRowBuildersForTest = (*routeRegistry).RowBuilders
 
-const RouteRosterQueryForTest = RouteRosterQuery
-
 func RouteRouteForTest(v *Route) *ApiRoute { return &v.Route }
 
 type RouteRowForTest = RouteRow
-
-func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
-
-type RuleCallerFieldsForTest struct {
-	Actor      model.Actor
-	Broker     bool
-	Credential *model.Credential
-	Human      bool
-	Viewer     model.Viewer
-}
-
-type RuleCallerForTest = RuleCaller
-
-var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
 	Decoded  *V2Request
@@ -407,8 +357,6 @@ type StoredEndFieldsForTest struct {
 	Id   string
 	Kind string
 }
-
-var StringPointersEqualForTest = StringPointersEqual
 
 type SuggestionSourceFieldsForTest struct {
 	Actor      model.Actor

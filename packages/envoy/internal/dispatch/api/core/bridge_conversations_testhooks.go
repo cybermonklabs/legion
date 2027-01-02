@@ -2,10 +2,6 @@
 
 package core
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-)
-
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -47,9 +43,5 @@ type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 	return &LiveSocket{Closed: f.Closed, Stream: f.Stream}
 }
-
-func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
-
-func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn

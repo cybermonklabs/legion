@@ -85,7 +85,7 @@ function declaredFunction(name: string): Declared {
 }
 
 /** The packages whose declarations api/core gives a name: its own, and those of the packages below it. */
-const CORE_PACKAGES = ["core", "wirekit", "callerkit"];
+const CORE_PACKAGES = ["core", "wirekit", "callerkit", "workkit"];
 
 function inPackage(names: string | readonly string[], declared: Declared): Declared {
   const held = new RegExp(`^package (?:${[names].flat().join("|")})\\b`, "m");
@@ -1419,6 +1419,7 @@ function coreApiPackage(module: string): string {
 /** The packages under api/ that hold what the glue reads of a split API, beside the api package. */
 export const SPLIT_API_PACKAGES = [
   "core",
+  "core/workkit",
   "core/callerkit",
   "core/wirekit",
   "core/documentkit",

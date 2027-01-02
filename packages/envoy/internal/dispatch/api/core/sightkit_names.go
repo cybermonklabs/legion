@@ -145,7 +145,6 @@ var (
 	ServiceCallerRefusal          = sightkit.ServiceCallerRefusal
 	SessionPositionRefusal        = sightkit.SessionPositionRefusal
 	SightRows                     = sightkit.SightRows
-	errNotPlanArchitect           = sightkit.ErrNotPlanArchitect
 	inboxRecipientPersonQuery     = sightkit.InboxRecipientPersonQuery
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
 )

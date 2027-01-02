@@ -58,9 +58,9 @@ issues.DeliveryRankRequest holding[] issue
 issues.DeliveryRankRequest returned[] issue
 issues.DeliveryRankRequest starting[] issue
 issues.DeliveryRankRequest waiting[] issue
-core.IssueCloseInput expected_revision none
-core.IssueCloseInput reason none
-core.IssueCloseInput request_id none
+workkit.IssueCloseInput expected_revision none
+workkit.IssueCloseInput reason none
+workkit.IssueCloseInput request_id none
 issues.IssueDesignGatesInput actor.act.agent none
 issues.IssueDesignGatesInput actor.act.run none
 issues.IssueDesignGatesInput actor.act.scopes[] none
@@ -285,51 +285,51 @@ issuekit.StatusChangeInput parent issue decoded as one issue key or null, only f
 issuekit.StatusChangeInput repo none decoded as null or an owner/name GitHub repository, only for a dry-run close; holds no issue key
 issuekit.StatusChangeInput status none
 issuekit.StatusChangeInput unlink_children none
-core.UpdateIssueInput actor.act.agent none
-core.UpdateIssueInput actor.act.run none
-core.UpdateIssueInput actor.act.scopes[] none
-core.UpdateIssueInput actor.act.session none
-core.UpdateIssueInput actor.act.session_proven none
-core.UpdateIssueInput actor.act.token_id none
-core.UpdateIssueInput actor.act.token_name none
-core.UpdateIssueInput actor.id none
-core.UpdateIssueInput actor.kind none
-core.UpdateIssueInput actor.origin.cwd none
-core.UpdateIssueInput actor.origin.host none
-core.UpdateIssueInput actor.origin.machine none
-core.UpdateIssueInput actor.origin.pane none
-core.UpdateIssueInput actor.origin.session_title none
-core.UpdateIssueInput actor.origin.tmux none
-core.UpdateIssueInput actor.owner none
-core.UpdateIssueInput actor.project none
-core.UpdateIssueInput actor.proven none
-core.UpdateIssueInput actor.service none
-core.UpdateIssueInput advances[] none
-core.UpdateIssueInput advances_revision none
-core.UpdateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
-core.UpdateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
-core.UpdateIssueInput check_admission none
-core.UpdateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
-core.UpdateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
-core.UpdateIssueInput expected_sequence none
-core.UpdateIssueInput external_links[].kind none
-core.UpdateIssueInput external_links[].url none
-core.UpdateIssueInput fold_reason none
-core.UpdateIssueInput folded_into issue
-core.UpdateIssueInput labels[] none
-core.UpdateIssueInput labels_add[] none
-core.UpdateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
-core.UpdateIssueInput needs_add[] issue
-core.UpdateIssueInput needs_remove[] issue
-core.UpdateIssueInput parent issue decoded as one issue key or null; a missing, self, caller-unseen, cyclic or too-deep parent is refused
-core.UpdateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
-core.UpdateIssueInput rank.after issue
-core.UpdateIssueInput rank.before issue
-core.UpdateIssueInput refuse_open_foreign_children none
-core.UpdateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
-core.UpdateIssueInput route none
-core.UpdateIssueInput status none
-core.UpdateIssueInput title none
+workkit.UpdateIssueInput actor.act.agent none
+workkit.UpdateIssueInput actor.act.run none
+workkit.UpdateIssueInput actor.act.scopes[] none
+workkit.UpdateIssueInput actor.act.session none
+workkit.UpdateIssueInput actor.act.session_proven none
+workkit.UpdateIssueInput actor.act.token_id none
+workkit.UpdateIssueInput actor.act.token_name none
+workkit.UpdateIssueInput actor.id none
+workkit.UpdateIssueInput actor.kind none
+workkit.UpdateIssueInput actor.origin.cwd none
+workkit.UpdateIssueInput actor.origin.host none
+workkit.UpdateIssueInput actor.origin.machine none
+workkit.UpdateIssueInput actor.origin.pane none
+workkit.UpdateIssueInput actor.origin.session_title none
+workkit.UpdateIssueInput actor.origin.tmux none
+workkit.UpdateIssueInput actor.owner none
+workkit.UpdateIssueInput actor.project none
+workkit.UpdateIssueInput actor.proven none
+workkit.UpdateIssueInput actor.service none
+workkit.UpdateIssueInput advances[] none
+workkit.UpdateIssueInput advances_revision none
+workkit.UpdateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+workkit.UpdateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
+workkit.UpdateIssueInput check_admission none
+workkit.UpdateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
+workkit.UpdateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
+workkit.UpdateIssueInput expected_sequence none
+workkit.UpdateIssueInput external_links[].kind none
+workkit.UpdateIssueInput external_links[].url none
+workkit.UpdateIssueInput fold_reason none
+workkit.UpdateIssueInput folded_into issue
+workkit.UpdateIssueInput labels[] none
+workkit.UpdateIssueInput labels_add[] none
+workkit.UpdateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
+workkit.UpdateIssueInput needs_add[] issue
+workkit.UpdateIssueInput needs_remove[] issue
+workkit.UpdateIssueInput parent issue decoded as one issue key or null; a missing, self, caller-unseen, cyclic or too-deep parent is refused
+workkit.UpdateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
+workkit.UpdateIssueInput rank.after issue
+workkit.UpdateIssueInput rank.before issue
+workkit.UpdateIssueInput refuse_open_foreign_children none
+workkit.UpdateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
+workkit.UpdateIssueInput route none
+workkit.UpdateIssueInput status none
+workkit.UpdateIssueInput title none
 issues.StateInput actor.act.agent none
 issues.StateInput actor.act.run none
 issues.StateInput actor.act.scopes[] none

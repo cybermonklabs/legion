@@ -250,7 +250,7 @@ func (s *Server) gateTaskCustodyWriter(route ApiRoute, next http.HandlerFunc) ht
 		if rule.Kind == routing.CallerTaskRelease {
 			project = LegionProjectOf(r.PathValue(CallerKindFactsOf(rule.Kind).Path))
 		}
-		if project == "" || !writer.provesReportSession() {
+		if project == "" || !writer.ProvesReportSession() {
 			s.RefuseCaller(w, r, rule)
 			return
 		}

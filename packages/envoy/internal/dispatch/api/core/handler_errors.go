@@ -229,7 +229,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &claimed) {
 		holder, hidden := s.holderInAnswer(r, claimed.Claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(holder, hidden)}
+			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.Said(holder, hidden)}
 		})
 		return
 	}
@@ -261,7 +261,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var open OpenForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
-			return open.body(name)
+			return open.Body(name)
 		})
 		return
 	}

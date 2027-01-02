@@ -75,7 +75,6 @@ var (
 	UndeclaredKeyRefusal     = eventkit.UndeclaredKeyRefusal
 	WithheldEventActor       = eventkit.WithheldEventActor
 	eventScopedSelect        = eventkit.EventScopedSelect
-	unreadPriorities         = eventkit.UnreadPriorities
 )
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -260,10 +259,6 @@ func blockPasserWithin(w http.ResponseWriter) eventkit.BlockPasser {
 
 func decodeRecordedPlan(event *model.Event) (eventkit.RecordedPlan, error) {
 	return eventkit.DecodeRecordedPlan(event)
-}
-
-func decodeStoredPlan(payload json.RawMessage) (eventkit.StoredPlan, error) {
-	return eventkit.DecodeStoredPlan(payload)
 }
 
 func dropIssueEligibility(events []model.Event) error {

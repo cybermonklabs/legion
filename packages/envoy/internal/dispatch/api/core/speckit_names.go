@@ -83,10 +83,6 @@ func ContainerMarker(rest string) int {
 	return speckit.ContainerMarker(rest)
 }
 
-func DefinitionSourceVisible(alias string, viewer string) string {
-	return speckit.DefinitionSourceVisible(alias, viewer)
-}
-
 func DefinitionVisible(alias string, viewer string) string {
 	return speckit.DefinitionVisible(alias, viewer)
 }

@@ -280,7 +280,7 @@ func (s *Server) gateRunReport(route ApiRoute, next http.HandlerFunc) http.Handl
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if !writer.provesReportSession() {
+		if !writer.ProvesReportSession() {
 			s.WriteHandlerError(w, r, ErrReportSession)
 			return
 		}

@@ -8,11 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// rosterCacheHooks is empty: the production build counts no waiting read.
-type rosterCacheHooks struct{}
-
-func (*rosterCacheHooks) BeforeWait() (afterWait func()) { return func() {} }
-
 func (TestHooks) aroundRosterQueue(queue func(*pgx.Batch) *QueuedRouteRoster) func(*pgx.Batch) *QueuedRouteRoster {
 	return queue
 }

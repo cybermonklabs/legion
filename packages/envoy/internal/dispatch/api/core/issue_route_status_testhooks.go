@@ -4,20 +4,9 @@ package core
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 )
-
-// rosterCacheHooks counts the reads that wait for a fetch or a store of the roster.
-type rosterCacheHooks struct {
-	waiting atomic.Int32
-}
-
-func (h *rosterCacheHooks) BeforeWait() (afterWait func()) {
-	h.waiting.Add(1)
-	return func() { h.waiting.Add(-1) }
-}
 
 func (h TestHooks) aroundRosterQueue(queue func(*pgx.Batch) *QueuedRouteRoster) func(*pgx.Batch) *QueuedRouteRoster {
 	if h.ListenerRosterUncached {

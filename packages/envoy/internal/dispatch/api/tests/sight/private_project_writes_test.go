@@ -220,11 +220,11 @@ func TestALookUpOfIssuesByKeyTakesItsViewerFromTheRequest(t *testing.T) {
 		name string
 		seen func(ctx context.Context, keys []string) ([]string, error)
 	}{
-		{"core.IssuesVisibleTo", func(ctx context.Context, keys []string) ([]string, error) {
+		{"workkit.IssuesVisibleTo", func(ctx context.Context, keys []string) ([]string, error) {
 			visible, err := core.IssuesVisibleTo(ctx, pool, caller, keys)
 			return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), err
 		}},
-		{"core.VisibleBlockers", func(ctx context.Context, keys []string) ([]string, error) {
+		{"workkit.VisibleBlockers", func(ctx context.Context, keys []string) ([]string, error) {
 			return core.VisibleBlockers(ctx, pool, caller, keys)
 		}},
 		{"issuekit.RefuseUnseenDependencies", func(ctx context.Context, keys []string) ([]string, error) {
