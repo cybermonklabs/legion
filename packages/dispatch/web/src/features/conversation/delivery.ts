@@ -60,21 +60,27 @@ export function deliveryCapabilities(row: JudgedRow): readonly string[] {
   return recorded && listed.length === 0 ? DELIVERY_CAPABILITIES : listed;
 }
 
-export function capabilitiesForTarget(
-  target: string | null | undefined,
-  agents: readonly (JudgedRow & Pick<AgentStateRow, "roles" | "session_id">)[] | undefined
-): readonly string[] | undefined {
-  if (target === null || target === undefined || agents === undefined) return undefined;
-  if (target.startsWith("session:")) {
-    const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : deliveryCapabilities(held);
-  }
+type TargetAgent = Pick<AgentStateRow, "roles" | "session_id">;
+export type TargetAgents = readonly TargetAgent[] | undefined;
+
+/** The agent that a delivery's target names: the session itself, or the one that holds the role now. */
+export function agentOfTarget<Row extends TargetAgent>(
+  target: string,
+  agents: readonly Row[] | undefined
+): Row | undefined {
   if (target.startsWith("role:")) {
     const role = target.slice("role:".length);
-    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : deliveryCapabilities(held);
+    return agents?.find((agent) => (agent.roles ?? []).includes(role));
   }
-  return undefined;
+  return agents?.find((agent) => `session:${agent.session_id}` === target);
+}
+
+export function capabilitiesForTarget(
+  target: string | null | undefined,
+  agents: readonly (JudgedRow & TargetAgent)[] | undefined
+): readonly string[] | undefined {
+  const held = target == null ? undefined : agentOfTarget(target, agents);
+  return held === undefined ? undefined : deliveryCapabilities(held);
 }
 
 export const TITLES_JOINER = " and ";

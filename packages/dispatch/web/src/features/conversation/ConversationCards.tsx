@@ -292,7 +292,8 @@ export function CommentTurn({
         composerClassName={composerClassName}
         currentReplyId={currentReplyId}
         deliveries={{
-          hasPost: (comment, attempt) => targetHasPost(comment, attempt, item.replies),
+          hasPost: (comment, attempt, agents) =>
+            targetHasPost(comment, attempt, item.replies, agents),
           of: deliveriesFor,
           retry,
         }}

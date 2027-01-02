@@ -34,7 +34,7 @@ import { commentReplyMentions } from "../conversation/composer-draft";
 import { agentThreadOf, replyTargets } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
-import type { CommentDeliveryAttempt } from "../conversation/delivery";
+import type { CommentDeliveryAttempt, TargetAgents } from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
@@ -75,7 +75,11 @@ const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
 export interface ThreadDeliveries {
-  readonly hasPost: (comment: ThreadComment, attempt: CommentDeliveryAttempt) => boolean;
+  readonly hasPost: (
+    comment: ThreadComment,
+    attempt: CommentDeliveryAttempt,
+    agents: TargetAgents
+  ) => boolean;
   readonly of: (commentId: string) => readonly CommentDeliveryAttempt[];
   readonly retry: MentionRetry;
 }
@@ -132,7 +136,7 @@ function DeliveriesOf({
       comment={comment}
       deleted={postDeletion(comment)}
       deliveries={attempts}
-      hasPost={(attempt) => deliveries.hasPost(comment, attempt)}
+      hasPost={(attempt, agents) => deliveries.hasPost(comment, attempt, agents)}
       onRetry={deliveries.retry.press}
       retrying={deliveries.retry.retrying}
     />
