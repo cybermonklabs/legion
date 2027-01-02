@@ -4465,7 +4465,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if err != nil {
 					return err
 				}
-				if left {
+				if left && checkerStart(payload) {
 					r.log.Info("outbox start of an issue that left the workflow while it stored its claim; the claim stays queued and the start finished without acting",
 						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
 					return r.owedRowDropped(ctx, issue.Key, payload)
