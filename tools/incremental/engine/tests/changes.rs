@@ -954,9 +954,6 @@ fn a_file_that_holds_a_value_is_gone() {
     // It is asked for `line` with the value of `large` or without, and says what it needs until it has it.
     struct Asks<'a>(Closures<'a>);
     impl Plugin for Asks<'_> {
-        fn ended(&self) -> u64 {
-            0
-        }
         fn name(&self) -> &str {
             self.0.name()
         }
@@ -1143,9 +1140,6 @@ fn a_unit_beside_no_other_that_has_an_asker() {
         fn takes(&self) -> usize {
             8
         }
-        fn ended(&self) -> u64 {
-            0
-        }
         fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
             let alone = Unit { beside: Some(1), ..asker("b alone", "P") };
             let units = json!([unit("0"), asker("a", "P"), alone]);
@@ -1250,9 +1244,6 @@ fn a_unit_that_a_check_runs_beside_what_it_needs() {
         events: std::collections::VecDeque<Event>,
     }
     impl Plugin for Slow<'_> {
-        fn ended(&self) -> u64 {
-            0
-        }
         fn name(&self) -> &str {
             "slow"
         }
@@ -1660,16 +1651,18 @@ fn a_link_that_became_a_file_while_the_unit_ran() {
 fn two_units_that_end_together_and_were_decided_with_two_answers() {
     for order in [["early", "late"], ["late", "early"]] {
         let scratch = Scratch::new();
-        let now = Cell::new("1");
+        scratch.write("k", "1");
+        later();
         let answer = |_: Option<&str>, asked: &Question| match asked {
             Question::Asks(_) => asks(&[own("k", "v")]),
-            Question::Own(..) => steady(now.get()),
+            Question::Own(..) => layer(&scratch.read("k"), &[file("k")]),
             _ => yes(asked),
         };
         let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
         let mut engine = scratch.engine(&mut plugin);
         engine.hold(&[unit("early")]).unwrap();
-        now.set("2");
+        scratch.write("k", "2");
+        later();
         engine.hold(&[unit("late")]).unwrap();
         for name in order {
             engine.hear(Event::Ran(done(name, Vec::new()))).unwrap();
@@ -2051,68 +2044,6 @@ fn a_foreign_file_with_a_large_number_among_the_withdrawals() {
     assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "the store lost withdrawal"));
 }
 
-#[test]
-fn a_unit_that_ended_between_two_answers_that_rest_on_each_other() {
-    for ends in [false, true] {
-        let scratch = Scratch::new();
-        let (graph, sees) = (own("graph", "m"), own("sees", "m"));
-        let ended = Cell::new(0);
-        let answer = |_: Option<&str>, asked: &Question| {
-            if *asked == graph {
-                ended.set(u64::from(ends));
-                return layer("1", &[Question::Made(())]);
-            }
-            match asked {
-                _ if *asked == sees => layer("1", std::slice::from_ref(&graph)),
-                Question::Asks(_) => value(json!({"asks": [sees]})),
-                _ => yes(asked),
-            }
-        };
-        let mut plugin =
-            Watched { inner: Closures::new(vec![unit("m")], answer, |name| done(name, Vec::new())), ended: &ended };
-        let layers = |plugin: &mut Watched| {
-            let world = World::new(scratch.path(""));
-            let mut engine = Engine::new(world, scratch.store(), Some(plugin), Maker::default()).unwrap();
-            engine.hold(&[unit("m")]).unwrap();
-            engine.check().unwrap().0
-        };
-        assert_eq!(layers(&mut plugin), usize::from(!ends));
-    }
-}
-
-/// A plug-in that says itself how many units ended.
-struct Watched<'a> {
-    inner: Closures<'a>,
-    ended: &'a Cell<u64>,
-}
-
-impl Plugin for Watched<'_> {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-    fn version(&self) -> &str {
-        self.inner.version()
-    }
-    fn takes(&self) -> usize {
-        1
-    }
-    fn ended(&self) -> u64 {
-        self.ended.get()
-    }
-    fn answer(&mut self, asker: Option<&str>, asked: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
-        self.inner.answer(asker, asked, values)
-    }
-    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
-        self.inner.start(id, units)
-    }
-    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
-        self.inner.event(until)
-    }
-    fn restart(&mut self) -> Result<()> {
-        self.inner.restart()
-    }
-}
-
 /// A plug-in whose units' recorders read one file, which it says as it starts them ([`Event::Stamps`]). It takes the digests
 /// that recorders read in the run where it asks.
 struct Reads<'a> {
@@ -2133,9 +2064,6 @@ impl Plugin for Reads<'_> {
     }
     fn takes(&self) -> usize {
         1
-    }
-    fn ended(&self) -> u64 {
-        self.inner.ended()
     }
     fn answer(&mut self, asker: Option<&str>, asked: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
         self.inner.answer(asker, asked, values)
@@ -2472,7 +2400,7 @@ fn a_known_question_of_the_plugin_whose_answer_came_and_went_while_the_unit_ran(
             Question::Asks(_) => value(json!({"asks": [question]})),
             Question::Own(..) => {
                 if rests {
-                    steady(now.get())
+                    layer(now.get(), &[])
                 } else {
                     found(now.get())
                 }
@@ -2503,7 +2431,7 @@ fn a_known_question_of_the_plugin_whose_answer_came_and_went_while_the_unit_ran(
                     records.facts.notes.get(*note).answer == Answer::Found("1".to_owned())
                 }
             });
-        // What only the ends of units change cannot come and go while this one runs: that is the word of the plug-in.
+        // What nothing changes cannot come and go while this one runs: that is the word of the plug-in.
         assert_eq!(holds, rests, "it saw `2`, says {says}, and what it rests on {rests}");
     }
 }

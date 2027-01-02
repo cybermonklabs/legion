@@ -154,7 +154,7 @@ impl Writer {
             Question::Asks(unit) => (8, [unit, ""]),
             Question::MayKeep(unit) => (9, [unit, ""]),
             Question::Own(kind, of) => (10, [kind, of]),
-            Question::Made(()) => (13, ["", ""]),
+            // 13 stays reserved: it was `{"made": null}`, which no plug-in names any more ([`Reader::question`]).
             Question::Host(name) => (14, [name, ""]),
             Question::Accepted(what) => (15, [what, ""]),
             Question::Variables(()) => (17, ["", ""]),
@@ -451,14 +451,13 @@ impl<'a> Reader<'a> {
             9 => Question::MayKeep(first),
             10 => Question::Own(first, second),
             11 => Question::Link(first),
-            13 if first.is_empty() => Question::Made(()),
+            // A note of one of these never holds: the engine answers this with `false`, which no note of the old question has.
+            13 | 20 => Question::Accepted(format!("question {kind} of an older engine")),
             14 => Question::Host(first),
             15 => Question::Accepted(first),
             17 if first.is_empty() => Question::Variables(()),
             18 if first.is_empty() => Question::Arguments(()),
             19 => Question::Place(first),
-            // A note of it never holds: the engine answers this with `false`, which no note of the old question has.
-            20 => Question::Accepted(format!("question {kind} of an older engine")),
             21 => Question::View(first),
             22 => Question::OnPath(first),
             23 => Question::May(first, second),

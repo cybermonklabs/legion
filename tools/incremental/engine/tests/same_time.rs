@@ -741,7 +741,7 @@ fn what_another_unit_made_since_a_run_is_seen_by_its_own_record() {
 fn what_the_plug_in_says_otherwise_since_a_run_is_seen_by_its_own_record() {
     let own = own("kind", "of it");
     for (says, is_another) in [("1", false), ("2", true)] {
-        let answer = |asked: &Question| if *asked == own { steady(says) } else { yes(asked) };
+        let answer = |asked: &Question| if *asked == own { layer(says, &[]) } else { yes(asked) };
         after_a_run_that_asked_less(&got(own.clone(), "1"), answer, |_, engine, case| {
             let otherwise = engine.answered_otherwise(&[(unit("u"), 0)], |_| None).unwrap();
             assert_eq!(otherwise.contains_key("u"), is_another, "{case}: it says {says}");

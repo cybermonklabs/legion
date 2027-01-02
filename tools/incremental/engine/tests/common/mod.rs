@@ -15,7 +15,7 @@ use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
@@ -211,8 +211,6 @@ pub struct Closures<'a> {
     pub handed: RefCell<Vec<Handed>>,
     /// Each request to run units.
     pub started: RefCell<Vec<Vec<Do>>>,
-    /// What [`Plugin::ended`] says.
-    pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
     /// What [`Plugin::look`] said, each time that it was not what it said before.
@@ -325,7 +323,6 @@ impl<'a> Closures<'a> {
             many: RefCell::default(),
             handed: RefCell::default(),
             started: RefCell::default(),
-            ended: Cell::new(0),
             places: BTreeMap::new(),
             looks: Vec::new(),
             begin: None,
@@ -425,10 +422,6 @@ impl Plugin for Closures<'_> {
 
     fn takes(&self) -> usize {
         self.takes
-    }
-
-    fn ended(&self) -> u64 {
-        self.ended.get()
     }
 
     fn places(&self) -> BTreeMap<String, String> {
@@ -719,11 +712,6 @@ pub fn by_asker() -> Given {
 pub fn layer(text: &str, rests_on: &[Question]) -> Given {
     let answer = Some(Answer::Found(text.to_owned()));
     Given::Full(Full { answer, rests_on: rests_on.to_vec(), complete: Complete::Yes, ..full() })
-}
-
-/// An answer that only the ends of units change.
-pub fn steady(text: &str) -> Given {
-    layer(text, &[Question::Made(())])
 }
 
 /// A unit that is done, and asked these questions.

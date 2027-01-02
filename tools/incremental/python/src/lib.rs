@@ -165,7 +165,6 @@ struct Inside {
     from: Receiver<Result<Said>>,
     events: VecDeque<Event>,
     open: HashMap<u64, HashSet<String>>,
-    ended: u64,
     /// What starts the program that starts the units, until it did: the recorder, or nobody that watches.
     starter: Option<Starter>,
     command: Vec<OsString>,
@@ -227,7 +226,6 @@ impl Inside {
                         ran.unit
                     )));
                 }
-                self.ended += 1;
                 match &mut self.process {
                     Some((process, _)) => watched(
                         &mut **process,
@@ -275,10 +273,6 @@ impl Plugin for Inside {
 
     fn takes(&self) -> usize {
         self.takes
-    }
-
-    fn ended(&self) -> u64 {
-        self.ended
     }
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
@@ -859,7 +853,6 @@ fn whole(
         from,
         events: VecDeque::new(),
         open: HashMap::new(),
-        ended: 0,
         starter,
         command: asked.command,
         process: None,

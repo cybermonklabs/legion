@@ -122,7 +122,6 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
-- `{"made": null}`: all that the units of this run made; name it only among what an answer rests on.
 
 The answer for a file says nothing of the other rights, the owner or the times of the file.
 If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
@@ -168,12 +167,6 @@ Once the units have run, the engine goes down the whole chain again for each ask
 An answer that names all its files itself has no such chain.
 
 If an answer depends on the asker, say `"by_asker": true` in the answer for all, and say for it and for the answer of each asker what it rests on, or the engine has to ask the asker each time.
-If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
-Such an answer is asked for again after each unit that ends.
-If it is also read from something that another one than a unit can change, such as a source file, name that too, or an old answer is used after an edit.
-If you leave `made` out, the engine asks more often, and nothing is kept wrongly.
-If most of these units change nothing, let the answers for all rest on one more question of your own, which covers all that they are read from, and let only that one rest on `made`.
-A unit has ended when you have written its `ran` line, so let your answers change only after that.
 An asker is asked in the order of the record, and no further than an answer that differs, so put first in `asked` what changes most often.
 
 ### `run`: do this work

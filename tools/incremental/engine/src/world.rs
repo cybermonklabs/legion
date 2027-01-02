@@ -322,7 +322,6 @@ pub fn path_of(question: &Question) -> Option<&str> {
         | Question::OnPath(_)
         | Question::Place(_)
         | Question::Output(..)
-        | Question::Made(())
         | Question::Units(_)
         | Question::Asks(_)
         | Question::MayKeep(_)
@@ -1808,7 +1807,6 @@ impl World {
         !matches!(
             question,
             Question::Output(..)
-                | Question::Made(())
                 | Question::Units(_)
                 | Question::Asks(_)
                 | Question::MayKeep(_)
@@ -1944,7 +1942,6 @@ impl World {
             }
             Question::OnPath(name) => self.on_path(name).map(|at| said(at.strip_prefix(self.root()).unwrap_or(&at))),
             Question::Output(..)
-            | Question::Made(())
             | Question::Units(_)
             | Question::Asks(_)
             | Question::MayKeep(_)

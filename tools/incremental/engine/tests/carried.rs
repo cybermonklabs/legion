@@ -561,7 +561,9 @@ fn with_a_reserved_number(kind: u8) {
 
 #[test]
 fn a_record_with_a_question_of_a_reserved_number_never_holds_and_the_rest_of_its_file_serves() {
-    with_a_reserved_number(20);
+    for kind in [13, 20] {
+        with_a_reserved_number(kind);
+    }
 }
 
 /// Case 52, where it is the last run whose record is gone. A damaged file says that something was there, and so does a whole

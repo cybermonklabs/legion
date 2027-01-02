@@ -799,7 +799,7 @@ enum By {
 #[test]
 fn a_unit_that_did_not_run_does_so_in_that_run_where_an_answer_is_another_one_by_the_end() {
     let mut wrong = Vec::new();
-    let grounds = [file("made.txt"), Question::Made(()), Question::Output("make".to_owned(), "text".to_owned())];
+    let grounds = [file("made.txt"), Question::Output("make".to_owned(), "text".to_owned())];
     let says_so = grounds.iter().flat_map(|one| [(Says::Grounds, Some(one)), (Says::Part, Some(one))]);
     let all: Vec<(Says, Option<&Question>)> = says_so.chain([(Says::Alone, None)]).collect();
     // The result can be an older one than that of the last run of `use`.
@@ -871,11 +871,7 @@ fn what_a_unit_saw_in_part_is_compared_at_the_end() {
     let lines = own("lines", "");
     let made = file("made.txt");
     let (used, unused) = (("x2\ny1\n", 1), ("x1\ny2\n", 0));
-    let cases = [
-        (&made, None, vec![used, unused]),
-        (&lines, Some(&made), vec![used]),
-        (&lines, Some(&Question::Made(())), vec![used]),
-    ];
+    let cases = [(&made, None, vec![used, unused]), (&lines, Some(&made), vec![used])];
     let cases = cases.iter().flat_map(|case| [(case, false), (case, true)]);
     for ((sees, rests_on, changes), runs_first) in cases {
         for (changed, runs) in changes {

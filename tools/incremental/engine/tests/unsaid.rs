@@ -918,7 +918,7 @@ const RESTS: [&str; 9] = [
     "an answer",
     "an answer on an answer",
     "an answer on a list",
-    "the ends",
+    "an answer on the output",
     "in part",
 ];
 
@@ -931,7 +931,7 @@ fn of_low(how: &str) -> Question {
         "an answer" => own("of", "low"),
         "an answer on an answer" => own("over", "low"),
         "an answer on a list" => own("in list", "low"),
-        "the ends" => own("ends", "low"),
+        "an answer on the output" => own("on output", "low"),
         _ => unreachable!("{how}"),
     }
 }
@@ -959,7 +959,9 @@ fn whatever_rests_on_what_a_unit_made_is_asked_again_once_the_second_round_made_
                 Question::Own(kind, _) if kind == "of" => layer(&low(), &[file("made/low")]),
                 Question::Own(kind, _) if kind == "over" => layer(&low(), &[own("of", "low")]),
                 Question::Own(kind, _) if kind == "in list" => layer(&low(), &[Question::View("over low".into())]),
-                Question::Own(kind, _) if kind == "ends" => layer(&low(), &[Question::Made(())]),
+                Question::Own(kind, _) if kind == "on output" => {
+                    layer(&low(), &[Question::Output("low".into(), "text".into())])
+                }
                 _ => yes(asked),
             }
         };
@@ -975,7 +977,7 @@ fn whatever_rests_on_what_a_unit_made_is_asked_again_once_the_second_round_made_
                 let mut ran = done(name, vec![Asked::Alone(file("reader.src"))]);
                 if how == "in part" {
                     ran.used = Some(Used { keys: vec![(vec![1], vec![7])], list: false });
-                } else if how.starts_with("an answer") || how == "the ends" {
+                } else if how.starts_with("an answer") {
                     ran.asked.push(got(of_low(how), &low()));
                 } else {
                     ran.asked.push(Asked::Alone(of_low(how)));

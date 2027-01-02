@@ -25,8 +25,7 @@ use crate::store::{
     Fill, Filled, LOOKED_AT, Listed, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output, tell_beside,
 };
 use crate::today::{
-    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
-    highest,
+    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Settled, Sources, Today, found, highest,
 };
 use crate::views::ViewNo;
 use crate::world::{self, At, Kind, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write, path_of};
@@ -204,6 +203,8 @@ pub struct Engine<'a> {
     /// How many units this run started as their record lacks an ability, by what a version without it could do wrong.
     once_more: BTreeMap<String, usize>,
     today: Today,
+    /// Whether units run that the plug-in of this engine does not run, so that nobody hears when one ends.
+    others_run: bool,
     given: Vec<(Option<String>, Question, Given)>,
     held: HashMap<String, Held>,
     settled: HashMap<String, Settled>,
@@ -823,6 +824,7 @@ impl<'a> Engine<'a> {
             abilities,
             once_more: BTreeMap::new(),
             today,
+            others_run: false,
             given: Vec::new(),
             held: HashMap::new(),
             settled: HashMap::new(),
@@ -1385,8 +1387,6 @@ impl<'a> Engine<'a> {
         let mut others_make = |number: QuestionNo, itself: bool| match facts.questions.get(number) {
             Question::Output(..) => is_output(number),
             Question::View(_) => self.lists.has(number, is_output),
-            // This names no unit, so nobody can say that it is only this one.
-            Question::Made(()) => true,
             question if is_of_content(question) || itself && !self.put_in_run.is_empty() => {
                 ways.of(question).is_some_and(|at| {
                     is_of_content(question) && is_at_theirs(&at)
@@ -1740,9 +1740,9 @@ impl<'a> Engine<'a> {
     pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
         // As in each other command, a plug-in is first asked for its units. It may learn there what it needs for the rest.
         self.units(None)?;
-        let (now, ended) = (self.now()?, self.ended());
+        let now = self.now()?;
         let (today, mut from) = self.sources();
-        today.check(&mut from, now, ended)
+        today.check(&mut from, now)
     }
 
     /// The moment from which on an attempt counts what changes: no later than each look that it uses. Where looks are kept
@@ -1796,14 +1796,14 @@ impl<'a> Engine<'a> {
     /// until the clock of the files moves on, since what was written in the same step would count as changed since then.
     fn begin_looks_after(&self, written: Option<SystemTime>) -> Result<Moment> {
         // Of a unit that another engine or a host runs nobody hears when it ends.
-        if self.today.others_run {
+        if self.others_run {
             self.world.moved();
         }
         match self.world.looks_moment() {
             Some(at) => Ok(at),
             None => {
                 let began = Instant::now();
-                let at = match written.filter(|_| !self.today.others_run) {
+                let at = match written.filter(|_| !self.others_run) {
                     Some(written) => Some(self.now()?).filter(|at| !at.is_before(written)),
                     None => None,
                 };
@@ -1816,7 +1816,7 @@ impl<'a> Engine<'a> {
                 };
                 profile::note("looks_begun", 1);
                 profile::note("tick_ns", u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX));
-                Ok(if self.today.others_run { at } else { self.world.begin_looks(at) })
+                Ok(if self.others_run { at } else { self.world.begin_looks(at) })
             }
         }
     }
@@ -1824,10 +1824,6 @@ impl<'a> Engine<'a> {
     /// A moment that has begun. What changed right before it can count as changed since then, which only costs time.
     fn now(&self) -> Result<Moment> {
         self.store.moment().map(Moment::now)
-    }
-
-    fn ended(&self) -> u64 {
-        self.plugin.as_ref().map_or(0, |plugin| plugin.ended())
     }
 
     /// Forgets which outputs are of units that are not among these.
@@ -1977,10 +1973,9 @@ impl<'a> Engine<'a> {
     /// say such an answer itself, and nobody asked the plug-in for it then. A unit can be kept or put back by an answer of which
     /// the plug-in does not say on what it rests. Neither the order of the units counts such an answer, nor
     /// [`Engine::sees_another`]. So the plug-in is asked now, once for all of these. An answer that says on what it rests is
-    /// known to both from then on, and is not asked for again. But where that is no path, as an output by its name or all that
-    /// this run made, neither sees that it changed. Such an answer is asked for where a unit with one of those outputs got its
-    /// end after this one was decided, since what an output holds is known by that end. All that this run made counts as that
-    /// always. What a unit saw in part is compared here too.
+    /// known to both from then on, and is not asked for again. But where that is no path, as an output by its name, neither
+    /// sees that it changed. Such an answer is asked for where a unit with one of those outputs got its end after this one was
+    /// decided, since what an output holds is known by that end. What a unit saw in part is compared here too.
     ///
     /// Each of these units comes with how many units had an end when it was decided, and `settled` says of a unit how many had
     /// one when it got its own. One of which that says nothing can have ended at any time.
@@ -2004,7 +1999,6 @@ impl<'a> Engine<'a> {
         let mut of_lists: Map<QuestionNo, usize> = Map::default();
         let mut last_of = |question| match facts.questions.get(question) {
             Question::View(_) => self.lists.highest(question, &mut of_lists, of_output, is_list),
-            Question::Made(()) => usize::MAX,
             _ => of_output(question),
         };
         let mut open = Vec::new();
@@ -2048,7 +2042,7 @@ impl<'a> Engine<'a> {
         let notes = open.iter().map(|(.., note)| note).chain(lists.values().flatten());
         let all: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
         self.begin_looks()?;
-        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(self.began()?, &self.world, &self.store.facts);
         self.find(None, &all.into_iter().collect::<Vec<_>>())?;
         let (mut otherwise, mut of_askers) = (Vec::new(), Vec::new());
         for (unit, asker, note) in open {
@@ -2324,7 +2318,7 @@ impl<'a> Engine<'a> {
 
     /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
     pub fn others_run(&mut self, others_run: bool) {
-        self.today.others_run = others_run;
+        self.others_run = others_run;
     }
 
     /// Where the times of the file systems of outputs can be had ([`crate::clock`]).
@@ -2364,9 +2358,9 @@ impl<'a> Engine<'a> {
             let question = self.number(question.clone());
             of_asker.entry(asker).or_default().push(question);
         }
-        let (now, ended) = (self.now()?, self.ended());
+        let now = self.now()?;
         let (today, mut from) = self.sources();
-        today.anew(&mut from, now, ended, &of_asker)
+        today.anew(&mut from, now, &of_asker)
     }
 
     /// The answers of [`Engine::anew`], if it was just called, that are others than these from before a moment, although by
@@ -2428,7 +2422,7 @@ impl<'a> Engine<'a> {
     pub fn units(&mut self, of: Option<&str>) -> Result<Rc<[Unit]>> {
         let _span = profile::Span::new(profile::Class::Units);
         let question = self.number(Question::Units(of.map(str::to_owned)));
-        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(self.began()?, &self.world, &self.store.facts);
         self.find(None, &[question])?;
         let answer = self.answer(None, question).clone();
         let of_unit = of.map(str::to_owned);
@@ -2475,7 +2469,7 @@ impl<'a> Engine<'a> {
         // for it, and nothing is looked at twice. What each note comes to is worked out again by the first decision: no
         // count showed that keeping it here saves anything.
         let at = self.begin_looks()?;
-        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(at, &self.world, &self.store.facts);
         let newest = units.filter_map(|unit| Some((unit, self.results(unit).next()?.clone())));
         let newest: Vec<(&str, Rc<Record>)> = newest.collect();
         // Records share lists, and most of what a unit rests on stands in lists that thousands of them share.
@@ -2587,7 +2581,7 @@ impl<'a> Engine<'a> {
                 }
             }
             let withdrawn = self.store.withdrawn()?;
-            self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+            self.today.begin(at, &self.world, &self.store.facts);
             for (asker, question, given) in given {
                 self.take(asker.as_deref(), question, given)?;
             }
@@ -6647,7 +6641,7 @@ impl<'a> Engine<'a> {
         self.turn += 1;
         let at = self.begin_looks()?;
         let withdrawn = self.store.withdrawn()?;
-        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(at, &self.world, &self.store.facts);
         let units: Vec<&Unit> = units.iter().collect();
         let mut candidates = self.candidates(&units, &withdrawn)?;
         self.add_older(&units, &mut candidates, &withdrawn, &[], None)?;
@@ -6670,7 +6664,7 @@ impl<'a> Engine<'a> {
         self.turn += 1;
         let at = self.begin_looks()?;
         let withdrawn = self.store.withdrawn()?;
-        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(at, &self.world, &self.store.facts);
         let mut candidates = self.candidates(&units.iter().collect::<Vec<_>>(), &withdrawn)?;
         let looks = self.look(&candidates)?;
         for candidate in &mut candidates {
@@ -7155,7 +7149,7 @@ impl<'a> Engine<'a> {
         if of_asker.is_empty() {
             return Ok(());
         }
-        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
+        self.today.begin(self.began()?, &self.world, &self.store.facts);
         self.find_lists(&units);
         self.find_all(&of_asker)
     }
@@ -7174,7 +7168,7 @@ impl<'a> Engine<'a> {
             let is_other = *self.answer(key.0, key.1) != then;
             let (today, from) = self.sources();
             let seen = seen.entry(turn).or_default();
-            match today.since(&from, key, at, Made::Named, seen) {
+            match today.since(&from, key, at, seen) {
                 Since::Same if !is_other => {}
                 Since::CannotTell if !is_other => drop(changed.insert(key, Since::CannotTell)),
                 _ => drop(changed.insert(key, Since::Changed)),

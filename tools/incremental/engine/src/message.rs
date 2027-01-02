@@ -162,9 +162,6 @@ pub enum Question {
     Place(String),
     /// `{"output": ["unit", "name"]}`: an output of a unit. The engine answers it.
     Output(String, String),
-    /// `{"made": null}`: all that the units of this build made. A plug-in names it among what an answer rests on, where the
-    /// answer can change by the end of a unit and by nothing else. It has no answer, so no such answer is kept as a layer.
-    Made(()),
     /// `{"units": null}`: the units of the project. `{"units": "unit"}`: the units that this unit makes, once it is
     /// settled. The plug-in answers it with a value that is a list of [`Unit`].
     Units(Option<String>),
@@ -1120,7 +1117,7 @@ mod tests {
                 words.collect()
             })
             .collect();
-        assert!(names.len() >= 22 && names.contains(&"dir_without".to_owned()), "{names:?}");
+        assert!(names.len() >= 21 && names.contains(&"dir_without".to_owned()), "{names:?}");
         let lacks: Vec<_> = names.iter().filter(|name| !readme.contains(&format!("`{{\"{name}\": "))).collect();
         assert!(lacks.is_empty(), "the README does not name {lacks:?}");
     }

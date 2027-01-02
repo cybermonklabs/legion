@@ -87,10 +87,6 @@ impl Plugin for Noted<'_> {
         self.note.takes
     }
 
-    fn ended(&self) -> u64 {
-        0
-    }
-
     fn answer(
         &mut self,
         _: Option<&str>,

@@ -1777,31 +1777,6 @@ fn a_unit_that_was_kept_before_another_one_made_what_it_reads() {
 }
 
 #[test]
-fn an_answer_is_kept_over_one_that_only_the_ends_of_units_change() {
-    let scratch = Scratch::new();
-    let (graph, sees) = (own("graph", "m"), own("sees", "m"));
-    let now = Cell::new("1");
-    let answer = |_: Option<&str>, asked: &Question| {
-        if *asked == graph {
-            layer(now.get(), &[Question::Made(())])
-        } else if *asked == sees {
-            layer(now.get(), std::slice::from_ref(&graph))
-        } else {
-            yes(asked)
-        }
-    };
-    let run = |name: &str| done(name, vec![got(sees.clone(), now.get())]);
-    let mut plugin = Closures::new(vec![unit("m")], answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    let first = plugin.times(&sees);
-    assert_eq!(scratch.drive(&mut plugin)["m"], KEPT);
-    assert_eq!(plugin.times(&sees), first, "the graph is asked, and it is the same");
-    now.set("2");
-    scratch.drive(&mut plugin);
-    assert_eq!(plugin.times(&sees), first + 1);
-}
-
-#[test]
 fn askers_are_asked_no_further_than_an_answer_that_differs() {
     let scratch = Scratch::new();
     let view = Cell::new("old");
@@ -1836,9 +1811,10 @@ fn askers_are_asked_no_further_than_an_answer_that_differs() {
 }
 
 /// `reads` comes to need `makes` by an edit after the units were listed: itself, by a unit that it needs, or because a unit
-/// that it comes to need made that one. So both run side by side, and it sees the old result. The answer for all is asked
-/// after both, and says the new one. Where the edit is undone at once, that shows only later. In one case the edit shows only
-/// in another answer that depends on the asker, so what is found for all says nothing of it.
+/// that it comes to need made that one. So both run side by side, and it sees the old result. The answer rests on an output of
+/// `makes` by its name, so the answer for all is asked after both, and says the new one. Where the edit is undone at once, that
+/// shows only later. In one case the edit shows only in another answer that depends on the asker, so what is found for all
+/// says nothing of it.
 #[test]
 fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
     let ways = ["itself", "by another", "made", "by asker"];
@@ -1875,7 +1851,8 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
                 Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
             }
             Question::Own(..) => {
-                let (answer, rests_on) = (Some(Answer::Found(result.get().to_owned())), vec![Question::Made(())]);
+                let rests_on = vec![Question::Output("makes".to_owned(), "text".to_owned())];
+                let answer = Some(Answer::Found(result.get().to_owned()));
                 Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
             }
             _ => yes(asked),
@@ -2153,70 +2130,9 @@ fn a_check_compares_no_answer_that_it_did_not_ask_for() {
     assert_eq!(differences, [], "each answer is the same");
 }
 
-/// The host runs `makes` while it asks about `sees`, which asks the answer for all before it runs. The plug-in answers
-/// that, then that unit ends, and then it answers what that rests on.
-#[test]
-fn a_layer_over_what_units_make_while_a_host_runs_one() {
-    for others_run in [false, true] {
-        let scratch = Scratch::new();
-        let now = Cell::new("1");
-        let (all, graph) = (own("all", "C"), own("graph", ""));
-        let answer = |_: Option<&str>, asked: &Question| {
-            if *asked == all {
-                let answer = layer(now.get(), std::slice::from_ref(&graph));
-                now.set("2");
-                answer
-            } else if *asked == graph {
-                layer(now.get(), &[Question::Made(())])
-            } else if let Question::Asks(_) = asked {
-                value(json!({"asks": [all]}))
-            } else {
-                yes(asked)
-            }
-        };
-        let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
-        let mut engine = scratch.engine(&mut plugin);
-        engine.others_run(others_run);
-        engine.hold(&[asker("sees", "A")]).unwrap();
-        let (_, wrong) = engine.check().unwrap();
-        assert_eq!(wrong.len(), usize::from(!others_run), "the old answer is not kept over the new graph: {wrong:?}");
-    }
-}
-
-#[test]
-fn an_answer_that_says_wrongly_that_only_units_change_it() {
-    for (says, end) in [(true, "kept"), (false, "ran")] {
-        let scratch = Scratch::new();
-        let (all, view) = (Cell::new("1"), Cell::new("1"));
-        let made = |text: &str, by_asker| {
-            let full = Full { answer: Some(Answer::Found(text.to_owned())), by_asker, ..full() };
-            let rests_on = vec![Question::Made(())];
-            Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
-        };
-        let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-            (Question::Own(..), None) => made(all.get(), true),
-            (Question::Own(..), Some(_)) => made(view.get(), false),
-            _ => yes(question),
-        };
-        let run = |name: &str| {
-            let saw = view.get();
-            // A person edits a file that both answers are read from, while the record waits to be written.
-            all.set("2");
-            view.set("2");
-            done(name, vec![got(own("who gives", "C"), saw)])
-        };
-        let units = vec![asker("u", "A")];
-        let mut plugin = Closures::new(units, answer, run);
-        scratch.drive(&mut plugin);
-        let ended = &scratch.drive(&mut plugin)["u"];
-        assert_eq!(if *ended == KEPT { "kept" } else { "ran" }, end, "left out it only costs a question: {ended:?}");
-    }
-}
-
 #[test]
 fn an_answer_is_asked_anew_and_compared_where_it_says_that_nothing_changed() {
-    let rests: [(&str, Option<Vec<Question>>, bool); 5] = [
-        ("only units change it", Some(vec![Question::Made(())]), true),
+    let rests: [(&str, Option<Vec<Question>>, bool); 4] = [
         ("another file", Some(vec![file("other")]), true),
         ("nothing at all", Some(Vec::new()), true),
         ("the file that it reads", Some(vec![file("read")]), false),

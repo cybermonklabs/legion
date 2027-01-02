@@ -4,7 +4,7 @@
 //!
 //! With `HAND_OUT` set it reads `plan.txt` for itself and starts a process for each unit, which marks it. A unit `told:`
 //! gets the first line of that as an argument, and the plug-in has no question for it: a fault that the kit has to find. A unit
-//! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
+//! `asks:` asks it for that line, and it says that nothing changes it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
 //! written, as every plug-in has to. It starts each process with the variable of a word `set:<name>:<value>`, where `{root}` is
@@ -364,7 +364,7 @@ fn main() {
                     json!({"value": needs.map_or(json!({}), |path| json!({"asks": asks(path)}))})
                 }
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
-                    json!({"answer": first_line(), "rests_on": [{"made": null}], "complete": true})
+                    json!({"answer": first_line(), "rests_on": [], "complete": true})
                 }
                 _ if question["own"][0] == "bytes" => {
                     let at = units.iter().find_map(|unit| unit.split_once("=after:")?.1.split(':').next());

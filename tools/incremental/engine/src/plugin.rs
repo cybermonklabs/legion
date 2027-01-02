@@ -50,8 +50,6 @@ pub trait Plugin {
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         None
     }
-    /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
-    fn ended(&self) -> u64;
     /// Comes before each question, with the number of the looks of the engine that its answer goes with
     /// ([`World::looks_number`]). While the number is the same, the engine takes no path to have changed, so what the plug-in
     /// read of the project since the first question with it serves the others too. `None`: nothing serves again. An answer that
@@ -328,7 +326,6 @@ pub struct Program {
     takes: usize,
     places: BTreeMap<String, String>,
     abilities: Vec<Ability>,
-    ended: u64,
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
     launched: Instant,
@@ -378,7 +375,6 @@ impl Program {
             version: String::new(),
             takes: 1,
             places: BTreeMap::new(),
-            ended: 0,
             abilities: Vec::new(),
             launched,
             starts: 1,
@@ -461,7 +457,6 @@ impl Program {
                 if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
-                self.ended += 1;
                 self.watched(*ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
@@ -540,10 +535,6 @@ impl Plugin for Program {
 
     fn places(&self) -> BTreeMap<String, String> {
         self.places.clone()
-    }
-
-    fn ended(&self) -> u64 {
-        self.ended
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {

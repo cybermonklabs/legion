@@ -120,7 +120,7 @@ fn answer(question: &Value, asker: Option<&str>, has_values: bool) -> Value {
         }
         (_, "result") => {
             let order = asker.map(|asker| lines(&format!("askers/{asker}")).join(" ")).unwrap_or_default();
-            let mut rests_on = vec![json!({ "made": null })];
+            let mut rests_on = vec![json!({ "output": [first, "text"] })];
             rests_on.extend(asker.map(|asker| own("order", asker)));
             let mut layer = layer(content(format!("out/{first}/text").as_ref()) + &order, &rests_on);
             layer["by_asker"] = json!(asker.is_none());

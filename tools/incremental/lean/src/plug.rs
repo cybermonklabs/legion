@@ -122,7 +122,6 @@ pub struct Lake {
     events: VecDeque<Event>,
     /// The shared lists that this process gave the engine. Each is given once in a run.
     given: HashSet<String>,
-    ended: u64,
     /// How many compiles gave a record that says less than keys do, by the reason.
     counts: BTreeMap<&'static str, usize>,
     /// How many modules ended after a file of the toolchain was written.
@@ -617,7 +616,6 @@ impl Lake {
             request_of: HashMap::new(),
             events: VecDeque::new(),
             given: HashSet::new(),
-            ended: 0,
             counts: BTreeMap::new(),
             unrecorded: 0,
         })
@@ -814,10 +812,6 @@ impl Plugin for Lake {
         self.shared.project.places.iter().cloned().collect()
     }
 
-    fn ended(&self) -> u64 {
-        self.ended
-    }
-
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
         // A step's record holds the files of its tools as the recorder saw them read, so a tool that changed afterwards
         // changes an answer of the record: only a compile of Lean has to be held against the toolchain.
@@ -898,7 +892,6 @@ impl Plugin for Lake {
             }
         };
         hold::at("ran");
-        self.ended += 1;
         if let Work::Module(node) = work {
             locked(&self.shared.heads).made_anew(node);
         }

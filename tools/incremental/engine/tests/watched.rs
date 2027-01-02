@@ -967,21 +967,20 @@ fn the_kit_finds_a_value_that_the_plug_in_read_and_handed_over_without_a_questio
 }
 
 #[test]
-fn the_kit_finds_an_answer_that_names_made_and_reads_a_file() {
+fn the_kit_finds_an_answer_that_says_that_nothing_changes_it_and_reads_a_file() {
     let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
     let mut project = Project::new(&["asks=asks:"], &options);
     project.hands_out = true;
     project.scratch.write("plan.txt", "level 1");
-    // It is asked anew in each run, so an edit between two runs is seen, and no unit is kept wrongly.
     project.run();
     project.scratch.write("plan.txt", "level 2");
     assert_eq!(project.ran(), ["asks"]);
     let (is_good, found, said) = check_beside(&project);
     assert!(!is_good && said.contains("changed without saying that they rest on that file"), "{said}");
-    assert!(found.iter().all(|one| one["unit"].is_null()), "{found:?}");
-    let one = found.iter().find(|one| one["now"] == "level 3").unwrap_or_else(|| panic!("{found:?}"));
+    let is_the_answer = |one: &&Value| one["unit"].is_null() && one["now"] == "level 3";
+    let one = found.iter().find(is_the_answer).unwrap_or_else(|| panic!("{found:?}"));
     assert_eq!((&one["file"], &one["question"]), (&json!("plan.txt"), &json!({"own": ["line", "plan.txt"]})));
-    assert_eq!((&one["kept"], &one["rests_on"][0][0]), (&json!("level 2"), &json!({"made": null})));
+    assert_eq!((&one["kept"], &one["rests_on"]), (&json!("level 2"), &json!([])));
 }
 
 #[test]
