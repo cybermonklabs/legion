@@ -704,6 +704,12 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return deliver(ctx, conn)
 	}
+	if m.deps.ImportedTaskPending != nil {
+		held, err := m.deps.ImportedTaskPending(ctx, m.claim)
+		if held || err != nil {
+			return err
+		}
+	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
@@ -1118,11 +1124,15 @@ func (m *Machine) sentOut(d Delivery) bool {
 	return !d.ConfirmedAt.IsZero() || !d.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool, importedGeneration uint64) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
 	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
+		return ErrDeliveryPending
+	}
+	if importedGeneration != 0 && (m.claim.Generation != importedGeneration || m.claim.Locator == nil ||
+		!m.claim.ProcessEndedAt().IsZero() || (m.claim.State != StateReady && m.claim.State != StateIdle)) {
 		return ErrDeliveryPending
 	}
 	adopted := pending.TaskLaunch != nil
@@ -1132,6 +1142,19 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	sent := m.sentOut(*pending)
 	if adopted && (sent || pending.Task == request.Task) {
 		return nil
+	}
+	if sent && importedGeneration != 0 && !adopted && pending.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() {
+		var generation uint64
+		for _, send := range m.issued {
+			if send.delivery == id && send.Request == pending.MarkedBy {
+				generation = max(generation, send.Generation)
+			}
+		}
+		if generation == 0 && len(pending.IssuedSends) == 0 && pending.Prompted && pending.ShimRecord.Known && runtime.SendDelivery(pending.MarkedBy) == id {
+			// The earlier sender saved its own delivery copy but kept no separate issued-send record.
+			generation = pending.ShimRecord.Generation
+		}
+		sent = generation == 0 || generation >= importedGeneration
 	}
 	if sent {
 		return ErrDeliveryPending

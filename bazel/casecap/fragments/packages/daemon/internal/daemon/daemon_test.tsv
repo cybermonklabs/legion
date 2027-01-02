@@ -501,6 +501,7 @@
 ["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]	120
 ["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]	120
 ["TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews"]	120
+["TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot"]	120
 ["TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask"]	120
 ["TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed"]	120
 ["TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds"]	120

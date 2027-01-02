@@ -154,12 +154,22 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	c := m.View().Claim
 	exact, err := st.HasTaskClaim(ctx, c.Token)
+	var imported bool
+	if err == nil && c.UnfinishedLaunch() {
+		imported, err = st.HoldsImportedTaskDelivery(ctx, c)
+		exact = exact || imported
+	}
 	if err != nil || !exact {
 		return exact, err
 	}
 	launches, err := st.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		return true, err
+	}
+	if imported && slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+		return l.ProcessGeneration == c.Generation && l.EndedAt == nil
+	}) {
+		imported = false
 	}
 	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
 	if recovering && !taskProcessSearchOwed(c, launches) {
@@ -234,6 +244,21 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	_, readsPreparedPod := finder.(runtime.PreparedTaskPodReader)
 	cleanMiss := readErr == nil && !found
 	unlocatedAbsent := cleanMiss && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
+	if imported && !found {
+		if readErr == nil && !unlocatedAbsent {
+			if reader, ok := finder.(runtime.PreparedTaskPodReader); ok {
+				unlocatedAbsent, readErr = reader.ReadLegacyTaskStart(ctx, c.Token)
+			}
+		}
+		if readErr != nil {
+			return true, readErr
+		}
+		if !unlocatedAbsent {
+			return true, fmt.Errorf("the runtime has not proved the end of the imported start of %s at generation %d", c.Token, c.Generation)
+		}
+		_, err := m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
+		return true, err
+	}
 	for _, launch := range launches {
 		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
 			continue

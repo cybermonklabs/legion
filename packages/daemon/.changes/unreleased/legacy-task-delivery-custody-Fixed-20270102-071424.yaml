@@ -1,0 +1,5 @@
+kind: Fixed
+body: An interrupted upgrade no longer gives a worker an unconfirmed task before binding it to the original attempt. The worker gets one assignment and can report against that attempt.
+time: 2027-01-02T07:14:24Z
+custom:
+  Issue: INFRA-3570
