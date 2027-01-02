@@ -20,6 +20,11 @@ const requestTimeout = 6 * time.Minute
 
 const errorBodyLimit = 2 << 10
 
+// PinnedAnswerLimit bounds the answer a pinned client reads for one statement. Its callers send
+// fixed statements whose answers are counts and the definitions of the store's objects, well
+// under a megabyte; a larger answer is an error, not a read of it.
+const PinnedAnswerLimit = 16 << 20
+
 // Login is a user of the event store.
 type Login struct {
 	User     string
@@ -31,6 +36,8 @@ type Client struct {
 	url   string
 	login Login
 	http  *http.Client
+	// answerLimit bounds the bytes of one answer; 0 reads an answer of any size.
+	answerLimit int64
 }
 
 // NewClient answers a client of the ClickHouse at base. It opens a new connection for each statement,
@@ -68,6 +75,7 @@ func NewPinnedClient(base string, login Login) *Client {
 	transport.Proxy = nil
 	client := newClient(base, login, transport)
 	client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return ErrRedirectRefused }
+	client.answerLimit = PinnedAnswerLimit
 	return client
 }
 
@@ -116,9 +124,16 @@ func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 		return "", fmt.Errorf("send a statement to clickhouse: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, err := io.ReadAll(response.Body)
+	var body io.Reader = response.Body
+	if c.answerLimit > 0 {
+		body = io.LimitReader(response.Body, c.answerLimit+1)
+	}
+	answer, err := io.ReadAll(body)
 	if err != nil {
 		return "", fmt.Errorf("read clickhouse's answer: %w", err)
+	}
+	if c.answerLimit > 0 && int64(len(answer)) > c.answerLimit {
+		return "", &Error{Status: response.StatusCode, Detail: fmt.Sprintf("an answer of more than %d bytes, which this client does not read", c.answerLimit)}
 	}
 	if response.StatusCode != http.StatusOK {
 		code, _ := strconv.Atoi(response.Header.Get("X-ClickHouse-Exception-Code"))

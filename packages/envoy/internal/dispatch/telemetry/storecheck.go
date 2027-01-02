@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -69,9 +70,9 @@ var CheckItemKinds = map[string][]string{
 	CheckChanges:            {"open", "failed", "unfinished_ddl"},
 	CheckRewrite:            {"absent", "open", "failed", "old_parts"},
 	CheckVisibility:         {"missing", "extra", "stale", "different"},
-	CheckVersionsBetween:    {"different"},
-	CheckDefinitionsBetween: {"different"},
-	CheckVisibilityBetween:  {"different"},
+	CheckVersionsBetween:    {"different", "same_server"},
+	CheckDefinitionsBetween: {"different", "same_server"},
+	CheckVisibilityBetween:  {"different", "same_server"},
 }
 
 // CheckItemMeasures are the measures an item reports beside its counts.
@@ -257,6 +258,7 @@ func innerTable(name string) bool { return strings.HasPrefix(name, ".inner") }
 // The check's fixed statements. Each one reads the copy it is sent to; none takes a value from a
 // row or from the caller.
 const (
+	checkServerStatement     = "SELECT serverUUID() AS id FORMAT JSONEachRow"
 	checkDuplicatesStatement = "SELECT version FROM events.legion_schema_versions GROUP BY version HAVING uniqExact(name, checksum, applied_checksum) > 1 FORMAT JSONEachRow"
 	checkTablesStatement     = "SELECT name, create_table_query FROM system.tables WHERE database = 'events' ORDER BY name FORMAT JSONEachRow"
 	checkUserStatement       = "SELECT currentUser() AS user FORMAT JSONEachRow"
@@ -280,12 +282,9 @@ ORDER BY create_time FORMAT JSONEachRow`
 )
 
 // CheckStatements are every statement the check sends, for its tests and its review.
-var CheckStatements = []string{readRecordedStatement, checkDuplicatesStatement, checkTablesStatement, checkUserStatement,
+var CheckStatements = []string{checkServerStatement, readRecordedStatement, checkDuplicatesStatement, checkTablesStatement, checkUserStatement,
 	checkGrantsStatement, checkKeeperStatement, checkReplicasStatement, checkChangesStatement, checkDDLStatement,
 	checkRewriteStatement, checkRewritePartsStatement, heldVisibilitiesStatement}
-
-// RewriteVersion is the migration whose change the rewrite phase follows.
-const RewriteVersion = 20261227035900
 
 type readState int
 
@@ -394,6 +393,8 @@ func unavailableItem(name string) CheckItem {
 // copyReading is what one copy answered, kept for the comparison between copies.
 type copyReading struct {
 	items        map[string]*item
+	server       string
+	serverRead   read
 	recorded     map[int]string
 	recordedRead read
 	definitions  map[string]string
@@ -458,7 +459,7 @@ func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibilit
 				}
 			}
 		} else if ordinal > 0 && readings[0] != nil {
-			c.between(phase, readings[0], reading, items)
+			c.between(phase, readings[0], reading, sameServer(readings[:ordinal], reading), items)
 		}
 		result.Copies[ordinal].Items = items
 	}
@@ -468,7 +469,26 @@ func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibilit
 	return result
 }
 
-func (c *StoreCheck) between(phase string, first, other *copyReading, items map[string]CheckItem) {
+// sameServer reports whether other answered the server identity of one of earlier, which makes its
+// comparisons with copy 0 no comparison of two servers.
+func sameServer(earlier []*copyReading, other *copyReading) bool {
+	if other.serverRead.state != readOK || other.server == "" {
+		return false
+	}
+	for _, reading := range earlier {
+		if reading != nil && reading.serverRead.state == readOK && reading.server == other.server {
+			return true
+		}
+	}
+	return false
+}
+
+// between compares other with first, copy 0, in each between item of phase. Each item also reads
+// both copies' server identities: where other answered the identity of an earlier copy, two URLs
+// reached one server, and each item fails with same_server; where an identity was not read, no
+// item can show that two servers answered, and none passes.
+func (c *StoreCheck) between(phase string, first, other *copyReading, same bool, items map[string]CheckItem) {
+	identity := combine(first.serverRead, other.serverRead)
 	compare := func(name string, a, b read, differ func() int) {
 		i := newItem(name)
 		switch {
@@ -479,6 +499,10 @@ func (c *StoreCheck) between(phase string, first, other *copyReading, items map[
 		default:
 			i.add(readDone)
 			i.diffs["different"] = float64(differ())
+		}
+		i.add(identity)
+		if same {
+			i.diffs["same_server"] = 1
 		}
 		items[name] = i.result()
 	}
@@ -494,6 +518,18 @@ func (c *StoreCheck) between(phase string, first, other *copyReading, items map[
 			})
 		}
 	}
+}
+
+// combine is the read of a comparison of two reads: unavailable where either copy did not answer,
+// unknown where either read was refused or not finished, else read.
+func combine(a, b read) read {
+	switch {
+	case a.state == readUnavailable || b.state == readUnavailable:
+		return read{state: readUnavailable}
+	case a.state != readOK || b.state != readOK:
+		return read{state: readUnknown, code: max(a.code, b.code)}
+	}
+	return readDone
 }
 
 func heldKeys(held map[string]heldVisibility) map[string]string {
@@ -544,6 +580,9 @@ func (c *StoreCheck) readCopy(ctx context.Context, phase string, client *eventst
 	for _, name := range CheckPhaseItems(phase) {
 		want[name] = true
 	}
+	if len(c.copies) > 1 && slices.ContainsFunc(CheckPhaseItems(phase), isBetween) {
+		readServer(ctx, client, reading)
+	}
 	pending := 0
 	if want[CheckVersions] {
 		pending = c.readVersions(ctx, phase, client, reading)
@@ -576,6 +615,21 @@ func (c *StoreCheck) readCopy(ctx context.Context, phase string, client *eventst
 		readVisibility(ctx, client, snapshot, snapshotErr, reading)
 	}
 	return reading
+}
+
+// readServer reads the copy's server identity, which no other server shares: two URLs of one server
+// answer the same one.
+func readServer(ctx context.Context, client *eventstoreaccess.Client, reading *copyReading) {
+	rows, err := queryRows[struct {
+		ID string `json:"id"`
+	}](ctx, client, checkServerStatement)
+	reading.serverRead = classify(err)
+	if err == nil && (len(rows) != 1 || rows[0].ID == "") {
+		reading.serverRead = read{state: readUnknown}
+	}
+	if reading.serverRead.state == readOK {
+		reading.server = rows[0].ID
+	}
 }
 
 // readVersions reads the versions the copy records, judges them with the migrator's own judge
@@ -662,10 +716,14 @@ type grantTuple struct {
 // ParseGrants reads the lines SHOW GRANTS answers into one tuple for each privilege, counts the
 // grants of a role, whose own rights SHOW GRANTS does not list, and counts each privilege a REVOKE
 // line takes back from a wider grant. ClickHouse writes a global grant of a privilege that no
-// database holds, such as CREATE ROLE, as ON *; it reads as ON *.*.
-func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
+// database holds, such as CREATE ROLE, as ON *; it reads as ON *.*. It counts as unknown each line
+// that is neither a GRANT ... TO nor a REVOKE line, so that no right it cannot read passes.
+func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked, unknown int) {
 	tuples = map[grantTuple]bool{}
 	for line := range strings.Lines(text) {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
 		if body, ok := strings.CutPrefix(strings.TrimSpace(line), "REVOKE "); ok {
 			if on := strings.LastIndex(body, " ON "); on >= 0 {
 				revoked += len(privileges(body[:on]))
@@ -676,6 +734,7 @@ func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 		}
 		body, ok := strings.CutPrefix(strings.TrimSpace(line), "GRANT ")
 		if !ok {
+			unknown++
 			continue
 		}
 		option := false
@@ -686,6 +745,7 @@ func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 		}
 		to := strings.LastIndex(body, " TO ")
 		if to < 0 {
+			unknown++
 			continue
 		}
 		on := strings.LastIndex(body[:to], " ON ")
@@ -701,7 +761,7 @@ func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 			tuples[grantTuple{privilege: privilege, on: target, option: option}] = true
 		}
 	}
-	return tuples, roles, revoked
+	return tuples, roles, revoked, unknown
 }
 
 // privileges splits a list of privileges at each comma outside parentheses, so SELECT(a, b) is one
@@ -735,9 +795,9 @@ func expectedGrants() map[grantTuple]bool {
 }
 
 // CompareGrants counts the expected grants that text lacks, each privilege a REVOKE line takes back
-// among them, and the grants it holds that are not expected.
-func CompareGrants(text string) (missing, extra, roles int) {
-	held, roles, revoked := ParseGrants(text)
+// among them, the grants it holds that are not expected, and the lines it cannot read.
+func CompareGrants(text string) (missing, extra, roles, unknown int) {
+	held, roles, revoked, unknown := ParseGrants(text)
 	missing = revoked
 	want := expectedGrants()
 	for tuple := range want {
@@ -750,7 +810,7 @@ func CompareGrants(text string) (missing, extra, roles int) {
 			extra++
 		}
 	}
-	return missing, extra, roles
+	return missing, extra, roles, unknown
 }
 
 func readRights(ctx context.Context, client *eventstoreaccess.Client, tables []tableRow, reading *copyReading) {
@@ -760,9 +820,9 @@ func readRights(ctx context.Context, client *eventstoreaccess.Client, tables []t
 	grantsRead := classify(err)
 	rights.add(grantsRead)
 	if err == nil {
-		missing, extra, roles := CompareGrants(grants)
+		missing, extra, roles, unknown := CompareGrants(grants)
 		rights.diffs["missing"], rights.diffs["extra"], rights.diffs["role"] = float64(missing), float64(extra), float64(roles)
-		if roles > 0 {
+		if roles > 0 || unknown > 0 {
 			rights.add(read{state: readUnknown})
 		}
 	}
@@ -984,30 +1044,62 @@ func readVisibility(ctx context.Context, client *eventstoreaccess.Client, snapsh
 	visibility.diffs["different"] = float64(match.different)
 }
 
+// Differs reports whether an item of any copy of result counted a difference: its outcome is fail.
+func Differs(result CheckResult) bool {
+	for _, each := range result.Copies {
+		for _, got := range each.Items {
+			if got.State == CheckFail {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RewriteWatched lists the copies of result whose rewrite this reading found open and not failed,
-// with every read of it answered: the copies the rewrite phase reads again. A copy with any read of
-// its rewrite refused or not answered, whose rewrite is done, absent or failed, or that this
-// reading did not read, is not among them, so no refused read is sent again.
+// with every read of the copy answered: the copies the rewrite phase reads again. A copy with any
+// read refused or not answered (its rewrite, or its open changes and DDL queue), whose rewrite is
+// done, absent or failed, or that this reading did not read, is not among them, so no refused read
+// is sent again in the phase.
 func RewriteWatched(result CheckResult) []int {
 	var watched []int
 	for ordinal, each := range result.Copies {
 		rewrite, ok := each.Items[CheckRewrite]
-		if ok && rewrite.Differences["open"] > 0 && rewrite.Differences["failed"] == 0 && rewrite.Coverage == 1 {
+		if !ok || rewrite.Differences["open"] == 0 || rewrite.Differences["failed"] > 0 {
+			continue
+		}
+		answered := true
+		for _, got := range each.Items {
+			answered = answered && got.Coverage == 1
+		}
+		if answered {
 			watched = append(watched, ordinal)
 		}
 	}
 	return watched
 }
 
-// TimedOut is result where the rewrite phase ran out of time: a rewrite still open is unknown.
-func TimedOut(result CheckResult) CheckResult {
-	for _, each := range result.Copies {
-		if rewrite, ok := each.Items[CheckRewrite]; ok && rewrite.Differences["open"] > 0 {
-			rewrite.State = CheckUnknown
-			each.Items[CheckRewrite] = rewrite
+// TimedOut is result where the rewrite phase ran out of time: on each copy of watched, a rewrite
+// still open is unknown. A copy not in watched, such as one whose read was refused earlier, keeps
+// its outcome. It writes into no map of result, which /metrics may be reading: each copy it changes
+// gets a map of its own.
+func TimedOut(result CheckResult, watched []int) CheckResult {
+	out := result
+	out.Copies = slices.Clone(result.Copies)
+	for _, ordinal := range watched {
+		if ordinal < 0 || ordinal >= len(out.Copies) {
+			continue
 		}
+		rewrite, ok := out.Copies[ordinal].Items[CheckRewrite]
+		if !ok || rewrite.Differences["open"] == 0 {
+			continue
+		}
+		items := maps.Clone(out.Copies[ordinal].Items)
+		rewrite.State = CheckUnknown
+		items[CheckRewrite] = rewrite
+		out.Copies[ordinal].Items = items
 	}
-	return result
+	return out
 }
 
 // Carry keeps, for each item of next that a copy did not answer, the counts of previous with the

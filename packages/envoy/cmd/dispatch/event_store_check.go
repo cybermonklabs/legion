@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -18,6 +19,19 @@ const (
 	storeCheckPhaseTimeout = 3 * time.Minute
 	storeCheckRewriteEvery = time.Minute
 	storeCheckRewriteFor   = time.Hour
+)
+
+// The done phase reads at once after the first pass of the projects has written, and copy 1 gets
+// the last version and visibility rows by replication, which is a moment behind under load; a
+// project can also change between Dispatch's read and a copy's. So while any item shows a
+// difference, the phase reads every copy again, each time with a new read of Dispatch's
+// visibility, every 15 seconds (several times a replication delay that is well under a second
+// when healthy, and few enough reads that the fixed statements are no load) for at most 3 minutes
+// (a copy still behind then is behind by more than a delay, and the phase's result stays bounded).
+// It publishes the last reading.
+const (
+	storeCheckDoneAgainEvery = 15 * time.Second
+	storeCheckDoneAgainFor   = 3 * time.Minute
 )
 
 // The store check's metrics (internal/dispatch/telemetry/REFERENCE.md, "The worker's check of the
@@ -70,12 +84,13 @@ type storeCheckRun struct {
 	snapshot func(context.Context) ([]telemetry.Visibility, error)
 	signals  *storeCheckSignals
 
-	phaseTimeout, rewriteEvery, rewriteFor time.Duration
+	phaseTimeout, rewriteEvery, rewriteFor, doneAgainEvery, doneAgainFor time.Duration
 }
 
 func newStoreCheckRun(check storeCheckPhases, gauges *storeCheckGauges, snapshot func(context.Context) ([]telemetry.Visibility, error), signals *storeCheckSignals) *storeCheckRun {
 	return &storeCheckRun{check: check, gauges: gauges, snapshot: snapshot, signals: signals,
-		phaseTimeout: storeCheckPhaseTimeout, rewriteEvery: storeCheckRewriteEvery, rewriteFor: storeCheckRewriteFor}
+		phaseTimeout: storeCheckPhaseTimeout, rewriteEvery: storeCheckRewriteEvery, rewriteFor: storeCheckRewriteFor,
+		doneAgainEvery: storeCheckDoneAgainEvery, doneAgainFor: storeCheckDoneAgainFor}
 }
 
 // run runs the boot phase at once; once the migrations have applied, the rewrite phase; and once the
@@ -96,10 +111,34 @@ func (r *storeCheckRun) run(ctx context.Context) {
 		return
 	case <-r.signals.booted:
 	}
-	r.gauges.publish(telemetry.CheckPhaseDone, r.phase(ctx, func(ctx context.Context) telemetry.CheckResult {
-		snapshot, err := r.snapshot(ctx)
-		return r.check.Done(ctx, snapshot, err)
-	}))
+	if result, ok := r.done(ctx); ok {
+		r.gauges.publish(telemetry.CheckPhaseDone, result)
+	}
+}
+
+// done reads the done phase, again every doneAgainEvery while an item shows a difference, for at
+// most doneAgainFor, each time with a new read of Dispatch's visibility, and answers the last
+// reading; false where ctx ended first.
+func (r *storeCheckRun) done(ctx context.Context) (telemetry.CheckResult, bool) {
+	end := time.Now().Add(r.doneAgainFor)
+	for {
+		result := r.phase(ctx, func(ctx context.Context) telemetry.CheckResult {
+			snapshot, err := r.snapshot(ctx)
+			return r.check.Done(ctx, snapshot, err)
+		})
+		if ctx.Err() != nil {
+			return result, false
+		}
+		next := time.Now().Add(r.doneAgainEvery)
+		if !telemetry.Differs(result) || next.After(end) {
+			return result, true
+		}
+		select {
+		case <-ctx.Done():
+			return result, false
+		case <-time.After(time.Until(next)):
+		}
+	}
 }
 
 func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) telemetry.CheckResult) telemetry.CheckResult {
@@ -111,7 +150,8 @@ func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) te
 // rewrite reads the rewrite while it is open on a copy: at most once a minute and for at most an
 // hour. Each copy ends on its own: once a reading of it finds its rewrite done, absent or failed, or
 // has a read of it refused or not answered, the phase does not read that copy again and publishes
-// what it last read of it. A rewrite still open at the end is unknown.
+// what it last read of it. A rewrite still open at the end, on a copy still watched, is unknown.
+// What it has published it does not write again: /metrics may be reading it.
 func (r *storeCheckRun) rewrite(ctx context.Context) {
 	end := time.Now().Add(r.rewriteFor)
 	bounded, cancel := context.WithDeadline(ctx, end)
@@ -124,23 +164,39 @@ func (r *storeCheckRun) rewrite(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// The copies this reading read with no read refused: at the bound, a read cut short is a
+		// rewrite still open, and a refused copy stays stale.
+		var unrefused []int
+		for ordinal, each := range read.Copies {
+			refused := false
+			for _, got := range each.Items {
+				refused = refused || got.Code != 0
+			}
+			if each.Items != nil && !refused {
+				unrefused = append(unrefused, ordinal)
+			}
+		}
 		// Which copies to read again follows this reading alone: a refused or unanswered read is no
 		// open change, so that copy ends rather than be asked again; what is published keeps the last
-		// counts of each copy.
+		// counts of each copy, in a map of this result's own.
 		watched = telemetry.RewriteWatched(read)
 		for ordinal := range read.Copies {
 			if read.Copies[ordinal].Items == nil && ordinal < len(previous.Copies) {
 				read.Copies[ordinal] = previous.Copies[ordinal]
+				read.Copies[ordinal].Items = maps.Clone(previous.Copies[ordinal].Items)
 			}
 		}
 		result := telemetry.Carry(previous, read)
 		next := began.Add(r.rewriteEvery)
 		last := !next.Before(end)
-		if (len(watched) > 0 && last) || bounded.Err() != nil {
-			result = telemetry.TimedOut(result)
+		switch {
+		case bounded.Err() != nil:
+			result = telemetry.TimedOut(result, unrefused)
+		case last:
+			result = telemetry.TimedOut(result, watched)
 		}
 		r.gauges.publish(telemetry.CheckPhaseRewrite, result)
-		if len(watched) == 0 || last {
+		if len(watched) == 0 || last || bounded.Err() != nil {
 			return
 		}
 		previous = result

@@ -429,6 +429,40 @@ func TestTwoURLsOfOneServerFailEveryBetweenItem(t *testing.T) {
 	}
 }
 
+// A server identity that was not read shows no two servers: no between item of that copy passes,
+// and each carries the refusal's code. Control: the clean pair passes (TestTheStoreCheckPassesACopyThatMatchesInEveryItem).
+func TestAServerIdentityNotReadLeavesNoBetweenItemPassing(t *testing.T) {
+	t.Parallel()
+	first, second := cleanCopy(t), cleanCopy(t)
+	second.refused["server"] = 497
+	done := checkOf(t, first, second).Done(t.Context(), cleanSnapshot, nil)
+	for _, item := range []string{telemetry.CheckVersionsBetween, telemetry.CheckDefinitionsBetween, telemetry.CheckVisibilityBetween} {
+		if got := done.Copies[1].Items[item]; got.State != telemetry.CheckPartial || got.Code != 497 || got.Coverage != 0.5 {
+			t.Errorf("%s = %+v, want partial at half coverage with code 497", item, got)
+		}
+	}
+}
+
+// A refused read of the DDL queue ends the copy's rewrite watching, though its rewrite is open: the
+// rewrite phase sends no refused read again. Control: the same open rewrite with every read
+// answered is watched.
+func TestARefusedDDLReadEndsTheRewriteWatching(t *testing.T) {
+	t.Parallel()
+	open := func() *fakeCopy {
+		copy := cleanCopy(t)
+		copy.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 4, "failed": 0, "is_killed": 0, "partitions": []string{"all"}, "numbers": []int{5}})
+		return copy
+	}
+	if watched := telemetry.RewriteWatched(checkOf(t, open()).Rewrite(t.Context())); !slices.Equal(watched, []int{0}) {
+		t.Fatalf("an open rewrite with every read answered: RewriteWatched = %v, want copy 0", watched)
+	}
+	refusing := open()
+	refusing.refused["ddl"] = 497
+	if watched := telemetry.RewriteWatched(checkOf(t, refusing).Rewrite(t.Context())); len(watched) != 0 {
+		t.Errorf("an open rewrite beside a refused DDL read: RewriteWatched = %v, want none", watched)
+	}
+}
+
 // A copy that does not answer is unavailable in every item, and so is each comparison with it, and
 // the check ends within its bound rather than wait.
 func TestAnUnreachableCopyIsUnavailable(t *testing.T) {
@@ -491,7 +525,7 @@ func TestTheRewritePhaseEndsUnknownAndKeepsItsLastReadingStale(t *testing.T) {
 	if code := carried.Copies[0].Items[telemetry.CheckRewrite].Code; code != 241 {
 		t.Errorf("the stale rewrite carries code %d, want the failed reading's 241", code)
 	}
-	wantItem(t, telemetry.TimedOut(first), 0, telemetry.CheckRewrite, telemetry.CheckUnknown, nil)
+	wantItem(t, telemetry.TimedOut(first, []int{0}), 0, telemetry.CheckRewrite, telemetry.CheckUnknown, nil)
 	retrying := cleanCopy(t)
 	retrying.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 2, "failed": 1, "is_killed": 0, "partitions": []string{"all"}, "numbers": []int{5}})
 	again := checkOf(t, retrying).Rewrite(t.Context())
@@ -505,25 +539,31 @@ func TestTheRewritePhaseEndsUnknownAndKeepsItsLastReadingStale(t *testing.T) {
 // them in and how it splits them across lines change nothing.
 func TestTheRightsCompareEachPrivilege(t *testing.T) {
 	t.Parallel()
-	if missing, extra, roles := telemetry.CompareGrants(schemaGrantsText()); missing != 0 || extra != 0 || roles != 0 {
+	if missing, extra, roles, _ := telemetry.CompareGrants(schemaGrantsText()); missing != 0 || extra != 0 || roles != 0 {
 		t.Errorf("the expected grants compare as %d missing, %d extra, %d roles, want none", missing, extra, roles)
 	}
 	split := strings.Replace(schemaGrantsText(), "GRANT SELECT, INSERT, ", "GRANT INSERT ON events.* TO legion_schema WITH GRANT OPTION\nGRANT SELECT, ", 1)
-	if missing, extra, _ := telemetry.CompareGrants(split); missing != 0 || extra != 0 {
+	if missing, extra, _, _ := telemetry.CompareGrants(split); missing != 0 || extra != 0 {
 		t.Errorf("the expected grants split across lines compare as %d missing, %d extra, want none", missing, extra)
 	}
 	withoutOption := strings.Replace(schemaGrantsText(), " WITH GRANT OPTION", "", 1)
-	if missing, extra, _ := telemetry.CompareGrants(withoutOption); missing != 8 || extra != 8 {
+	if missing, extra, _, _ := telemetry.CompareGrants(withoutOption); missing != 8 || extra != 8 {
 		t.Errorf("the grants without their grant option compare as %d missing, %d extra, want 8 of each", missing, extra)
 	}
 	revoked := schemaGrantsText() + "REVOKE SELECT, INSERT ON events.github_deliveries FROM legion_schema\n"
-	if missing, extra, _ := telemetry.CompareGrants(revoked); missing != 2 || extra != 0 {
+	if missing, extra, _, _ := telemetry.CompareGrants(revoked); missing != 2 || extra != 0 {
 		t.Errorf("a REVOKE of two privileges on one table compares as %d missing, %d extra, want 2 missing", missing, extra)
 	}
 	columns := schemaGrantsText() + "REVOKE SELECT(delivery_id, repository) ON events.github_deliveries FROM legion_schema\n"
-	if missing, _, _ := telemetry.CompareGrants(columns); missing != 1 {
+	if missing, _, _, _ := telemetry.CompareGrants(columns); missing != 1 {
 		t.Errorf("a REVOKE of one privilege on two columns compares as %d missing, want 1", missing)
 	}
+	if _, _, _, unknown := telemetry.CompareGrants(schemaGrantsText() + "GRANTED SELECT ON events.* TO legion_schema\n"); unknown != 1 {
+		t.Errorf("a line that is neither GRANT ... TO nor REVOKE counts %d unknown, want 1", unknown)
+	}
+	unreadable := cleanCopy(t)
+	unreadable.answers["grants"] = schemaGrantsText() + "GRANT SELECT ON events.*\n"
+	wantItem(t, checkOf(t, unreadable).Done(t.Context(), cleanSnapshot, nil), 0, telemetry.CheckRights, telemetry.CheckPartial, nil)
 	// The text ClickHouse 26.8.34.13 answered in CI for the harness's schema login: it writes the
 	// global CREATE ROLE grant as ON *.
 	answered := "GRANT CLUSTER ON *.* TO legion_schema\n" +
@@ -531,7 +571,7 @@ func TestTheRightsCompareEachPrivilege(t *testing.T) {
 		"GRANT SELECT, INSERT, ALTER TABLE, ALTER VIEW, CREATE TABLE, CREATE VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION\n" +
 		"GRANT ALTER ROLE ON legion_dispatch_reader TO legion_schema\n" +
 		"GRANT ALTER ROLE ON legion_reader TO legion_schema\n"
-	if missing, extra, roles := telemetry.CompareGrants(answered); missing != 0 || extra != 0 || roles != 0 {
+	if missing, extra, roles, _ := telemetry.CompareGrants(answered); missing != 0 || extra != 0 || roles != 0 {
 		t.Errorf("the grants ClickHouse answered compare as %d missing, %d extra, %d roles, want none", missing, extra, roles)
 	}
 }
@@ -664,6 +704,18 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 	}
 	if !done.Control {
 		t.Error("the visibility control does not hold on a store that holds the snapshot's project")
+	}
+	// The same statements as the harness's admin, who may read the system tables: the server
+	// answers each of the four, so no column or table name in them is wrong.
+	admin, err := telemetry.NewStoreCheck(telemetry.Config{URL: store.URL, Schema: telemetrytest.Admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asAdmin := admin.Done(t.Context(), projects, nil)
+	for _, item := range []string{telemetry.CheckKeeper, telemetry.CheckReplicas, telemetry.CheckChanges, telemetry.CheckRewrite} {
+		if got := asAdmin.Copies[0].Items[item]; got.Code != 0 || got.State == telemetry.CheckUnavailable {
+			t.Errorf("as the admin, %s = %+v, want its statements answered", item, got)
+		}
 	}
 	if t.Failed() {
 		t.Logf("SHOW GRANTS on the harness store:\n%s", store.Query(t, telemetrytest.Schema, "SHOW GRANTS"))

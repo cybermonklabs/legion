@@ -213,3 +213,34 @@ func TestAPinnedClientFollowsNoRedirectAndTakesNoProxy(t *testing.T) {
 		t.Fatal("control: the migrator's transport takes no environment proxy, so the check above shows nothing")
 	}
 }
+
+// A pinned client reads an answer up to its limit and refuses a larger one, with no more of it read
+// than the limit and a byte. Control: the migrator's NewClient, which has no limit, reads the same
+// answer whole.
+func TestAPinnedClientRefusesAnAnswerOverItsLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 10
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := limit
+		if body, _ := io.ReadAll(r.Body); string(body) == "over" {
+			size = limit + 1
+		}
+		_, _ = w.Write(make([]byte, size))
+	}))
+	t.Cleanup(server.Close)
+	pinned := NewPinnedClient(server.URL, Login{User: "u"})
+	pinned.answerLimit = limit
+	if answer, err := pinned.Query(t.Context(), "at"); err != nil || len(answer) != limit {
+		t.Fatalf("an answer at the limit: %d bytes, %v; want %d bytes", len(answer), err, limit)
+	}
+	var refused *Error
+	if _, err := pinned.Query(t.Context(), "over"); !errors.As(err, &refused) || refused.Code != 0 {
+		t.Fatalf("an answer over the limit: %v, want a refusal with no exception code", err)
+	}
+	if NewPinnedClient(server.URL, Login{}).answerLimit != PinnedAnswerLimit {
+		t.Error("a pinned client does not take PinnedAnswerLimit")
+	}
+	if answer, err := NewClient(server.URL, Login{User: "u"}).Query(t.Context(), "over"); err != nil || len(answer) != limit+1 {
+		t.Fatalf("the migrator's client read %d bytes, %v; want the whole answer", len(answer), err)
+	}
+}
