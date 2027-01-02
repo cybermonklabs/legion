@@ -36,10 +36,12 @@ import (
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
 // does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
-// for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
+// for ProblemFor; its error line names operation as its site. NoteRefusal is told the refusal that a
 // typed handler returned as its error, which Huma writes itself, so that the server keeps the same
-// record of it as of one that its own writers write. LeaveOut takes members out of an answer at a
-// past time, for the function LeaveOut.
+// record of it as of one that its own writers write. DropAnswer lets go of the request's
+// Idempotency-Key, with no answer kept under it, where Huma refused the request before its typed
+// handler ran (Refused). LeaveOut takes members out of an answer at a past time, for the function
+// LeaveOut.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -55,11 +57,21 @@ type Request struct {
 	ReadInput   func() (any, error)
 	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
 	Problem     func(ctx context.Context, operation string, err error) *Problem
-	Refused     func(refusal *Problem)
+	NoteRefusal func(refusal *Problem)
+	DropAnswer  func()
 	LeaveOut    func(members ...string)
 
-	writer http.ResponseWriter
+	writer           http.ResponseWriter
+	handled, refused bool
 }
+
+// MarkRefused notes that Huma refused the request. Huma asks the error constructor for the refusal of
+// a typed handler's error too, and that one is the handler's own answer: once the handler ran,
+// MarkRefused does nothing.
+func (request *Request) MarkRefused() { request.refused = request.refused || !request.handled }
+
+// Refused reports whether Huma refused the request before its typed handler ran.
+func (request *Request) Refused() bool { return request.refused }
 
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
 // Compose did not put on its request. Huma asks for the refusal of a typed handler's error with the
@@ -254,22 +266,33 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 // or an error.
 func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
-		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
-			request, ok := RequestOf(ctx)
-			if !ok {
-				return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
+	binding := bindTyped(op, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
+		request, ok := RequestOf(ctx)
+		if !ok {
+			return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
+		}
+		output, err := h(ctx, &In[Q, B]{request: request})
+		if refusal, refused := errors.AsType[*Problem](err); refused {
+			if refusal.code == "" {
+				return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
 			}
-			output, err := h(ctx, &In[Q, B]{request: request})
-			if refusal, refused := errors.AsType[*Problem](err); refused {
-				if refusal.code == "" {
-					return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
-				}
-				if request.Refused != nil {
-					request.Refused(refusal)
-				}
+			if request.NoteRefusal != nil {
+				request.NoteRefusal(refusal)
 			}
-			return output, err
+		}
+		return output, err
+	}, hooks)
+	binding.handled = h != nil
+	return binding
+}
+
+func bindTyped[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
+	return Binding{facts: op.Facts(), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
+		huma.Register(api, registered, func(ctx context.Context, input *I) (*O, error) {
+			if request, ok := RequestOf(ctx); ok {
+				request.handled = true
+			}
+			return h(ctx, input)
 		})
 	}}
 }
@@ -376,7 +399,8 @@ func (binding Binding) serve(api huma.API, layer Layer, registered huma.Operatio
 // takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
 func (binding Binding) innermost(layer Layer, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if value := layer.Request(r); value != nil {
+		value := layer.Request(r)
+		if value != nil {
 			value.writer = w
 			if binding.reader != nil {
 				request := r
@@ -392,6 +416,9 @@ func (binding Binding) innermost(layer Layer, operation *huma.Operation, answer 
 		asked.Header = r.Header.Clone()
 		asked.Header.Set("Accept", "application/json")
 		answer(humago.NewContext(operation, asked, w))
+		if value != nil && value.Refused() && value.DropAnswer != nil {
+			value.DropAnswer()
+		}
 	})
 }
 
