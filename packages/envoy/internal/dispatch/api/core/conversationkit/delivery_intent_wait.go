@@ -3,12 +3,12 @@ package conversationkit
 import (
 	"context"
 	"log/slog"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -21,7 +21,11 @@ func (s *Server) AwaitRelayOutcome(
 	if s.SettleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
 		return
 	}
-	signal, forget := s.SettleNotices.WaitFor(intents)
+	notices := make([]string, len(intents))
+	for index, intent := range intents {
+		notices[index] = attempts.Notice(intent)
+	}
+	signal, forget := s.SettleNotices.WaitFor(notices)
 	defer forget()
 	bound := s.Clock().NewTimer(relayOutcomeBound)
 	defer bound.Stop()

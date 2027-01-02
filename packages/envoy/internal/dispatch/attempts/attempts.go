@@ -77,10 +77,20 @@ func KeyOf(intent model.DeliveryIntent) Key {
 	return Key{PostID: intent.PostID, Target: intent.Target, Number: intent.Attempt}
 }
 
-// Wait names the end of the attempt's sending in the notice that the relay sends with it, which a request waits for. The
-// function delivery_attempt_wait_key of the database gives the same text.
+// Wait is the attempt in one text, for the requests that wait for the end of its sending and for the log. The function
+// delivery_attempt_wait_key of the database gives the same.
 func (k Key) Wait() string {
-	return k.PostID + ":" + strconv.Itoa(k.Number) + ":" + fmt.Sprintf("%x", md5.Sum([]byte(k.Target)))
+	return k.PostID + ":" + strconv.Itoa(k.Number) + ":" + hash(k.Target)
+}
+
+// Notice is what model.DeliverySettledChannel says of the attempt that wait names. Every login of the database can listen
+// there, so it is a hash, which names neither the post nor how often it was sent.
+func Notice(wait string) string {
+	return hash(wait)
+}
+
+func hash(text string) string {
+	return fmt.Sprintf("%x", md5.Sum([]byte(text)))
 }
 
 // Hold is the right to send: the row of duty_holds called Name, while Holder holds it.

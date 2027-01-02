@@ -271,7 +271,7 @@ func QueueEnd(b *store.WriteBatch, attempt Key, end Ending, ended *bool) {
 		*ended = tag.RowsAffected() > 0
 		return nil
 	})
-	b.Queue("tell the requests that wait for the attempt's sending", `select pg_notify($1, $2)`, model.DeliverySettledChannel, attempt.Wait())
+	b.Queue("tell the requests that wait for the attempt's sending", `select pg_notify($1, $2)`, model.DeliverySettledChannel, Notice(attempt.Wait()))
 	if end.EndedBefore && end.Outcome == model.IntentFailed {
 		b.Queue("mark the post whose attempt failed before its sending ended", `
 			select comment_list_mark(post.issue_key, post.artifact_id, post.id) from comments post

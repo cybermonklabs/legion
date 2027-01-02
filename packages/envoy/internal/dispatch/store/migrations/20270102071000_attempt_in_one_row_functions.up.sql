@@ -35,7 +35,8 @@
 -- is refused inside one does not leave it on.
 --
 -- A build that waits for the end of a sending listens on dispatch_delivery_settled: for the id of the row in the queue in the
--- build before, and for delivery_attempt_wait_key in this release. Each function says the end to the other build.
+-- build before, and for the md5 of delivery_attempt_wait_key in this release. Each function says the end to the other build.
+-- Every login can listen there, so the key itself, which names the comment and the number of the attempt, is not sent.
 --
 -- Each one runs as its owner, because a row policy can hide either table's row from the writer. Each plans a
 -- statement once in a connection, and on an index: a plan that is made while a table is small would read all of it later. They
@@ -85,7 +86,7 @@ begin
          case when new.state <> 'pending' then coalesce(new.settled_at, d.send_ended_at, now()) end, nullif(new.state, 'pending'),
          new.receipt_event_id);
   if found and tg_op = 'UPDATE' and old.state = 'pending' and new.state <> 'pending' then
-    perform pg_notify('dispatch_delivery_settled', public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt));
+    perform pg_notify('dispatch_delivery_settled', md5(public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt)));
   end if;
   perform set_config('dispatch.attempt_followed', '', true);
   return null;

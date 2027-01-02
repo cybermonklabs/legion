@@ -201,7 +201,7 @@ const (
 )
 
 // DeliverySettledChannel wakes requests waiting for the end of an attempt's sending. Its payload
-// is the attempt's wait key, or the mirrored row's id for a sender of the build before.
+// is attempts.Notice, or the mirrored row's id for a request in the build before.
 const DeliverySettledChannel = "dispatch_delivery_settled"
 
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
