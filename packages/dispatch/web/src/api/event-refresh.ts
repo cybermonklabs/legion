@@ -42,8 +42,10 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
   artifactReviewsQuery,
+  dismissedThreadsQuery,
   inboxKey,
   inboxThreadsKey,
+  myAnswersQuery,
   myAsksKey,
   myInboxKey,
   myRepliesKey,
@@ -994,6 +996,12 @@ function issueWriteTargets(
       moved("labels"))
   ) {
     targets.push(inboxThreadRowsOf(key));
+  }
+  if (!created && moved("labels")) {
+    targets.push(
+      { queryKey: dismissedThreadsQuery().queryKey },
+      { queryKey: myAnswersQuery().queryKey }
+    );
   }
 
   if (!created) {

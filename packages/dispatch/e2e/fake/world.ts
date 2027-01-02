@@ -23,6 +23,7 @@ export interface Issue {
   readonly status?: IssueStatus;
   readonly spec?: IssueDocument;
   readonly conversationNodes?: boolean;
+  readonly labels?: readonly string[];
 }
 
 export interface ThreadReply {
