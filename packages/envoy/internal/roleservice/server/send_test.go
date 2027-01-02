@@ -203,7 +203,7 @@ func TestALimitedMembersAgentIsHeldToItsLoginWhereAListenerServesTheRole(t *test
 		cut, err = send(fmt.Sprintf("publish.lapsed-%d", i), limitedTo("INFRA"))
 		require.NoError(t, err)
 
-		held := native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: holder, HolderState: native.HolderLive, LastSeen: 1}}
+		held := native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: holder, HolderState: native.HolderLive, LastSeen: new(int64(1))}}
 		read.Store(&held)
 		require.Equal(t, held, ask(fullMember(named("INFRA"))))
 		wantRefused := native.RoleSendAnswer{PublicationID: cut.PublicationID, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalUnclaimed}
