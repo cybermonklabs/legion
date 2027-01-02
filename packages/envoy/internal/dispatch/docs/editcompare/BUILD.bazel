@@ -8,6 +8,7 @@ go_test(
     srcs = [
         "edits_test.go",
         "judge_test.go",
+        "refusal_json_test.go",
         "refusals_test.go",
     ],
     args = [

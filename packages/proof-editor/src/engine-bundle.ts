@@ -1,5 +1,6 @@
 import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
+import { createEditRules } from "./edit-rules/index.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 import { createServerText } from "./server-text.js";
 import { serverTextOps } from "./server-text-ops.js";
@@ -15,7 +16,9 @@ async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
 }
 
 async function serverOps(blockSchema: BlockSchema): Promise<Ops> {
-  return serverTextOps(await createServerText(blockSchema));
+  const text = await createServerText(blockSchema);
+  const edit = createEditRules(text);
+  return { ...serverTextOps(text), "edit document": edit, "find blocks": edit };
 }
 
 const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps, serverOps];

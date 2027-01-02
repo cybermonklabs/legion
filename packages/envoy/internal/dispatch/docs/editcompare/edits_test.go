@@ -4,8 +4,9 @@
 //
 // A line of testdata/answers.jsonl, and of the files below, is one edit: its document as JSON, its
 // changes, its guard, and the answer to it. The last block of the document stands `times` times, and
-// `many` stands for each @MANY@ of the changes. Where EDITS_RECORD is 1, TestTheRecordedEdits writes
-// that file again, and takes a line that gives `markdown` in place of a document.
+// `many` stands for each @MANY@ of the changes. `refused` is the refusal as the editor's code gives it.
+// Where EDITS_RECORD is 1, TestTheRecordedEdits writes that file again, and takes a line that gives
+// `markdown` in place of a document.
 //
 // TestEachEditGetsOneAnswer reads EDITS_COUNT and EDITS_SEED; EDITS_KINDS, a list of operations and of
 // shapes such as insert:block; EDITS_WRITE, a file for its edits and their answers; and EDITS_AGAINST,
@@ -48,6 +49,7 @@ type edit struct {
 	Guard    guard                  `json:"guard,omitzero"`
 	Shapes   []string               `json:"shapes,omitempty"`
 	Answer   docs.EditAnswerForTest `json:"answer,omitzero"`
+	Refused  *refusedJSON           `json:"refused,omitempty"`
 }
 
 type many struct {
@@ -201,6 +203,9 @@ func record(t *testing.T, edits []edit) {
 			t.Fatalf("the edit %q: %v", asked.Name, err)
 		}
 		asked.Answer = answer
+		if asked.Refused, err = refusedOf(asked.Name, answer.Refusal); err != nil {
+			t.Fatalf("the refusal of %q: %v", asked.Name, err)
+		}
 		out.WriteString(asked.line())
 	}
 	if err := os.WriteFile(recordedEdits, out.Bytes(), 0o600); err != nil {

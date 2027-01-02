@@ -58,6 +58,16 @@ func StartPeer(t testing.TB) *Peer {
 	return &Peer{stop: stop, request: request, replies: bufio.NewReader(replies)}
 }
 
+// Install gives the editor's code the block schema of each later Call.
+func (p *Peer) Install(blockSchemaJSON []byte) error {
+	request, err := json.Marshal(map[string]json.RawMessage{"install": blockSchemaJSON})
+	if err != nil {
+		return err
+	}
+	_, err = p.Call(context.Background(), request)
+	return err
+}
+
 // Call answers one request of the script with the JSON of its answer. A context that ends during the
 // call stops the process, and each later call then fails too.
 func (p *Peer) Call(ctx context.Context, request []byte) (string, error) {

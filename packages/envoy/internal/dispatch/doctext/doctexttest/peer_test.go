@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestThePeerAnswersEachRequestInTurn(t *testing.T) {
@@ -24,6 +26,16 @@ func TestThePeerAnswersEachRequestInTurn(t *testing.T) {
 		if text != first[index+4] {
 			t.Errorf("text %d is %q in one answer and %q in the other", index+5, first[index+4], text)
 		}
+	}
+	read := []byte(`{"op": "read-pieces", "pieces": [{"markdown": "One", "source": "sent", "place": "whole"}]}`)
+	if _, err := peer.Call(t.Context(), read); err == nil {
+		t.Error("the editor's code answered without a block schema")
+	}
+	if err := peer.Install(pmdoc.ServedSchema().JSON()); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := peer.Call(t.Context(), read); err != nil || !strings.Contains(answer, `"kind":"answered"`) {
+		t.Errorf("the editor's code reads a text as %s, %v", answer, err)
 	}
 	ended, end := context.WithCancel(t.Context())
 	end()

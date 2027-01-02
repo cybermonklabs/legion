@@ -7,6 +7,10 @@ const WRITTEN_ALIGNMENTS: ReadonlySet<unknown> = new Set(["left", "center", "rig
 
 const RESYNC_WINDOW = 8;
 
+type Aside = ReadonlySet<string>;
+
+const NOTHING: Aside = new Set();
+
 export function withoutUnwrittenMarks(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => WRITTEN_MARKS.has(mark.type.name));
   const marked = marks.length === node.marks.length ? node : node.mark(marks);
@@ -29,7 +33,7 @@ function opensWithAParagraph({ type }: ProseMirrorNode): boolean {
   return type.name === "list_item" || /^paragraph\b/.test(type.spec.content ?? "");
 }
 
-function writtenChildren(node: ProseMirrorNode): ProseMirrorNode[] {
+export function writtenChildren(node: ProseMirrorNode): ProseMirrorNode[] {
   const filled =
     opensWithAParagraph(node) &&
     node.childCount > 1 &&
@@ -66,10 +70,15 @@ function writtenValue(node: ProseMirrorNode, name: string): unknown {
   return name === "alignment" && !WRITTEN_ALIGNMENTS.has(value) ? null : value;
 }
 
-function attributeReasons(want: ProseMirrorNode, got: ProseMirrorNode, pairing: boolean): string[] {
+function attributeReasons(
+  want: ProseMirrorNode,
+  got: ProseMirrorNode,
+  pairing: boolean,
+  aside: Aside = NOTHING
+): string[] {
   const names = Object.keys(want.type.spec.attrs ?? {}).sort();
   return names.flatMap((name) => {
-    if (name === BLOCK_ID_ATTR || (!pairing && want.type.name === "heading" && name === "id")) {
+    if (aside.has(name) || name === BLOCK_ID_ATTR || (!pairing && want.type.name === "heading" && name === "id")) {
       return [];
     }
     const wanted = writtenValue(want, name);
@@ -129,11 +138,12 @@ function textReason(want: ProseMirrorNode, got: ProseMirrorNode): string | undef
 function difference(
   want: ProseMirrorNode,
   got: ProseMirrorNode,
-  pairing: boolean
+  pairing: boolean,
+  aside?: Aside
 ): string | undefined {
   const kind = kindReason(want, got);
   if (kind !== undefined) return kind;
-  const [attribute] = attributeReasons(want, got, pairing);
+  const [attribute] = attributeReasons(want, got, pairing, aside);
   const list = isList(want);
   if (!list && attribute !== undefined) return attribute;
   if (want.isTextblock) return textReason(want, got);
@@ -151,7 +161,7 @@ function difference(
         : `${endOf(want)} reads back as ${named(beyond)}`;
     }
     if (read === null) return `${named(wanted)} reads back as nothing`;
-    const reason = difference(wanted, read, pairing);
+    const reason = difference(wanted, read, pairing, aside);
     if (reason !== undefined) return reason;
   }
   return attribute;
@@ -166,7 +176,8 @@ function resync(
   written: readonly ProseMirrorNode[],
   back: readonly ProseMirrorNode[],
   at: number,
-  backAt: number
+  backAt: number,
+  aside: Aside | undefined
 ): readonly [number, number] | undefined {
   for (let distance = 1; distance <= 2 * RESYNC_WINDOW; distance++) {
     for (let down = 0; down <= distance; down++) {
@@ -175,16 +186,17 @@ function resync(
       const wanted = written[at + down];
       const read = back[backAt + across];
       if (wanted === undefined || read === undefined) continue;
-      if (difference(wanted, read, true) === undefined) return [down, across];
+      if (difference(wanted, read, true, aside) === undefined) return [down, across];
     }
   }
   return undefined;
 }
 
-function aligned(
+export function aligned(
   parent: ProseMirrorNode,
   written: readonly ProseMirrorNode[],
-  back: readonly ProseMirrorNode[]
+  back: readonly ProseMirrorNode[],
+  aside?: Aside
 ): Pairing {
   if (written.length === back.length) {
     return { pairs: written.map((_, index) => [index, index]), unpaired: new Map() };
@@ -194,12 +206,12 @@ function aligned(
   let at = 0;
   let backAt = 0;
   while (at < written.length && backAt < back.length) {
-    const reason = difference(written[at], back[backAt], true);
+    const reason = difference(written[at], back[backAt], true, aside);
     if (reason === undefined) {
       pairs.push([at++, backAt++]);
       continue;
     }
-    const step = resync(written, back, at, backAt);
+    const step = resync(written, back, at, backAt, aside);
     if (step === undefined) break;
     const [down, across] = step;
     if (down === 0) unpaired.set(Math.max(at - 1, 0), reason);
@@ -209,7 +221,7 @@ function aligned(
   }
   const beyond = back[backAt];
   for (let index = at; index < written.length; index++) {
-    const reason = beyond && difference(written[index], beyond, true);
+    const reason = beyond && difference(written[index], beyond, true, aside);
     unpaired.set(
       index,
       beyond === undefined ? `${named(written[index])} reads back as nothing` : (reason ?? "")

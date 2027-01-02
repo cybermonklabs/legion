@@ -6,7 +6,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { isTheDocumentsOwn } from "./progressive-build";
-import { promotedHeader } from "./table-commands";
+import { promotedHeader } from "./promoted-header";
 import { eachChangedTable, isADocumentLoad } from "./table-editing";
 import { normalizeTableIn } from "./table-frame-protection";
 

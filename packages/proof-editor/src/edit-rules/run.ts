@@ -1,0 +1,185 @@
+import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
+import { blockIdOf } from "../editor/schema/block-ids.js";
+import type { ServerText } from "../server-text.js";
+import { givenDocument } from "./given.js";
+import type {
+  BlockPath,
+  Cause,
+  Change,
+  EditRequest,
+  Guard,
+  Need,
+  Put,
+  Refusal,
+  Step,
+} from "./messages.js";
+import { Gap, movedSeats, type PlacedNodes, type Seats } from "./seats.js";
+
+export class EditRefused extends Error {
+  readonly refusal: Refusal;
+
+  constructor(refusal: Refusal) {
+    super(refusal.kind);
+    this.refusal = refusal;
+  }
+}
+
+export class Lacking extends Error {
+  readonly needs: readonly [Need, ...Need[]];
+
+  constructor(...needs: readonly [Need, ...Need[]]) {
+    super("the edit lacks a part of the document");
+    this.needs = needs;
+  }
+}
+
+export class NoRuleYet extends Error {}
+
+export type Rule<C extends Change> = (run: Run, change: C) => Step;
+
+export function invalidOp(field: string, reason = "", cause?: Cause): EditRefused {
+  return new EditRefused({ kind: "invalid op", field, reason, ...(cause && { cause }) });
+}
+
+export interface HeldBlock {
+  readonly node: ProseMirrorNode;
+  readonly pos: number;
+}
+
+function timesHeld(doc: ProseMirrorNode, id: string): number {
+  let times = 0;
+  doc.descendants((node) => {
+    if (blockIdOf(node) === id) times++;
+    return !node.isTextblock;
+  });
+  return times;
+}
+
+function lackingBlock(at: number | undefined): Lacking {
+  return new Lacking(at === undefined ? { is: "document" } : { is: "blocks", at: [at] });
+}
+
+export function putOf({ where, nodes }: PlacedNodes): Put {
+  return { where, nodes: nodes.map((node) => node.toJSON()) };
+}
+
+export class Run {
+  readonly request: EditRequest;
+  readonly text: ServerText;
+  readonly schema: Schema;
+  readonly start: ProseMirrorNode;
+  readonly markdown: ReadonlyMap<ProseMirrorNode, string>;
+  readonly whole: boolean;
+  guard: Guard = {};
+  read: readonly ProseMirrorNode[] | undefined;
+  #doc: ProseMirrorNode;
+  #seats: Seats;
+  readonly #startSeats: Seats;
+  #minted = 0;
+
+  constructor(text: ServerText, request: EditRequest) {
+    this.text = text;
+    this.request = request;
+    this.schema = text.editor.schema;
+    const given = givenDocument(this.schema, request);
+    this.start = given.doc;
+    this.markdown = given.markdown;
+    this.whole = given.whole;
+    this.#doc = given.doc;
+    this.#seats = given.seats;
+    this.#startSeats = given.seats;
+  }
+
+  get doc(): ProseMirrorNode {
+    return this.#doc;
+  }
+
+  settledTo(doc: ProseMirrorNode): readonly PlacedNodes[] {
+    return this.#given(() => movedSeats(this.start, doc, { seats: this.#startSeats, byBlock: true }))
+      .puts;
+  }
+
+  get idsLacking(): number | undefined {
+    return this.#minted > this.request.freshIds.length ? this.#minted : undefined;
+  }
+
+  freshId(): string {
+    const id = this.request.freshIds[this.#minted] ?? `a fresh id ${this.#minted}`;
+    this.#minted++;
+    return id;
+  }
+
+  begin(): void {
+    this.guard = {};
+    this.read = undefined;
+  }
+
+  block(id: string): HeldBlock | undefined {
+    if (!this.whole) {
+      const held = Object.hasOwn(this.request.heldIds, id) ? this.request.heldIds[id] : undefined;
+      if (held === undefined) throw new Lacking({ is: "count of ids", ids: [id] });
+      if (held > timesHeld(this.start, id)) throw new Lacking({ is: "document" });
+    }
+    let found: HeldBlock | undefined;
+    this.#doc.descendants((node, pos) => {
+      if (found === undefined && blockIdOf(node) === id) found = { node, pos };
+      return found === undefined && !node.isTextblock;
+    });
+    return found;
+  }
+
+  seatsAt(pos: number): Seats | undefined {
+    const $pos = this.#doc.resolve(pos);
+    let seats: Seats | undefined = this.#seats;
+    for (let depth = 0; depth <= $pos.depth; depth++) seats = seats?.inside.get($pos.index(depth));
+    return seats;
+  }
+
+  pathTo(pos: number): BlockPath {
+    const $pos = this.#doc.resolve(pos);
+    const path: number[] = [];
+    let seats: Seats | undefined = this.#seats;
+    for (let depth = 0; depth <= $pos.depth; depth++) {
+      const index = $pos.index(depth);
+      path.push(seats?.at[index] ?? index);
+      seats = seats?.inside.get(index);
+    }
+    return path as unknown as BlockPath;
+  }
+
+  lacksBlockAt(pos: number): Lacking {
+    return lackingBlock(this.#seats.was[this.#doc.resolve(pos).index(0)]);
+  }
+
+  step(next: ProseMirrorNode, deleted?: Step["deleted"]): Step {
+    const { puts, seats } = this.#given(() =>
+      movedSeats(this.#doc, next, { seats: this.#seats })
+    );
+    this.#doc = next;
+    this.#seats = seats;
+    const read = this.read?.map((node) => node.toJSON());
+    return {
+      guard: this.guard,
+      ...(deleted && { deleted }),
+      ...(read && { read }),
+      put: puts.map(putOf),
+    };
+  }
+
+  givenWhole(seat: number): boolean {
+    return !this.#startSeats.inside.has(this.#startSeats.at.indexOf(seat));
+  }
+
+  givenAt(seat: number): ProseMirrorNode {
+    return this.start.child(this.#startSeats.at.indexOf(seat));
+  }
+
+  #given<T>(compare: () => T): T {
+    try {
+      return compare();
+    } catch (error) {
+      if (error instanceof Gap) throw lackingBlock(error.block);
+      throw error;
+    }
+  }
+}
