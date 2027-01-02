@@ -1,7 +1,12 @@
 name: envoy-single-node
 
 services:
+  init:
+    profiles: [later]
+  stores:
+    profiles: [later]
   nats:
+    depends_on: !reset {}
     command: !override
       - --name=envoy-nats
       - --addr=127.0.0.1
@@ -11,3 +16,9 @@ services:
       - --store_dir=/data
     volumes: !override
       - nats-data:/data
+  listener:
+    depends_on: !override
+      nats:
+        condition: service_healthy
+      buckets:
+        condition: service_completed_successfully

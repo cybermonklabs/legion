@@ -1,8 +1,14 @@
 services:
+  init:
+    cpus: 1
+    mem_limit: 256m
   nats:
     cpus: 1
     mem_limit: 512m
   buckets:
+    cpus: 1
+    mem_limit: 256m
+  stores:
     cpus: 1
     mem_limit: 256m
   listener:

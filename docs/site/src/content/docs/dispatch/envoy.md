@@ -2592,6 +2592,18 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
+Each `up` also makes the stores of Envoy's other programs. First the service `init` makes a login
+for them, once: a later `up` keeps it. Its seed is in the volume `envoy-single-node_stores-seed`,
+which the services `init` and `stores` alone mount. Then `stores` runs `envoy-infra topology apply`
+with that login. It makes each missing store with one copy and at most 1 GiB, and changes nothing of
+a store that is as it should be. When it fails, `up` fails with
+`service "stores" didn't complete successfully`, and its log
+(`docker compose -f single-node.compose.yml logs stores`) says why.
+
+NATS takes a connection without a credential, as in earlier versions of this file, and lets it do
+everything: only programs on this machine reach the server. It refuses a connection that gives a
+credential other than the one of the stores.
+
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
 volume. It forces each message it stores to disk before it answers the sender, so a stored message
 is still there after the machine lost power. The setting is `sync_interval: always` in
@@ -2619,4 +2631,4 @@ and recovers what the stream kept for them.
 | Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `buckets`, whose image `up` builds from the checkout, so update the checkout first) |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
-| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets again) |
+| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets, the stores and their login again) |

@@ -60,6 +60,10 @@ func TestTheOneMachineSetup(t *testing.T) {
 			require.True(t, readHub(t).syncsEachWrite, "NATS answers a write before it is on disk")
 			attend(t).receive(t, "before the move")
 		}},
+		{"stores", func(t *testing.T) {
+			current.compose(t, "run", "--rm", "--no-deps", "stores", "topology", "check", "--servers="+hubURL,
+				"--seed-file=/run/envoy/stores-seed/stores.seed", "--set=one", "--copies=1", "--max-store-bytes=1073741824")
+		}},
 		{"second-up", func(t *testing.T) {
 			send(t, "before the second up")
 			before, second := readHub(t), time.Now().UTC().Format(time.RFC3339Nano)
@@ -69,6 +73,7 @@ func TestTheOneMachineSetup(t *testing.T) {
 			for _, bucket := range []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions"} {
 				require.Equal(t, 1, strings.Count(log, bucket+" present at 1 copies with its own configuration: left as it is"), "the second up says once of %s that it left it as it is:\n%s", bucket, log)
 			}
+			require.Contains(t, current.compose(t, "logs", "--no-log-prefix", "init"), "kept /run/envoy/stores-seed/stores.seed")
 			attend(t).receive(t, "before the second up")
 		}},
 		{"docker-restart", func(t *testing.T) {

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The one-machine setup (`single-node.compose.yml`) makes the stores of Envoy's other programs at
+  each `up`, with one copy each and at most 1 GiB. A new step, `envoy-infra single-node init`, first
+  makes the login that they are made with, and keeps it on later starts. NATS still takes a
+  connection without a credential. It now refuses one that gives a credential it does not know, which
+  it ignored before.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10180

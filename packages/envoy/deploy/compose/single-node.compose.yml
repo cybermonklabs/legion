@@ -1,9 +1,33 @@
 name: envoy-single-node
 
+x-envoy-infra: &envoy-infra
+  build:
+    context: ../../../..
+    dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
+  pull_policy: build
+  network_mode: host
+  restart: "no"
+
 services:
+  init:
+    <<: *envoy-infra
+    user: "0:0"
+    command:
+      - single-node
+      - init
+      - --owner=65534:65534
+      - --stores-seed=/run/envoy/stores-seed
+      - --hub-logins=/run/envoy/hub-logins
+    volumes:
+      - stores-seed:/run/envoy/stores-seed
+      - hub-logins:/run/envoy/hub-logins
+
   nats:
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     network_mode: host
+    depends_on:
+      init:
+        condition: service_completed_successfully
     command:
       - --config=/etc/nats/single-node.conf
       - --name=envoy-nats
@@ -21,6 +45,7 @@ services:
       start_period: 5s
     volumes:
       - nats-data:/data
+      - hub-logins:/etc/nats/logins:ro
       - type: bind
         source: ./single-node.nats.conf
         target: /etc/nats/single-node.conf
@@ -29,12 +54,7 @@ services:
           create_host_path: false
 
   buckets:
-    build:
-      context: ../../../..
-      dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
-    pull_policy: build
-    network_mode: host
-    restart: "no"
+    <<: *envoy-infra
     depends_on:
       nats:
         condition: service_healthy
@@ -47,6 +67,25 @@ services:
       - --bucket=envoy_sessions
       - --bucket=envoy_known_sessions
 
+  stores:
+    <<: *envoy-infra
+    depends_on:
+      nats:
+        condition: service_healthy
+    command:
+      - topology
+      - apply
+      - --servers=nats://127.0.0.1:${NATS_PORT:-4222}
+      - --seed-file=/run/envoy/stores-seed/stores.seed
+      - --set=one
+      - --copies=1
+      - --max-store-bytes=1073741824
+    environment:
+      ENVOY_TOPOLOGY_HOLD: "off"
+      ENVOY_COPIED_BUCKET_REPAIR: create
+    volumes:
+      - stores-seed:/run/envoy/stores-seed:ro
+
   listener:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
     network_mode: host
@@ -54,6 +93,8 @@ services:
       nats:
         condition: service_healthy
       buckets:
+        condition: service_completed_successfully
+      stores:
         condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 30s
@@ -78,3 +119,5 @@ services:
 
 volumes:
   nats-data:
+  hub-logins:
+  stores-seed:

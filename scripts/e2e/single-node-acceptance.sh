@@ -507,6 +507,8 @@ start_envoy() {
   done
   local hub_settings=''
   [ ! -f "${envoy_compose_file%/*}/single-node.nats.conf" ] || hub_settings='--config=/etc/nats/single-node.conf, '
+  local stores=''
+  ! grep -q '^  stores:$' "$envoy_compose_file" || stores=$'\n  stores:\n    command: [--version]'
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
@@ -518,7 +520,7 @@ services:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
     container_name: legion-sna-buckets-$run_word-$$
-    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
+    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]$stores
   listener:
     container_name: $listener_container
     image: $envoy_image

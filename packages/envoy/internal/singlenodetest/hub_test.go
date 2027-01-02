@@ -2,7 +2,9 @@
 package singlenodetest_test
 
 import (
+	"bytes"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,92 +18,128 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/singlenode"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const composeDir = "../../deploy/compose"
 
-type hubService struct {
-	command []string
-	mounts  map[string]string
+type mount struct{ Type, Source, Target string }
+
+func (m *mount) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		name, target, _ := strings.Cut(node.Value, ":")
+		target, _, _ = strings.Cut(target, ":")
+		*m = mount{Type: "volume", Source: name, Target: target}
+		return nil
+	}
+	type long mount
+	return node.Decode((*long)(m))
 }
 
-var composeDefault = regexp.MustCompile(`\$\{[A-Z_]+:-([^}]*)\}`)
+type service struct {
+	Command []string
+	Volumes []mount
+}
 
-func readHubService(t *testing.T) hubService {
+type machine struct {
+	services map[string]service
+	volumes  map[string]string
+}
+
+func newMachine(t *testing.T) machine {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(composeDir, "single-node.compose.yml"))
 	require.NoError(t, err)
 	var file struct {
-		Services struct {
-			NATS struct {
-				Command []string
-				Volumes []yaml.Node
-			} `yaml:"nats"`
-		}
+		Services map[string]service
+		Volumes  map[string]any
 	}
 	require.NoError(t, yaml.Unmarshal(data, &file))
-	hub := hubService{mounts: map[string]string{}}
-	for _, arg := range file.Services.NATS.Command {
-		hub.command = append(hub.command, composeDefault.ReplaceAllString(arg, "$1"))
+	m := machine{services: file.Services, volumes: map[string]string{}}
+	for name := range file.Volumes {
+		m.volumes[name] = t.TempDir()
 	}
-	for _, volume := range file.Services.NATS.Volumes {
-		if volume.Kind == yaml.ScalarNode {
-			name, target, _ := strings.Cut(volume.Value, ":")
-			hub.mounts[target] = name
-			continue
-		}
-		var mount struct{ Type, Source, Target string }
-		require.NoError(t, volume.Decode(&mount))
-		require.Equal(t, "bind", mount.Type)
-		hub.mounts[mount.Target] = filepath.Join(composeDir, mount.Source)
-	}
-	return hub
+	return m
 }
 
-func (h hubService) start(t *testing.T, store string) (server *natsserver.Server, conn *nats.Conn, stop func()) {
+var composeDefault = regexp.MustCompile(`\$\{[A-Z_]+:-([^}]*)\}`)
+
+func (m machine) command(t *testing.T, name string) []string {
 	t.Helper()
-	args := make([]string, 0, len(h.command))
-	for _, arg := range h.command {
-		name, value, _ := strings.Cut(arg, "=")
-		switch name {
-		case "--config":
-			source, mounted := h.mounts[value]
-			require.True(t, mounted, "no mount of the service puts a file at %s", value)
-			value = source
-		case "--store_dir":
-			require.Equal(t, "nats-data", h.mounts[value], "the setup's messages are on the volume nats-data")
-			value = store
-		case "--port", "--http_port":
-			value = "-1"
+	run, known := m.services[name]
+	require.True(t, known, "the setup has no service %s", name)
+	root := t.TempDir()
+	for _, mounted := range run.Volumes {
+		source := m.volumes[mounted.Source]
+		if mounted.Type == "bind" {
+			var err error
+			source, err = filepath.Abs(filepath.Join(composeDir, mounted.Source))
+			require.NoError(t, err)
 		}
-		if value != "" {
-			name += "=" + value
-		}
-		args = append(args, name)
+		require.NotEmpty(t, source, "the setup has no volume %s", mounted.Source)
+		target := filepath.Join(root, mounted.Target)
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+		require.NoError(t, os.Symlink(source, target))
 	}
+	args := make([]string, 0, len(run.Command))
+	for _, arg := range run.Command {
+		flagName, value, given := strings.Cut(composeDefault.ReplaceAllString(arg, "$1"), "=")
+		if strings.HasPrefix(value, "/") {
+			value = filepath.Join(root, value)
+		}
+		if given {
+			flagName += "=" + value
+		}
+		args = append(args, flagName)
+	}
+	return args
+}
+
+func flagValue(t *testing.T, args []string, name string) string {
+	t.Helper()
+	for _, arg := range args {
+		if value, found := strings.CutPrefix(arg, name+"="); found {
+			return value
+		}
+	}
+	t.Fatalf("no %s in %v", name, args)
+	return ""
+}
+
+func (m machine) init(t *testing.T) {
+	t.Helper()
+	args := m.command(t, "init")
+	require.Equal(t, "single-node", args[0])
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--owner=") {
+			args[i] = fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid())
+		}
+	}
+	var out bytes.Buffer
+	require.Zero(t, singlenode.Command(args[1:], &out, &out), out.String())
+}
+
+func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *nats.Conn, stop func()) {
+	t.Helper()
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	opts, err := natsserver.ConfigureOptions(flags, args, nil, nil, nil)
+	opts, err := natsserver.ConfigureOptions(flags, command, nil, nil, nil)
 	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", opts.Host, "only this machine reaches the setup's server, which takes connections without a credential")
 	require.Contains(t, []string{"", opts.Host}, opts.HTTPHost, "only this machine reaches the server's monitoring port")
-	opts.NoSigs = true
+	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
 	server, stop = testnats.StartOptions(t, opts)
 	return server, testnats.Connect(t, server.ClientURL()), stop
 }
 
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
 func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing.T) {
-	store := t.TempDir()
-	hub := readHubService(t)
-	earlier := hubService{
-		command: []string{"--name=envoy-nats", "--addr=127.0.0.1", "--port=4222", "--http_port=8222", "--jetstream", "--store_dir=/data"},
-		mounts:  map[string]string{"/data": "nats-data"},
-	}
+	setup := newMachine(t)
+	earlier := []string{"--name=envoy-nats", "--addr=127.0.0.1", "--jetstream", "--store_dir=" + setup.volumes["nats-data"]}
 
-	server, conn, stop := earlier.start(t, store)
+	server, conn, stop := startHub(t, earlier)
 	require.False(t, server.JetStreamConfig().SyncAlways, "the earlier setup's server already syncs each write, so this test shows nothing")
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
@@ -112,13 +150,21 @@ func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing
 	conn.Close()
 	stop()
 
-	server, conn, _ = hub.start(t, store)
+	setup.init(t)
+	server, conn, _ = startHub(t, setup.command(t, "nats"))
 	require.True(t, server.JetStreamConfig().SyncAlways, "the setup's server answers a write before it is on disk")
-	js, err = jetstream.New(conn)
+	seed, err := os.ReadFile(flagValue(t, setup.command(t, "stores"), "--seed-file"))
 	require.NoError(t, err)
-	stream, err := js.Stream(t.Context(), "WAITING")
-	require.NoError(t, err, "the setup's server lost the stream of the earlier setup")
-	kept, err := stream.GetLastMsgForSubject(t.Context(), "waiting.one")
-	require.NoError(t, err, "the setup's server lost a message of the earlier setup")
-	require.Equal(t, "before the move", string(kept.Data))
+	stores, err := testnats.ConnectSeed(t, server.ClientURL(), string(seed))
+	require.NoError(t, err, "the setup's server does not know the login of the stores")
+	defer stores.Close()
+	for who, conn := range map[string]*nats.Conn{"a connection with no credential": conn, "the login of the stores": stores} {
+		js, err = jetstream.New(conn)
+		require.NoError(t, err)
+		stream, err := js.Stream(t.Context(), "WAITING")
+		require.NoError(t, err, "%s: the setup's server lost the stream of the earlier setup", who)
+		kept, err := stream.GetLastMsgForSubject(t.Context(), "waiting.one")
+		require.NoError(t, err, "%s: the setup's server lost a message of the earlier setup", who)
+		require.Equal(t, "before the move", string(kept.Data), who)
+	}
 }
