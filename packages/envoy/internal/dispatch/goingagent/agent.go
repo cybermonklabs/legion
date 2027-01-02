@@ -231,7 +231,7 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 		for _, refused := range answer.Refused {
 			a.give(refused.Run, refusedError(refused))
 		}
-		if len(leases) == 0 && len(given) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
+		if !woke && len(leases) == 0 && len(given) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
 			if a.clock().Sleep(ctx, retryPause) != nil {
 				return
 			}
