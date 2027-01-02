@@ -52,17 +52,20 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
-// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
+// readRelationShapes gives each of the named tables and views as its columns, its options, its policies, its
 // triggers and a view's definition. Rights are left out: a grant takes no lock on the relation.
-func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
+func readRelationShapes(t *testing.T, ctx context.Context, q Queryer, names []string) map[string]string {
 	t.Helper()
+	if len(names) == 0 {
+		return nil
+	}
 	rows, err := q.Query(ctx, `
 		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
 			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
 			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end)
-		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
+		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v') and c.relname = any($1)`, names)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +177,6 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 	tx := p.begin(t)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(p.ctx)) }()
 	pid := int32(p.runner.PgConn().PID())
-	before := readRelationShapes(t, p.ctx, tx)
 	var trace lockTrace
 	var between bool
 	modes := map[string][]string{}
@@ -210,8 +212,18 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		}
 		trace.locks, modes = strong, held
 	}
-	after := readRelationShapes(t, p.ctx, tx)
 	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
+	var unread []string
+	for name, mode := range trace.locks {
+		if mode == "AccessExclusiveLock" {
+			unread = append(unread, name)
+		}
+	}
+	after := readRelationShapes(t, p.ctx, tx, unread)
+	if err := tx.Rollback(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := readRelationShapes(t, p.ctx, p.runner, unread)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
