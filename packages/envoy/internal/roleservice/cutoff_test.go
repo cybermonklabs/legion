@@ -265,20 +265,48 @@ func TestACutoffCountsByItsNumber(t *testing.T) {
 	}
 }
 
+// The cutoffs go while a send is on its way that rests on one of them. Then the record of the group decides alone.
 func TestAStoreThatLostItsCutoffsStopsNothing(t *testing.T) {
-	s := workScene(t)
-	s.world.CutOff(contracts.CutoffRest, served-1)
-	s.numbered(roleservice.SideService, 0, served)
-	if got := s.send(sender, "m-3", nil).Result; got != rolelease.SendDelivered {
-		t.Fatalf("a send over an older cutoff = %s, want delivered", got)
-	}
-	s.world.Mail.LoseCutoffs()
-	s.world.Leases.Put(contracts.CutoffKey(contracts.CutoffRest), nil)
-	if got := s.send(sender, "m-4", nil).Result; got != rolelease.SendDelivered {
-		t.Errorf("a send of an engine that knows the lost cutoff = %s, want delivered", got)
-	}
-	if got := heard(t, s); got != allHeard {
-		t.Errorf("the acts = %s, want %s", got, allHeard)
+	key := contracts.CutoffKey(contracts.CutoffRest)
+	for what, goes := range map[string]func(s *scene){
+		"they are lost": func(s *scene) {
+			s.world.Mail.LoseCutoffs()
+			s.world.Leases.Put(key, nil)
+		},
+		"a foreign value covers them": func(s *scene) {
+			s.world.Mail.CutOff(contracts.CutoffRest, 0)
+			s.world.Leases.Put(key, []byte("spoiled"))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := workScene(t)
+			s.world.CutOff(contracts.CutoffRest, served-1)
+			s.numbered(roleservice.SideService, 0, served)
+			puts, gone := 0, false
+			s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+				if call.Name == "Mail.Put" {
+					if puts++; puts == 2 {
+						goes(s)
+						gone = true
+					}
+				}
+				return do()
+			}))
+			if got := s.send(sender, "m-3", nil).Result; got != rolelease.SendDelivered || gone {
+				t.Fatalf("a send over an older cutoff = %s, want delivered", got)
+			}
+			if got := s.send(sender, "m-4", nil).Result; got != rolelease.SendDelivered || puts != 3 {
+				t.Errorf("a send that was on its way then = %s after %d puts, want delivered by its second one", got, puts-1)
+			}
+			if got := heard(t, s); got != allHeard {
+				t.Errorf("the acts = %s, want %s", got, allHeard)
+			}
+			s.numbered(roleservice.SideMoving, roleservice.SideService, served+1)
+			s.world.Pass(10 * time.Second)
+			if got := s.send(sender, "m-5", nil).Result; got != rolelease.SendUnavailable {
+				t.Errorf("a send after ten seconds in a stop = %s, want unavailable", got)
+			}
+		})
 	}
 }
 

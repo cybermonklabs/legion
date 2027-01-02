@@ -201,8 +201,9 @@ func writeCutoff(t *testing.T, js nats.JetStreamContext, n topology.RoleMailStre
 	}
 }
 
-// A value that no mover wrote counts as no cutoff, and a put rests on it all the same. Once the cutoffs are lost, a put
-// that rests on one of them is refused, and the next one rests on none.
+// A value that no mover wrote counts as no cutoff, and a put rests on it all the same. An answer of the server that
+// somebody has stored over a cutoff carries no condition, whatever its text says. Once it lies there, or the cutoffs are
+// lost, a put that rests on the cutoff from before is refused, and the next one rests on what is there now.
 func TestACutoffThatNobodyWroteAndOneThatIsLost(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -230,7 +231,24 @@ func TestACutoffThatNobodyWroteAndOneThatIsLost(t *testing.T) {
 			t.Errorf("a put on the cutoff %s: %v", value, err)
 		}
 	}
+	writeCutoff(t, js, ofAB, contracts.CutoffRest, 3, contracts.CutoffValue(7))
+	stood := read()
+	if stood.Number != 7 {
+		t.Fatalf("the cutoff of a mover is read as %+v, want the number 7", stood)
+	}
+	if _, err := js.Publish(contracts.RoleMailboxCutoffSubject(uint64(ofAB), contracts.CutoffRest, uint64(ofAB), 4), contracts.CutoffValue(9)); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("late", stood); !errors.Is(err, rolemailbox.ErrCutOff) {
+		t.Errorf("a put on the cutoff that a foreign value covers: %v, want %v", err, rolemailbox.ErrCutOff)
+	}
 	lost := read()
+	if lost.Number != 0 || lost.Sequence <= stood.Sequence {
+		t.Errorf("the foreign value over the cutoff %+v is read as %+v, want the number 0 and its own sequence", stood, lost)
+	}
+	if err := put("late", lost); err != nil {
+		t.Errorf("the next put: %v", err)
+	}
 	if err := js.PurgeStream(ofAB.Name(), &nats.StreamPurgeRequest{Subject: contracts.RoleMailboxCutoffFilter(uint64(ofAB), contracts.CutoffRest, uint64(ofAB))}); err != nil {
 		t.Fatal(err)
 	}
