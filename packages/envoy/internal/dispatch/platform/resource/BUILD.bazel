@@ -9,7 +9,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
 
@@ -28,5 +27,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_danielgtaylor_huma_v2//adapters/humago",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

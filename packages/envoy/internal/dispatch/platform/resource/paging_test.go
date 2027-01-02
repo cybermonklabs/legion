@@ -9,13 +9,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -41,6 +44,14 @@ type thingsInput struct {
 	Colour  string   `query:"colour"`
 	Include []string `query:"include" enum:"text,size"`
 	Reader  string   `header:"Reader"`
+
+	address url.URL
+}
+
+// Resolve takes the address of the request, which routing.Chain gives to an input of Dispatch.
+func (in *thingsInput) Resolve(ctx huma.Context) []error {
+	in.address = ctx.URL()
+	return nil
 }
 
 type thingsOutput struct{ Body dispatchwire.List[thing] }
@@ -49,7 +60,7 @@ var (
 	thingName = keyset.Column{SQL: "name", Type: keyset.Text}
 	byName    = keyset.Order{Name: "name", Fixed: true, Columns: []keyset.Column{thingName}}
 	byMade    = keyset.Order{Name: "made", Fixed: true, Columns: []keyset.Column{{SQL: "made", Type: keyset.Time}, thingName}}
-	bySeen    = keyset.Order{Name: "seen", Columns: []keyset.Column{{SQL: "seen", Type: keyset.Time, Empty: keyset.EmptyAlwaysLast}, thingName}}
+	bySeen    = keyset.Order{Name: "seen", Fixed: true, Columns: []keyset.Column{{SQL: "seen", Type: keyset.Time, Empty: keyset.EmptyAlwaysLast}, thingName}}
 	byShared  = keyset.Order{Name: "shared", Fixed: true, Columns: []keyset.Column{{SQL: "made", Type: keyset.Time}}}
 )
 
@@ -71,14 +82,20 @@ func placeOf(order keyset.Order) func(thing) keyset.Place {
 	}
 }
 
-// things are the table and the list of it. leavesOutFirst makes the list leave the rows that are not the
-// caller's out before the cut, and countsAll makes it count them: the two faults that the tests must find.
+// things are the table and the list of it, with a fault that the tests must find or none.
 type things struct {
-	t                         *testing.T
-	database                  *store.Store
-	handler                   http.Handler
-	leavesOutFirst, countsAll bool
+	t        *testing.T
+	database *store.Store
+	handler  http.Handler
+	order    keyset.Order
+	fault    string
 }
+
+const (
+	leavesOutBeforeCut = "it leaves the rows that are not in the caller's list out of those that it cuts"
+	leavesOutAfterCut  = "it leaves the rows that are not in the caller's list out of those that it cut"
+	countsAll          = "it counts the rows that are not in the caller's list"
+)
 
 func newThings(t *testing.T, order keyset.Order) *things {
 	t.Helper()
@@ -94,9 +111,9 @@ func (list *things) serve(order keyset.Order) {
 	for _, path := range []string{"/things", "/stuff"} {
 		huma.Register(api, huma.Operation{Method: http.MethodGet, Path: path, OperationID: path, RejectUnknownQueryParameters: true},
 			func(ctx context.Context, in *thingsInput) (*thingsOutput, error) {
-				page, err := paging.Open(in.TokenPage, in.Include...)
+				page, err := paging.Open(&in.address, in.TokenPage, in.Include...)
 				if refused, ok := errors.AsType[*apicode.Refused](err); ok {
-					return nil, huma.NewError(refused.Code.Status(), refused.Code.Name()+": "+refused.Message)
+					return nil, huma.NewError(refused.Code.Status(), fmt.Sprintf("%s of %s: %s", refused.Code.Name(), refused.Input, refused.Message))
 				} else if err != nil {
 					return nil, err
 				}
@@ -105,36 +122,40 @@ func (list *things) serve(order keyset.Order) {
 				return out, err
 			})
 	}
-	list.handler = mux
+	list.handler, list.order = mux, order
 }
 
 func (list *things) read(ctx context.Context, page resource.PlacePage, reader string) (answer dispatchwire.List[thing], err error) {
-	const ofReader = ` where ($1 or reader in ('', $2))`
-	if err := list.database.Pool.QueryRow(ctx, `select count(*) from things`+ofReader, list.countsAll, reader).Scan(&answer.Total); err != nil {
-		return answer, err
-	}
-	behind, place := page.Behind(2)
-	statement := `select name, made, seen, reader from things where ` + behind + ` order by ` + page.Order.Terms() + ` limit $1`
-	found, err := list.database.Pool.Query(ctx, statement, slices.Concat([]any{page.Fetch()}, place)...)
+	const ofCaller = `(reader in ('', $1) or $2)`
+	behind, place := page.Behind(4)
+	statement := `select name, made, seen, reader from things where ` + ofCaller + ` and ` + behind + ` order by ` + page.Order.Terms() + ` limit $3`
+	inGo := list.fault == leavesOutBeforeCut || list.fault == leavesOutAfterCut
+	var rows []thing
+	err = list.database.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select count(*) from things where `+ofCaller, reader, list.fault == countsAll).Scan(&answer.Total); err != nil {
+			return err
+		}
+		found, err := tx.Query(ctx, statement, slices.Concat([]any{reader, inGo, page.Fetch()}, place)...)
+		if err != nil {
+			return err
+		}
+		rows, err = pgx.CollectRows(found, func(found pgx.CollectableRow) (row thing, err error) {
+			return row, found.Scan(&row.Name, &row.Made, &row.Seen, &row.reader)
+		})
+		return err
+	})
 	if err != nil {
 		return answer, fmt.Errorf("%s: %w", statement, err)
 	}
-	defer found.Close()
-	rows := []thing{}
-	for found.Next() {
-		var row thing
-		if err := found.Scan(&row.Name, &row.Made, &row.Seen, &row.reader); err != nil {
-			return answer, err
-		}
-		rows = append(rows, row)
-	}
 	ofAnother := func(row thing) bool { return row.reader != "" && row.reader != reader }
-	if list.leavesOutFirst {
+	if list.fault == leavesOutBeforeCut {
 		rows = slices.DeleteFunc(rows, ofAnother)
 	}
-	rows, answer.Next = resource.Cut(page, rows, placeOf(page.Order))
-	answer.Items = slices.DeleteFunc(rows, ofAnother)
-	return answer, found.Err()
+	answer.Items, answer.Next = resource.Cut(page, rows, placeOf(page.Order))
+	if list.fault == leavesOutAfterCut {
+		answer.Items = slices.DeleteFunc(answer.Items, ofAnother)
+	}
+	return answer, nil
 }
 
 func (list *things) exec(statement string, arguments ...any) {
@@ -184,11 +205,12 @@ func (list *things) page(address, reader string) (page dispatchwire.List[thing])
 	return page
 }
 
-// walked is what the pages of a list held: the names in their order, and of each page the number of its
-// rows and the total.
+// walked is what the pages of a list held: the names in their order, of each page the number of its rows
+// and the total, and each address of a next page.
 type walked struct {
 	names         string
 	sizes, totals []int
+	nexts         []string
 }
 
 // walk follows next from address to the last page, as reader, and runs between once the second page is read.
@@ -206,6 +228,7 @@ func (list *things) walk(address, reader string, between func()) (pages walked) 
 		if page.Next == nil {
 			return pages
 		}
+		pages.nexts = append(pages.nexts, *page.Next)
 		if address = *page.Next; len(pages.sizes) > 50 {
 			list.t.Fatalf("the list has no last page: %v", pages)
 		}
@@ -234,9 +257,8 @@ func without(names, gone string) string {
 }
 
 // TestAListIsReadWholeByItsNextPages reads a list in each of several orders, one and three rows to a page,
-// by each page's next as it stands, while rows join, leave and change behind and before the reader's place.
-// Each row that is there from the first page to the last comes exactly once. In an order whose values can
-// change, that holds for a row whose value did not.
+// by each page's next as it stands, while rows join and leave behind and before the reader's place. Each row
+// that is there from the first page to the last comes exactly once.
 func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 	list := newThings(t, byName)
 	for _, order := range []keyset.Order{byName, byName.Reversed(), byMade, byMade.Reversed(), bySeen, bySeen.Reversed()} {
@@ -248,10 +270,6 @@ func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 		}
 		for _, limit := range []int{1, 3} {
 			read, unread, lastRead := whole[:1], whole[7:], whole[2*limit-1:2*limit]
-			ofValue := whole
-			if !order.Fixed {
-				ofValue = without(whole, read+unread)
-			}
 			for _, step := range []struct {
 				name    string
 				between func()
@@ -264,10 +282,6 @@ func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 				{"a row that was read leaves", func() { list.exec(`delete from things where name = $1`, read) }, without(whole, read)},
 				{"a row that was not read leaves", func() { list.exec(`delete from things where name = $1`, unread) }, without(whole, unread)},
 				{"the last row that was read leaves", func() { list.exec(`delete from things where name = $1`, lastRead) }, without(whole, lastRead)},
-				{"the value of a row that was read and of one that was not changes", func() {
-					list.exec(`update things set seen = case when seen is null or seen < $2 then $3::timestamptz else $1::timestamptz end where name = any($4)`,
-						minute(0), minute(30), minute(59), []string{read, unread})
-				}, ofValue},
 			} {
 				list.seed("")
 				pages := list.walk(fmt.Sprintf("/things?limit=%d", limit), "", step.between)
@@ -282,7 +296,7 @@ func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 	}
 }
 
-// ownFaults reads the list of two rows to a page in which the rows of ofBo are bo's alone, as ada, and says
+// ownFaults reads the list, two rows to a page, as ada, in whose list the rows of ofBo are not, and says
 // what is wrong with what ada gets.
 func (list *things) ownFaults(ofBo string) []string {
 	list.t.Helper()
@@ -293,25 +307,48 @@ func (list *things) ownFaults(ofBo string) []string {
 	if pages.names != own {
 		faults = append(faults, fmt.Sprintf("the pages hold %s, want %s", pages.names, own))
 	}
+	for index, size := range pages.sizes {
+		if last := index == len(pages.sizes)-1; size != 2 && !(last && size == 1) {
+			faults = append(faults, fmt.Sprintf("page %d of %d holds %d rows", index+1, len(pages.sizes), size))
+		}
+	}
 	for _, total := range pages.totals {
 		if total != len(own) {
 			faults = append(faults, fmt.Sprintf("a page counts %d, want %d", total, len(own)))
 		}
 	}
+	for _, next := range pages.nexts {
+		address, err := url.Parse(next)
+		if err != nil {
+			list.t.Fatal(err)
+		}
+		behind, err := keyset.Open(list.order, address.EscapedPath(), address.Query(), 2)
+		if err != nil {
+			list.t.Fatalf("%s: %v", next, err)
+		}
+		last := behind.After[len(behind.After)-1]
+		if !slices.ContainsFunc(strings.Split(own, ""), func(name string) bool { return last == keyset.TextValue(name) }) {
+			faults = append(faults, "a next page begins behind no row of the list")
+		}
+	}
 	return faults
 }
 
-// TestACallerReadsItsOwnRowsToTheLastPage reads a list as a caller whom some of its rows are not for: one
-// in the middle of a page, one at the end of a page, each row of a page, and the last row. The caller gets
-// each of its own rows once, no short page ends the list, and each page counts the caller's own rows.
+// TestACallerReadsItsOwnRowsToTheLastPage reads a list as a caller in whose list some rows of the table are not:
+// one in the middle of a page, one at its end, each row of a page, and the last row. Each row of the list
+// comes once, each page but the last is full, each page counts the list, and each next page begins behind a
+// row of the list.
 func TestACallerReadsItsOwnRowsToTheLastPage(t *testing.T) {
 	list := newThings(t, byName)
-	for _, ofBo := range []string{"d", "e", "fg", "defg", "k", "jk", "ehik"} {
-		if faults := list.ownFaults(ofBo); len(faults) > 0 {
-			t.Errorf("without %s: %v", ofBo, faults)
-		}
-		if pages := list.walk("/things?limit=2", "bo", unchanged); pages.names != allNames || len(pages.sizes) != 4 {
-			t.Errorf("the caller of all rows gets %v, want %s on four pages", pages, allNames)
+	for _, order := range []keyset.Order{byName, byMade} {
+		list.serve(order)
+		for _, ofBo := range []string{"d", "e", "fg", "defg", "k", "jk", "ehik"} {
+			if faults := list.ownFaults(ofBo); len(faults) > 0 {
+				t.Errorf("by %s, without %s: %v", order.Name, ofBo, faults)
+			}
+			if pages := list.walk("/things?limit=2", "bo", unchanged); pages.names != allNames || len(pages.sizes) != 4 {
+				t.Errorf("by %s, the caller of all rows gets %v, want %s on four pages", order.Name, pages, allNames)
+			}
 		}
 	}
 }
@@ -324,13 +361,18 @@ func TestTheWalkFindsAWrongList(t *testing.T) {
 		t.Errorf("no fault is found in an order in which two rows share a place: %v", pages)
 	}
 	list.serve(byName)
-	list.leavesOutFirst = true
-	if len(list.ownFaults("f")) == 0 {
-		t.Error("no fault is found in a list that leaves rows out before the cut")
-	}
-	list.leavesOutFirst, list.countsAll = false, true
-	if len(list.ownFaults("f")) == 0 {
-		t.Error("no fault is found in a list that counts rows that are not the caller's")
+	for fault, finds := range map[string][]string{
+		leavesOutBeforeCut: {"the pages hold"},
+		leavesOutAfterCut:  {"holds 1 rows", "behind no row of the list"},
+		countsAll:          {"a page counts"},
+	} {
+		list.fault = fault
+		found := strings.Join(list.ownFaults("e"), "; ")
+		for _, want := range finds {
+			if !strings.Contains(found, want) {
+				t.Errorf("a list with the fault that %s: found %q, want %q among it", fault, found, want)
+			}
+		}
 	}
 }
 
@@ -343,13 +385,13 @@ func TestAPageTokenFitsItsListAlone(t *testing.T) {
 	backwards := *list.page("/things?colour=red&limit=2", "").Next
 	list.serve(byName)
 	for address, want := range map[string]string{
-		strings.Replace(first, "red", "blue", 1):       "PAGE_TOKEN_FILTERS",
-		backwards:                                      "PAGE_TOKEN_FILTERS",
-		strings.Replace(first, "/things", "/stuff", 1): "PAGE_TOKEN_INVALID",
-		"/things?page_token=bad":                       "PAGE_TOKEN_INVALID",
-		"/things?page_token=":                          "PAGE_TOKEN_INVALID",
-		"/things?include=text&limit=21":                "INVALID_LIMIT: limit must be one integer from 0 to 20 (default 20) with include=text, which renders each listed row",
-		"/things?include=text,size&limit=50":           "INVALID_LIMIT: limit must be one integer from 0 to 20 (default 20) with include=text or include=size, which render each listed row",
+		strings.Replace(first, "red", "blue", 1):       "PAGE_TOKEN_FILTERS of page_token",
+		backwards:                                      "PAGE_TOKEN_FILTERS of page_token",
+		strings.Replace(first, "/things", "/stuff", 1): "PAGE_TOKEN_INVALID of page_token",
+		"/things?page_token=bad":                       "PAGE_TOKEN_INVALID of page_token",
+		"/things?page_token=":                          "PAGE_TOKEN_INVALID of page_token",
+		"/things?include=text&limit=21":                "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text, which renders each listed row",
+		"/things?include=text,size&limit=50":           "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text or include=size, which render each listed row",
 		"/things?offset=0":                             "offset",
 		"/things?sort=name":                            "sort",
 		"/things?limit=201":                            "limit",
@@ -385,17 +427,32 @@ func TestAPageWithAMemberOfEachRowIsSmaller(t *testing.T) {
 	}
 }
 
-// TestAPolicyGetsWhatAListRefuses holds what the policy of each list takes from here, each refusal once.
-func TestAPolicyGetsWhatAListRefuses(t *testing.T) {
-	var codes []string
-	for _, refusal := range slices.Concat(resource.ListRefusals, resource.PagedBy(byName).Refusals()) {
-		codes = append(codes, refusal.Code.Name())
+// TestAnEmptyListAnswersAnEmptyArray holds that items is never null, in an answer and in the document.
+func TestAnEmptyListAnswersAnEmptyArray(t *testing.T) {
+	page, err := resource.PagedBy(byName).Open(&url.URL{Path: "/things"}, resource.TokenPage{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := []string{"QUERY_KEY_UNKNOWN", "INVALID_LIMIT", "PAGE_TOKEN_INVALID", "PAGE_TOKEN_FILTERS"}; !slices.Equal(codes, want) {
-		t.Errorf("a list refuses %v, want %v", codes, want)
+	var empty dispatchwire.List[thing]
+	empty.Items, empty.Next = resource.Cut(page, []thing(nil), placeOf(page.Order))
+	if body, err := json.Marshal(empty); err != nil || string(body) != `{"items":[],"total":0,"next":null}` {
+		t.Errorf("an empty list answers %s (%v), want an empty array of items", body, err)
 	}
-	if least, fallback, most := resource.Bounds.Limits(); least != 0 || fallback != 50 || most != 200 {
-		t.Errorf("the bounds are %d, %d and %d, want those of TokenPage's tags: 0, 50 and 200", least, fallback, most)
+	schema := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer).Schema(reflect.TypeOf(empty), false, "")
+	if items := schema.Properties["items"]; items.Type != huma.TypeArray || items.Nullable {
+		t.Errorf("the document says of items the type %s, null allowed: %t, want an array alone", items.Type, items.Nullable)
+	}
+}
+
+// TestThePolicyBoundsAPageAsItsTagsDo holds that the policy of a list and the input that Huma reads say the
+// same of limit.
+func TestThePolicyBoundsAPageAsItsTagsDo(t *testing.T) {
+	limit, _ := reflect.TypeFor[resource.TokenPage]().FieldByName("Limit")
+	least, fallback, most := resource.Bounds.Limits()
+	for tag, want := range map[string]int{"minimum": least, "default": fallback, "maximum": most} {
+		if got := limit.Tag.Get(tag); got != strconv.Itoa(want) {
+			t.Errorf("the tag %s of limit is %q, and the policy says %d", tag, got, want)
+		}
 	}
 }
 
@@ -413,87 +470,10 @@ func TestNextIsTheAddressThatWasSent(t *testing.T) {
 	}
 }
 
-// Look is a part of an input that reads the request in a resolver of its own.
-type Look struct{ colour string }
-
-func (look *Look) Resolve(ctx huma.Context) []error {
-	look.colour = ctx.Query("colour")
-	return nil
-}
-
-// Part is a part of an input that holds the page.
-type Part struct{ resource.TokenPage }
-
-type (
-	besideLook struct {
-		resource.TokenPage
-		Look
-		Sort string `query:"sort" enum:"newest"`
-	}
-	inPart struct {
-		Part
-		Sort string `query:"sort"`
-	}
-	underLook struct {
-		Part
-		Look
-	}
-	underItsOwn struct {
-		resource.TokenPage
-		look Look
-	}
-)
-
-func (in *underItsOwn) Resolve(ctx huma.Context) []error { return in.look.Resolve(ctx) }
-
-// readBy is the input I as Huma fills it from one request, and what the page in it opens as.
-func readBy[I any](t *testing.T, page func(*I) resource.TokenPage) (read *I, next *string, failed error) {
-	t.Helper()
-	mux := http.NewServeMux()
-	huma.Register(humago.New(mux, huma.DefaultConfig("things", "1")), huma.Operation{Method: http.MethodGet, Path: "/things"},
-		func(_ context.Context, in *I) (*thingsOutput, error) {
-			opened, err := resource.PagedBy(byName).Open(page(in))
-			if err == nil {
-				_, next = resource.Cut(opened, []thing{{Name: "a"}, {Name: "b"}}, placeOf(byName))
-			}
-			read, failed = in, err
-			return &thingsOutput{}, nil
-		})
-	w := httptest.NewRecorder()
-	if mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/things?limit=1&sort=newest&colour=red", nil)); read == nil {
-		t.Fatalf("an input of the type %T answers %d %s", *new(I), w.Code, w.Body)
-	}
-	return read, next, failed
-}
-
-// TestHumaFindsThePageOfAnInput holds that the page opens beside a sort of the input and a part with a
-// resolver, and in a part that the input embeds.
-func TestHumaFindsThePageOfAnInput(t *testing.T) {
-	const want = "/things?colour=red&limit=1&sort=newest&page_token="
-	beside, next, err := readBy(t, func(in *besideLook) resource.TokenPage { return in.TokenPage })
-	if err != nil || next == nil || !strings.HasPrefix(*next, want) || beside.colour != "red" {
-		t.Errorf("beside a part with a resolver the page names %v (%v), and that part reads %q", next, err, beside.colour)
-	}
-	if _, next, err := readBy(t, func(in *inPart) resource.TokenPage { return in.TokenPage }); err != nil || next == nil || !strings.HasPrefix(*next, want) {
-		t.Errorf("in a part of the input the page names %v (%v)", next, err)
-	}
-}
-
-// TestAPageUnderAnotherResolverIsNotOpened holds that the list fails, and answers no page without the
-// request's other keys, where the input has a Resolve that hides the page's: Huma calls the outermost alone.
-func TestAPageUnderAnotherResolverIsNotOpened(t *testing.T) {
-	if _, next, err := readBy(t, func(in *underItsOwn) resource.TokenPage { return in.TokenPage }); err == nil {
-		t.Errorf("under a Resolve of the input the page opens and names %v", next)
-	}
-	if _, next, err := readBy(t, func(in *underLook) resource.TokenPage { return in.TokenPage }); err == nil {
-		t.Errorf("under the Resolve of a nearer part the page opens and names %v", next)
-	}
-}
-
-// TestAPageThatHumaDidNotReadIsNotOpened holds that a handler whose input another reader filled fails, and
-// answers no next page without the request's other keys.
-func TestAPageThatHumaDidNotReadIsNotOpened(t *testing.T) {
-	if page, err := resource.PagedBy(byName).Open(resource.TokenPage{Limit: 1}); err == nil {
+// TestAPageWithoutAnAddressIsNotOpened holds that the list then fails, and names no next page that lacks
+// the request's other keys.
+func TestAPageWithoutAnAddressIsNotOpened(t *testing.T) {
+	if page, err := resource.PagedBy(byName).Open(nil, resource.TokenPage{Limit: 1}); err == nil {
 		t.Errorf("a page with no address opens as %+v", page)
 	}
 }
@@ -509,9 +489,10 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 	maybe.Empty = keyset.EmptyLast
 	for what, order := range map[string]keyset.Order{
 		"no order":                        {},
-		"no name":                         {Columns: []keyset.Column{thingName}},
-		"no column":                       {Name: "name"},
-		"a last column that can be empty": {Name: "name", Columns: []keyset.Column{thingName, maybe}},
+		"no name":                         {Fixed: true, Columns: []keyset.Column{thingName}},
+		"no column":                       {Name: "name", Fixed: true},
+		"a last column that can be empty": {Name: "name", Fixed: true, Columns: []keyset.Column{thingName, maybe}},
+		"an order that is not fixed":      {Name: "name", Columns: []keyset.Column{thingName}},
 	} {
 		if stops(order) == nil {
 			t.Errorf("a list with %s is declared", what)
@@ -520,7 +501,7 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 	if said := stops(byName); said != nil {
 		t.Errorf("a list by name is not declared: %v", said)
 	}
-	if page, err := (resource.Paging{}).Open(resource.TokenPage{Limit: 1}); err == nil {
+	if page, err := (resource.Paging{}).Open(&url.URL{Path: "/things"}, resource.TokenPage{Limit: 1}); err == nil {
 		t.Errorf("a list with no order opens the page %+v", page)
 	}
 }

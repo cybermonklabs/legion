@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -18,19 +16,27 @@ import (
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
+// OwnPage is, for its policy, that the list opens its page itself. Its one check of the order is then PagedBy.
+var OwnPage routing.OwnPage = func(url.Values) bool { return true }
+
 // ListRefusals are those of every list, for its policy.
 var ListRefusals = []apicode.Refusal{
 	{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
-	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
+	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
 }
 
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
 type Paging struct{ order keyset.Order }
 
-// PagedBy is the paging of a list in order. It panics on an order in which no next page can be found, so a
-// server that declares such a list does not start.
+// PagedBy is the paging of a list in order. It panics on an order in which no next page can be found, and on
+// one that is not fixed, in which a row can move past a reader between two pages. So a server that declares
+// such a list does not start.
 func PagedBy(order keyset.Order) Paging {
-	if err := order.Check(); err != nil {
+	err := order.Check()
+	if err == nil && !order.Fixed {
+		err = fmt.Errorf("the order %s is not fixed", order.Name)
+	}
+	if err != nil {
 		panic(fmt.Sprintf("a list has no next page: %v", err))
 	}
 	return Paging{order: order}
@@ -45,20 +51,10 @@ func (Paging) Refusals() []apicode.Refusal {
 }
 
 // TokenPage is the part of a list's input that names a page of it: the one behind the place that
-// page_token holds, or the first. An input embeds it and has no Resolve of its own: Huma calls the
-// outermost one alone, and Open then refuses the page.
+// page_token holds, or the first.
 type TokenPage struct {
 	Limit     int    `query:"limit" minimum:"0" maximum:"200" default:"50" doc:"The most things that the page holds. 0 answers no thing and no next page."`
 	PageToken string `query:"page_token" doc:"The place of this page. The next of the page before it holds it: send that address as it stands."`
-
-	address url.URL
-}
-
-// Resolve takes the address of the request from Huma, since the address of the next page is that one with
-// another place.
-func (page *TokenPage) Resolve(ctx huma.Context) []error {
-	page.address = ctx.URL()
-	return nil
 }
 
 // PlacePage is one page of a list, and the order that the list is read in.
@@ -67,31 +63,32 @@ type PlacePage struct {
 	Order keyset.Order
 }
 
-// Open is the page that the request asks for. members are those that the request includes in each row. A
-// page with one of them holds at most routing.IncludedPageMax rows, also where the request names no limit.
-func (paging Paging) Open(asked TokenPage, members ...string) (PlacePage, error) {
+// Open is the page that the request to address asks for. The address of the next page is that one with
+// another place. members are those that the request includes in each row. A page with one of them holds at
+// most routing.IncludedPageMax rows, also where the request names no limit.
+func (paging Paging) Open(address *url.URL, asked TokenPage, members ...string) (PlacePage, error) {
 	switch {
 	case paging.order.Name == "":
 		return PlacePage{}, errors.New("the list names no order: PagedBy makes its paging")
-	case asked.address.Path == "":
-		return PlacePage{}, errors.New("the page has no address to make next from: Huma did not read this input, or the input has a Resolve that hides the one of its TokenPage")
+	case address == nil:
+		return PlacePage{}, errors.New("the page has no address to make next from")
 	}
-	sent, limit := asked.address.Query(), asked.Limit
+	sent, limit := address.Query(), asked.Limit
 	switch {
 	case len(members) == 0:
 	case !sent.Has("limit"):
 		limit = routing.IncludedPageDefault(Bounds)
 	case limit > routing.IncludedPageMax:
-		return PlacePage{}, apicode.Refuse(apicode.InvalidLimit, "limit must be one integer from %s%s",
+		return PlacePage{}, apicode.RefuseInput("limit", apicode.InvalidInput, "limit must be one integer from %s%s",
 			routing.IncludedPageText(Bounds, members), routing.RendersEachRowText(members))
 	}
-	page, err := keyset.Open(paging.order, asked.address.EscapedPath(), sent, limit)
+	page, err := keyset.Open(paging.order, address.EscapedPath(), sent, limit)
 	switch {
 	case errors.Is(err, keyset.ErrToken):
-		err = apicode.Refuse(apicode.PageTokenInvalid,
+		err = apicode.RefuseInput("page_token", apicode.PageTokenInvalid,
 			"page_token is no token of this list: send the address in the next of the page before it as it stands, or read the list from its first page")
 	case errors.Is(err, keyset.ErrFilters):
-		err = apicode.Refuse(apicode.PageTokenFilters,
+		err = apicode.RefuseInput("page_token", apicode.PageTokenFilters,
 			"page_token was made with other filters or other options: send the address in the next of the page before it as it stands, or read the list with these from its first page")
 	}
 	return PlacePage{Page: page, Order: paging.order}, err
@@ -107,8 +104,13 @@ func (page PlacePage) Behind(first int) (condition string, arguments []any) {
 }
 
 // Cut is the rows that the page answers, and the address of the next page or nil on the last one. rows are
-// the Fetch rows that the query read. A handler that leaves a row out does so after Cut: a page can then
-// hold fewer rows than its limit, or none, and still name a next one.
+// the Fetch rows that the query read. The query leaves out each row that is not in the caller's list, here
+// and for total, so each page but the last holds as many rows as its limit. Where SQL cannot say which rows
+// those are, Go leaves them out of the whole list, and keyset.Sort cuts it.
 func Cut[T any](page PlacePage, rows []T, place func(row T) keyset.Place) ([]T, *string) {
-	return keyset.Cut(page.Page, rows, place)
+	items, next := keyset.Cut(page.Page, rows, place)
+	if items == nil {
+		items = []T{}
+	}
+	return items, next
 }
