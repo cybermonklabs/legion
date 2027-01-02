@@ -239,7 +239,7 @@ func (d *diff) add(path string, hunk diffHunk, room *diffRoom) {
 	begins := last < 0 || d.Files[last].Path != path
 	lines := hunk.Lines
 	hunk.Lines = nil
-	if room.bytes -= len(encode(hunk)) + 1; begins {
+	if room.bytes -= hunkBytes; begins {
 		room.bytes -= len(encode(path)) + hunkBytes
 	}
 	for i, l := range lines {

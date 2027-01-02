@@ -235,9 +235,6 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 	}
 	f.last = r.want.to
 	turn := r.client.turn
-	if r.onward {
-		turn = f.turnID
-	}
 	if f.open != nil {
 		f.open.streaming = r.want.live && turn != ""
 	}
