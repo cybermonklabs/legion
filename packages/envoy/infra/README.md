@@ -85,6 +85,8 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+The job runs with `--set one`, so it also makes the readers that fan-out needs on the log and on those stores.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
@@ -276,7 +278,7 @@ Do these steps in this order:
 
 1. Make the stores that the program reads and writes, since it creates none.
    `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
-   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+   With `--set native` or `--set one` it also makes the mailboxes, `ENVOY_MAILBOXES`, and with `--set one` [fan-out's readers of the log](docs/nats-hub.md#the-auth-service) too.
    The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.

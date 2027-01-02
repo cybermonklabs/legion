@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -219,4 +220,37 @@ func (c *copying) requireCounted(t *testing.T, p *replica) string {
 		t.Errorf("the program keeps to %v quiet copies and is set to %v, want one and four", limit, setting)
 	}
 	return answer
+}
+
+// Dispatch writes the list of private projects. Where nobody has, mail that speaks of a project waits, and all other mail goes out.
+func TestWithoutDispatchTheProgramCopiesPublicMail(t *testing.T) {
+	t.Parallel()
+	c := newCopying(t, 1)
+	c.createRecords(t)
+	if err := c.logJS.PurgeStream("KV_" + topology.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
+	c.start(t).awaitReady(t)
+	c.awaitPlaces(t)
+	mailEach := func(text string) {
+		for session := range c.sessions {
+			if err := c.mail(session, session+" "+text); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for session := range c.sessions {
+		c.list(t, session)
+	}
+	mailEach("speaks of no project")
+	c.requireEachOnce(t)
+
+	public := c.copies(t)
+	mailEach("speaks of dispatch://OPEN-1")
+	testwait.Pause(2 * time.Second)
+	if got := c.copies(t); got != public {
+		t.Errorf("%d copies that speak of a project were stored although nobody has said which projects are private", got-public)
+	}
+	c.log.statePrivateProjects(t)
+	c.requireEachOnce(t)
 }
