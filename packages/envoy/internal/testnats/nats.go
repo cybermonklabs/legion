@@ -1164,13 +1164,17 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 
 func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Helper()
+	t.Fatalf("%s", b.announceGiveUp(t, what, reading))
+}
+
+func (b waitEnd) announceGiveUp(t testing.TB, what, reading string) string {
 	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
 	if reading != "" {
 		text += "; last read: " + reading
 	}
 	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
 	_, _ = os.Stderr.WriteString(text + "\n")
-	t.Fatalf("%s", text)
+	return text
 }
 
 func (s *Server) launch(t testing.TB) startTimes {

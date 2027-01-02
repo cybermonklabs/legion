@@ -383,7 +383,7 @@ func main() {
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
 		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
@@ -541,7 +541,7 @@ func main() {
 			}
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
-		NATSEnds:     endRoutes(cfg.NATS, login),
+		NATSEnds:     endRoutes(cfg.NATS, cfg.Identity, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),

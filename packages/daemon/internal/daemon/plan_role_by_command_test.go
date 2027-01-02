@@ -80,14 +80,17 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 		{name: "a retro", task: retro, claude: all, byCommand: []claim.Role{claim.RoleImplementer},
 			servesAs: claim.RoleImplementer, roleType: "review", own: "skill://legion-retro"},
 		{name: "today's way: a type of the deployment", task: ofPlan("curator", "curation"), claude: all, byCommand: all, own: planRolePrompt},
-		{name: "today's way: a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: all, own: planRolePrompt},
+		{name: "a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: []claim.Role{claim.RoleArchitect},
+			servesAs: claim.RoleArchitect, own: planRolePrompt},
+		{name: "today's way: a designer where the architect is not set", task: ofPlan("drafter", stepplan.TypeDesign), claude: all,
+			byCommand: []claim.Role{claim.RolePlanner}, own: planRolePrompt},
 		{name: "today's way: a reviewer where only the tester is set", task: ofPlan("checker", stepplan.TypeReview), claude: all,
 			byCommand: []claim.Role{claim.RoleTester}, own: planRolePrompt},
 		{name: "today's way: a retro where only the reviewer is set", task: retro, claude: all, byCommand: []claim.Role{claim.RoleReviewer},
 			roleType: "review", own: "skill://legion-retro"},
 		{name: "today's way: a reviewer where no role is set", task: ofPlan("checker", stepplan.TypeReview), claude: all, own: planRolePrompt},
-		{name: "today's way: a reviewer where reviewers run on Oh My Pi", task: ofPlan("checker", stepplan.TypeReview),
-			claude: []claim.Role{claim.RoleTester}, byCommand: all, own: planRolePrompt},
+		{name: "an implementer of the plan where implementers run on Oh My Pi", task: ofPlan("porter", stepplan.TypeImplementation),
+			claude: []claim.Role{claim.RoleTester}, byCommand: []claim.Role{claim.RoleImplementer}, servesAs: claim.RoleImplementer, own: planRolePrompt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +102,7 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			way := nextAgentWay(launches.agentRole, launches.runtime, worker.Token, resolved.typeServes)
+			way := nextAgentWay(agentPrograms(launches.agentRole, launches.backendFor), launches.runtime, worker.Token, resolved.typeServes)
 			task.Way = &way
 			spec, err := launches.SpawnSpec(withTaskLaunch(t.Context(), task), worker)
 			if err != nil {
@@ -108,6 +111,9 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			program, backend := "", runtime.BackendOmp
 			if tc.servesAs != "" {
 				program, backend = shimwire.AgentProgramClaudeCode, runtime.BackendClaude
+			}
+			if tc.servesAs != "" && !slices.Contains(tc.claude, tc.servesAs) {
+				program, backend = shimwire.AgentProgramOhMyPi, runtime.BackendOmp
 			}
 			if spec.ServesAs != tc.servesAs || spec.AgentProgram != program || runtime.Of(spec.Backend) != backend {
 				t.Errorf("the start serves as %q with the agent program %q on %s, want %q, %q and %s",
@@ -206,7 +212,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 			board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
 			byCommand := []claim.Role{tc.servesAs}
 			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, byCommand)
-			p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == tc.servesAs }
+			p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == tc.servesAs }, onClaudeCode)
 			p.deliverSettled()
 			p.started(pacedLaunchHead)
 			if spec := p.rt.CallsOf("Spawn")[0].Spec; spec.ServesAs != tc.servesAs || spec.AgentProgram != shimwire.AgentProgramClaudeCode {
@@ -239,6 +245,27 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	}
 }
 
+func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "acceptance", BlockID: "acceptance", Role: "acceptance", Agent: "owner",
+		Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, func(s *dispatch.WorkflowSnapshot) {
+		s.PullRequests = openPullAt(pacedLaunchHead)
+		grantOwnTeamPlan(s)
+	})
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleArchitect})
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RoleArchitect }, onClaudeCode)
+	p.deliverSettled()
+	calls := p.rt.CallsOf("Spawn")
+	if len(calls) != 1 || calls[0].Spec.Role != claim.RoleArchitect || calls[0].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
+		t.Fatalf("the acceptance started %+v, want one architect by command\n%s", calls, p.logs.String())
+	}
+	texts := board.texts()
+	if len(texts) != 1 || !strings.Contains(texts[0], "### Report your result") || !strings.Contains(texts[0], `"verdict"`) {
+		t.Fatalf("the start saved the texts %q, want one that asks for a verdict\n%s", texts, p.logs.String())
+	}
+}
+
 func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 	t.Parallel()
 	task := ofPlan("checker", stepplan.TypeReview)
@@ -267,8 +294,8 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 			launches := planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleReviewer})
 			launches.runtime, launches.oldPods, launches.agentRun, launches.log = pods, &sync.Map{}, runs.ordered, quietLogger()
 			p.sup.deps.Runtime, p.sup.deps.Specs = pods, launches
-			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(reviewers, pods, runs)
-			p.w.dispatch, p.w.agentRuns, p.w.agentProgramRole = board, runs, reviewers
+			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(agentPrograms(reviewers, onClaudeCode), pods, runs)
+			p.w.dispatch, p.w.agentRuns, p.w.agentProgramOf = board, runs, agentPrograms(reviewers, onClaudeCode)
 
 			pods.replacePod("pod-old")
 			worker, err := claim.AgentToken(p.project, custodyTestIssue, claim.Agent(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0])))
@@ -337,7 +364,7 @@ func TestTheSettingOfAClaimIsTheOneOfTheRoleThatItServesAs(t *testing.T) {
 		{"no role by command", nil, "checker", claim.RoleReviewer, false},
 	} {
 		c := supervise.Claim{Role: tc.role, SessionRun: supervise.SessionRun{ServesAs: tc.as}}
-		if got := configuredByCommand(tc.programRole, c); got != tc.want {
+		if got := configuredByCommand(agentPrograms(tc.programRole, onClaudeCode), c); got != tc.want {
 			t.Errorf("%s: by command is %t, want %t", tc.name, got, tc.want)
 		}
 	}

@@ -93,11 +93,11 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 // Sessions returns every session the listener lists asked with include=unresponsive, each carrying
 // its own State: each it holds a registration for, live and unresponsive alike, and each it holds
 // none for within its gone horizon whose known-session record it holds and whose plugin answers
-// its probe of the session's relay subject, unresponsive, built from that record as sessionOf
-// reads it. It answers ErrRefilling (a *RefillingError) while the listener refuses the list as
-// refilling, or ErrUnavailable, a list whose probe of such a session failed among them. A caller
-// tests each row's State, never its membership of the list: a list without the unresponsive rows
-// reads every stalled session as ended, which is the whole of dispatch://INFRA-392.
+// its probe of the session's relay subject, or that it had no time to probe, unresponsive, built
+// from that record as sessionOf reads it. It answers ErrRefilling (a *RefillingError) while the
+// listener refuses the list as refilling, or ErrUnavailable, a list whose probe of such a session
+// failed among them. A caller tests each row's State, never its membership of the list: a list
+// without the unresponsive rows reads every stalled session as ended.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	rows, err := c.listSessions(ctx, nil)
 	if err != nil {
@@ -222,11 +222,13 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Re
 }
 
 // Successors returns what the listener answers for the sessions that replaced sessionID
-// (listenerwire.SessionSuccessors, GET /v1/sessions/<session_id>/successors): the sessions whose
-// claims named it as the session they replace, to which the listener copies what it had not
-// read, sorted, none for a session nobody replaced, and the principal each of them and sessionID
-// last registered as. A transport failure, a 5xx and a listener outage (listenerwire.Outage: a
-// 408, a 429, a 5xx but 500) are ErrUnavailable, carrying the listener's reason, and
+// (listenerwire.SessionSuccessors, GET /v1/sessions/<session_id>/successors): the sessions
+// whose claims named it as the session they replace, to which the listener copies what it
+// had not read, and the one that its last list entry names, sorted, none for a session
+// nobody replaced, and the principal of each of them and sessionID: the person or service
+// of the rights in its last list entry, or what it last registered as where the new path
+// does not serve it. A transport failure, a 5xx and a listener outage (listenerwire.Outage:
+// a 408, a 429, a 5xx but 500) are ErrUnavailable, carrying the listener's reason, and
 // ErrUnreachable too where nothing answered or the status came from in front of the listener
 // (unavailableGetStatus): who replaced the session was not read, so a proxy's 408 or 429 reads
 // as "ask again" rather than as "nobody replaced that session". A body that does not decode is
@@ -262,13 +264,14 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 // row cannot tell the two apart. A session the listener knows only by its known-session record is
 // ErrNotFound here (SessionIncludingStopped reads it), unless a plugin of it answers the
 // listener's probe of its relay subject: such a session runs, and comes back StateUnresponsive,
-// built from that record as sessionOf reads it, so an issue claim it holds stays held. A probe the
-// listener could not make is its retryable 503, so ErrUnavailable, never ErrNotFound. Every other
-// status, a body that does not decode and a transport failure alike are ErrUnavailable carrying
-// the listener's own reason, so a read the message bus did not answer reads as "ask again", never
-// as "that session is gone"; only a transport failure and a listener outage (listenerwire.Outage:
-// a 408, a 429, a 5xx but 500) are also ErrUnreachable, because a status the listener chose - a
-// 401 for a token it refuses, say - is its answer and asking again repeats it.
+// built from that record as sessionOf reads it, so an issue claim it holds stays held for the grace
+// of an unresponsive holder (contracts.IssueClaimUnresponsiveGrace), counted from the record's last
+// seen. A probe the listener could not make is its retryable 503, so ErrUnavailable, never
+// ErrNotFound. Every other status, a body that does not decode and a transport failure alike are
+// ErrUnavailable carrying the listener's own reason, so a read the message bus did not answer reads
+// as "ask again", never as "that session is gone"; only a transport failure and a listener outage
+// (listenerwire.Outage: a 408, a 429, a 5xx but 500) are also ErrUnreachable, because a status the
+// listener chose - a 401 for a token it refuses, say - is its answer and asking again repeats it.
 func (c *Client) Session(ctx context.Context, sessionID string) (Session, error) {
 	return c.readSession(ctx, sessionID, includeUnresponsive)
 }

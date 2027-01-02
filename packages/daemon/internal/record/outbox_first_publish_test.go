@@ -3,6 +3,8 @@ package record
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -384,5 +386,75 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 				return nil
 			}))
 		})
+	}
+}
+
+// TestAMarkOfANoticeThatFailsForItselfWaitsForNoOtherTransaction marks a notice row, under a lock
+// timeout of a tenth of a second, while another transaction holds the row as the claim of an
+// attempt does and holds the mark of a row that is gone. The mark waits for neither: it replaces
+// the row's mark of an earlier state and leaves the gone row's locked mark. The next mark, once that
+// transaction has ended, finds the row's mark in place and removes the gone row's mark.
+func TestAMarkOfANoticeThatFailsForItselfWaitsForNoOtherTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
+	row, err := NewOutboxRow("LEGION-208", Notice{Kind: MessageRefusedNotice, Role: "architect", Reason: "a notice refused for its length"}, time.Now())
+	must(t, err)
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		id, err = records.EnqueueID(ctx, tx, row)
+		must(t, err)
+	})
+	current := strconv.FormatInt(id, 10) + ":refusals:0"
+	earlier, gone := strconv.FormatInt(id, 10)+":refusals:7", strconv.FormatInt(id+1000, 10)+":refusals:0"
+	if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2), ($1, $3)`,
+		noticeFailsForItselfSource, earlier, gone); err != nil {
+		t.Fatal(err)
+	}
+	held, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `update outbox set lease_token = 'held' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `select 1 from processed_events where source = $1 and event_id = $2 for update`, noticeFailsForItselfSource, gone); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(stage string) bool {
+		t.Helper()
+		var marked bool
+		inTx(t, st, func(tx pgx.Tx) {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if marked, err = records.MarkNoticeFailsForItself(ctx, tx, id); err != nil {
+				t.Fatalf("%s the mark of notice row %d waited or failed: %v", stage, id, err)
+			}
+		})
+		return marked
+	}
+	marks := func() []string {
+		t.Helper()
+		rows, err := st.Pool().Query(ctx, `select event_id from processed_events where source = $1 order by event_id`, noticeFailsForItselfSource)
+		must(t, err)
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		must(t, err)
+		return got
+	}
+	if !mark("while another transaction holds the row and the gone row's mark") {
+		t.Fatalf("the mark of notice row %d is not new, want the mark of its current state %s written", id, current)
+	}
+	if got, want := marks(), slices.Sorted(slices.Values([]string{current, gone})); !slices.Equal(got, want) {
+		t.Fatalf("while another transaction holds the gone row's mark the marks are %q, want %q: the row's earlier mark replaced, the locked one left", got, want)
+	}
+	must(t, held.Rollback(ctx))
+	if mark("once the other transaction ended") {
+		t.Fatalf("the second mark of notice row %d in the same state is new, want the mark %s found in place", id, current)
+	}
+	if got := marks(); !slices.Equal(got, []string{current}) {
+		t.Fatalf("once the other transaction ended the marks are %q, want only %q: the gone row's mark goes with the next mark", got, current)
 	}
 }

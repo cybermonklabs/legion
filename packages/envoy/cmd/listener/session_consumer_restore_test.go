@@ -390,7 +390,7 @@ func TestALateDeletesRepairStartsWhereTheRestartedSessionWasPromised(t *testing.
 
 			again := consumerRegistration(sessionID, "epoch-2")
 			if !row.found {
-				if err := client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+				if err := deleteStoredConsumer(t, client.Conn, name); err != nil {
 					t.Fatalf("delete the old consumer of %s: %v", sessionID, err)
 				}
 				again = consumerResumeRegistration(sessionID, "epoch-2", restarting.streamID(t), first+1)
