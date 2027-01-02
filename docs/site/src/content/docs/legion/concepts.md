@@ -157,6 +157,8 @@ Independent tasks with different agents can run at the same time.
 A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
+When a plan cancels a task that an agent holds, the daemon ends that agent's process.
+If the architect holds the task, the daemon first waits for the end of its turn.
 
 Under Kubernetes, the pod and the role's session have separate lifetimes.
 The daemon keeps an admitted issue's pod between turns and does not release it for idle time.

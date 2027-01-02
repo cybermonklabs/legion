@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An architect that registers a plan while it holds a task of the plan before, such as the acceptance of the default plan, is no longer stopped in the middle of that turn. The daemon ends its process once the turn has ended. A stop or a close of the issue still ends it at once.
+time: 2027-01-02T12:50:29Z
+custom:
+  Issue: INFRA-8609
