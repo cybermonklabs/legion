@@ -33,6 +33,11 @@ func saysOf(changes []nativeclient.TopicChange) (says, ids []string) {
 	return says, ids
 }
 
+func takes(l *topicList, n nativeclient.SessionNews) []nativeclient.TopicChange {
+	l.takes(n)
+	return l.changes()
+}
+
 func wantsChanges(t *testing.T, when string, changes []nativeclient.TopicChange, want ...string) (ids []string) {
 	t.Helper()
 	says, ids := saysOf(changes)
@@ -69,8 +74,8 @@ func wantsReport(t *testing.T, when string, l *topicList, followed []string, not
 func TestTopicList_AFirstStartGivesTheWholeCommandLine(t *testing.T) {
 	t.Parallel()
 	l := newTopicList([]string{pushes, agents, rawCI, pushes})
-	if changes := l.takes(nativeclient.SessionNews{ListWasAsked: true}); changes != nil || l.isSettled() {
-		t.Fatalf("before the service has a list the command says %v, and is settled: %v", changes, l.isSettled())
+	if l.takes(nativeclient.SessionNews{ListWasAsked: true}); l.isDue() || l.isSettled() {
+		t.Fatalf("before the service has a list the command wants to change it: %v, and is settled: %v", l.isDue(), l.isSettled())
 	}
 	ids := wantsChanges(t, "asked for all topics", l.whole(), "follow "+pushes, "follow "+agents, "follow "+rawCI)
 	if l.isSettled() {
@@ -78,7 +83,7 @@ func TestTopicList_AFirstStartGivesTheWholeCommandLine(t *testing.T) {
 	}
 	saved := listOf(pushes)
 	saved.LeavesOut = map[string][]string{pushes: {native.SessionTopicGapCiEvents, "a_later_word"}}
-	wantsChanges(t, "after the answer", l.takes(nativeclient.SessionNews{List: saved, Answered: ids, Refused: []nativeclient.TopicRefusal{
+	wantsChanges(t, "after the answer", takes(l, nativeclient.SessionNews{List: saved, Answered: ids, Refused: []nativeclient.TopicRefusal{
 		{Topic: agents, Reason: native.SessionTopicReasonPrivateLane}, {Topic: rawCI, Reason: native.SessionTopicReasonRawCi, Instead: "notifications.github.acme.app.ci.>"},
 	}}))
 	if !l.isSettled() || l.isEmpty() {
@@ -95,8 +100,8 @@ func TestTopicList_AFirstStartGivesTheWholeCommandLine(t *testing.T) {
 func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
 	t.Parallel()
 	l := newTopicList([]string{pushes, team})
-	ids := wantsChanges(t, "at the start", l.takes(nativeclient.SessionNews{List: listOf(dropped, pushes)}), "follow "+team, "end "+dropped)
-	wantsChanges(t, "when the same list comes again", l.takes(nativeclient.SessionNews{List: listOf(dropped, pushes)}))
+	ids := wantsChanges(t, "at the start", takes(l, nativeclient.SessionNews{List: listOf(dropped, pushes)}), "follow "+team, "end "+dropped)
+	wantsChanges(t, "when the same list comes again", takes(l, nativeclient.SessionNews{List: listOf(dropped, pushes)}))
 	if l.isSettled() {
 		t.Error("the list is settled before the changes have their answer")
 	}
@@ -105,14 +110,17 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
 		t.Error("the list is not settled after the answer")
 	}
 	wantsReport(t, "after the answer", l, []string{pushes, team}, nil)
-	wantsChanges(t, "when another copy changes the list", l.takes(nativeclient.SessionNews{
+	l.takes(nativeclient.SessionNews{
 		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: "changed_elsewhere"}, {Topic: team, Reason: "changed_elsewhere"}},
 		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: "changed_elsewhere"}},
-	}))
-	wantsReport(t, "after another copy's change", l, []string{dropped}, map[string]string{pushes: "another copy", team: "another copy"})
+	})
+	if l.isSettled() || !l.isDue() {
+		t.Errorf("after another copy's change the list is settled: %v, and wants a change: %v", l.isSettled(), l.isDue())
+	}
+	wantsChanges(t, "after another copy's change", l.changes(), "follow "+pushes, "follow "+team, "end "+dropped)
 
 	same := newTopicList([]string{pushes})
-	wantsChanges(t, "with the same list", same.takes(nativeclient.SessionNews{List: listOf(pushes)}))
+	wantsChanges(t, "with the same list", takes(same, nativeclient.SessionNews{List: listOf(pushes)}))
 	if !same.isSettled() {
 		t.Error("a list that needs no change is not settled")
 	}
@@ -124,12 +132,12 @@ func TestTopicList_ATopicThatTheServiceEndedStaysEnded(t *testing.T) {
 	l := newTopicList([]string{pushes, closed})
 	saved := listOf(pushes)
 	saved.TakenOff = map[string]string{closed: native.SessionTopicReasonPrivateProject}
-	wantsChanges(t, "at a start", l.takes(nativeclient.SessionNews{List: saved}))
+	wantsChanges(t, "at a start", takes(l, nativeclient.SessionNews{List: saved}))
 	wantsReport(t, "at a start", l, []string{pushes}, map[string]string{closed: "private project"})
 
 	l = newTopicList([]string{pushes, closed})
 	l.takes(nativeclient.SessionNews{List: listOf(pushes, closed)})
-	wantsChanges(t, "while the command runs", l.takes(nativeclient.SessionNews{
+	wantsChanges(t, "while the command runs", takes(l, nativeclient.SessionNews{
 		List: saved, TakenOff: []nativeclient.TopicNotice{{Topic: closed, Reason: native.SessionTopicReasonPrivateProject}},
 	}))
 	wantsReport(t, "while the command runs", l, []string{pushes}, map[string]string{closed: "private project"})
@@ -152,15 +160,38 @@ func TestTopicList_ATopicWithoutAnyAnswerIsNamed(t *testing.T) {
 	_, ids := saysOf(l.whole())
 	l.takes(nativeclient.SessionNews{List: listOf(pushes), Answered: ids})
 	wantsReport(t, "after an answer that passes over a topic", l, []string{pushes}, map[string]string{team: "does not say why"})
+	wantsChanges(t, "after such an answer", l.changes())
+
+	_, ids = saysOf(takes(l, nativeclient.SessionNews{List: listOf(pushes, dropped)}))
+	wantsChanges(t, "when Envoy has answered an end and keeps the topic", takes(l, nativeclient.SessionNews{List: listOf(pushes, dropped), Answered: ids}))
+	l.takes(nativeclient.SessionNews{List: listOf(pushes)})
+	wantsChanges(t, "when such a topic has gone and comes again", takes(l, nativeclient.SessionNews{List: listOf(pushes, dropped)}), "end "+dropped)
 }
 
-func TestTooLong_NamesTheTopicsThatDoNotFit(t *testing.T) {
+func TestTopicList_AChangeThatTheLibraryMakesWaitsForItsAnswerToo(t *testing.T) {
+	t.Parallel()
+	l := newTopicList([]string{pushes, team})
+	_, ids := saysOf(l.whole())
+	wantsChanges(t, "while Envoy takes a topic later", takes(l, nativeclient.SessionNews{
+		List: listOf(pushes), Answered: ids, Changes: []nativeclient.TopicChange{{ID: "later", Topic: team}},
+	}))
+	if l.isSettled() {
+		t.Error("the list is settled while a topic still waits for its answer")
+	}
+	l.takes(nativeclient.SessionNews{List: listOf(pushes, team), Answered: []string{"later"}})
+	if !l.isSettled() {
+		t.Error("the list is not settled after the last answer")
+	}
+	wantsReport(t, "after the last answer", l, []string{pushes, team}, nil)
+}
+
+func TestCheckTopics_NamesTheTopicsThatDoNotFit(t *testing.T) {
 	t.Parallel()
 	long := func(c string) string { return "notifications.team." + strings.Repeat(c, 30_000) }
-	if err := tooLong([]string{long("a"), long("b"), pushes}); err != nil {
+	if err := CheckTopics([]string{long("a"), long("b"), pushes}); err != nil {
 		t.Errorf("a list below the limit is refused: %v", err)
 	}
-	err := tooLong([]string{pushes, long("a"), long("b"), long("c"), team})
+	err := CheckTopics([]string{pushes, long("a"), long("b"), long("c"), team})
 	if err == nil {
 		t.Fatal("a list above the limit is taken")
 	}

@@ -1,0 +1,277 @@
+package follow
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+func mailOn(topic, id string) nativeclient.Item {
+	return nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{
+		Mail: native.SessionMailCopy{OriginSubject: topic}, Envelope: listenerwire.Envelope{Topic: topic, EventID: id},
+	}}}
+}
+
+func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
+	const ownPush, other = "notifications.github.acme.app.push", "notifications.team.old"
+	for name, run := range map[string]struct {
+		isNewer, isFresh bool
+		own, others      []string
+	}{
+		"no newer copy runs":                       {isFresh: true, own: []string{"handled"}, others: []string{"handled"}},
+		"Envoy does not say":                       {own: []string{"handled"}},
+		"a newer copy runs":                        {isNewer: true, isFresh: true},
+		"Envoy does not say whether it still runs": {isNewer: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for what, one := range map[string]struct {
+				item   nativeclient.Item
+				maxAge time.Duration
+				want   []string
+			}{
+				"a message of an own topic":              {mailOn(ownPush, "e-1"), 10 * time.Second, run.own},
+				"a message of another topic":             {mailOn(other, "e-1"), 0, run.others},
+				"a message of an own topic, unreadable":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Unreadable: &nativeclient.UnreadableSessionMessage{Mail: native.SessionMailCopy{OriginSubject: ownPush}}}}, 10 * time.Second, run.own},
+				"a message of no known topic":            {nativeclient.Item{Mail: &nativeclient.SessionItem{Unreadable: &nativeclient.UnreadableSessionMessage{}}}, 0, run.others},
+				"a gap in the mail, which has no topic":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{}}}, 0, run.others},
+				"a message that is given a second time":  {again(mailOn(ownPush, "e-1")), 10 * time.Second, run.own},
+				"a message of a topic below the own one": {mailOn(ownPush+".main.extra", "e-1"), 10 * time.Second, run.own},
+			} {
+				synctest.Test(t, func(t *testing.T) {
+					l := newLibrary(t, pushes)
+					synctest.Wait()
+					var asked []time.Duration
+					l.mu.Lock()
+					l.word = func(maxAge time.Duration) (bool, bool) {
+						if maxAge != beatsWithin {
+							asked = append(asked, maxAge)
+						}
+						return run.isNewer, run.isFresh
+					}
+					l.mu.Unlock()
+					l.gives("it", one.item)
+					synctest.Wait()
+					if !slices.Equal(asked, []time.Duration{one.maxAge}) {
+						t.Errorf("%s: the command asks for a word of the age %v, want %v", what, asked, one.maxAge)
+					}
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					l.wantsAnswers("it", one.want...)
+					if got := len(l.bodies()); got != len(one.want) {
+						t.Errorf("%s: the program gets it %d times, want %d", what, got, len(one.want))
+					}
+				})
+			}
+		})
+	}
+}
+
+func again(i nativeclient.Item) nativeclient.Item {
+	i.Mail.Message.GivenAt = 7
+	return i
+}
+
+func TestNewerCopy_AnOlderCopyIsSilentUntilTheNewerOneHasEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.answer = func(http.ResponseWriter, *http.Request, int) { time.Sleep(20 * time.Second) }
+		l.adds("one", "two")
+		synctest.Wait()
+		l.says(true, true)
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		handled, _ := l.ends()
+		l.wants("handled, the POST that was open when the newer copy came", handled, []string{"one"})
+		l.says(true, false)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		l.wants("posted while the newer copy runs", l.bodies(), []string{"one"})
+		if l.said("a newer copy of this program runs") != 1 || l.said("10m0s") != 1 || l.said("has ended") != 0 || l.failed != nil {
+			t.Errorf("the older copy says %q, and ends with %v", l.lines, l.failed)
+		}
+
+		l.says(false, true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		l.wants("posted after the newer copy has ended", l.bodies(), []string{"one", "two"})
+		if l.said("has ended, so this one goes on") != 1 {
+			t.Errorf("the older copy says %q", l.lines)
+		}
+		_, putOff := l.ends()
+		l.wants("put off", putOff, nil)
+	})
+}
+
+func TestNewerCopy_AnOlderCopyEndsAfterTenMinutesAlsoWithoutAnyMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		for _, d := range []time.Duration{9 * time.Minute, 9 * time.Minute} {
+			l.says(true, true)
+			time.Sleep(d)
+			synctest.Wait()
+			if l.failed != nil {
+				t.Fatalf("the older copy ends after %v with %v", d, l.failed)
+			}
+			l.says(false, true)
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		if got := l.said("a newer copy of this program runs"); got != 2 {
+			t.Errorf("the older copy names a newer one %d times, want once for each: %q", got, l.lines)
+		}
+		l.says(true, true)
+		time.Sleep(askedEvery)
+		l.says(true, false)
+		time.Sleep(standsBackFor + 2*wordCountsFor)
+		synctest.Wait()
+		if !errors.Is(l.failed, errNewerCopy) {
+			t.Errorf("after more than ten minutes the older copy ends with %v", l.failed)
+		}
+	})
+}
+
+func TestNewerCopy_OneUnansweredQuestionHoldsUpNotEachMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		n := newNewerCopy(clock.Real(), func(string) {}, func(error) {}, func(ctx context.Context, _ time.Duration) (bool, bool) {
+			asked++
+			<-ctx.Done()
+			return false, false
+		})
+		r := newRigThatAsks(t, func(ctx context.Context, _ bool) bool { return n.letsPost(ctx, true) })
+		r.adds("one", "two", "three")
+		time.Sleep(wordWithin)
+		synctest.Wait()
+		r.wants("posted after one question", r.bodies(), []string{"one", "two", "three"})
+		time.Sleep(wordCountsFor)
+		r.adds("four")
+		time.Sleep(wordWithin)
+		synctest.Wait()
+		r.wants("posted after the next", r.bodies(), []string{"one", "two", "three", "four"})
+		if asked != 2 {
+			t.Errorf("the command asks %d times, want 2", asked)
+		}
+	})
+}
+
+func TestNewerCopy_AStopWaitsForNoWord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNewerCopy(clock.Real(), func(string) {}, func(error) {}, func(ctx context.Context, _ time.Duration) (bool, bool) {
+			<-ctx.Done()
+			return false, false
+		})
+		r := newRigThatAsks(t, n.letsPost)
+		go n.watches(r.ctx)
+		synctest.Wait()
+		r.adds("one")
+		synctest.Wait()
+		stopped := time.Now()
+		r.stop()
+		if <-r.ended; time.Since(stopped) != 0 {
+			t.Errorf("the hand-over ends after %v, want at once", time.Since(stopped))
+		}
+		_, putOff := r.ends()
+		r.wants("put off", putOff, []string{"one"})
+		r.wants("posted", r.bodies(), nil)
+	})
+}
+
+func TestNewerCopy_AnOlderCopyLeavesTheListToTheNewerOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team, agents)
+		saves := func(n nativeclient.SessionNews) {
+			l.host.Save(t.Context(), n, func(error) {})
+			synctest.Wait()
+		}
+		saves(nativeclient.SessionNews{List: &nativeclient.SavedList{
+			Topics: []string{pushes, team}, TakenOff: map[string]string{agents: native.SessionTopicReasonPrivateLane},
+		}})
+		wantsChanges(t, "while the list is its own", l.changes)
+		l.says(true, true)
+		saves(nativeclient.SessionNews{
+			List:     listOf(pushes, dropped),
+			TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: changedElsewhere}}, TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: changedElsewhere}},
+		})
+		time.Sleep(time.Minute)
+		l.says(true, false)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		wantsChanges(t, "while the newer copy runs", l.changes)
+		l.says(false, false)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsChanges(t, "without a fresh word", l.changes)
+		l.says(false, true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		ids := wantsChanges(t, "after the newer copy has ended", l.changes, "follow "+team, "end "+dropped)
+		saves(nativeclient.SessionNews{List: listOf(pushes, team), Answered: ids})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsChanges(t, "once the list is its own again", l.changes, "follow "+team, "end "+dropped)
+		if got := l.said("following as"); got != 1 {
+			t.Errorf("the older copy names its topics %d times, and they have not changed: %q", got, l.lines)
+		}
+	})
+}
+
+func TestNewerCopy_TheWholeListWaitsForAFreshWord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team)
+		l.says(false, false)
+		var said []string
+		answers := 0
+		l.host.WholeList(t.Context(), func(changes []nativeclient.TopicChange, known bool, err error) {
+			answers++
+			if said, _ = saysOf(changes); !known || err != nil {
+				t.Errorf("the library hears that the list is known: %v (%v)", known, err)
+			}
+		})
+		const lack = "Envoy does not say whether a newer copy of this program runs"
+		time.Sleep(time.Minute)
+		if synctest.Wait(); l.said(lack) != 0 {
+			t.Errorf("after a minute without a word the command says %q", l.lines)
+		}
+		time.Sleep(2 * time.Minute)
+		if synctest.Wait(); l.said(lack) != 1 {
+			t.Errorf("after three minutes without a word the command says %q", l.lines)
+		}
+		time.Sleep(10 * time.Minute)
+		if synctest.Wait(); l.said(lack) != 2 || answers != 0 || l.failed != nil {
+			t.Errorf("after 13 minutes without a word the command says %q, has given its topics %d times, and ends with %v", l.lines, answers, l.failed)
+		}
+		l.says(false, true)
+		time.Sleep(askedEvery)
+		synctest.Wait()
+		if want := []string{"follow " + pushes, "follow " + team}; answers != 1 || !slices.Equal(said, want) {
+			t.Errorf("with a fresh word the command gives its topics %d times, as %q, want once %q", answers, said, want)
+		}
+		wantsChanges(t, "beside its answer", l.changes)
+	})
+}
+
+func TestNewerCopy_AnOlderCopyStoresNoGapOfAList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.says(true, true)
+		var stored []error
+		l.host.Save(t.Context(), nativeclient.SessionNews{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}}, func(err error) { stored = append(stored, err) })
+		time.Sleep(time.Minute)
+		if synctest.Wait(); len(stored) != 0 || len(l.bodies()) != 0 {
+			t.Errorf("while the newer copy runs the library hears %v of the gap, and the program gets %q", stored, l.bodies())
+		}
+		l.stop()
+		if synctest.Wait(); len(stored) != 1 || !errors.Is(stored[0], errStopping) {
+			t.Errorf("at the stop the library hears %v, want that the gap is not stored", stored)
+		}
+	})
+}

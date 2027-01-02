@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,6 +64,37 @@ func CreateStores(t testing.TB, admin *nats.Conn, private string) {
 	Put(t, admin, native.PresenceBucket, native.ReadServiceKey, running)
 	Put(t, admin, topology.PrivateProjectsBucket, private, []byte("123 committed"))
 	Put(t, admin, topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(now.UTC().Format(time.RFC3339)))
+}
+
+// CompareLists writes what the read service stores once it has compared every session's list with fan-out's, and before
+// which it says of no message that it was handled. Fan-out runs before.
+func CompareLists(t testing.TB, admin *nats.Conn) {
+	t.Helper()
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss, err := native.DecodeFanoutLoss(kept.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := stores.EncodeCompared(stores.Compared{LogID: loss.StreamID + "." + loss.Value, RecordsID: StreamID("KV_" + topology.SessionRecordsBucket)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duty, err := stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, admin, topology.SessionRecordsBucket, "duty.lists", duty)
 }
 
 // Put writes the first value of key in bucket.

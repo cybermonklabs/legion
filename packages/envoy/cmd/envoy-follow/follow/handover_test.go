@@ -47,6 +47,7 @@ type posted struct {
 
 type rig struct {
 	t      *testing.T
+	ctx    context.Context
 	begin  time.Time
 	h      *handover
 	stop   context.CancelFunc
@@ -65,6 +66,10 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
+	return newRigThatAsks(t, func(context.Context, bool) bool { return true })
+}
+
+func newRigThatAsks(t *testing.T, mayPost func(ctx context.Context, isOwn bool) bool) *rig {
 	r := &rig{t: t, begin: time.Now(), ended: make(chan struct{}), mostOne: true, answer: func(http.ResponseWriter, *http.Request, int) {}}
 	listener := &pipeListener{conns: make(chan net.Conn), over: make(chan struct{})}
 	server := &http.Server{Handler: http.HandlerFunc(r.serve)}
@@ -88,9 +93,9 @@ func newRig(t *testing.T) *rig {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.lines = append(r.lines, line)
-	})
+	}, mayPost)
 	ctx, stop := context.WithCancel(t.Context())
-	r.stop = stop
+	r.ctx, r.stop = ctx, stop
 	go func() {
 		defer close(r.ended)
 		r.h.run(ctx)

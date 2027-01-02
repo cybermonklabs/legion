@@ -176,20 +176,27 @@ func copyRefusal() error {
 
 func (e *envoy) starts(t *testing.T, p *receiver, topics ...string) *process {
 	t.Helper()
+	out := &logtest.Buffer{}
+	logsWhenFailed(t, "envoy-follow of "+p.account, out)
+	return e.startsInto(t, out, p, topics...)
+}
+
+func (e *envoy) startsInto(t *testing.T, out io.Writer, p *receiver, topics ...string) *process {
+	t.Helper()
 	if err := copyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	c := &process{command: exec.Command(os.Args[0], append(topics, "--to", p.url)...), out: &logtest.Buffer{}, ended: make(chan error, 1)}
+	c := &process{command: exec.Command(os.Args[0], append(topics, "--to", p.url)...), ended: make(chan error, 1)}
+	c.out, _ = out.(*logtest.Buffer)
 	c.command.Env = []string{
 		childSetting + "=1", "TEST_TIMEOUT=", serversSetting + "=" + strings.Join(e.urls, ","), natscred.ServiceTokenFileEnvVar + "=" + tokenFile(t, p.account),
 	}
-	c.command.Stdout, c.command.Stderr = c.out, c.out
+	c.command.Stdout, c.command.Stderr = out, out
 	if err := c.command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() { c.ended <- c.command.Wait() }()
 	t.Cleanup(func() { _ = c.command.Process.Kill() })
-	logsWhenFailed(t, "envoy-follow of "+p.account, c.out)
 	return c
 }
 
@@ -232,6 +239,7 @@ func TestFollow(t *testing.T) {
 		"a message that was not confirmed comes again with its event_id":                        unconfirmed,
 		"a gap that was not confirmed comes again with its event_id":                            unconfirmedGap,
 		"an account that Envoy does not let in is named":                                        notLetIn,
+		"a program gets its messages also where nobody reads what the command says":             unread,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -400,6 +408,71 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 			t.Errorf("the gap comes first as %s and again as %s", all[before].body, one.body)
 		}
 	}
+}
+
+func unread(t *testing.T, e *envoy) {
+	p := newReceiver(t, "unread")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	defer func() { _ = writer.Close() }()
+	c := e.startsInto(t, writer, p, "notifications.dispatch.issue.EPSILON.>")
+	p.awaits(t, "the gap of its first start", func() bool { return len(p.gaps()) == 1 })
+	e.comments(t, "EPSILON", "unread")
+	p.awaits(t, "unread", func() bool { return len(p.of("e-unread")) == 1 })
+	c.stops(t)
+}
+
+func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
+	t.Parallel()
+	const ownTopic, oneMore = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.BETA.>"
+	e := startEnvoy(t)
+	first, second := newReceiver(t, "rolled"), newReceiver(t, "rolled")
+	program := programOf(t, first.account)
+	gets := func(p *receiver, text string) {
+		t.Helper()
+		p.awaits(t, text, func() bool { return slices.Contains(p.taken("message"), "e-"+text) })
+	}
+	older := e.startsFollowing(t, first, ownTopic)
+	e.comments(t, "ACME", "roll-1")
+	gets(first, "roll-1")
+	newer := e.startsFollowing(t, second, ownTopic, oneMore)
+	changes := e.changesOfTheList(t, program)
+
+	e.comments(t, "BETA", "more-1")
+	gets(second, "more-1")
+	older.says(t, "a newer copy of this program runs")
+	for _, text := range []string{"roll-2", "roll-3"} {
+		e.comments(t, "ACME", text)
+		e.comments(t, "BETA", "more-of-"+text)
+	}
+	gets(second, "roll-3")
+	gets(second, "more-of-roll-3")
+	if got := second.taken("message"); !slices.Equal(got, []string{"e-more-1", "e-roll-2", "e-more-of-roll-2", "e-roll-3", "e-more-of-roll-3"}) {
+		t.Errorf("the program gets %q from the newer copy", got)
+	}
+	if got := first.taken("message"); !slices.Equal(got, []string{"e-roll-1"}) {
+		t.Errorf("the program gets %q from the older copy while the newer one runs", got)
+	}
+	if got := e.changesOfTheList(t, program); got != changes {
+		t.Errorf("the list has changed %d times since the newer copy runs, and the older one leaves it alone", got-changes)
+	}
+
+	newer.isKilled(t)
+	e.comments(t, "ACME", "roll-4")
+	e.passes(t, 6*time.Minute, program, 0)
+	gets(first, "roll-4")
+	older.says(t, "the newer copy of this program has ended, so this one goes on")
+	testwait.Eventually(t, "the older copy to take its own list back", func() bool { return e.changesOfTheList(t, program) > changes })
+	e.comments(t, "BETA", "more-2")
+	e.comments(t, "ACME", "roll-5")
+	gets(first, "roll-5")
+	if len(first.of("e-more-2")) != 0 {
+		t.Error("the program gets a message of a topic that only the newer copy followed")
+	}
+	older.stops(t)
 }
 
 func notLetIn(t *testing.T, e *envoy) {

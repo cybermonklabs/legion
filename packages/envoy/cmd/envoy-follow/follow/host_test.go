@@ -1,6 +1,7 @@
 package follow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -17,6 +19,7 @@ import (
 
 type library struct {
 	*rig
+	word    func(maxAge time.Duration) (isNewer, isFresh bool)
 	host    *host
 	changes []nativeclient.TopicChange
 	renewed int
@@ -31,12 +34,29 @@ func (l *library) Change(changes ...nativeclient.TopicChange) {
 
 func (l *library) SetRights(nativeclient.Rights) { l.renewed++ }
 
+func (l *library) NewerCopy(_ context.Context, maxAge time.Duration) (isNewer, isFresh bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.word(maxAge)
+}
+
+func (l *library) says(isNewer, isFresh bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.word = func(time.Duration) (bool, bool) { return isNewer, isFresh }
+}
+
 func newLibrary(t *testing.T, topics ...string) *library {
-	l := &library{rig: newRig(t), answers: map[string][]string{}}
+	l := &library{answers: map[string][]string{}}
+	fails := func(err error) { l.failed = err }
+	newer := newNewerCopy(clock.Real(), func(line string) { l.h.say(line) }, fails, l.NewerCopy)
+	l.rig = newRigThatAsks(t, newer.letsPost)
+	l.says(false, true)
 	l.host = &host{
-		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: func(err error) { l.failed = err },
-		session: func() sessionOf { return l },
+		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: fails,
+		session: func() sessionOf { return l }, newer: newer, clock: clock.Real(), isDue: make(chan struct{}, 1),
 	}
+	go l.host.watches(l.ctx)
 	return l
 }
 
@@ -204,6 +224,7 @@ func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {
 			})
 		}
 		saves(nativeclient.SessionNews{List: listOf(pushes, dropped)})
+		synctest.Wait()
 		if l.said("following as") != 0 {
 			t.Error("the command reports before Envoy has answered its changes")
 		}
@@ -225,6 +246,7 @@ func TestHost_SaysARefusalWhileAnotherTopicWaits(t *testing.T) {
 		l := newLibrary(t, pushes, agents)
 		saves := func(n nativeclient.SessionNews) { l.host.Save(t.Context(), n, func(error) {}) }
 		saves(nativeclient.SessionNews{List: listOf()})
+		synctest.Wait()
 		ids := wantsChanges(t, "at the start", l.changes, "follow "+pushes, "follow "+agents)
 		saves(nativeclient.SessionNews{Answered: ids[1:], Refused: []nativeclient.TopicRefusal{{Topic: agents, Reason: native.SessionTopicReasonPrivateLane}}})
 		if l.said("not followed: "+agents+": this is mail to single agents") != 1 || l.said("following as") != 0 {

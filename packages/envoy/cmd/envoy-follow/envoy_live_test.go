@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -71,7 +70,7 @@ func startEnvoy(t *testing.T) *envoy {
 	e.makesTheStores(t)
 	e.letsIn(t, keys)
 	e.startsFanOut(t)
-	e.comparesTheLists(t)
+	ownmail.CompareLists(t, e.admin)
 	e.stopReading = e.startsTheReadService(t, clock.Real())
 	return e
 }
@@ -177,31 +176,6 @@ func (e *envoy) startsFanOut(t *testing.T) {
 	}
 }
 
-func (e *envoy) comparesTheLists(t *testing.T) {
-	t.Helper()
-	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, err := e.js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loss, err := native.DecodeFanoutLoss(kept.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := stores.EncodeCompared(stores.Compared{LogID: loss.StreamID + "." + loss.Value, RecordsID: ownmail.StreamID("KV_" + topology.SessionRecordsBucket)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	duty, err := stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ownmail.Put(t, e.admin, topology.SessionRecordsBucket, "duty.lists", duty)
-}
-
 func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) {
 	t.Helper()
 	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
@@ -276,6 +250,16 @@ func (e *envoy) forgets(t *testing.T, program string) {
 	if err := e.js.PurgeStream("KV_"+topology.SessionRecordsBucket, &nats.StreamPurgeRequest{Subject: subject}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (e *envoy) changesOfTheList(t *testing.T, program string) uint64 {
+	t.Helper()
+	subject := native.SessionListPrefix + program
+	info, err := e.js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.State.Subjects[subject]
 }
 
 func (e *envoy) copiesOf(t *testing.T, program string) []string {

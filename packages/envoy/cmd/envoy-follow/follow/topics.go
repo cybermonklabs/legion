@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -22,7 +23,6 @@ var notFollowedSince = map[string]string{
 	native.SessionTopicReasonNoRight:              "Envoy's settings do not let this program follow it",
 	native.SessionTopicReasonListFull:             "it does not fit into the list of topics",
 	native.SessionCallRefusalListTooLarge:         "it does not fit into the list of topics",
-	changedElsewhere:                              "another copy of this program has changed the list of topics",
 }
 
 var leftOut = map[string]string{
@@ -40,17 +40,18 @@ func wordsFor(words map[string]string, word string) string {
 }
 
 type topicList struct {
-	wants      []string
-	made       int
-	open       map[string]bool
-	isCompared bool
-	followed   []string
-	leavesOut  map[string][]string
-	not        map[string]string
+	wants     []string
+	made      int
+	open      map[string]nativeclient.TopicChange
+	isKnown   bool
+	followed  []string
+	leavesOut map[string][]string
+	not       map[string]string
+	stays     map[string]bool
 }
 
 func newTopicList(wants []string) *topicList {
-	l := &topicList{open: map[string]bool{}, not: map[string]string{}}
+	l := &topicList{open: map[string]nativeclient.TopicChange{}, not: map[string]string{}, stays: map[string]bool{}}
 	for _, topic := range wants {
 		if !slices.Contains(l.wants, topic) {
 			l.wants = append(l.wants, topic)
@@ -59,7 +60,9 @@ func newTopicList(wants []string) *topicList {
 	return l
 }
 
-func tooLong(topics []string) error {
+// CheckTopics says why Envoy cannot keep the topics in one list, and nil where it can.
+func CheckTopics(topics []string) error {
+	topics = newTopicList(topics).wants
 	if native.ListedTopicsSize(topics) <= native.ListedTopicsMaxBytes {
 		return nil
 	}
@@ -75,29 +78,38 @@ func tooLong(topics []string) error {
 		native.ListedTopicsMaxBytes, strings.Join(rest, "\n  "))
 }
 
+func (l *topicList) names(subject string) bool {
+	return slices.ContainsFunc(l.wants, func(topic string) bool { return contracts.FilterCovers(topic, subject) })
+}
+
 func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 	l.made++
-	id := fmt.Sprint("follow-", l.made)
-	l.open[id] = true
-	return nativeclient.TopicChange{ID: id, Topic: topic, Ends: ends}
+	c := nativeclient.TopicChange{ID: fmt.Sprint("follow-", l.made), Topic: topic, Ends: ends, WasFollowed: !ends && slices.Contains(l.followed, topic)}
+	l.open[c.ID] = c
+	return c
 }
 
 func (l *topicList) whole() (changes []nativeclient.TopicChange) {
-	l.isCompared = true
+	l.isKnown = true
 	clear(l.open)
 	for _, topic := range l.wants {
 		if l.not[topic] == "" {
-			c := l.change(topic, false)
-			c.WasFollowed = slices.Contains(l.followed, topic)
-			changes = append(changes, c)
+			changes = append(changes, l.change(topic, false))
 		}
 	}
 	return changes
 }
 
-func (l *topicList) takes(n nativeclient.SessionNews) (changes []nativeclient.TopicChange) {
+func (l *topicList) takes(n nativeclient.SessionNews) {
+	for _, c := range n.Changes {
+		l.open[c.ID] = c
+	}
+	var answered []nativeclient.TopicChange
 	for _, id := range n.Answered {
-		delete(l.open, id)
+		if c, isOpen := l.open[id]; isOpen {
+			answered = append(answered, c)
+			delete(l.open, id)
+		}
 	}
 	for _, no := range n.Refused {
 		l.not[no.Topic] = wordsFor(notFollowedSince, no.Reason)
@@ -106,31 +118,60 @@ func (l *topicList) takes(n nativeclient.SessionNews) (changes []nativeclient.To
 		}
 	}
 	for _, off := range n.TakenOff {
-		l.not[off.Topic] = wordsFor(notFollowedSince, off.Reason)
+		if off.Reason != changedElsewhere {
+			l.not[off.Topic] = wordsFor(notFollowedSince, off.Reason)
+		}
 	}
-	if n.List == nil {
-		return nil
+	if n.List != nil {
+		l.isKnown = true
+		l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
+		for topic, reason := range n.List.TakenOff {
+			l.not[topic] = wordsFor(notFollowedSince, reason)
+		}
+		for _, topic := range l.followed {
+			delete(l.not, topic)
+		}
+		maps.DeleteFunc(l.stays, func(topic string, _ bool) bool { return !slices.Contains(l.followed, topic) })
 	}
-	l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
-	for topic, reason := range n.List.TakenOff {
-		l.not[topic] = wordsFor(notFollowedSince, reason)
+	for _, c := range answered {
+		switch isFollowed := slices.Contains(l.followed, c.Topic); {
+		case c.Ends && isFollowed:
+			l.stays[c.Topic] = true
+		case !c.Ends && !isFollowed && l.not[c.Topic] == "":
+			l.not[c.Topic] = "Envoy does not say why"
+		}
 	}
-	for _, topic := range l.followed {
-		delete(l.not, topic)
+}
+
+func (l *topicList) lacks() (follows, ends []string) {
+	if !l.isKnown || len(l.open) > 0 {
+		return nil, nil
 	}
-	if l.isCompared {
-		return nil
-	}
-	l.isCompared = true
 	for _, topic := range l.wants {
 		if !slices.Contains(l.followed, topic) && l.not[topic] == "" {
-			changes = append(changes, l.change(topic, false))
+			follows = append(follows, topic)
 		}
 	}
 	for _, topic := range l.followed {
-		if !slices.Contains(l.wants, topic) {
-			changes = append(changes, l.change(topic, true))
+		if !slices.Contains(l.wants, topic) && !l.stays[topic] {
+			ends = append(ends, topic)
 		}
+	}
+	return follows, ends
+}
+
+func (l *topicList) isDue() bool {
+	follows, ends := l.lacks()
+	return len(follows)+len(ends) > 0
+}
+
+func (l *topicList) changes() (changes []nativeclient.TopicChange) {
+	follows, ends := l.lacks()
+	for _, topic := range follows {
+		changes = append(changes, l.change(topic, false))
+	}
+	for _, topic := range ends {
+		changes = append(changes, l.change(topic, true))
 	}
 	return changes
 }
@@ -142,7 +183,7 @@ func (l *topicList) saysRefused(refused []nativeclient.TopicRefusal) (lines []st
 	return lines
 }
 
-func (l *topicList) isSettled() bool { return l.isCompared && len(l.open) == 0 }
+func (l *topicList) isSettled() bool { return l.isKnown && len(l.open) == 0 && !l.isDue() }
 
 func (l *topicList) isEmpty() bool { return len(l.followed) == 0 }
 
@@ -164,11 +205,7 @@ func (l *topicList) report(name string) string {
 		if slices.Contains(l.followed, topic) {
 			continue
 		}
-		why := l.not[topic]
-		if why == "" {
-			why = "Envoy does not say why"
-		}
-		fmt.Fprintf(&out, "%s  %s: %s\n", heading, topic, why)
+		fmt.Fprintf(&out, "%s  %s: %s\n", heading, topic, l.not[topic])
 		heading = ""
 	}
 	return out.String()
