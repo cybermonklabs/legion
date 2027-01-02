@@ -236,6 +236,7 @@ const ProductionVerificationEndedNotice NoticeKind = "production-verification-en
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+	TriageNotice:                   ClassWake,
 	TickNotice:                     ClassWake,
 	PodWaitHeldNotice:              ClassWake,
 	TreeStalledNotice:              ClassWake,
