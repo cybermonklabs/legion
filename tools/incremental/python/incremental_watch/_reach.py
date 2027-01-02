@@ -18,7 +18,7 @@ import itertools
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from typing import Any, NamedTuple
 
 from incremental_watch._assigns import Target, targets
@@ -32,7 +32,9 @@ from incremental_watch._things import (
     TooMuchError,
     address,
     all_in,
+    is_being_imported,
     is_part,
+    is_shared,
     module_of,
     names_in,
 )
@@ -89,6 +91,16 @@ class Left(NamedTuple):
     used: Any
 
 
+class _Own(NamedTuple):
+    """Code of the project that ran for the stage itself, and not only as a module was imported."""
+
+    space: Space
+    # The classes and modules that it was given, and what it has of the one that made it.
+    values: list[Any]
+    read: _Code
+    is_all: bool
+
+
 class _Asked:
     """For what the stage looks in a module: for all that is there, where `names` is None."""
 
@@ -96,6 +108,16 @@ class _Asked:
         self.space = space
         self.names: set[str] | None = set()
         self.modules: dict[str, Space] = {}  # the project's modules among them
+
+
+class _Handed(Things):
+    """Only which things there are. What they hold can change, and is not compared."""
+
+    def _content(self, value: Any, kind: type) -> object:
+        return None
+
+    def _pin(self, value: Any, size: int) -> None:
+        pass
 
 
 class Reach:
@@ -132,6 +154,14 @@ class Reach:
         # The code that ran. While it is here, nothing else gets its address.
         self._ran: dict[int, tuple[types.CodeType, _Code]] = {}
         self._inner: set[int] = set()  # and the code that lies in it
+        self._own: list[_Own] = []
+        # The addresses of what the host or a library handed to it, and not the things: a large table
+        # would stay in memory until the end. None if it was too much. And which modules made some.
+        self._handed: set[int] | None = set()
+        self._handed_by: set[str | None] = set()
+        self._for_import: dict[int, types.CodeType] = {}  # what ran only as a module was imported
+        self._heard_for_import: list[types.CodeType] = []  # which is not heard when it runs again
+        self._being_imported: dict[int, Space] = {}
         self._asked: dict[int, _Asked] = {}  # by the address of the module's names
         self._asked_in_copies: dict[int, _Asked] = {}
         self._in_things: dict[int, Space] = {}  # the modules to which things lead
@@ -208,7 +238,7 @@ class Reach:
         if self._is_too_much or not self._takes_its_turn():
             return
         try:
-            if address(code) not in self._ran:
+            if (at := address(code)) not in self._ran or at in self._for_import:
                 self._runs(code, caller(2))
         except Exception:  # it would be one of the project's own code
             self._is_too_much = True
@@ -230,7 +260,27 @@ class Reach:
         except TooMuchError:
             self._is_too_much = True
 
+    def _runs_for_import(
+        self, code: types.CodeType, frame: types.FrameType, space: Space
+    ) -> bool:
+        if code.co_name == "<module>" and is_being_imported(space):
+            self._being_imported[address(space)] = space
+            return True
+        back = frame.f_back if self._being_imported else None
+        while back is not None:
+            if back.f_code.co_name == "<module>" and address(back.f_globals) in self._being_imported:
+                return True
+            back = back.f_back
+        return False
+
     def _note(self, code: types.CodeType, frame: types.FrameType, space: Space) -> None:
+        if not self._runs_for_import(code, frame, space):
+            self._for_import.pop(address(code), None)
+        else:
+            self._heard_for_import.append(code)
+            if address(code) in self._ran:
+                return
+            self._for_import[address(code)] = code
         if (read := self._codes.get((code, code.co_qualname))) is None:
             read = self._codes[code, code.co_qualname] = _read(code)
         # Of a function that another one made, and for which nobody who ran had a name.
@@ -246,7 +296,8 @@ class Reach:
             kind = one if issubclass(type(one), type) else type(one)
             self._ask_at_home(module_of(kind), _qualified(kind))
         back = frame.f_back
-        if back is None or address(back.f_code) not in self._ran:
+        is_from_outside = back is None or address(back.f_code) not in self._ran
+        if is_from_outside:
             # The host or a library calls it, which need not have it by the name in its code.
             if names := {name for name in all_in(space) if _code_of(space.get(name)) is code}:
                 read = read._replace(asked=read.asked | names)
@@ -258,8 +309,35 @@ class Reach:
         if read.is_all_of_all:
             others += self._known.values()
         self._look(space, others, read, is_all=is_strange or read.is_all)
+        if address(code) not in self._for_import:
+            given = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+            values = [frame.f_locals.get(name) for name in (*given, *code.co_freevars)]
+            kinds = [one if issubclass(type(one), type) else type(one) for one in values]
+            kinds += [one for one in values if _is_module(one)]
+            if is_from_outside and address(space) in self._known:
+                flags = inspect.CO_VARARGS, inspect.CO_VARKEYWORDS
+                more = sum(bool(code.co_flags & flag) for flag in flags)
+                names = code.co_varnames[: len(given) + more]
+                self._hand([frame.f_locals.get(name) for name in names])
+            values = [*kinds, *(values[len(given) :] if is_strange else ())]
+            self._own.append(_Own(space, values, read, is_strange or read.is_all))
         if read.targets:
             heard.hears_lines(code)
+
+    def _hand(self, values: list[Any]) -> None:
+        """The host or a library gives it these, and with them all that is in them."""
+        if self._handed is None:
+            return
+        things = _Handed(self._of_project.__contains__)
+        things.others = []
+        try:
+            things.follow(values)
+        except TooMuchError:
+            self._handed = None
+            return
+        inner = (at for held in things.holds.values() if type(held) is tuple for at in held[1:])
+        self._handed.update(map(address, values), things.holds, inner)
+        self._handed_by |= _makers(things)
 
     def comes_to(self, code: types.CodeType, line: int) -> bool:
         """It is heard before the line runs, and so also if that fails."""
@@ -403,6 +481,15 @@ class Reach:
     def _note_import(self, space: Space) -> None:
         self._find_modules()
         where = address(space)
+        # Python says that it is over while the module still counts as being imported.
+        self._being_imported = {
+            at: one
+            for at, one in self._being_imported.items()
+            if at != where and is_being_imported(one)
+        }
+        if self._heard_for_import and not self._being_imported:
+            again, self._heard_for_import = self._heard_for_import, []
+            heard.hears_again(again)
         self._came.add(where)
         for name in [name for name in [*self._before.names] if name[0] == where]:
             del self._before.names[name]
@@ -463,6 +550,77 @@ class Reach:
             if not one.things.isdisjoint(things) or any(itertools.starmap(self._has, one.names))
         ]
 
+    def reaches(self, modules: Set[str]) -> Set[str]:
+        """At which of these modules of the project the stage's own code got: by a name, or by
+        something that the module made or has. What ran only as a module was imported is left out.
+        All of them where nobody knows what ran, and each that is there no more."""
+        if self._is_unknown():
+            return modules
+        try:
+            return self._reached(modules)
+        except Exception:  # TooMuchError, or a fault here: the stage is none the worse
+            return modules
+
+    def _reached(self, modules: Set[str]) -> Set[str]:
+        if self._handed is None:
+            return modules
+        self._find_modules()
+        things, found = self._things(), {*self._handed_by}
+        things.others = []
+        for own in self._own:
+            things.follow([*own.values])
+        was = list[int]()  # there before the stage's own code could put something else in its place
+        for space, names in self._named_by_own():
+            found.add(_name_of(space))
+            things.look_at(space, names)
+            was += [self._before.names.get((address(space), name), 0) for name in names]
+            functions = [one for one in map(space.get, names) if type(one) is types.FunctionType]
+            found |= {_home_of(one) for one in functions}
+        found |= _makers(things)
+        by_name = {(name, at) for (_, name), at in things.names.items()}
+        got = {at for held in things.holds.values() if type(held) is tuple for at in held[1:]}
+        got |= things.holds.keys() | things.names.values() | self._handed
+        while was:
+            if (at := was.pop()) not in got:
+                got.add(at)
+                held = self._before.holds.get(at)
+                was += held[1:] if type(held) is tuple else ()
+        known = {_name_of(space): space for space in self._known.values()}
+        libraries = [names_in(one) for one in list(sys.modules.values()) if _is_module(one)]
+        libraries = [space for space in libraries if address(space) not in self._known]
+        for module in modules & known.keys() - found:
+            for name in all_in(known[module]):
+                value = known[module].get(name)
+                if _is_module(value) or _home_of(value) not in (module, None):
+                    continue
+                is_got = (name, address(value)) in by_name or (
+                    address(value) in got and not is_shared(value)
+                )
+                if is_got and not _is_lent(name, value, libraries):
+                    found.add(module)
+                    break
+        return modules & found | modules - known.keys()
+
+    def _named_by_own(self) -> Iterator[tuple[Space, list[str]]]:
+        """In each module the names by which the stage's own code can have got something there."""
+        done = set[tuple[int, int]]()
+        for own in self._own:
+            of_others = None if own.read.is_all_of_one else own.read.asked
+            left = [(one, None) for one in self._not_heard]
+            near = (one for tail in own.read.tails for one in self._by_tail.get(tail, ()))
+            left += [(one, of_others) for one in near]
+            left += [(one, of_others) for one in self._known.values() if own.read.is_all_of_all]
+            left.append((own.space, None if own.is_all else own.read.asked))
+            while left:
+                space, asked = left.pop()
+                if (key := (address(space), address(asked))) in done:
+                    continue
+                done.add(key)
+                names = [*asked] if asked is not None else all_in(space)
+                yield space, names
+                inner = [names_in(one) for one in map(space.get, names) if _is_module(one)]
+                left += [(one, of_others) for one in inner if address(one) in self._known]
+
     def _has(self, at: int, name: str | None) -> bool:
         asked = self._asked.get(at)
         return asked is not None and (name is None or asked.names is None or name in asked.names)
@@ -491,6 +649,36 @@ class Reach:
 
 
 _qualified: Callable[[type], str] = type.__dict__["__qualname__"].__get__
+
+
+def _name_of(space: Space) -> str:
+    return str(space.get("__name__"))
+
+
+def _home_of(value: Any) -> str | None:
+    """The module that made this class or function. None for all else, of which nobody says it."""
+    if type(value) is CACHED:
+        value = vars(value).get("__wrapped__")
+    if type(value) is types.FunctionType:
+        return _name_of(value.__globals__)
+    return str(module_of(value)) if issubclass(type(value), type) else None
+
+
+def _is_lent(name: str, value: Any, libraries: list[Space]) -> bool:
+    """Whether a library has it under this name, as `os` has `environ`."""
+    return any(name in space and space[name] is value for space in libraries)
+
+
+def _makers(things: Things) -> set[str | None]:
+    """The modules that made some of these, and those that are among them."""
+    found: set[str | None] = {_name_of(names_in(module)) for module in things.modules}
+    for value in things.others or ():
+        found |= {_home_of(value), str(module_of(type(value)))}
+    return found
+
+
+def _is_module(value: Any) -> bool:
+    return issubclass(type(value), types.ModuleType)
 
 
 def _tail(name: str) -> str:

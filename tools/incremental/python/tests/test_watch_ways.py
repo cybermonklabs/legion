@@ -1,7 +1,9 @@
 """By which ways a later stage of the same process gets what an import or a stage read.
 
-What an import read counts for all: in each process that runs a stage the module is imported. What a
-stage read counts by a name of the project's own code, and for each other way the record says so."""
+What an import read is in the record of each later stage, for in each process that runs a stage the
+module is imported; `unreached` names the modules that asked where the stage's own code gets at none of
+them. What a stage read counts by a name of the project's own code, and for each other way the record
+says so."""
 
 from __future__ import annotations
 
@@ -123,6 +125,14 @@ WAYS_OUT = {
 }
 
 
+# Where the later stage gets at the module by its own code. For all others the record has to say that
+# only the import used the file: nobody sees that the stage has it.
+REACHED = {
+    "its own name",
+    "a function in the place of a library's",
+    "a function that the C library has",
+    "a list of another module of the project",
+}
 WAYS = [
     pytest.param(way, marks=pytest.mark.skipif("numpy" in way and numpy is None, reason="no numpy"))
     for way in WAYS_OUT
@@ -181,7 +191,9 @@ def test_what_an_import_read_counts_for_each_later_stage(
     else:
         stage(first.use)
     assert "own.txt" not in stage(read_own)["earlier"]
-    assert "table.txt" in stage(later.ask)["files"]
+    record = stage(later.ask)
+    assert "table.txt" in record["files"]
+    assert record["unreached"] == ({} if way in REACHED else {"table.txt": ["reads"]})
 
 
 @pytest.mark.parametrize("is_global", [False, True])

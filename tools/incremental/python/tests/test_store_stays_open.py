@@ -76,7 +76,7 @@ class Host:
         if "own" in question:
             text = (self.root / "in").read_text()
             is_so = "yes" if question["own"][1] == text else "no"
-            return {"answer": is_so, "complete": True}
+            return {"answer": is_so, "complete": True, "rests_on": [{"file": "in"}]}
         return {"answer": "a", "text": "", "complete": True}
 
     def run(self, work: Any) -> None:

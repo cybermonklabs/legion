@@ -769,6 +769,8 @@ LIBRARY = """
     kept = []
     def keeps(path, mode="r"):
         kept.append(open(path, mode).read())
+    def calls():
+        return kept[-1]()
     def reads(path):
         open(path).read()
     def looks(path):
@@ -1532,6 +1534,427 @@ def test_what_an_import_read_counts_whatever_a_later_stage_names(
     record = stage(later.ask)
     assert [one for one in record["files"] if not one.endswith(".py")] == files
     assert ("TABLE" in record["variables"]) == ("table.txt" in files and imports != "in_a_thread")
+
+
+# Code of a later stage, after the worker imported each of these modules: whether it gets at `reads`.
+AFTER_AN_IMPORT = {
+    "nothing": ("return 1", False),
+    "another module": ("import alone; return alone.mine", False),
+    "one that needs it": ("import needs_all; return needs_all.mine", False),
+    "the module": ("import reads; return reads", True),
+    "a name of it": ("from reads import text; return text", True),
+    "a name that another one took": ("import takes; return takes.mine", True),
+    "a name that two others took": ("import takes_that; return takes_that.mine", True),
+    "what is in a thing of another one": ("import puts_it; return puts_it.table", True),
+    "a function of it": ("import puts_it; return puts_it.gives", True),
+    "a class of it": ("import puts_it; return puts_it.Table", True),
+    "a class that has one of it below": ("import puts_it; return puts_it.Own", True),
+    "a thing of a class of it": ("import puts_it; return puts_it.plain", True),
+    "a thing of a class that it does not show": ("import puts_it; return puts_it.hidden", True),
+    "a name to which it then gives another thing": (
+        "import puts_it; one, puts_it.table = puts_it.table, None; return one",
+        True,
+    ),
+    "a name that it then takes away": ("import puts_it; one = puts_it.table; del puts_it.table", True),
+    "what is in a thing with a private name": ("import puts_it; return puts_it.private", True),
+    "a name that is a text": ("import importlib; return importlib.import_module('re' + 'ads')", True),
+    "all there is": ("import sys; return sys.modules", True),
+}
+
+
+@pytest.fixture
+def more_modules(root: pathlib.Path, modules: None) -> Iterator[None]:
+    made = {
+        "reads": "import os\ntext = open('table.txt').read(), os.environ.get('TABLE')\n"
+        "looks = os.path.exists('maybe.txt'), os.listdir('folder')\n"
+        "def gives(): return text\ngives()\nclass Table: kept = text\nclass Plain: pass\n"
+        "def makes():\n    class Hidden: pass\n    return Hidden()\n__private = [3]",
+        "puts_it": "import reads\nfrom reads import gives, Plain, Table\n"
+        "table = {'a': [reads.text]}\nplain = Plain()\nhidden = reads.makes()\n"
+        "private = vars(reads)['__private']\nclass Own(Table): pass",
+        "needs_all": "import reads, takes, takes_that, alone, puts_it\nmine = 1",
+        "seeds": "import os, random\nrandom.seed(int(os.environ.get('SEED', '3')))",
+    }
+    for name, source in made.items():
+        (root / f"{name}.py").write_text(source + "\n")
+    (root / "folder").mkdir()
+    yield
+    for name in made:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("who", ["an earlier stage", "the host between", "the stage"])
+@pytest.mark.parametrize("case", AFTER_AN_IMPORT)
+@pytest.mark.usefixtures("more_modules")
+def test_what_an_import_used_is_said_for_a_stage_that_does_not_get_there(
+    case: str,
+    who: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+) -> None:
+    code, is_reached = AFTER_AN_IMPORT[case]
+    later = load(f"def ask():\n    {code}\n", "later")
+    first = load("def use():\n    import needs_all\n", "first")
+    if who == "the stage":
+        record = stage(lambda: (first.use(), later.ask()))
+    elif who == "the host between":
+        watch.before_stages(str(root), str(root / ".scratch"))
+        first.use()
+        record = stage(later.ask)
+    else:
+        stage(first.use)
+        record = stage(later.ask)
+    assert "table.txt" in record["files"]
+    assert "maybe.txt" in record["links"]
+    assert record["dirs"] == ["folder"]
+    assert "TABLE" in record["variables"]
+    used = ("folder", "maybe.txt", "table.txt")
+    assert record["unreached"] == ({} if is_reached else dict.fromkeys(used, ["reads"]))
+    assert record["unreached_variables"] == ({} if is_reached else {"TABLE": ["reads"]})
+
+
+# How a host calls a stage's function, and whether it hands it something of `reads`.
+HANDED = {
+    "ask(reads.text)": True,
+    "ask([reads.text])": True,
+    "ask({'a': reads.text})": True,
+    "ask(one=reads.text)": True,
+    "ask_any(1, reads.text)": True,
+    "ask_any(one=reads.text)": True,
+    "ask(reads)": True,
+    "ask_any(reads)": True,
+    "ask([{'a': ({reads.text},)}])": True,
+    "ask([None] * 1000 + [reads.text])": True,
+    "ask([[reads]])": True,
+    "ask([[reads.Table]])": True,
+    "ask([[sys.modules['puts_it'].hidden]])": True,
+    "ask([functools.partial(print, reads.text)])": True,
+    "ask([*map(float, range(300_000))])": True,  # nobody looks at so much
+    "ask(1)": False,
+    "ask([[1, 'a text', {'a': (sys, print, str)}]] * 2000)": False,
+}
+
+
+@pytest.mark.parametrize("who", ["an earlier stage", "the host between", "the stage"])
+@pytest.mark.parametrize("call", HANDED)
+@pytest.mark.usefixtures("more_modules")
+def test_what_the_host_hands_to_a_stage_is_in_its_hands(
+    call: str,
+    who: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+) -> None:
+    """No name in the stage's own code leads there. The host's code is none of the project's, as
+    the code of this test would be."""
+    later = load("def ask(one): return one\ndef ask_any(*all, **named): return all, named\n", "later")
+    first = load("def use():\n    import needs_all\n", "first")
+    host = load(
+        f"""
+        import functools, sys
+        def asks(later):
+            reads = sys.modules["reads"]
+            return later.{call}
+        """,
+        "host",
+        f"{sys.prefix}/lib/host.py",
+    )
+
+    def asks() -> None:
+        host.asks(later)
+
+    if who == "the stage":
+        record = stage(lambda: (first.use(), asks()))
+    elif who == "the host between":
+        watch.before_stages(str(root), str(root / ".scratch"))
+        first.use()
+        record = stage(asks)
+    else:
+        stage(first.use)
+        record = stage(asks)
+    assert "table.txt" in record["files"]
+    assert ("table.txt" in record["unreached"]) != HANDED[call]
+
+
+@pytest.mark.parametrize("who", ["an earlier stage", "the stage"])
+@pytest.mark.usefixtures("more_modules")
+def test_a_seed_that_an_import_set_is_said(
+    who: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """No module has it, so nothing shows who gets a number from it."""
+    tables = load("""
+        import random
+        def imports(): import has_seeds
+        def asks(): return random.random()
+        def both(): imports(), asks()
+        """)
+    pathlib.Path("has_seeds.py").write_text("import seeds\n")
+    if who != "the stage":
+        stage(tables.imports)
+    record = stage(tables.both if who == "the stage" else tables.asks)
+    del sys.modules["has_seeds"]
+    assert "SEED" in record["variables"]
+    assert record["unreached_variables"] == {"SEED": ["seeds"]}
+
+
+# What a module does as it is imported, and what a stage does that does not get there by a name.
+NOT_ONLY_BY_THE_IMPORT = {
+    "the stage asks too": ("text = open('table.txt').read()", "open('table.txt').read()"),
+    "a library is on the way": ("import one; one.keeps('table.txt')", "1"),
+    "a library calls a function of it": (
+        "text = open('table.txt').read()\ndef gives(): return text\ngives()\n"
+        "import one; one.kept.append(gives)",
+        "one.kept[-1]()",
+    ),
+    "a library has a function of it and calls that": (
+        "text = open('table.txt').read()\ndef gives(): return text\ngives()\n"
+        "import one; one.kept.append(gives)",
+        "one.calls()",
+    ),
+    "a function of another module that keeps it": ("import cached; cached.text()", "cached.text()"),
+    "a thread": (
+        "import threading\ntexts = []\n"
+        "one = threading.Thread(target=lambda: texts.append(open('table.txt').read()))\n"
+        "one.start(); one.join()",
+        "1",
+    ),
+    "a process that it forks": ("text = open('table.txt').read()", "forks()"),
+    "a thread and the import": (
+        "import threading\ntext, texts = open('table.txt').read(), []\n"
+        "one = threading.Thread(target=lambda: texts.append(open('table.txt').read()))\n"
+        "one.start(); one.join()",
+        "1",
+    ),
+    "a module that is gone": ("open('table.txt').read()", "1"),
+}
+
+
+@pytest.mark.parametrize("who", ["an earlier stage", "the stage"])
+@pytest.mark.parametrize("case", NOT_ONLY_BY_THE_IMPORT)
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_what_not_only_an_import_used_counts(
+    case: str,
+    who: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    at_import, does = NOT_ONLY_BY_THE_IMPORT[case]
+    library("one")
+    cached = "import functools\n@functools.cache\ndef text(): return open('table.txt').read()"
+    load(cached, "cached")
+    (root / "reads_late.py").write_text(at_import + "\n")
+    takes_away = "import sys\ndel sys.modules['reads_late']\n" if "gone" in case else ""
+    (root / "has_late.py").write_text(f"import reads_late\n{takes_away}")
+    tables = load(f"""
+        import one, cached, os
+        def forks():
+            if not (child := os.fork()):
+                os._exit(0)
+            os.waitpid(child, 0)
+        def imports(): import has_late
+        def asks(): return {does}
+        def both(): imports(), asks()
+        """)
+    if who != "the stage":
+        stage(tables.imports)
+    record = stage(tables.both if who == "the stage" else tables.asks)
+    for name in ("reads_late", "has_late"):
+        sys.modules.pop(name, None)
+    assert "table.txt" in record["files"]
+    assert record["unreached"] == {}
+
+
+@pytest.mark.usefixtures("more_modules")
+def test_what_an_earlier_stage_read_itself_counts_and_not_only_an_import(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a name of the module"]) + "def asks(): return text\n")
+    first = load("def use():\n    import needs_all\n", "first")
+    stage(tables.use)
+    record = stage(lambda: (first.use(), tables.asks()))
+    assert "table.txt" in record["files"]
+    assert record["unreached"].keys() == {"folder", "maybe.txt"}
+
+
+@pytest.mark.parametrize("is_told_first", [False, True])
+@pytest.mark.usefixtures("more_modules")
+def test_what_c_code_told_later_is_not_said_of_an_import(
+    is_told_first: bool, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Nobody knows for whom it read that."""
+    first = load("def use():\n    import needs_all\n", "first")
+    path = f"{os.getcwd()}/table.txt"
+    works = [first.use, lambda: _stage._hear_path(_stage._running, "r", path)]
+
+    def work() -> None:
+        for one in reversed(works) if is_told_first else works:
+            one()
+
+    for record in (stage(work), stage(lambda: 1)):
+        assert "table.txt" in record["files"]
+        assert record["unreached"].keys() == {"folder", "maybe.txt"}
+
+
+def test_a_thing_from_a_library_is_nothing_of_a_module_that_has_it_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    takes = "from __future__ import annotations\nfrom os import environ\nfrom typing import Optional\n"
+    (root / "takes_too.py").write_text(takes + "level = environ.get('LEVEL')\n")
+    (root / "has_late.py").write_text("import takes_too\n")
+    later = load(takes + "def use():\n    import has_late\ndef asks(): return vars(), 'x'", "later")
+    for record in (stage(later.use), stage(later.asks)):
+        assert record["unreached_variables"] == {"LEVEL": ["takes_too"]}
+    for name in ("takes_too", "has_late"):
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize("who", ["an earlier stage", "the stage"])
+def test_a_helper_that_the_stage_called_before_runs_for_the_import_too(
+    who: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "helper.py").write_text("def ping(one): return one and one()\n")
+    (root / "late.py").write_text(
+        "import helper\ntext = open('table.txt').read()\ndef gives(): return text\nhelper.ping(gives)\n"
+    )
+    (root / "has_late.py").write_text("import late\n")
+    tables = load("""
+        import helper
+        def imports(): import has_late
+        def asks(): helper.ping(None); import has_late
+        """)
+    if who != "the stage":
+        stage(tables.imports)
+    record = stage(tables.asks)
+    assert record["unreached"] == {"table.txt": ["late"]}
+    for name in ("helper", "late", "has_late"):
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize("names", ["", "from collections.abc import Sequence"])
+def test_a_class_that_somebody_tells_python_of_is_no_answer(
+    names: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """`os.environ.get` is code of the module that has `Sequence`, which changes with that, and
+    many a library on the way to it has that class among its names."""
+    host = load(f"{names}\ndef calls(work): return work()\n", "host", f"{sys.prefix}/lib/host.py")
+    (root / "takes_level.py").write_text("import os\nlevel = os.environ.get('LEVEL')\n")
+    (root / "has_level.py").write_text("import takes_level\n")
+    later = load("""
+        import collections.abc
+        class Row: pass
+        def imports(): import has_level; collections.abc.Sequence.register(Row)
+        def asks(): return 1
+        """, "later")
+    for work in (later.imports, later.asks):
+        record = stage(functools.partial(host.calls, work))
+        assert record["unreached_variables"] == {"LEVEL": ["takes_level"]}
+    for name in ("takes_level", "has_level"):
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize("is_called", [True, False])
+def test_a_helper_that_ran_for_an_import_counts_as_the_stage_calls_it(
+    is_called: bool, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The stage names the helper alone, and the helper names the module that read the table. Python
+    tells of a code twice in its first stage, so the import calls it twice."""
+    (root / "deep.py").write_text("text = open('table.txt').read()\n")
+    (root / "helper.py").write_text("import deep\ndef gives(): return len(deep.text)\n")
+    (root / "late.py").write_text("import helper\nhelper.gives()\nhelper.gives()\n")
+    tables = load(f"""
+        def asks():
+            import helper, late
+            return helper.gives{"()" if is_called else ".__name__"}
+        """)
+    record = stage(tables.asks)
+    assert "table.txt" in record["files"]
+    assert record["unreached"] == ({} if is_called else {"table.txt": ["deep"]})
+    for name in ("deep", "helper", "late"):
+        del sys.modules[name]
+
+
+def test_what_ran_for_an_import_is_made_heard_once(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """And not again with each further import of the stage."""
+    names = [f"plain_{number}" for number in range(20)]
+    for name in names:
+        (root / f"{name}.py").write_text("def makes(): return 1\nmakes()\n")
+    tables = load(f"def imports():\n    import {', '.join(names)}\n")
+    again = list[types.CodeType]()
+    monkeypatch.setattr(_reach.heard, "hears_again", again.extend)
+    stage(tables.imports)
+    assert sum(code.co_name == "makes" for code in again) == len(names)
+    for name in names:
+        del sys.modules[name]
+
+
+def test_a_variable_with_the_name_of_a_file_is_not_that_file(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "TABLE").write_text("a text")
+    (root / "reads_same.py").write_text("text = open('TABLE').read()\n")
+    (root / "has_same.py").write_text("import reads_same\n")
+    later = load("""
+        import os
+        def imports(): import has_same
+        def asks(): return os.environ.get("TABLE")
+        """, "later")
+    stage(later.imports)
+    record = stage(later.asks)
+    assert "TABLE" in record["files"]
+    assert "TABLE" in record["variables"]
+    assert record["unreached"] == {"TABLE": ["reads_same"]}
+    assert record["unreached_variables"] == {}
+    for name in ("reads_same", "has_same"):
+        del sys.modules[name]
+
+
+def test_what_very_many_modules_used_counts_for_each_stage(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """A long worker that makes modules anew does not keep the names of them all."""
+    later = load("def asks(): return 1", "later")
+    names = [f"one_{number}" for number in range(_stage._MOST_IMPORTERS + 2)]
+    for name in names:
+        (root / f"{name}.py").write_text("import os\ntext = os.environ.get('TABLE')\n")
+        first = load(f"def imports(): import {name}", "first")
+        stage(first.imports)
+        if name == names[5]:
+            assert len(stage(later.asks)["unreached_variables"]["TABLE"]) == 6
+    record = stage(later.asks)
+    assert "TABLE" in record["variables"]
+    assert record["unreached_variables"] == {}
+    assert "TABLE" not in _stage._earlier.importers
+    for name in names:
+        del sys.modules[name]
+
+
+@pytest.mark.usefixtures("modules")
+def test_a_short_text_under_another_name_is_said(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Python has the same one for all, so nobody can tell from where a module took it."""
+    pathlib.Path("short.py").write_text("text = open('table.txt').read()[:1]\n")
+    pathlib.Path("has_short.py").write_text("from short import text\nfrom short import text as mine\n")
+    tables = load("""
+        def asks_same():
+            import has_short
+            return has_short.text
+        def asks_other():
+            import has_short
+            return has_short.mine
+        """)
+    assert stage(tables.asks_same)["unreached"] == {}
+    assert stage(tables.asks_other)["unreached"] == {"table.txt": ["short"]}
+    for name in ("short", "has_short"):
+        del sys.modules[name]
 
 
 def test_that_a_module_is_in_its_package_now_is_no_news(

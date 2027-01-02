@@ -114,6 +114,14 @@ class Heard:
     def hears_lines(self, code: types.CodeType) -> None:
         self._hears(code, _STARTS | _EVENTS.LINE)
 
+    def hears_again(self, codes: list[types.CodeType]) -> None:
+        """As if they had not run yet in this stage."""
+        with contextlib.suppress(ValueError):  # another thread gave the tool up in between
+            for code in codes:
+                if events := sys.monitoring.get_local_events(self._known, code):
+                    self._hears(code, 0)
+                    self._hears(code, events)
+
     def _takes_tools(self) -> bool:
         tools = sys.monitoring
         free = [one for one in _FREE if tools.get_tool(one) is None][:2]

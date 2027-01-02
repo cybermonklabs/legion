@@ -13,7 +13,6 @@ import sys
 import threading
 import types
 from collections.abc import Callable, Iterable, Mapping, Set
-from importlib.machinery import ModuleSpec
 from typing import Any, NamedTuple
 
 from incremental_watch._hooks import IMPORTS, behind
@@ -26,6 +25,7 @@ from incremental_watch._things import (
     State,
     address,
     change,
+    is_being_imported,
     names_in,
     names_of,
     state,
@@ -43,7 +43,8 @@ _KEEP_NOTHING = (
 _HOLD_NO_ANSWER = tuple(
     os.path.join(STANDARD_LIBRARY[1], name)
     for name in (
-        *("_compression.py", "bz2.py", "codecs.py", "configparser.py", "contextlib.py", "csv.py"),
+        *("_collections_abc.py", "_compression.py", "bz2.py", "codecs.py", "configparser.py"),
+        *("contextlib.py", "csv.py"),
         *("concurrent/", "encodings/", "fnmatch.py", "functools.py", "glob.py", "gzip.py"),
         *("importlib/resources/", "json/", "logging/", "lzma.py", "pathlib/", "pickle.py", "re/"),
         *("runpy.py", "shutil.py", "sqlite3/", "subprocess.py", "tarfile.py", "tempfile.py"),
@@ -56,6 +57,9 @@ _LIBRARIES_HOLD_NO_ANSWER = ("-packages/PIL/Image.py",)
 _SETS_LOGGERS = os.path.join(STANDARD_LIBRARY[1], "logging/config.py")
 _HOST, _LIBRARY, _PROJECT, _PYTHON, _SETS, _OTHER = 1, 2, 3, 4, 5, 6
 _NOBODY = frozenset[int]()
+# Beside the names of modules: the stage's own code asked too, or nobody can tell who did, which is
+# as a module that is gone: each stage reaches it.
+_OWN, _ANYBODY = "", "*"
 
 
 class _Askers(NamedTuple):
@@ -65,6 +69,9 @@ class _Askers(NamedTuple):
     lines: set[tuple[int, int]]  # where each of them is, by the address of its names
     # The project's modules that are being imported, or in another thread whatever an import started.
     imports: set[int]
+    # What the innermost of them is called, and each that it called on the way, which can keep it too.
+    # Nothing in another thread: who started that, nobody knows.
+    importers: set[str]
     kept_for_all: set[int]  # libraries that are being imported, and one that keeps what it reads
     way: list[types.FrameType]
 
@@ -93,8 +100,11 @@ class Kept:
         self._kinds: dict[int, tuple[int, Space]] = {}
         self._new: dict[int, Space] = {}  # the project's modules that were imported
         self._names_of_new: set[str] = set()
-        self._for_imports: set[str] = set()  # what was looked at for that
-        self._variables_for_imports: set[str] = set()
+        # What was looked at for that, and by which modules.
+        self._for_imports: dict[str, set[str]] = {}
+        self._variables_for_imports: dict[str, set[str]] = {}
+        self._variables_asked: set[str] = set()
+        self._told: set[str] = set()  # what C code or a program used, and nobody knows for whom
         self._thread = 0
         self._threads: Set[int] = _NOBODY  # as the stage began
         self._threads_of_imports: Set[int] = _NOBODY  # which go on
@@ -122,6 +132,8 @@ class Kept:
         self._names_of_new.clear()
         self._for_imports.clear()
         self._variables_for_imports.clear()
+        self._variables_asked.clear()
+        self._told.clear()
         self._thread = threading.get_ident()
         self._looked.clear()
         self._threads = sys._current_frames().keys()
@@ -161,18 +173,8 @@ class Kept:
         what the import system gives is in the modules. A function that keeps its answers and runs
         in another thread as the look is made can have it too, through the one that looks."""
         askers = self._on_the_way(frame, own)
-        if askers.imports:
-            self._for_imports.add(path)
-        if askers.kept_for_all:
-            self._kept_for_all.add(path)
-        self._askers[path] = self._askers.get(path, _NOBODY) | askers.libraries
-        if askers.lines:
-            self._lines.setdefault(path, set()).update(askers.lines)
-        if askers.libraries and threading.get_ident() != self._thread:
-            self._by_others.setdefault(path, set()).update(askers.libraries)
-        if beside := self._beside_the_look(own):
-            self._lines.setdefault(path, set()).update(beside)
-            self._beside_of.setdefault(path, set()).update(at for at, _ in beside)
+        _note_importer(self._for_imports, path, askers, is_first=path not in self._askers)
+        self._note_libraries(path, askers, own)
         way = askers.way
         place = tuple((address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
         known = self._places.setdefault(path, {place})
@@ -182,11 +184,23 @@ class Kept:
             else:
                 known.clear()
 
+    def _note_libraries(self, what: str, askers: _Askers, own: tuple[str, ...]) -> None:
+        if askers.kept_for_all:
+            self._kept_for_all.add(what)
+        self._askers[what] = self._askers.get(what, _NOBODY) | askers.libraries
+        if askers.lines:
+            self._lines.setdefault(what, set()).update(askers.lines)
+        if askers.libraries and threading.get_ident() != self._thread:
+            self._by_others.setdefault(what, set()).update(askers.libraries)
+        if beside := self._beside_the_look(own):
+            self._lines.setdefault(what, set()).update(beside)
+            self._beside_of.setdefault(what, set()).update(at for at, _ in beside)
+
     def is_asked_as(self, folder: str, module: str, path: str) -> None:
         """Whoever looked for the module there looked for this file, and the module has that too."""
         name = f"{folder}/{module}"
         if module in self._names_of_new or name in self._for_imports:
-            self._for_imports.add(path)
+            self._for_imports[path] = {_ANYBODY}
         if name in self._askers:
             self._askers[path] = self._askers.get(path, _NOBODY) | self._askers[name]
             self._lines.setdefault(path, set()).update(self._lines.get(name, ()))
@@ -199,17 +213,20 @@ class Kept:
     def asked_for_variable(
         self, name: str, frame: types.FrameType | None, own: tuple[str, ...]
     ) -> None:
-        if self._on_the_way(frame, own).imports:
-            self._variables_for_imports.add(name)
+        askers, is_first = self._on_the_way(frame, own), name not in self._variables_asked
+        self._variables_asked.add(name)
+        _note_importer(self._variables_for_imports, name, askers, is_first=is_first)
+        if askers.imports:
+            self._note_libraries(name, askers, own)
 
     def _on_the_way(self, frame: types.FrameType | None, own: tuple[str, ...]) -> _Askers:
-        kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), [])
+        kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), set(), [])
         # Who started another thread is not to be seen from there.
         if (thread := threading.get_ident()) != self._thread:
             self._looked.add(thread)
             askers.imports.update(self._threads_of_imports)
             askers.imports.update(
-                address(one) for one in self._spaces().values() if _is_being_imported(one)
+                address(one) for one in self._spaces().values() if is_being_imported(one)
             )
         while frame is not None:
             space = frame.f_globals
@@ -225,7 +242,7 @@ class Kept:
             if kind == _LIBRARY:
                 askers.libraries.add(at)
                 askers.lines.add((at, frame.f_lineno or 0))
-                is_in_import = _is_being_imported(space)
+                is_in_import = is_being_imported(space)
                 if is_in_import:
                     askers.kept_for_all.add(at)
                 if at not in self._libraries:
@@ -233,8 +250,11 @@ class Kept:
                 self._asking.add(at)
             elif kind == _SETS:
                 askers.kept_for_all.add(at)
-            elif kind == _PROJECT and _is_being_imported(space):
-                askers.imports.add(at)
+            elif kind == _PROJECT:
+                if not askers.imports:  # in another thread there are some from the start
+                    askers.importers.add(str(space.get("__name__")))
+                if is_being_imported(space):
+                    askers.imports.add(at)
             frame = frame.f_back
         self._ways |= askers.lines
         return askers
@@ -297,7 +317,7 @@ class Kept:
             self._threads_of_imports |= (
                 sys._current_frames().keys() - self._threads - {self._thread}
             )
-            self._for_imports.add(whole(file))
+            self._for_imports[whole(file)] = {_ANYBODY}
             self._new[at] = space
             self._names_of_new.add(name)
             self._reach.imported(space)
@@ -307,6 +327,27 @@ class Kept:
     def is_for_import(self, variable: str) -> bool:
         """Whether a module of the project asked for it as it was imported."""
         return variable in self._variables_for_imports
+
+    def importers(self, what: str, *, is_left: bool = False) -> Set[str]:
+        """The modules of the project whose import alone asked for this path or variable: none where
+        somebody else did too, a library can hold it, or nobody can tell. With `is_left`, those for
+        whose import it is left to later stages, whether the stage's own code asked too or not."""
+        names = self._for_imports.get(what) or self._variables_for_imports.get(what)
+        if not names or (_OWN in names and not is_left):
+            return frozenset()
+        if what in self._told:
+            return frozenset()
+        return frozenset() if self.is_in_a_library(what) else names - {_OWN}
+
+    def asked_for_imports(self) -> Set[str]:
+        return self._for_imports.keys() | self._variables_for_imports.keys()
+
+    def is_told(self, path: str) -> None:
+        """By C code or a program."""
+        self._told.add(path)
+
+    def reaches(self, modules: Set[str]) -> Set[str]:
+        return self._reach.reaches(modules)
 
     def names_of_new(self) -> set[Name]:
         """The project's modules that the stage imported, each as whatever name in it."""
@@ -424,6 +465,17 @@ class Kept:
         return self._modules
 
 
+def _note_importer(
+    asked: dict[str, set[str]], what: str, askers: _Askers, *, is_first: bool
+) -> None:
+    """`is_first`: whether nobody in this stage asked for it before."""
+    if askers.imports:
+        names = asked.setdefault(what, set() if is_first else {_OWN})
+        names.update(askers.importers or {_ANYBODY})
+    elif what in asked:
+        asked[what].add(_OWN)
+
+
 def _is_one_place(one: _Place, other: _Place, way: list[types.FrameType]) -> bool:
     """Python has the condition of a `while` twice, for its first turn and for all others. `way` has
     the calls of `other`."""
@@ -435,11 +487,6 @@ def _is_one_place(one: _Place, other: _Place, way: list[types.FrameType]) -> boo
             if where[first // 2 :][:1] != [where[second // 2]] or None in where[second // 2]:
                 return False
     return True
-
-
-def _is_being_imported(space: Space) -> bool:
-    spec = space.get("__spec__")
-    return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
 def _of_sent() -> dict[int, object]:

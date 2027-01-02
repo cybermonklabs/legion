@@ -23,6 +23,10 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
   name is a capital in counts only where it was set then: `echo $level`;
 - what an earlier stage of the same process read and left in C code, or in a library that got it
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
+- what a module of the project used as it was imported, and set something by it that lies outside of
+  the module, for a stage whose own code gets at nothing of that module:
+  `random.seed(int(os.environ["SEED"]))` in `seeds.py`, then `random.random()` in the stage. The
+  record has such a use, and `unreached` or `unreached_variables` says by which modules;
 - where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
 - the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it.
   Only `missed_in` says so, for a host that has the code of the stage in a pickle;
@@ -53,6 +57,8 @@ Nothing names these:
   assignment counts whatever came out, but not one that did not run;
 - the same where one line assigns it to more than ten things, for those after the tenth:
   `for row in tables.rows: row.level = level`;
+- what a library read in an earlier stage and did no more with than to tell a class of another
+  module: `if wanted: Sequence.register(Row)`, and then `isinstance(row, Sequence)` in a later one;
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
   is that too, also where it lies in the project. And so is the code of an installed library, edited
   in place or in another version: whether that starts a stage is up to the host;

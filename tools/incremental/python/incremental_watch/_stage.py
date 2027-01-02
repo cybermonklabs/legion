@@ -24,7 +24,7 @@ import threading
 import time
 import types
 import zipimport
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence, Set
 from typing import NamedTuple, TypedDict
 
 import incremental_watch._c_code as _c_code
@@ -108,6 +108,14 @@ class Record(TypedDict):
     earlier_unseen: list[str]
     """Those of `earlier_missed` of which nothing says that this stage has anything of it: a library
     could have kept something that an earlier stage used. Each later stage of the process says so."""
+    unreached: dict[str, list[str]]
+    """Those of `files`, `links` and `dirs` for which only modules of the project asked,
+    as they were imported, and this stage's own code got at none of these modules: each with their
+    names. So nothing says that the stage has anything of it. But such a module can have set
+    something outside of itself by it, as `random.seed(int(os.environ["SEED"]))`. A host that runs
+    nothing for a change of one of these has to say so."""
+    unreached_variables: dict[str, list[str]]
+    """The same of `variables`: a file can have the name of one."""
     missed_lines: list[str]
     """Those of `missed` about the number of a line of source. To a host that runs nothing for an edit
     which only moves lines they say nothing new."""
@@ -312,6 +320,9 @@ class Seen:
         self.since: dict[str, int] = {}
         # What a process that goes on used before its begin, with a moment before that.
         self.used_before: dict[str, int] = {}
+        # For earlier ones, each path and variable for which only modules of the project asked as they
+        # were imported, and these modules. For a stage that runs, `_kept` has that.
+        self.importers: dict[str, Set[str]] = {}
         # For earlier ones, what no module shows, and whether it is the content of a file.
         self.unseen: dict[str, bool] = {}
         self.began = self.ended = time.time_ns()
@@ -402,8 +413,23 @@ class Seen:
     def size(self) -> int:
         return len(self.reads) + len(self.links) + len(self.lists)
 
+    def has(self, what: str) -> bool:
+        used = self.reads, self.links, self.lists, self.variables
+        return any(what in one for one in used)
+
+    def comes_from(self, what: str, importers: Set[str]) -> None:
+        """Before it is put here: the modules whose import alone asked for it, if that is so."""
+        if what in self.importers or not self.has(what):
+            both = self.importers.get(what, frozenset()) | importers
+            if importers and len(both) <= _MOST_IMPORTERS:
+                self.importers[what] = both
+                return
+        self.importers.pop(what, None)
+
     def take_over(self, other: Seen) -> None:
         """What that one used counts here too, as that one saw it."""
+        for what in {*other.importers, *filter(other.has, self.importers)}:
+            self.comes_from(what, other.importers.get(what, frozenset()))
         both = self, other
         self.hollow = {
             path
@@ -1893,6 +1919,7 @@ def _hear_path(
     """`is_link`: for a look at what is at the path itself, and not where a link there leads."""
     if _places.is_installed(path + "/"):
         return
+    _kept.is_told(path)
     if path.endswith("-shm") and path[:-4] + "-wal" in seen.reads:
         seen.indexes.add(path)  # of what SQLite reads there, and readers write into it
         return
@@ -2151,6 +2178,21 @@ def _outlast_own_change(seen: Seen) -> None:
         seen.ended = time.time_ns()
 
 
+def _unreached(seen: Seen, used: Set[str]) -> dict[str, list[str]]:
+    before = _earlier
+    asked = (before.importers.keys() | _kept.asked_for_imports()) & used
+    if not asked or seen.has_forked:
+        return {}
+    found = dict[str, Set[str]]()
+    for what in asked - seen.changed() - seen.named_in - before.named_in:
+        by = [_kept.importers(what)] if seen.has(what) else []
+        by += [before.importers.get(what, frozenset())] if before.has(what) else []
+        if by and all(by):
+            found[what] = frozenset[str]().union(*by)
+    reached = _kept.reaches(frozenset[str]().union(*found.values())) if found else frozenset[str]()
+    return {what: sorted(by) for what, by in sorted(found.items()) if reached.isdisjoint(by)}
+
+
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     before = _earlier
     counts = _Counts(seen, outs, _files)
@@ -2240,6 +2282,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             if is_own and there(path, follow=False) is not None:
                 made_in[folder or "/"].append(name)
     asked = {**seen.variables, **before.variables, "TZ": None}  # the C library reads `TZ` itself
+    unreached = _unreached(seen, {*files, *links, *dirs, *(asked.keys() - _OF_A_SESSION)})
     own = {*seen.reads, *seen.links, *seen.lists, *seen.again}
     earlier_missed = [_BEFORE_IT.format(said) for said in before.missed if said not in seen.missed]
     known = {*own, *before.reads, *before.links, *before.lists, *asked}
@@ -2304,6 +2347,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "earlier_searched": sorted(before.searched - seen.searched),
         "earlier_missed": earlier_missed,
         "earlier_unseen": earlier_unseen,
+        "unreached": {short(what): by for what, by in unreached.items() if what[:1] == "/"},
+        "unreached_variables": {what: by for what, by in unreached.items() if what[:1] != "/"},
         "missed_lines": [one for one in (_LINE, _BEFORE_IT.format(_LINE)) if one in missed],
         "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
         "named": sorted((seen.named_in | before.named_in) - _OF_A_SESSION),
@@ -2747,6 +2792,8 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     global _earlier
     counts = _Counts(seen, outs, frozenset())
     of_libraries = seen.variables.keys() - seen.of_project - seen.named_in
+    for name in of_libraries:
+        _earlier.comes_from(name, frozenset())
     _earlier.variables.update(dict.fromkeys(of_libraries))
     used = _Used(
         [(what, list(filter(counts, getattr(seen, what)))) for what in ("reads", "links", "lists")],
@@ -2779,10 +2826,15 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
             return is_kept
         return is_unknown_left and path not in _files and path not in _dirs
 
-    _put(_earlier, seen, used.paths, is_left)
-    if is_some or new:
-        asked = used.asked if is_some else [one for one in used.asked if _kept.is_for_import(one)]
-        _put_more(_earlier, seen, used._replace(asked=asked))
+    def left_by(what: str) -> Set[str]:
+        return _kept.importers(what, is_left=True)
+
+    _put(_earlier, seen, used.paths, is_left, left_by)
+    if is_some:
+        _put_more(_earlier, seen, used)
+    elif new:
+        asked = [one for one in used.asked if _kept.is_for_import(one)]
+        _put_more(_earlier, seen, used._replace(asked=asked), left_by)
     if not is_some:
         _earlier.unseen.update(dict.fromkeys(used.asked, False))
     names, things = by_name
@@ -2807,6 +2859,8 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     return handed
 
 
+# Where more modules asked for the same as they were imported, it counts for each stage.
+_MOST_IMPORTERS = 100
 # Of those that left something by a name: each costs time at the end of each stage, and memory.
 _MOST_LEFT, _MOST_PATHS = 100, 200_000
 
@@ -2823,12 +2877,19 @@ class _Used(NamedTuple):
     unheard: list[str]
 
 
-def _put(earlier: Seen, seen: Seen, paths: Paths, is_left: Callable[[str], bool | None]) -> None:
+def _put(
+    earlier: Seen,
+    seen: Seen,
+    paths: Paths,
+    is_left: Callable[[str], bool | None],
+    importers: Callable[[str], Set[str]],
+) -> None:
     """Of what is not left, `earlier` has only the names, but for what the stage declared."""
     for what, counted in paths:
         found, left = getattr(seen, what), getattr(earlier, what)
         for path in counted:
             if is_left(path):
+                earlier.comes_from(path, importers(path))
                 if found is seen.reads and path in seen.hollow and path not in left:
                     earlier.hollow.add(path)
                 elif found is seen.reads and path not in seen.hollow:
@@ -2847,15 +2908,20 @@ def _put(earlier: Seen, seen: Seen, paths: Paths, is_left: Callable[[str], bool 
 
 
 def _put_all(earlier: Seen, seen: Seen, used: _Used) -> None:
-    _put(earlier, seen, used.paths, lambda path: True)
+    _put(earlier, seen, used.paths, lambda path: True, _kept.importers)
     for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
         left.update(dict.fromkeys(given))
         for path in given:
+            earlier.importers.pop(path, None)
             earlier.since.setdefault(path, seen.began)
     _put_more(earlier, seen, used)
 
 
-def _put_more(earlier: Seen, seen: Seen, used: _Used) -> None:
+def _put_more(
+    earlier: Seen, seen: Seen, used: _Used, importers: Callable[[str], Set[str]] | None = None
+) -> None:
+    for name in used.asked:
+        earlier.comes_from(name, (importers or _kept.importers)(name))
     earlier.ways.update(seen.ways)
     earlier.before_python.update(seen.before_python)
     earlier.variables.update(dict.fromkeys(used.asked))

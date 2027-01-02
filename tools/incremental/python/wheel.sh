@@ -18,7 +18,7 @@
 #                       Default: ~/.cache/incremental-python/glibc-2.28-<machine>.
 #   CARGO_TARGET_DIR    as for cargo. Default: target beside this file.
 #
-# The version is the crate's with the commit as a local part, 0.2.1+g<first 12 of the commit>: no index takes a local version,
+# The version is the crate's with the commit as a local part, 0.2.2+g<first 12 of the commit>: no index takes a local version,
 # so a requirement of exactly that version is met by this wheel alone. With --plain it is the crate's alone, as an index wants it;
 # the commit then has to be given (INCREMENTAL_COMMIT) or the checkout has to be clean. At the end the script checks what the wheel holds: the
 # module and the package give one revision (`revision()`, `incremental_watch/_revision.py`), the package is every file of the

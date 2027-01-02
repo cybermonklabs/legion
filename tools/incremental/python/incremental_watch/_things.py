@@ -18,6 +18,7 @@ import types
 import weakref
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+from importlib.machinery import ModuleSpec
 from typing import Any, NamedTuple
 
 type Space = Mapping[Any, Any]
@@ -58,10 +59,14 @@ class TooMuchError(Exception):
 
 class Things:
     """The names and the things to which somebody can get, as they are now. `is_followed` says of a
-    class by its module whether a stage can leave something in it."""
+    class by its module whether a stage can leave something in it. With `is_of_one_module`, what
+    somebody told a class of another module, such as `Sequence`, is no news of this one."""
 
-    def __init__(self, is_followed: Callable[[object], bool]) -> None:
+    def __init__(
+        self, is_followed: Callable[[object], bool], *, is_of_one_module: bool = False
+    ) -> None:
         self._is_followed = is_followed
+        self._is_of_one_module = is_of_one_module
         self.names: dict[Name, int] = {}  # the address of the value, of each that has one
         self.holds: dict[int, object] = {}  # what is in each thing that can change in its place
         self.modules: list[types.ModuleType] = []  # those in things; nobody follows them here
@@ -172,6 +177,8 @@ class Things:
         if kind is CACHED:
             return CACHED.cache_info(value).misses
         if issubclass(kind, type) and type(names_of(value).get("_abc_impl")) is _ABSTRACT:
+            if self._is_of_one_module and not self._is_followed(module_of(value)):
+                return None
             return frozenset(map(address, abc._get_dump(value)[0]))  # those that it was told
         if type(_of_kind(kind, "__buffer__")) is not types.WrapperDescriptorType:
             if not kind.__flags__ & _LEADS_ON:
@@ -225,8 +232,26 @@ def _answers(value: Any) -> list[Any]:
     return found
 
 
+def is_being_imported(space: Space) -> bool:
+    spec = space.get("__spec__")
+    return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
+
+
+def is_shared(value: Any) -> bool:
+    """Whether Python can have one such thing for many who made it, such as a short text."""
+    kind = type(value)
+    if kind is str:
+        return len(value) < 2 or sys._is_interned(value)
+    if kind is int:
+        return -5 <= value <= 256
+    if kind in (bytes, tuple, frozenset):
+        return len(value) < 2
+    return value is None or value is ... or kind is bool
+
+
 def all_in(space: Space) -> list[str]:
-    return [name for name in list(space) if not str(name).startswith("__")]
+    """But for those of the module itself, as `__file__`."""
+    return [name for name in list(space) if not (str(name)[:2] == str(name)[-2:] == "__")]
 
 
 def is_part(module: types.ModuleType, package: object, name: object) -> bool:
@@ -257,7 +282,7 @@ def state(space: Space) -> State:
     """To be compared with a later one. Of the classes only its own ones are followed, and a module
     that the import system put into its package is no change of that."""
     name = space.get("__module__", space.get("__name__"))
-    things = Things(lambda module: module == name)
+    things = Things(lambda module: module == name, is_of_one_module=True)
     try:
         modules = things.look_at(space, all_in(space))
     except TooMuchError:
