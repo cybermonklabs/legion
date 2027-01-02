@@ -9,12 +9,12 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { AgentStateRow, Ask } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -24,7 +24,6 @@ import {
 } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { AgentStateRow, Ask } from "../../api/types";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type PreparedSend, useComposerSend } from "../conversation/useComposerSend";
 import { AskCard } from "../inbox/AskCard";

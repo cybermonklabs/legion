@@ -1,4 +1,14 @@
 import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  IssueSummary,
+  StatusChangeAnswer,
+  UpdateIssueInput,
+  UserIssueState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +23,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -23,16 +32,6 @@ import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
-import type {
-  Issue,
-  IssueChild,
-  IssueCoverage,
-  IssueDetails,
-  IssueSummary,
-  StatusChangeAnswer,
-  UpdateIssueInput,
-  UserIssueState,
-} from "../../../api/types";
 import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
