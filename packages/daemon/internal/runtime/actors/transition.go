@@ -198,7 +198,7 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	if prior.Phase != SleepResuming {
 		// A refused resume puts back what the record held before it, also when a later daemon finishes it from the
 		// record: so the resume's record keeps that.
-		begun := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Transition: transitionID("resume"), Phase: SleepResuming}
+		begun := Sleep{Transition: transitionID("resume"), Phase: SleepResuming}
 		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, begun)
 		if err != nil {
 			return nil, owner, fmt.Errorf("record the resume of actor %s: %w", owner.Name, err)
