@@ -276,6 +276,7 @@
           "^packages/dispatch/web/src/features/issue-page/statement-rules\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/target-naming\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/timeline/Timeline\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/timeline/milestone-entry\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/waiting\\.ts$",
           "^packages/dispatch/web/src/features/issue-threads/MessageBox\\.tsx$",
           "^packages/dispatch/web/src/features/issue-threads/NewMessageThread\\.tsx$",
