@@ -190,7 +190,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 				was := blocksOf(t, document, "b")
 				var room roomtext.Room
 				if !test.none {
-					text := textOf(t, codec, 4, was)
+					text := textOf(t, new(asked).of(codec), 4, was)
 					if test.from != nil {
 						test.from(text)
 					}
@@ -224,7 +224,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 					t.Errorf("the codec wrote %q and read %d pieces, want %q and %d", asks.written(), len(asks.pieces), test.writes, test.reads)
 				}
 				if made.Document.Layout != nil {
-					assertSameText(t, made, textOf(t, codec, 7, now))
+					assertSameText(t, made, textOf(t, new(asked).of(codec), 7, now))
 				}
 				if !room.Publish(made) || room.Newest() != made {
 					t.Error("the room does not hold the new text")

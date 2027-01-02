@@ -64,7 +64,7 @@ func TestASavedTextIsReadOnceAndWritesNothing(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, written by %s, read by %s, same %v", name, writer, reader, same), func(t *testing.T) {
 						t.Parallel()
 						now := tree(blocksOf(t, nested, "b"))
-						text := textOf(t, wrote, 3, now)
+						text := textOf(t, new(asked).of(wrote), 3, now)
 						saved := savedAs(text, now, same)
 						if step := roomtext.Behind(saved, standFor(now)); !step.Reads() || step.Whole() || step.Current() {
 							t.Fatalf("the step reads %v, is whole %v and current %v, want a step that reads", step.Reads(), step.Whole(), step.Current())

@@ -53,6 +53,7 @@ func saveDocument(t *testing.T, writer doctext.Codec, markdown string, edit bloc
 		t.Fatalf("the version holds %q, and the document reads %q", latest, saved.markdown)
 	}
 	saved.versions = storedVersions(t, saved.database, saved.artifactID)
+	closeDocumentRoom(t, service, saved.artifactID)
 	return saved
 }
 
@@ -144,12 +145,8 @@ func TestOpeningAnUneditedDocumentWritesNoBlocks(t *testing.T) {
 					saved.assertNoNewVersion(t, service)
 					assertNothingWritten(t, service)
 
-					text := peer.text("Last ")
-					peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Typed. ", nil) })
-					last := map[bool]string{true: "Typed. Last [d] words.\n", false: "Typed. Last \\[d] words.\n"}[codec == doctext.Go()]
-					at := strings.Index(saved.markdown, "Last ")
-					rest := saved.markdown[at+strings.Index(saved.markdown[at:], "\n")+1:]
-					want := saved.markdown[:at] + last + rest
+					peer.typeAt("Last ", "Typed. ")
+					want := saved.withTyped(codec)
 					if markdown, _, err := service.TextWithBlocks(t.Context(), saved.artifactID); err != nil || markdown != want {
 						t.Errorf("after a change of the last words the document reads\n%s\n(%v), want\n%s", markdown, err, want)
 					}
