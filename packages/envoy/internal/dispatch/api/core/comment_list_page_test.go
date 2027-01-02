@@ -50,6 +50,9 @@ func TestACommentListPageEncodesItsCutOfTheRows(t *testing.T) {
 				if gzipped != (compressed && expected.Len() >= wirekit.CompressibleMinimum) {
 					t.Fatalf("%s: gzip=%t for %d bytes", what, gzipped, expected.Len())
 				}
+				if fitted := cap(bytes.Clone(body)); cap(body) > fitted {
+					t.Errorf("%s: the page's %d bytes hold an array of %d, want at most %d", what, len(body), cap(body), fitted)
+				}
 				if gzipped {
 					reader, err := gzip.NewReader(bytes.NewReader(body))
 					if err != nil {

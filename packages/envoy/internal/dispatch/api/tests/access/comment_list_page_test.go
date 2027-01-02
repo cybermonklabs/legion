@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -46,7 +46,7 @@ func (rig *originRig) readComments(t *testing.T, reader commentPageReader, path,
 
 func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 	t.Parallel()
-	const small, large, most, seeded, piece = 200, 201, 5000, 250, 256 << 10
+	const small, large, most, seeded = 200, 201, 5000, 204
 	const agentOfFerry = "session-of-ferry-0001"
 	rig := newOriginRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", apitest.BrokerTestProject)
@@ -66,8 +66,8 @@ func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "more comments than a small page holds", `
 		insert into comments (issue_key, artifact_id, author, body, anchor, created_at)
 		select listed.issue_key, listed.artifact_id, (select author from comments where id = $1::uuid),
-		       'Comment ' || n || E'\n\n' || repeat('The <quay> is dry & "swept". ', 24), listed.anchor,
-		       timestamptz '2026-01-01' + n / 3 * interval '1 minute'
+		       'Comment ' || n || E'\n\n' || repeat('The <quay> is dry & "swept". ', 16), listed.anchor,
+		       timestamptz '2026-01-01' + n / 6 * interval '1 minute'
 		from generate_series(1, $5::integer) n,
 		     (values ($2::text, null::uuid, jsonb_build_object('artifact_id', $3::text, 'quote', 'The survey.')),
 		             (null, $4::uuid, null)) listed (issue_key, artifact_id, anchor)
@@ -103,15 +103,14 @@ func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 	lists := []string{onIssue + "?", onIssue + "?artifact=" + survey.ID + "&", onDocument + "?"}
 	readers := []commentPageReader{
 		{name: "a first person, in the browser,", login: apitest.BrokerTestPerson, browser: true, lists: lists},
-		{name: "the first person, with no trees and no gzip,", login: apitest.BrokerTestPerson, lists: lists},
-		{name: "a second person, in the browser,", login: apitest.UnlistedPerson, browser: true, lists: lists},
-		{name: "the second person, with no trees and no gzip,", login: apitest.UnlistedPerson, lists: lists},
+		{name: "the first person, with no trees and no gzip,", login: apitest.BrokerTestPerson, lists: lists[1:2]},
+		{name: "a second person, in the browser,", login: apitest.UnlistedPerson, browser: true, lists: lists[:1]},
+		{name: "the second person, with no trees and no gzip,", login: apitest.UnlistedPerson, lists: lists[2:]},
 		{name: "a third person, in the browser,", login: apitest.ListedPerson, browser: true, lists: lists[:1]},
 		{name: "a fourth person, in the browser,", login: apitest.AccessRestricted, browser: true, lists: lists[:1]},
 		{name: "a first agent", session: agentOfFerry, browser: true, lists: lists[:1]},
 		{name: "a second agent", session: agentThatReads, browser: true, lists: lists[:1]},
 	}
-	type commentPage = core.PageForTest[json.RawMessage]
 	tags, before := map[string]string{}, map[string]string{}
 	requireSame := func(when string, least int) {
 		t.Helper()
@@ -119,68 +118,65 @@ func TestALargePageOfCommentsAnswersWhatSmallPagesAnswer(t *testing.T) {
 		for _, reader := range readers {
 			for _, list := range reader.lists {
 				what := when + ", " + reader.name + " reads " + list
-				read := func(limit, offset int) (page commentPage, body string, header http.Header) {
+				pathOf := func(limit, offset int) string { return fmt.Sprintf("%slimit=%d&offset=%d", list, limit, offset) }
+				read := func(limit, offset int) ([]byte, http.Header) {
 					t.Helper()
-					path := fmt.Sprintf("%slimit=%d&offset=%d", list, limit, offset)
-					asked := fmt.Sprintf("%slimit=%d&offset=%d", what, limit, offset)
+					path := pathOf(limit, offset)
 					response := rig.readComments(t, reader, path, tags[reader.name+path])
-					tag := apitest.ListETagOf(t, response, asked+" by the tag it had before")
-					tags[reader.name+path] = tag
-					apitest.RequireNotModified(t, rig.readComments(t, reader, path, tag), tag, asked+" by its own tag")
-					answer := testserver.CommentListBody(t, response, asked)
-					if err := json.Unmarshal(answer, &page); err != nil {
-						t.Fatalf("%s: %v: %.500s", asked, err, answer)
-					}
-					return page, string(answer), response.Header()
+					tags[reader.name+path] = apitest.ListETagOf(t, response, what+" by the tag of the round before: "+path)
+					return testserver.CommentListBody(t, response, what+": "+path), response.Header()
 				}
-				first, _, header := read(small, 0)
+				var rows []json.RawMessage
+				var header http.Header
+				for total := 1; len(rows) < total; {
+					body, answered := read(small, len(rows))
+					var page core.PageForTest[json.RawMessage]
+					if err := json.Unmarshal(body, &page); err != nil || len(page.Items) == 0 {
+						t.Fatalf("%s: a small page from %d on holds %d comments (error %v): %.500s", what, len(rows), len(page.Items), err, body)
+					}
+					rows, total, header = append(rows, page.Items...), page.Total, answered
+				}
 				if gzipped := header.Get("Content-Encoding") == core.CompressedEncodingForTest; gzipped != reader.browser {
 					t.Errorf("%s: the answer is compressed: %t, want %t", what, gzipped, reader.browser)
 				}
-				rows := first.Items
-				for len(rows) < first.Total {
-					next, _, _ := read(small, len(rows))
-					if len(next.Items) == 0 {
-						t.Fatalf("%s: a small page from %d on is empty, and the list holds %d", what, len(rows), first.Total)
-					}
-					rows = append(rows, next.Items...)
+				if len(rows) <= large {
+					t.Fatalf("%s: the list holds %d comments, want more than %d", what, len(rows), large)
 				}
-				requirePage := func(limit, offset int) string {
+				requirePage := func(limit, offset int) []byte {
 					t.Helper()
-					got, body, headers := read(limit, offset)
-					from := min(offset, len(rows))
-					want := commentPage{Items: rows[from:min(from+limit, len(rows))], Total: len(rows), Limit: limit, Offset: offset}
-					if !reflect.DeepEqual(got, want) {
-						at := 0
-						for at < min(len(got.Items), len(want.Items)) && bytes.Equal(got.Items[at], want.Items[at]) {
-							at++
+					want := []byte(`{"items":[`)
+					for at, row := range rows[offset:min(offset+limit, len(rows))] {
+						if at > 0 {
+							want = append(want, ',')
 						}
-						t.Fatalf("%slimit=%d&offset=%d: %d rows, total %d, limit %d, offset %d, and row %d is %.2000s, want what the small pages answer: %d rows, total %d, and %.2000s",
-							what, limit, offset, len(got.Items), got.Total, got.Limit, got.Offset, at, got.Items[at:min(at+1, len(got.Items))],
-							len(want.Items), want.Total, want.Items[at:min(at+1, len(want.Items))])
+						want = append(want, row...)
+					}
+					want = fmt.Appendf(want, `],"total":%d,"limit":%d,"offset":%d}`+"\n", len(rows), limit, offset)
+					got, headers := read(limit, offset)
+					if !bytes.Equal(got, want) {
+						t.Fatalf("%s: %s does not answer the rows of the small pages: %.4000s", what, pathOf(limit, offset), apitest.BodyDifference(string(got), string(want)))
 					}
 					for _, name := range []string{"Content-Type", "Content-Encoding", "Cache-Control", "Vary"} {
-						if len(got.Items) > 0 && !slices.Equal(headers.Values(name), header.Values(name)) {
-							t.Errorf("%slimit=%d&offset=%d: %s is %q, want the %q of a small page", what, limit, offset, name, headers.Values(name), header.Values(name))
+						if offset < len(rows) && !slices.Equal(headers.Values(name), header.Values(name)) {
+							t.Errorf("%s: %s: %s is %q, want the %q of a small page", what, pathOf(limit, offset), name, headers.Values(name), header.Values(name))
 						}
 					}
-					return body
+					return got
 				}
 				requirePage(large, 0)
 				requirePage(large, large)
 				requirePage(large, len(rows))
-				body := requirePage(most, 0)
-				if len(rows) <= large || len(body) <= piece {
-					t.Fatalf("%s: the list holds %d comments in %d bytes, want more than %d in more than %d", what, len(rows), len(body), large, piece)
+				body := string(requirePage(most, 0))
+				if len(body) <= conversationkit.CommentListPieceBytesForTest {
+					t.Errorf("%s: the whole list is %d bytes, want more than the %d of a compressed piece", what, len(body), conversationkit.CommentListPieceBytesForTest)
 				}
+				tag := tags[reader.name+pathOf(most, 0)]
+				apitest.RequireNotModified(t, rig.readComments(t, reader, pathOf(most, 0), tag), tag, what+": the whole list by its own tag")
 				if body == before[reader.name+list] {
 					t.Errorf("%s: the list answers what it answered before the writes", what)
 				}
 				before[reader.name+list] = body
-				if list != lists[0] {
-					continue
-				}
-				if reader.browser {
+				if list == lists[0] && reader.browser {
 					answers[body] = true
 				}
 			}

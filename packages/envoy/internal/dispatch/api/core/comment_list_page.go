@@ -56,9 +56,6 @@ func (p CommentListPage) Encode(compress bool) ([]byte, bool) {
 	defer wirekit.ReleaseDeflater(deflater)
 	plain := io.MultiWriter(deflater, checksum)
 	_, _ = plain.Write(head)
-	if len(rows) == 0 {
-		_, _ = plain.Write([]byte{'['})
-	}
 	start := 0
 	for _, piece := range p.list.Pieces {
 		end := start + len(piece.Rows)
@@ -81,5 +78,5 @@ func (p CommentListPage) Encode(compress bool) ([]byte, bool) {
 	_, _ = plain.Write(tail)
 	_ = deflater.Close()
 	answer.Write(wirekit.GzipTrailer(checksum.Sum32(), uint32(size)))
-	return answer.Bytes(), true
+	return bytes.Clone(answer.Bytes()), true
 }
