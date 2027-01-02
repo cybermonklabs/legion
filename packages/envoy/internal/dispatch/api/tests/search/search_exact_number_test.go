@@ -243,7 +243,7 @@ func TestARunIDInProseOrUnderNamedKindsKeepsTheFusedOrder(t *testing.T) {
 		{"prose that names the run", url.Values{"q": {proseWithRunID}},
 			[]string{"mention", "chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4"}},
 		{"prose alone", url.Values{"q": {proseAlone}},
-			[]string{"chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4"}},
+			[]string{"chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4", "mention"}},
 		{"prose among documents", url.Values{"q": {proseOfDocuments}, "kind": {"document"}},
 			[]string{"chosen 1's spec", "chosen 2's spec"}},
 		{"the run among documents", url.Values{"q": {searchedRunID}, "kind": {"document"}},
@@ -287,10 +287,10 @@ func TestANumberOfNineDigitsKeepsTheFusedOrder(t *testing.T) {
 	t.Parallel()
 	w := newRunIDWorld(t)
 	answer := w.search(t, url.Values{"q": {nineDigitNumber}})
-	if got, want := w.named(answer), []string{"chosen 1", nineDigitNumber, "chosen 2", "chosen 3", "chosen 4"}; !slices.Equal(got, want) {
+	if got, want := w.named(answer), []string{"chosen 1", nineDigitNumber, "chosen 2", "chosen 3", "chosen 4", "mention"}; !slices.Equal(got, want) {
 		t.Errorf("results = %q, want %q", got, want)
 	}
-	requireCounts(t, answer, 5)
+	requireCounts(t, answer, 6)
 }
 
 func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {

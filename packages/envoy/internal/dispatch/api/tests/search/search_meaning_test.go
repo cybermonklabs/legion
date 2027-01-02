@@ -939,18 +939,12 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	}
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
+		{"comment", comment.ID},
 		{"message", message.ID},
 		{"ask", ask},
-	} {
-		searchHit(t, scoped, want.kind, want.id)
-	}
-	for _, unread := range []struct{ kind, id string }{
-		{"comment", comment.ID},
 		{"document", document.ID},
 	} {
-		if hit := apitest.SearchResultOf(scoped, unread.kind, unread.id); hit != nil {
-			t.Fatalf("the scoped search found the %s %s, want none: the present's meaning statement reads no %s window", unread.kind, unread.id, unread.kind)
-		}
+		searchHit(t, scoped, want.kind, want.id)
 	}
 
 	unscoped := apitest.SearchResponse(t, handler, "q=wibbleflorp&author=alice")
@@ -963,8 +957,8 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 			owned = append(owned, result)
 		}
 	}
-	if len(owned) != 3 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's three the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
+	if len(owned) != 5 {
+		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's five the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
 			len(owned), project, unscoped.Results)
 	}
 	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {
