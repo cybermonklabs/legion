@@ -99,7 +99,8 @@ var (
 // repository, and every running build is asked for lines of a file there. The first build asks GitHub
 // and stores what follows from the answer. The second must answer by what the first stored, whichever of
 // the two comes first. It may ask GitHub itself only after a refusal that was stored without the
-// repository's id. The older form's change of a repository clears its files.
+// repository's id. The older form's change of a repository clears its files. Before each stop the test closes
+// its unused connections, since a server that stops waits 5 seconds for one that never sent a request.
 func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
@@ -137,16 +138,20 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	together := func() {
 		testwait.Span(t, *repositoryFactsFor, "a wrong answer shows only in a round that meets it, so more rounds find more")
 	}
+	stopUnasked := func(build *dispatchProcess) {
+		dispatchTestClient.CloseIdleConnections()
+		stop(t, build)
+	}
 	facts.during(t, "both builds", both(), together)
 	facts.change(t, previous, current)
 
-	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { stopUnasked(previous) })
 	facts.during(t, "this build while the earlier one comes back", []*dispatchProcess{current}, func() { previous = b.startPrevious(t, env) })
 	facts.during(t, "both builds after the return", both(), together)
 
-	facts.during(t, "the earlier build while this one stops", []*dispatchProcess{previous}, func() { stop(t, current) })
+	facts.during(t, "the earlier build while this one stops", []*dispatchProcess{previous}, func() { stopUnasked(current) })
 	facts.during(t, "the earlier build while this one comes forward again", []*dispatchProcess{previous}, func() { current = b.startCurrent(t, env) })
-	facts.during(t, "this build while the earlier one stops for good", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build while the earlier one stops for good", []*dispatchProcess{current}, func() { stopUnasked(previous) })
 	facts.during(t, "this build alone", []*dispatchProcess{current}, func() {})
 	if ended := rollDeadlocks(t, b.database) - deadlocks; ended != 0 {
 		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended)
