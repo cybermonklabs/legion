@@ -4,4 +4,4 @@ file c113-new-words-documents.sql fe22f072758ea51db9935221d2efff1ee365d33620c70a
 file 88db-new-words-documents.sql f8fb64e6895853f2b909046168c6c6ab9235226b2aadca2090821671810032cf
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step script server187.py is is=18.7 db=z_own_ends
-step script table-plans.py plans db=z_own_ends head=c113- head2=88db- limit=300 run=yes
+step script table-plans.py plans db=z_own_ends head=c113- head2=88db- limit=300
