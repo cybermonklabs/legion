@@ -35,18 +35,32 @@ func (b *Bot) evaluatedDepartureIssue(s Staging, member Member, head string) str
 	return member.Rank.IssueKey
 }
 
+type conclusionReadiness int
+
+const (
+	readinessNotJudged conclusionReadiness = iota
+	readinessPending
+	readinessFailed
+	readinessReady
+)
+
 func (b *Bot) endWhenReady(ctx context.Context, s Staging, push StagingPush, verdict StagingVerdict) (bool, error) {
-	if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-		return moved, err
+	switch state, notReady := b.readinessAtConclusion(ctx, s, push); state {
+	case readinessNotJudged:
+		return false, nil
+	case readinessPending:
+		return false, errPeerReadPending
+	case readinessFailed:
+		return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, verdict, nil, nil)
 }
 
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingPush) (notReady []StagingLeft, ready, judged, pending bool) {
+func (b *Bot) readinessAtConclusion(ctx context.Context, s Staging, push StagingPush) (conclusionReadiness, []StagingLeft) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
 		seen.evaluation.InputFingerprint == "" || !seen.readinessCurrent() {
-		return nil, false, false, false
+		return readinessNotJudged, nil
 	}
 	afterEnd := readAfterRunEnd(seen.evaluation, push)
 	var current bool
@@ -56,11 +70,15 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 	} else {
 		current, err = b.ofRecordedInput(ctx, s.Repo, seen.evaluation)
 	}
-	if err != nil || !current {
-		return nil, false, err != nil, false
+	if err != nil {
+		return readinessFailed, nil
+	}
+	if !current {
+		return readinessNotJudged, nil
 	}
 	run := push.Run
 	bases := mergewindow.BaseHeads(seen.snapshot)
+	var notReady []StagingLeft
 	wait := false
 	for _, member := range s.Members {
 		var pr mergewindow.PullRequest
@@ -103,11 +121,21 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		}
 	}
 	if wait && len(notReady) == 0 && afterEnd {
-		if same, err := b.ofRecordedInput(ctx, s.Repo, seen.evaluation); err != nil || !same {
-			return nil, false, err != nil, false
+		same, err := b.ofRecordedInput(ctx, s.Repo, seen.evaluation)
+		if err != nil {
+			return readinessFailed, nil
+		}
+		if !same {
+			return readinessNotJudged, nil
 		}
 	}
-	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
+	switch {
+	case len(notReady) > 0:
+		return readinessFailed, notReady
+	case wait:
+		return readinessPending, nil
+	}
+	return readinessReady, nil
 }
 
 func (b *Bot) ofRecordedInput(ctx context.Context, repo string, e mergewindow.Evaluation) (bool, error) {
@@ -130,20 +158,6 @@ func (b *Bot) journalsAsSeen(ctx context.Context, s Staging, seen evaluated) (bo
 
 func readAfterRunEnd(e mergewindow.Evaluation, push StagingPush) bool {
 	return !e.InputReadAt.IsZero() && !push.CompletedAt.IsZero() && !e.InputReadAt.Before(push.CompletedAt)
-}
-
-func (b *Bot) holdsForReadiness(ctx context.Context, s Staging, push StagingPush) (held, moved bool, err error) {
-	notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push)
-	switch {
-	case pending:
-		return true, false, errPeerReadPending
-	case !judged:
-		return true, false, nil
-	case !ready:
-		moved, err := b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
-		return true, moved, err
-	}
-	return false, false, nil
 }
 
 func readinessFact(r Readiness) (fact string, named []int) {

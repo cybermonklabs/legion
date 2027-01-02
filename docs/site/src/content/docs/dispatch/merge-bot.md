@@ -677,7 +677,7 @@ runs again or splits, or the cause is unknown) need no readiness and go first. T
 and records a red run's cause before it checks readiness. While a red run whose cause lets the
 group land waits for readiness, each later step takes the recorded cause and does not read the
 run's failed targets from GitHub again.
-[notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+[readinessAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
 window began to read its facts at or after the run's completion, both in database time, and the
 window's decision journal (`merge_window_decisions`) still records of each member the head, the
