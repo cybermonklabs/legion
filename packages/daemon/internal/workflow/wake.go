@@ -46,6 +46,20 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
+		if fact.Kind == intake.ListenerWakeRole {
+			token := claim.Token(fact.Role)
+			key, keyed := token.IssueKey()
+			slot, slotted := token.Slot()
+			if keyed && slotted {
+				issue, err := e.store.Issue(ctx, tx, key)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				if issue != nil {
+					return intake.Result{}, e.enqueue(ctx, tx, key, wakeRow(*issue, claim.Role(slot), pods.WakeRoleMessage, fact.Role, ""))
+				}
+			}
+		}
 		return unknown, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
