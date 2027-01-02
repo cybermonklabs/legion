@@ -2610,31 +2610,34 @@ for (const point of ["button", "textbox"] as const) {
 }
 
 // If this test fails because it is brittle, delete it.
-test("a small scroll up from the true end of a page with a horizontal scrollbar stays the reader's, and the place they scrolled to is kept through a card's growth", async () => {
-  const list = drawGrowingDocument({ scrollbar: 15 });
-  try {
-    setScrollY(1015);
-    const control = list.control("r20");
-    control.focus({ preventScroll: true });
-    expect(control.getBoundingClientRect().top).toBe(65);
+test.each([10, 1])(
+  "a scroll up by %i px from the true end of a page with a horizontal scrollbar stays the reader's, and the place they scrolled to is kept through a card's growth",
+  async (step) => {
+    const list = drawGrowingDocument({ scrollbar: 15 });
+    try {
+      setScrollY(1015);
+      const control = list.control("r20");
+      control.focus({ preventScroll: true });
+      expect(control.getBoundingClientRect().top).toBe(65);
 
-    // The reader's own scroll: a turn of the wheel up, which user-event has no form for.
-    fireEvent.wheel(document, { deltaY: -10 });
-    setScrollY(1005);
-    list.sizes.resize();
-    expect(window.scrollY).toBe(1005);
-    expect(control.getBoundingClientRect().top).toBe(75);
-    // no form for it.
-    fireEvent.scroll(document);
+      // The reader's own scroll: a turn of the wheel up, which user-event has no form for.
+      fireEvent.wheel(document, { deltaY: -step });
+      setScrollY(1015 - step);
+      list.sizes.resize();
+      expect(window.scrollY).toBe(1015 - step);
+      expect(control.getBoundingClientRect().top).toBe(65 + step);
+      // no form for it.
+      fireEvent.scroll(document);
 
-    await list.grow();
-    expect(control.getBoundingClientRect().top).toBe(75);
-    expect(control).toHaveFocus();
-    expect(window.scrollY).toBe(1305);
-  } finally {
-    list.unmount();
+      await list.grow();
+      expect(control.getBoundingClientRect().top).toBe(65 + step);
+      expect(control).toHaveFocus();
+      expect(window.scrollY).toBe(1315 - step);
+    } finally {
+      list.unmount();
+    }
   }
-});
+);
 
 for (const owns of [false, true] as const) {
   test(`document-scrolled rows keep native anchoring for asynchronous growth where the host takes ${owns ? "only a named box" : "nothing"} over`, async () => {

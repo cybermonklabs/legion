@@ -312,8 +312,8 @@ export class ViewportAnchor extends Component<
 
   private pulledBack(savedAt: number, scroller: HTMLElement | null): boolean {
     const scrollTop = whereTheReaderIs(scroller);
-    const scrollHeight = (scroller ?? document.documentElement).scrollHeight;
-    return scrollTop < savedAt && scrollTop >= scrollHeight - scrollportHeight(scroller) - 1;
+    const end = (scroller ?? document.documentElement).scrollHeight - scrollportHeight(scroller);
+    return savedAt > end + 1 && scrollTop < savedAt && scrollTop >= end - 1;
   }
 
   private restampHeld(id: string, from: number, to: number): void {
