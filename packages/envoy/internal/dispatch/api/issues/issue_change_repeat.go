@@ -64,7 +64,7 @@ func (s *Server) keyedIssueChange(request *routing.Request) (routing.KeyedRule, 
 	switch write, err := chosenWrite(body, request.Members); {
 	case err != nil:
 		return routing.KeyedRule{}, false
-	case write == closesIssue:
+	case write == closesIssue || write == marksIssueStatus:
 		return routing.KeyedRule{Unkeyed: true}, true
 	case write == setsIssueState:
 		rule.Recovery = routing.Recover(s.recoverIssueState, routing.ReplaysEach)

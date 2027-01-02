@@ -63,13 +63,12 @@ func (s *Server) withClosePart(ctx context.Context, key string, answer []byte, b
 }
 
 func (s *Server) statusChangeAnswer(ctx context.Context, answer core.StatusChangeAnswer, body any) StatusChangeAnswer {
-	answer.Changed = s.projectStatusChange(ctx, answer.Issue.Key, &answer.Issue, answer.Changed)
 	return StatusChangeAnswer{StatusChangeAnswer: answer, Close: s.closePart(ctx, answer.Issue.Key, body)}
 }
 
 func (s *Server) issueStateChange(ctx context.Context, answer core.StatusChangeAnswer, body any) IssuePatchAnswer {
 	key := answer.Issue.Key
-	others := slices.DeleteFunc(slices.Clone(s.projectStatusChange(ctx, key, &answer.Issue, answer.Changed)), func(entry core.StatusChangeEntry) bool {
+	others := slices.DeleteFunc(slices.Clone(answer.Changed), func(entry core.StatusChangeEntry) bool {
 		return entry.Key == key
 	})
 	return IssuePatchAnswer{
