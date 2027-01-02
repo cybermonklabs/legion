@@ -628,8 +628,17 @@ The worker calls it in a loop of its own beside the search items worker, so no t
 Do not add changes to the totals in a writer's own transaction: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.
 Whatever passes, recounts or takes a project off the list takes the lock `dispatch-search-word-changes` first and the search items lock second, so that it waits for a pass without holding up the writers.
 While no worker of this release runs, the open rows gather and the totals stand still, and so they do after a rollback to a release from before the pass.
-On the way back run the down file first, before anybody runs `recount-search-words`: it adds every open row, puts the old function back and drops the table.
-The release before knows no open rows, so its recount leaves them, and the next pass adds them to the recounted totals a second time.
+On the way back to such a release, go in this order:
+
+1. Roll the image back, and wait until no process of this release runs, since each of them needs the table.
+2. Run the down file soon after.
+   It adds every open row, puts the old function back and drops the table.
+   It works beside the release before, whose writers wait for its lock and then use the old function.
+   It gives up where it does not get the lock in 500 ms; then run it again.
+   It holds up new text while it adds the open rows, so the fewer have gathered, the shorter it takes.
+3. Only then run `envoy-dispatch recount-search-words`, if a count needs it.
+   The release before knows no open rows, so before the down file its recount leaves them, and the down file adds them to the recounted totals a second time.
+
 The age of the oldest row (`added_at`) says whether the pass keeps up: it passes ten seconds by little.
 A pass that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 
