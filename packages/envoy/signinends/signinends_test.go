@@ -44,7 +44,7 @@ func (c *consumer) apply(_ context.Context, reply signinends.Reply) error {
 			}
 		}
 		c.stored = signinends.Start{Position: reply.Position, Asked: c.stored.Asked}
-	case signinends.Broken, signinends.Unknown:
+	case signinends.Broken:
 		c.stored.Broken = true
 	case signinends.Doubted:
 		c.stored.Broken, c.stored.Doubted = true, true
@@ -419,7 +419,7 @@ func TestAListWithAnotherEntryAtAnAppliedPlaceStaysStopped(t *testing.T) {
 	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0"}, steps)
 }
 
-func TestAnEndOfAnUnknownKindStopsTheListUntilItIsReadWhole(t *testing.T) {
+func TestTheListGoesOnFromItsPositionOnceAnUnknownKindIsKnown(t *testing.T) {
 	t.Parallel()
 	service := listOf(1)
 	c := follower(t, service)
@@ -438,7 +438,7 @@ func TestAnEndOfAnUnknownKindStopsTheListUntilItIsReadWhole(t *testing.T) {
 		require.Equal(t, at, c.stored.Position)
 	}
 	service.Learn("person")
-	for _, want := range [][]string{{"whole [1 2 3 4] at 0", "caught_up [] at 4"}, {"current [] at 4"}} {
+	for _, want := range [][]string{{"current [2 3 4] at 4"}, {"current [] at 4"}} {
 		steps, err := c.read(t, service)
 		require.NoError(t, err)
 		require.Equal(t, want, steps)
@@ -823,7 +823,43 @@ func TestAContradictionGivesNoEndAlsoWhereNobodyCanStoreTheOtherID(t *testing.T)
 	})
 	require.ErrorIs(t, err, signinends.ErrBroken)
 	require.Equal(t, []string{"doubted [] at 0"}, steps)
-	require.Equal(t, []signinends.Position{at(4), at(5)}, c.stored.Seen)
+	require.Equal(t, []signinends.Position{at(4)}, c.stored.Seen)
+}
+
+func TestASignedPositionWithTheIDOfTheAppliedEntryIsADoubt(t *testing.T) {
+	t.Parallel()
+	c := follower(t, listOf(2))
+	c.stored.Seen = []signinends.Position{{History: "h1", Number: 5, EntryID: c.stored.Position.EntryID}}
+	steps, err := c.read(t, listOf(6))
+	require.ErrorIs(t, err, signinends.ErrBroken)
+	require.Equal(t, []string{"doubted [] at 0"}, steps)
+}
+
+func TestTheLatestOfAConflictIsKeptOnlyWhereNothingIsApplied(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		applied signinends.Position
+		want    []signinends.Position
+	}{"nothing is applied": {signinends.Position{}, []signinends.Position{at(4), at(9)}}, "an entry is applied": {at(2), []signinends.Position{at(4)}}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := &consumer{stored: signinends.Start{Position: row.applied, Asked: asked, Seen: []signinends.Position{at(4)}}}
+			_, err := c.read(t, conflicting{})
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.Equal(t, row.want, c.stored.Seen)
+		})
+	}
+}
+
+// conflicting is a service at entry 9 whose list has another entry at the highest position.
+type conflicting struct{}
+
+func (conflicting) Changes(context.Context, signinends.Position, signinends.Position) (signinends.Changes, error) {
+	return signinends.Changes{}, &signinends.RestartError{Reason: signinclient.ReasonConflict, Latest: at(9)}
+}
+
+func (conflicting) Snapshot(context.Context, signinends.Cursor, signinends.Position) (signinends.Page, error) {
+	return signinends.Page{}, &signinends.RestartError{Reason: signinclient.ReasonConflict, Latest: at(9)}
 }
 
 func TestAWholeListWithoutAHistoryIsRefused(t *testing.T) {

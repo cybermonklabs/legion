@@ -381,6 +381,9 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 					t.Errorf("%v is not stored any more", at)
 				}
 			}
+			if slices.Contains(l.start(t).Seen, l.service.Position()) {
+				t.Error("the position of the reply that contradicts them is stored too")
+			}
 			for range 2 {
 				l.requireCut(t, 3, false)
 				l.requireCut(t, 13, false)
@@ -413,7 +416,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			if got := l.start(t); got.Doubted || !slices.Equal(got.Seen, want) || l.applied(t) != before {
 				t.Errorf("the list is at %v, confirmed for %q, want %v signed and %q", got, l.applied(t), want, before)
 			}
-			l.requireOpen(t, false)
+			l.requireOpen(t, true)
 			if len(want) == 1 {
 				l.grow(8)
 				want = append(want, l.service.Position())
@@ -421,7 +424,6 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		}
 		l.requireEnded(t, map[int]bool{7: true, 8: true})
 		l.service.Learn("person")
-		l.requireRound(t, nil)
 		l.requireRound(t, nil)
 		l.requireOpen(t, true)
 		if got := l.start(t); got.Position != l.service.Position() || len(got.Seen) != 0 {

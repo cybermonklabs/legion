@@ -253,9 +253,10 @@ func (s *Service) against(highest, at signinends.Position) error {
 	return nil
 }
 
-// Changes is the one of signinends.Client. As a signinclient.Client does, it takes no highest that is behind after.
+// Changes is the one of signinends.Client. As a signinclient.Client does, it takes no highest that is behind after or
+// has its entry ID.
 func (s *Service) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
-	if highest != after && (highest.History != after.History || highest.Number <= after.Number) {
+	if highest != after && (highest.History != after.History || highest.Number <= after.Number || highest.EntryID == after.EntryID) {
 		return signinends.Changes{}, fmt.Errorf("the highest position %v is behind %v", highest, after)
 	}
 	s.mu.Lock()

@@ -354,11 +354,11 @@ func TestAStopOutlivesARestartUntilTheWholeListIsConfirmed(t *testing.T) {
 	require.Positive(t, standing(t, s).Left)
 }
 
-func TestAnUnknownKindStoresTheKnownEndsAndStopsTheList(t *testing.T) {
+func TestAnUnknownKindStoresTheKnownEndsAndLeavesTheLastConfirmation(t *testing.T) {
 	t.Parallel()
 	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
 	following(t, s, service)
-	const position = `select (to_jsonb(p) - '{stopped_at,stopped_why}'::text[])::text from signin_list_positions p`
+	const position = `select to_jsonb(p)::text from signin_list_positions p`
 	before := value[string](t, s, position)
 	service.End("token", "token-1")
 	service.End(signinendstest.UnknownKind, "room-2")
@@ -369,15 +369,36 @@ func TestAnUnknownKindStoresTheKnownEndsAndStopsTheList(t *testing.T) {
 		require.Equal(t, before, value[string](t, s, position))
 		require.Equal(t, []string{"token token-1 signin_list", "signin signin-3 signin_list"}, cuts(t, s))
 	}
-	require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "signin", ID: "signin-3"}))
-	require.Contains(t, value[string](t, s, `select stopped_why from signin_list_positions`), "1 records of a kind")
+	held := standing(t, s, signinlist.Record{Kind: "signin", ID: "signin-3"})
+	require.True(t, held.Ended)
+	require.Positive(t, held.Left, "until ten minutes after the last confirmation")
 
 	service.Learn("person")
 	require.NoError(t, read(t, s, service))
-	require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "before the confirmation that follows on the whole list")
-	require.NoError(t, read(t, s, service))
-	require.Positive(t, standing(t, s).Left)
+	require.Equal(t, service.Position().Number, value[int64](t, s, `select number from signin_list_positions`))
 	require.Equal(t, []string{"token token-1 signin_list", "signin signin-3 signin_list", "person room-2 signin_list"}, cuts(t, s))
+}
+
+func TestAnUnknownKindEndsNoStop(t *testing.T) {
+	t.Parallel()
+	for _, step := range []signinends.Step{signinends.Broken, signinends.Doubted} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+			following(t, s, service)
+			start, _, err := s.Start(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: step, Start: start, Why: "a fault"}))
+			before := stop(t, s)
+			service.End("token", "token-1")
+			service.End(signinendstest.UnknownKind, "room-2")
+			require.Error(t, read(t, s, service))
+			require.Equal(t, before, stop(t, s))
+			held := standing(t, s, signinlist.Record{Kind: "token", ID: "token-1"})
+			require.True(t, held.Ended)
+			require.LessOrEqual(t, held.Left, time.Duration(0))
+		})
+	}
 }
 
 func TestAListThatContradictsItselfAtTheFirstStartStoresNothing(t *testing.T) {

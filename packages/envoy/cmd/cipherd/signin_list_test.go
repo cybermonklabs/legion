@@ -171,7 +171,12 @@ func TestTheSignInClientNeedsAnAddressThatItCanTrust(t *testing.T) {
 	if client, err := openSignInClient(config.SignInList{}); client != nil || err != nil {
 		t.Errorf("without an address the client is %v (%v), want none", client, err)
 	}
-	list := config.SignInList{URL: "https://signin.example.com/ends", Source: "example-signin", Keys: map[string]ed25519.PublicKey{"k1": make(ed25519.PublicKey, ed25519.PublicKeySize)}}
+	key := make(ed25519.PublicKey, ed25519.PublicKeySize)
+	list := config.SignInList{URL: "https://signin.example.com/ends", Source: "example-signin", Keys: map[string]ed25519.PublicKey{"k1": key}}
+	if client, err := openSignInClient(list); client != nil || err == nil || !strings.Contains(err.Error(), config.NATSSignInListKeysVariable) {
+		t.Errorf("with a key of zeros the client is %v (%v), want a refusal that names the setting", client, err)
+	}
+	key[0] = 1
 	if client, err := openSignInClient(list); client == nil || err != nil {
 		t.Errorf("with an address the client is %v (%v), want one", client, err)
 	}
