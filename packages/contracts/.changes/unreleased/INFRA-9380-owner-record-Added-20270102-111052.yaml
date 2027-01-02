@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI v2 document adds `POST /api/v2/sessions/owner-record` with
+  `OwnerRecordInput` and `OwnerRecordAnswer`. The `Agent` rows of both documents describe the
+  `suspended` state and `suspended_since`, and the agent state rows describe `suspended`.
+time: 2027-01-02T11:10:52Z
+custom:
+  Issue: INFRA-9380

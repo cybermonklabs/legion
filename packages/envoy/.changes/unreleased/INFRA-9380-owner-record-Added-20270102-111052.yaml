@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch takes the record of a session from the owner of the session's actor at
+  `POST /api/v2/sessions/owner-record`, a route for the session-move consumers alone: the session's
+  person, actor, state (`suspended`, `running` or `ended`), `suspended_since`, title, machine group,
+  projects and generation. A write stands only where its generation, stored as Unix nanoseconds, is
+  greater than the stored one; every other well-formed write answers 200 with `stored` false. An
+  ended record stays, so that an older write sent late cannot bring the session back.
+  `GET /api/v1/agents`, `GET /api/v2/agents` and `GET /api/v2/agents/states` list a session that its
+  owner holds suspended with the state `suspended` while the Envoy listener lists it unresponsive or
+  no longer lists it, and the agent lists give `suspended_since`. A live session stays live. The
+  session's person sees a suspended session; another caller sees it only where its record names at
+  least one project, each project exists, and the caller sees each of them. A caller who sees a
+  suspended session may send it a message, which waits as for a session the listener does not know.
+time: 2027-01-02T11:10:52Z
+custom:
+  Issue: INFRA-9380
