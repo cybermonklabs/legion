@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && testhooks
 
 package main
 
@@ -126,16 +126,6 @@ func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) {
 	for account, seed := range seeds {
 		s.signsInMaker(t, account, s.native.url(), seed)
 	}
-}
-
-// withUsers is the file of the new servers with one more user in each of the accounts, by its key.
-func withUsers(t *testing.T, file string, users map[string]string) string {
-	t.Helper()
-	for account, key := range users {
-		file = replaceOnce(t, file, "  "+account+" {\n", "  "+account+" {\n    users: [ { nkey: \""+key+"\" } ]\n")
-		file = replaceOnce(t, file, `auth_users: ["`, `auth_users: ["`+key+`", "`)
-	}
-	return file
 }
 
 // maker is the login of the account that holds the stream.
