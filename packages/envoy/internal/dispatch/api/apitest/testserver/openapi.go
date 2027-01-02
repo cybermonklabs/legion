@@ -14,15 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 )
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
-// RenderedOpenAPI is app.RenderOpenAPI, rendered once for a test binary, whose tests read the
-// documents many times.
-var RenderedOpenAPI = sync.OnceValues(app.RenderOpenAPI)
+var RenderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
 
 func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()

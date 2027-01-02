@@ -63,14 +63,13 @@ func SchemaNames() map[reflect.Type]string { return maps.Clone(schemaNames) }
 
 // SchemaSets are the schema sets of the document of version, an OpenAPIFile's, over the rows of the
 // table that it states and operations, since a type that one part reads as a request body and the
-// other answers is one schema. composed is everything that the server serves, as RenderOpenAPI takes
-// it. It refuses a type that an operation or a row both reads and answers.
-func SchemaSets(version int, composed []core.Route, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
+// other answers is one schema. It refuses a type that an operation or a row both reads and answers.
+func SchemaSets(version int, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
 	var routes []core.ApiRoute
 	if version == 0 {
-		routes = openAPIHookRoutes(composed)
+		routes = openAPIHookRoutes()
 	} else {
-		routes = openAPIRoutes(core.ApiVersion(version), composed)
+		routes = openAPIRoutes(core.ApiVersion(version))
 	}
 	for _, operation := range operations {
 		routes = append(routes, operation.Route())

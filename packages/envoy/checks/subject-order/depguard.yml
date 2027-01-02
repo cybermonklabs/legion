@@ -2454,7 +2454,6 @@ linters:
         shared:
           list-mode: lax
           files:
-            - "**/dispatchops/**"
             - "**/internal/dispatch/**"
             - "!**/internal/dispatch/answerswindow/**_test.go"
             - "!**/internal/dispatch/asof/**_test.go"

@@ -1069,7 +1069,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 
 func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 	t.Parallel()
-	files, err := testserver.RenderedOpenAPI()
+	files, err := api.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

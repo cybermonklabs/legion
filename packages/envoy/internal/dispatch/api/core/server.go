@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1518,7 +1517,10 @@ func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), n
 
 func (MaxBytesDiscarder) WriteHeader(int) {}
 
-type ActorInput = resource.ActorInput
+// actorInput is the body of every route whose only input is who acts.
+type ActorInput struct {
+	Actor *model.Actor `json:"actor"`
+}
 
 func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
