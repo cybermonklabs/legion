@@ -13,6 +13,10 @@
 -- Each statement finds the row of a key through the primary key, one key at a time. For any other join the planner
 -- can take a nested loop over two lists of links, where it expects few. The constant named says how a row is found: its
 -- two row comparisons and the concatenation leave no other index, whose first columns can name every link of the text.
+-- The constant in_a_block names the target by equality and the text by two row comparisons. The planner takes a
+-- comparison of rows for one of their first column alone, so the index that begins with the target wins.
+-- A row of the tables of blocks is found as the first one in the order of the key. Sorts are off, so no plan can take
+-- the other index that begins with the text.
 --
 -- A link that went away and came back has no position until the event of its save is known. Its newest fact is still
 -- the one that took it back, so the row speaks for itself until then.
@@ -37,7 +41,7 @@ return case when kind <> 'block' then kind when id like 'ask/%' then 'ask_block'
 
 create function public.text_links_walk(of_kind text, of_id uuid, of_place jsonb) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
-set enable_nestloop = on set enable_seqscan = off set enable_sort = off set enable_hashjoin = off set enable_mergejoin = off as $$
+set enable_nestloop = on set enable_seqscan = off set enable_sort = off set enable_incremental_sort = off set enable_hashjoin = off set enable_mergejoin = off as $$
 declare
   most constant integer := 2000;
   steps constant text[] := array['blocks', 'blocks left over', 'whole text', 'whole text left over'];
@@ -46,8 +50,7 @@ declare
     and (r.to_id || '''') = p.to_id';
   in_a_block constant text := '
     select from public.text_links b
-    where (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) >= (p.to_kind, p.to_id, $1, $2)
-      and (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) <= (p.to_kind, p.to_id, $1, $2)
+    where b.to_kind = p.to_kind and b.to_id collate "C" = p.to_id and (b.from_kind, b.from_id) >= ($1, $2) and (b.from_kind, b.from_id) <= ($1, $2)
       and b.block_id <> '''' offset 0';
   step text := coalesce(of_place ->> 'step', steps[1]);
   after text[] := coalesce((select array_agg(value order by position) from jsonb_array_elements_text(of_place -> 'after') with ordinality as key (value, position)),
@@ -130,7 +133,7 @@ begin
       case when step = 'blocks left over' then format('not exists (select from public.%I o
           where (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) >= ($2, p.block_id, p.old_kind, p.to_id, p.kind)
             and (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) <= ($2, p.block_id, p.old_kind, p.to_id, p.kind)
-            and o.kind <> ''decided_by'' offset 0)', links, item, item)
+            and o.kind <> ''decided_by'' order by o.%I, o.block_id, o.to_kind, o.to_id, o.kind limit 1 offset 0)', links, item, item, item)
       else format('not exists (select from public.refs o
           where (o.from_kind, o.from_id, o.to_kind, o.to_id) >= ($1, $2::text, p.old_kind, p.to_id)
             and (o.from_kind, o.from_id, o.to_kind, o.to_id) <= ($1, $2::text, p.old_kind, p.to_id) offset 0)

@@ -61,7 +61,7 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 				lists int
 			}{
 				{"the index of a document", write.documentIndex(t, ctx), 4},
-				{"the references of a document", write.references(t, ctx), 2},
+				{"the references of a document", write.references(t, ctx), 1},
 				{"the index of a comment", write.commentIndex(t, ctx), 5},
 			} {
 				for _, mode := range explaintest.PlanCacheModes {

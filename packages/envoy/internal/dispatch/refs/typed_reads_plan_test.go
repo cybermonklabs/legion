@@ -53,7 +53,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	}
 	var links, placing, typed float64
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid),
+		select (select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid and block_id <> ''),
 		       (select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid and block_id = 'link'),
 		       (select count(*) from graph_nodes where supertag in ('decision', 'reading'))
 	`, document.artifact).Scan(&links, &placing, &typed); err != nil {
@@ -104,7 +104,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 			}
 			check(planned(statement))(t)
 			for _, control := range []struct{ name, condition, hidden, cannotTell string }{
-				{"with the links of the whole document", "l.block_id = substr(node.id, length($2) + 2)", "l.block_id || '' = substr(node.id, length($2) + 2)", "the links of one decision from those of the document"},
+				{"with the links of the whole document", "l.block_id = substr(node.id", "l.block_id || '' = substr(node.id", "the links of one decision from those of the document"},
 				{"with every node", "node.supertag in (", "node.supertag || '' in (", "the decisions and readings from every node"},
 			} {
 				if strings.Count(statement, control.condition) != 1 {
