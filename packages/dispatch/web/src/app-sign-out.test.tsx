@@ -615,7 +615,6 @@ test("a sign-out leaves the tab no draft of any store", async () => {
   const treeLines = keptLinesEntry("alice", "CORE-1");
   const line = { after: null, key: "line-1", kind: "question", parent: null, text: "Typed" };
   window.localStorage.setItem(treeLines, JSON.stringify([line]));
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const user = userEvent.setup();
   let signedIn = true;
   const app = renderApp({
@@ -638,7 +637,6 @@ test("a sign-out leaves the tab no draft of any store", async () => {
     expect(window.localStorage.getItem(treeLines)).toBeNull();
   } finally {
     app.teardown();
-    confirm.mockRestore();
     window.localStorage.removeItem(treeLines);
   }
 });

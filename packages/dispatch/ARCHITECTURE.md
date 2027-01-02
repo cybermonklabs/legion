@@ -239,7 +239,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
 
 - Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
-  A dialog or a host that stands beside every page is a `*.mount.tsx` file of its feature, with the key that opens it: `bun run contributions` lists the mounts, and the shell draws each at its place and imports no feature for it (`contributions/mount.tsx`).
+  A dialog or a host that stands beside every page is a `*.mount.tsx` file of its feature, with the key that opens it: `bun run contributions` lists the mounts, and the shell draws each at its place (`contributions/mount.tsx`).
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.

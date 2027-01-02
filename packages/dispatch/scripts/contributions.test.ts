@@ -289,7 +289,7 @@ describe("the draft kind", () => {
     const root = tree({
       "web/src/features/a/drafts.ts": `const kept = createDraftStore("sent");\n${store("letter", ["sent"])}`,
       "web/src/features/b/no-store.ts": 'const kept = createDraftStore("sent");\n',
-      "web/src/features/c/other.ts": `const kept = draftStore<Words>("sent", WORDS);\n${store("other", ["other"])}`,
+      "web/src/features/c/other.ts": `const kept = draftStore<Map<string, () => void>>("sent", WORDS);\n${store("other", ["other"])}`,
       "web/src/features/d/unread.ts": `const kept = draftStore(NAME, WORDS);\n${store("unread", ["unread"])}`,
     });
     const errors = await errorsOf(renderIndex({ kinds: [draftKind], packageDir: root }));
