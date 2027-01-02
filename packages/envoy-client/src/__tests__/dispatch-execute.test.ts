@@ -43,7 +43,6 @@ import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keye
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
-import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
@@ -70,6 +69,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
 } from "../dispatch-http";
+import { cliRefusals } from "../dispatch-refusals";
 import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
