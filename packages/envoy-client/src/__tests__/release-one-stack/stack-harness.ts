@@ -860,7 +860,6 @@ export function createStackHarness(lane: Lane) {
   return {
     start,
     stop,
-    baseKeyFillEnded,
     phase,
     row,
     asPersonThroughProxy,
