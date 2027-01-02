@@ -177,10 +177,6 @@ session-first-use|tried|transaction|session=fixture-session|advisory|1397052243|
 session-first-use|shared|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ShareLock
 # captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)
 search-upkeep-recount|tried|transaction||advisory|4294967295|3583073589|1|ExclusiveLock
-# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)
-legion-fence-activation|shared|transaction||advisory|1178947137|0|2|ShareLock
-# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)
-legion-fence-activation|exclusive|transaction||advisory|1178947137|0|2|ExclusiveLock
 # captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)
 legion-fence-gate|exclusive|transaction|project=ACME|advisory|1178947139|3154950384|2|ExclusiveLock
 # captured at 316a5f91 (internal/dispatch/legion/fence.go:42,159)

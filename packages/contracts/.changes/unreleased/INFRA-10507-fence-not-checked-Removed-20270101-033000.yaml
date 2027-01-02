@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  `FENCE_NOT_CHECKED_CODE` is gone: no Dispatch server answers `503 FENCE_NOT_CHECKED` to a raise of a Legion fence any more.
-time: 2027-01-01T03:30:00Z
-custom:
-  Issue: INFRA-10507

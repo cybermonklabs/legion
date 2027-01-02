@@ -3,8 +3,8 @@
 -- A build before this one registers what it can do in a table of its own for each fact, and asks
 -- those tables whether a build without the fact still runs. Each fact of the first five tables is
 -- older than v65.6.0 (14607803), and the rollback floor is later, so no build that can run lacks it,
--- and this release neither writes those tables nor asks. The sixth holds a cutoff that this release
--- does not have.
+-- and this release neither writes those tables nor asks. No release from v92.0.0 on writes
+-- the sixth.
 --   - server_process_rank_lock_order, server_process_keyword_spec_vectors,
 --     server_process_version_forms, server_process_fence_protocols and
 --     server_process_excerpts_owed_by_document: server_process_facts_kept writes the row of each
@@ -12,9 +12,9 @@
 --     deletes it with the process. Without the row, an older build that serves beside this one
 --     would stop its version pass and its narrowing of keyword versions, would answer
 --     409 RANK_CONTENDED and 503 FENCE_NOT_CHECKED, and would owe excerpts twice.
---   - server_process_mergeable_barriers: an older build with an enabled merge bot writes the row of
---     its own process, and server_process_facts_kept deletes it with the process, whichever build
---     deletes that.
+--   - server_process_mergeable_barriers: a release from v92.0.0 on writes no row here, but deletes its
+--     own process's, so the table stays while one of them can run. server_process_facts_kept deletes
+--     a row that is left with its process, whichever build deletes that.
 --
 -- legion_fence_activation refused the registration of a process with no fence row while a fence
 -- stands. A process of this build has none until the trigger above has run, and every build that

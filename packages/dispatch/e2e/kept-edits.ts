@@ -429,7 +429,6 @@ export async function removeDocumentRow(id: string): Promise<void> {
          checkpoints as (delete from doc_checkpoints where artifact_id = '${id}'),
          search as (delete from document_search where artifact_id = '${id}'),
          compaction as (delete from doc_compaction_owed where artifact_id = '${id}'),
-         terms as (delete from search_term_queue where artifact_id = '${id}'),
          threads as (delete from user_threads where artifact_id = '${id}'),
          gone as (delete from artifacts where id = '${id}' returning id)
     select id from gone`);
