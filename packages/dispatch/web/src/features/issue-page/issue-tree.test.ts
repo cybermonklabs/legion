@@ -24,6 +24,7 @@ import type {
 } from "@legion/contracts";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -425,6 +426,8 @@ function comment(id: string, createdAt: string): Comment {
     anchor: null,
     answers: null,
     artifact_id: null,
+    direct_session_id: null,
+    broadcast_id: null,
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body: `Comment ${id}.`,
@@ -2005,9 +2008,9 @@ test("the conversation's turns are drawn by the time each was made", () => {
       comment("c0", "2026-11-04T09:00:00Z"),
       comment("c1", "2026-11-04T10:00:00Z"),
       comment("c2", "2026-11-04T11:00:00Z"),
+      ...movedThreads([thread("a-message", "2026-11-05T09:00:00Z")]),
     ],
     issue: issueDetails([]),
-    messages: [thread("a-message", "2026-11-05T09:00:00Z")],
   });
 
   expect(root.children.map((child) => child.id)).toEqual(["c0", "c1", "c2", "a-message"]);
@@ -2101,7 +2104,7 @@ test("a deleted message keeps its place and holds the deleted line, and no word 
   const unnamed = thread("m2", "2026-11-04T11:00:00Z");
   const root = buildIssueTree({
     issue: issueDetails([]),
-    messages: [
+    comments: movedThreads([
       thread("m0", "2026-11-04T09:00:00Z"),
       {
         ...sent,
@@ -2117,7 +2120,7 @@ test("a deleted message keeps its place and holds the deleted line, and no word 
         ...unnamed,
         message: { ...unnamed.message, deleted_at: "2026-11-05T13:00:00Z", deleted_by: null },
       },
-    ],
+    ]),
   });
 
   expect(root.children.map((child) => child.id)).toEqual(["m0", "m1", "m2"]);
@@ -2168,7 +2171,7 @@ test("an edited message keeps its words and its reading, and carries when it was
   const sent = thread("m1", "2026-11-04T10:00:00Z");
   const root = buildIssueTree({
     issue: issueDetails([]),
-    messages: [
+    comments: movedThreads([
       {
         ...sent,
         message: {
@@ -2178,7 +2181,7 @@ test("an edited message keeps its words and its reading, and carries when it was
         },
       },
       thread("m2", "2026-11-04T11:00:00Z"),
-    ],
+    ]),
   });
 
   expect(turnMarks(nodeOf(root, "m1"))).toEqual({
@@ -2568,14 +2571,21 @@ test("a thread no person wrote in is no node, and one a person replied in is dra
   const daemon = thread("daemon", "2026-11-04T15:00:00Z");
   const root = buildIssueTree({
     asks: [question("ask-1")],
-    comments: [status, among, answer, joined, person, underAsk],
-    issue: issueDetails([]),
-    messages: [
-      {
-        ...daemon,
-        message: { ...daemon.message, author: { id: "legion-daemon:CORE", kind: "session" } },
-      },
+    comments: [
+      status,
+      among,
+      answer,
+      joined,
+      person,
+      underAsk,
+      ...movedThreads([
+        {
+          ...daemon,
+          message: { ...daemon.message, author: { id: "legion-daemon:CORE", kind: "session" } },
+        },
+      ]),
     ],
+    issue: issueDetails([]),
   });
 
   for (const id of ["status", "among", "answer", "daemon"]) {
@@ -2624,7 +2634,7 @@ test("an agent's note no person answered and a thread between agents are no node
       replies: [entry("daemon-reply", "2026-11-04T12:10:00Z", alice, { in_reply_to: "daemon" })],
     },
   ];
-  const root = buildIssueTree({ issue: issueDetails([]), messages });
+  const root = buildIssueTree({ comments: movedThreads(messages), issue: issueDetails([]) });
 
   for (const id of ["note", "note-agent", "between", "between-reply", "daemon", "daemon-reply"]) {
     expect(nodeOf(root, id), `${id} is drawn in the outline`).toBeUndefined();
@@ -2653,7 +2663,7 @@ test("an agent's reply under an approval request is no node until a person repli
   expect(nodeOf(root, "quiet"), "the agents' reply is drawn in the outline").toBeUndefined();
   expect(placementsOf(root, "asked").map((one) => one.parent)).toEqual([KEY]);
   expect(placementsOf(root, "answered").map((one) => one.parent)).toEqual([KEY]);
-  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, undefined, asks);
+  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, asks);
   expect(landing("quiet")).toBe("quiet");
   expect(landing("asked")).toBeUndefined();
 });
@@ -3203,11 +3213,15 @@ test("a node holds the server's reading of its text where its read sends one", (
   const message = thread("m1", "2026-11-05T10:00:00Z");
   const root = buildIssueTree({
     asks: [{ ...question, question_tree: readingOf("ask") }],
-    comments: [{ ...comment("c1", "2026-11-05T09:00:00Z"), body_tree: readingOf("comment") }],
+    comments: [
+      { ...comment("c1", "2026-11-05T09:00:00Z"), body_tree: readingOf("comment") },
+      ...movedThreads([
+        { ...message, message: { ...message.message, body_tree: readingOf("message") } },
+      ]),
+    ],
     coverage: coverage([requirement("r1", "The **first**.")]),
     decisions: decisions([decision("d1", "## Keep it", [], readingOf("decision"))]),
     issue: issueDetails([spec, checks]),
-    messages: [{ ...message, message: { ...message.message, body_tree: readingOf("message") } }],
     results: checkedResults([{ blockId: "c1", results: [recorded("res-1", "A control.")] }]),
   });
 
@@ -3233,7 +3247,7 @@ test("a node holds the server's reading of its text where its read sends one", (
     tree: readingOf("comment"),
   });
   expect(held("m1")).toEqual({
-    source: { authorKind: "user", document: undefined, id: "m1", issue: KEY, kind: "message" },
+    source: { authorKind: "user", document: undefined, id: "m1", issue: KEY, kind: "comment" },
     tree: readingOf("message"),
   });
   for (const id of [blockNodeId(SPEC, "r1"), blockNodeId(VERIFICATION, "c1"), "res-1"]) {

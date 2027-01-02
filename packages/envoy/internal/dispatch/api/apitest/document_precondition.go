@@ -29,7 +29,7 @@ type DocumentPreconditionMismatch struct {
 
 func ReadDocumentPrecondition(t testing.TB, handler http.Handler, artifactID string) DocumentPreconditionRead {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read document: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -42,15 +42,12 @@ func ReadDocumentPrecondition(t testing.TB, handler http.Handler, artifactID str
 
 func ReadDocumentPreconditionBlocks(t *testing.T, handler http.Handler, artifactID string) []DocumentPreconditionBlock {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read blocks: status=%d body=%s", response.Code, response.Body.String())
-	}
-	blocks := DecodeBody[[]DocumentPreconditionBlock](t, response)
-	for _, block := range blocks {
+	var blocks []DocumentPreconditionBlock
+	for _, block := range DocumentBlocks(t, handler, artifactID, "alice") {
 		if block.ID == "" || block.Token == "" {
 			t.Fatalf("block precondition token = %#v, want id and token", block)
 		}
+		blocks = append(blocks, DocumentPreconditionBlock{ID: block.ID, Token: block.Token})
 	}
 	return blocks
 }

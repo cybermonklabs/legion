@@ -68,7 +68,7 @@ func placeDirectPosts(classes RowSecurityList) {
 	change("events", func(table *RowSecurityTable) {
 		index := slices.IndexFunc(table.Parents, func(edge RowSecurityParent) bool { return edge.Table == "comments" })
 		table.Targets = append(table.Targets, secondProjectOf(table.Parents[index]))
-		table.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, slices.Concat(ownerlessEventTypes, directPostEventTypes))
+		table.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	})
 	change("going_request_posts", func(table *RowSecurityTable) {
 		post := secondProjectOf(commentOf("comment_id"))

@@ -177,7 +177,7 @@ func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
 			`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009');
 			 insert into messages (id, issue_key, author, body) values ('` + message + `', 'LABL-9', '{"kind":"user","id":"alice"}', 'Message')`,
-			`delete from messages where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
+			`delete from messages where id = '` + message + `'; delete from comments where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

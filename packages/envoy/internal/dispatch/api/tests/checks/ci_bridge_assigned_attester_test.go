@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
@@ -262,6 +263,10 @@ func (q *ciAttesterPlanReads) QueryRow(ctx context.Context, sql string, args ...
 		q.reads = append(q.reads, fmt.Sprintf("%s@%v", args[0], args[1]))
 	}
 	return q.QueryerForTest.QueryRow(ctx, sql, args...)
+}
+
+func (q *ciAttesterPlanReads) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
 }
 
 func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {

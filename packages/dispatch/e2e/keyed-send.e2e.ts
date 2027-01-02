@@ -30,7 +30,7 @@ import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
+const messages = `/api/v2/agents/${plannerSession.session_id}/comments`;
 const broadcasts = "/api/v2/broadcasts";
 
 async function send(page: Page, body: string): Promise<void> {
