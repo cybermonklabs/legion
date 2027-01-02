@@ -80,7 +80,14 @@ const binding = { sessionId: THREAD, journalId: THREAD }
 const personAttempt = (attempt: number): HandledIdentity => ({
   sessionId: THREAD,
   source: "dispatch",
-  person: { resource: "message", id: "first", target: `session:${THREAD}`, mode: "steer", attempt },
+  person: {
+    resource: "comment",
+    direct: true,
+    id: "first",
+    target: `session:${THREAD}`,
+    mode: "steer",
+    attempt,
+  },
 })
 const personIdentity = personAttempt(1)
 const person: CodexInboxItem = {
@@ -779,7 +786,8 @@ const secondIdentity: HandledIdentity = {
   sessionId: THREAD,
   source: "dispatch",
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: "second",
     target: `session:${THREAD}`,
     mode: "steer",

@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   A comment read gives `note`, true where an agent wrote this root for the issue's people: a message
-  that it wrote to nobody, or the reason that it gave in `PUT /api/v2/issues/{key}/state`. No request
-  sets it. `person=in` on an issue's comment threads keeps these threads, `person=none` leaves them
+  that it wrote to nobody, a comment that it sent with `note: true`, or the reason that it gave in
+  `PUT /api/v2/issues/{key}/state`. `person=in` on an issue's comment threads keeps these threads, `person=none` leaves them
   out, and the Threads view of the web app lists them under All. Dispatch's `comments` table gets the
   column `note`, false on each stored comment; the release before this one serves on it.
 time: 2027-01-01T11:15:00Z

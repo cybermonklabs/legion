@@ -4,13 +4,14 @@ import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { place } from "@legion/envoy-client/host/placed"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { lateCopy } from "@legion/test-fixtures/late-message"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
@@ -30,7 +31,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("saved-answer-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -51,9 +52,16 @@ async function fixture(body: string, mode: "steer" | "btw" = "steer") {
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
   const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
-  const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "send",
+    postId: messageId,
+    body,
+    mode,
+  })
   const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
-  const f = { configDir, records, raw, identity, body, runtime: runtimeOn(records) }
+  const runtime = runtimeOn(records)
+  const f = { configDir, records, raw, identity, body, runtime, deliveries: [] as unknown[] }
   await f.runtime.append([
     f.runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
   ])
@@ -96,12 +104,12 @@ function claudeRouter(
     session: { ...modSession({ link, warn: () => undefined }), connected: () => true, ...calls },
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => {
+        acceptCommentDelivery: async () => {
           await accepting()
-          return { message_id: messageId, body: f.body, delivery: "steer" }
+          return { comment_id: messageId, body: f.body, delivery: "steer" }
         },
-        getMessageThread: async () => ({
-          message: { id: messageId, body: f.body, deliveries: [] },
+        getComment: async () => ({
+          comment: { id: messageId, body: f.body, deliveries: f.deliveries },
         }),
       }) as unknown as DispatchClient,
     reply,
@@ -472,10 +480,10 @@ test.each(HOSTS)(
     const again = inReopened
       .enqueue({ subject, raw: f.raw, late: true }, openDelivery)
       .catch(() => undefined)
-    const other = personSendFrame({
+    const other = personPostFrame({
       session: sessionId,
       eventId: "other",
-      messageId: "55555555-5555-4555-8555-555555555555",
+      postId: "55555555-5555-4555-8555-555555555555",
       body: "who is on call?",
       mode: "btw",
     })
@@ -569,9 +577,9 @@ for (const host of HOSTS) {
     let isSilent = true
     const dispatch = async () =>
       ({
-        getMessageThread: async () => {
+        getComment: async () => {
           if (isSilent) throw new Error("Dispatch does not answer")
-          return { message: { id: messageId, body: f.body, deliveries } }
+          return { comment: { id: messageId, body: f.body, deliveries } }
         },
       }) as unknown as DispatchClient
     const runtime = await process()
@@ -717,10 +725,10 @@ for (const host of HOSTS) {
   test(`on ${host}, a side question's saved answer goes out although its attempt comes again as a message for the session`, async () => {
     const f = await fixture("what blocks it?", "btw")
     await owing(f)
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: sessionId,
       eventId: "send",
-      messageId,
+      postId: messageId,
       body: f.body,
       mode: "steer",
     })
@@ -735,6 +743,110 @@ for (const host of HOSTS) {
     expect(owed).toEqual([])
   })
 }
+
+test.each([
+  ["in the session's conversation", null, true],
+  ["on an issue", "CORE-1", undefined],
+] as const)(
+  "an answer that an older build saved for a message %s goes to its comment when the message's frame comes again",
+  async (_, issueKey, direct) => {
+    const f = await fixture("what blocks it?", "btw")
+    const { direct: _direct, ...person } = f.identity.person ?? {}
+    await owing(f, {
+      ...f.identity,
+      person: { ...person, resource: "message" },
+    } as unknown as HandledIdentity)
+    const target = "role:quay"
+    const sent: unknown[] = []
+    await sideQuestionsOn("Claude Code", f, f.runtime, {
+      ask: async () => "another answer",
+      reply: async (target, result) => {
+        sent.push([
+          target.id,
+          target.attempt,
+          target.issueKey,
+          target.direct,
+          target.replyFields,
+          result,
+        ])
+      },
+    }).enqueue({ subject, raw: lateCopy(f.raw, { issueKey, target }) }, openDelivery)
+    expect(sent).toEqual([
+      [
+        messageId,
+        1,
+        issueKey,
+        direct,
+        { target },
+        { key: "the-first-key", body: "the saved answer" },
+      ],
+    ])
+    expect((await f.runtime.read()).owed).toEqual([])
+  },
+)
+
+for (const host of HOSTS) {
+  const arrivesLate = async (f: Fixture) => {
+    const dispatch = answersAtDispatch()
+    const delivery = sideQuestionsOn(host, f, f.runtime, {
+      ask: async () => "another answer",
+      reply: dispatch.reply,
+    })
+    const taken = await delivery.enqueue({ subject, raw: lateCopy(f.raw) }, openDelivery)
+    return { taken, stored: dispatch.stored }
+  }
+
+  test.each([
+    ["saved", true, "the saved answer"],
+    ["did not save", false, expect.stringMatching(/^\/version: .*result/s)],
+  ])(
+    `on ${host}, a command whose result an older build %s is answered when only its message's frame comes again`,
+    async (_, isSaved, body) => {
+      const f = await fixture("/version")
+      const command = { identity: f.identity, command: "/version", state: "started" } as const
+      await f.runtime.append([f.runtime.record("command-state", command)])
+      if (isSaved) await owing(f)
+      expect(await arrivesLate(f)).toEqual({ taken: true, stored: [{ body }] })
+      expect((await f.runtime.read()).owed).toEqual([])
+    },
+  )
+
+  test(`on ${host}, a message that a Stop withdrew is no card when an older server's frame of it comes`, async () => {
+    const f = await fixture("stop this")
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop took it back" } as const
+    await f.runtime.complete(f.identity, withdrawn)
+    expect(await arrivesLate(f)).toEqual({ taken: true, stored: [] })
+  })
+}
+
+test.each([
+  ["on an issue", "CORE-1"],
+  ["in the session's conversation", null],
+])(
+  "a command that a Stop ended, as Dispatch alone knows, gets no word when only its message's frame %s comes again",
+  async (_, issueKey) => {
+    const f = await fixture("/version")
+    const { identity } = f
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity, acceptedAt: 60, takenAt: 50 }),
+      f.runtime.record("command-state", { identity, command: "/version", state: "started" }),
+    ])
+    f.deliveries.push({
+      session_id: sessionId,
+      target: `session:${sessionId}`,
+      attempt: 1,
+      state: "failed",
+      withdrawn_at: "2027-01-01T00:00:00Z",
+    })
+    const { reply, stored } = answersAtDispatch()
+    const delivery = deliveryOn(f.runtime, claudeRouter(f, f.runtime, reply, {}), reply)
+    const raw = lateCopy(f.raw, { issueKey })
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+    expect(stored).toEqual([])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["withdrawn"])
+  },
+)
 
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")
@@ -766,7 +878,13 @@ test.each([
     const dispatch = answersAtDispatch()
     dispatch.answers(new DispatchServiceError("REPLY_FORBIDDEN", 403, "not this session's"))
     const { body } = f
-    const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
+    const raw = personPostFrame({
+      session: sessionId,
+      eventId: "send",
+      postId: messageId,
+      body,
+      mode,
+    })
     const refused = sideQuestionsOn("Claude Code", f, runtime, {
       ask: async () => "another answer",
       reply: dispatch.reply,
@@ -822,7 +940,14 @@ test("the word that an edited command's result is not known goes out under one k
 
 const retryOf = ({ body }: Fixture, mode: "aside" | "steer") => ({
   subject,
-  raw: personSendFrame({ session: sessionId, eventId: "retry", messageId, body, attempt: 2, mode }),
+  raw: personPostFrame({
+    session: sessionId,
+    eventId: "retry",
+    postId: messageId,
+    body,
+    attempt: 2,
+    mode,
+  }),
 })
 
 async function takenBeforeUpdate(): Promise<Fixture> {
@@ -874,7 +999,7 @@ test.each([
     })
     const { body } = f
     const eventId = `again-${attempt}`
-    const raw = personSendFrame({ session: sessionId, eventId, messageId, body, attempt })
+    const raw = personPostFrame({ session: sessionId, eventId, postId: messageId, body, attempt })
     expect(await deliveryOn(runtime, router, reply).enqueue({ subject, raw }, openDelivery)).toBe(
       true,
     )
@@ -954,10 +1079,10 @@ for (const host of HOSTS) {
       },
     })
     const waiting = delivery.enqueue(retry, openDelivery)
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: sessionId,
       eventId: "question",
-      messageId: "55555555-5555-4555-8555-555555555555",
+      postId: "55555555-5555-4555-8555-555555555555",
       body: "what blocks it?",
       mode: "btw",
     })

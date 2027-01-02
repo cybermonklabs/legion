@@ -38,7 +38,7 @@ function dispatchFrame(
   return JSON.stringify({ event_id: "dispatch-1", source: "dispatch", topic, payload });
 }
 
-function targetedMessageBodyInProto(without: readonly string[] = []): string {
+function targetedBodyInProto(without: readonly string[] = []): string {
   const frame = JSON.parse(targetedDispatchPayload) as {
     event: { payload: Record<string, unknown> } & Record<string, unknown>;
   };
@@ -174,15 +174,15 @@ describe("an inbound frame's fields are read from its own keys only", () => {
     expect(rendered).toMatchObject({ skip: true, content: "" });
   });
 
-  test("renderInbound (DispatchTargetedFrameSchema): a targeted message whose body only its `__proto__` holds is no delivery", () => {
-    const rendered = renderInbound(targetedMessageBodyInProto(), reader);
+  test("renderInbound (DispatchTargetedFrameSchema): a targeted comment whose body only its `__proto__` holds is no delivery", () => {
+    const rendered = renderInbound(targetedBodyInProto(), reader);
 
     expect(rendered.delivery).toBeUndefined();
     expect(rendered.malformedDelivery).toBe(true);
   });
 
-  test("renderInbound (RecoverableDispatchDeliveryFailureSchema): a malformed targeted message's body is its own", () => {
-    const rendered = renderInbound(targetedMessageBodyInProto(["created_at"]), reader);
+  test("renderInbound (RecoverableDispatchDeliveryFailureSchema): a malformed targeted comment's body is its own", () => {
+    const rendered = renderInbound(targetedBodyInProto(["created_at"]), reader);
 
     expect(rendered.rejectedDelivery?.body).toBe("");
   });

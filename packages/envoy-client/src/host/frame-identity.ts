@@ -7,7 +7,12 @@ import {
   senderSession,
 } from "../delivery";
 import { readInboundCard } from "../inbound-card";
-import { digestOfWords, type HandledIdentity, PersonIdentitySchema } from "./identity";
+import {
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+  PersonIdentitySchema,
+} from "./identity";
 
 export function deliveryTarget(sessionId: string, delivery: DispatchDelivery): string {
   const { target } = delivery.replyFields;
@@ -39,7 +44,7 @@ export function frameIdentity(
   rendered: RenderInboundResult,
   frame?: Pick<ConsumerFrame, "streamID" | "streamSeq">
 ): HandledIdentity {
-  const { envelope, delivery } = rendered;
+  const { envelope, delivery, lateDelivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
   const session = senderSession({
     source_session: named(envelope?.source_session),
@@ -51,19 +56,25 @@ export function frameIdentity(
     source === "envoy" && dedupeKey?.startsWith(TOO_LARGE_NOTICE_KEY) === true
       ? sourceEventId
       : undefined;
-  const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
-  const person =
-    delivery === undefined || source !== "dispatch"
-      ? undefined
-      : PersonIdentitySchema.safeParse({
-          resource: delivery.resource,
-          id: delivery.id,
-          target: deliveryTarget(sessionId, delivery),
-          attempt: delivery.attempt,
-          mode: delivery.mode,
-          ...(edited === undefined ? {} : { edited_at: edited }),
-          ...(delivery.direct === true ? { direct: true } : {}),
-        }).data;
+  const attemptOf = (
+    { resource, id, attempt, mode, direct }: DispatchDelivery,
+    target: string
+  ): PersonIdentity | undefined => {
+    if (source !== "dispatch") return undefined;
+    const edited = editedAt(envelope?.payload);
+    return PersonIdentitySchema.safeParse({
+      resource,
+      id,
+      target,
+      attempt,
+      mode,
+      ...(edited === undefined ? {} : { edited_at: edited }),
+      ...(direct === true ? { direct } : {}),
+    }).data;
+  };
+  const person = delivery && attemptOf(delivery, deliveryTarget(sessionId, delivery));
+  const lateMessage =
+    lateDelivery && attemptOf({ ...lateDelivery, direct: true }, `session:${sessionId}`);
   return {
     sessionId,
     source,
@@ -91,5 +102,6 @@ export function frameIdentity(
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
     ...(replaced === undefined ? {} : { publicationDigest: digestOfWords(replaced) }),
     ...(person === undefined ? {} : { person }),
+    ...(lateMessage === undefined ? {} : { lateMessage }),
   };
 }

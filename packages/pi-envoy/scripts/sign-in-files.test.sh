@@ -71,8 +71,8 @@ while (($#)); do
   shift
 done
 case $args in
-  */messages/m1) body='{"replies": [{"body": "ok"}]}' ;;
-  */messages) body='{"id": "m1", "target": "session:s1"}' code=${code/200/201} ;;
+  */comments/c1) body='{"comment": {"id": "c1"}, "replies": [{"body": "ok"}]}' ;;
+  */comments) body='{"id": "c1", "deliveries": [{"target": "session:s1"}]}' code=${code/200/201} ;;
   */v1/sessions*) body=$(<"$watch/given/sessions") ;;
 esac
 printf '%s' "$body" >"$out"

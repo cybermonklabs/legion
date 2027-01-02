@@ -228,7 +228,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	for i, m := range plan.messages {
 		wantID := ps.QmapMessage[i]
 		g.Go(func() error {
-			present, err := pollsListedIDs(gctx, a, "/api/v2/issues/"+m.issue.Key+"/messages")
+			present, err := pollsListedIDs(gctx, a, "/api/v2/issues/"+m.issue.Key+"/comments")
 			if err != nil {
 				return fmt.Errorf("read back messages on %s: %w", m.issue.Key, err)
 			}

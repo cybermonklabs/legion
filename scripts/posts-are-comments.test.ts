@@ -21,12 +21,6 @@ const MESSAGE_ROUTES = [
 const LEFT_OUT = {
   "e2e/daemon-writes.ts": ["dispatch_message"],
   "e2e/dispatch-historical-search-two-builds.sh": ["issues/$meaning_key/messages"],
-  "e2e/dispatch-references-two-builds.sh": [
-    "issues/$pub2_key/messages",
-    "issues/$pub2_key/messages",
-    "issues/$pub2_key/messages",
-    "issues/$pub1_key/messages",
-  ],
 };
 
 function messageRoutesIn(source: string): string[] {
@@ -49,7 +43,9 @@ test("no script posts at a message route, but those that start an older build", 
 });
 
 for (const step of [
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   "const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   "return asPerson('POST', `/api/v1/agents/${encodeURIComponent(session)}/messages`, {",
   'dispatch_human POST "issues/$issue/messages" "$body" >/dev/null',
   '("Send", "POST", "/api/v1/agents/{session_id}/messages", True),',

@@ -921,9 +921,9 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
   });
 }
 
-function roleMessage(marker: string): Promise<unknown> {
+function roleAside(marker: string): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/comments`, {
-    body: `${marker} - a message to role:${role}.`,
+    body: `${marker} - the delivery intents proof mentions role:${role} aside.`,
     delivery: "aside",
     mentions: [{ target: `role:${role}` }],
   });
@@ -1586,8 +1586,8 @@ await runCase("mention-role-moved-service", () =>
 );
 
 // A send to a role has one way out: with the role service stopped, a comment that mentions the
-// role, a message to it and an event of an issue routed to it all wait, though the listener is up
-// and a session holds the role. Once the service runs, each arrives once.
+// role, one sent to it aside and an event of an issue routed to it all wait, though the listener is
+// up and a session holds the role. Once the service runs, each arrives once.
 await runCase("role-held", async () => {
   await claimRole(sessionA);
   await awaitPublisher(true);
@@ -1597,12 +1597,12 @@ await runCase("role-held", async () => {
   const from = await lastStored();
   const mention = markerFor("role-held-mention");
   const event = markerFor("role-held-event");
-  const markers = [mention, markerFor("role-held-message"), event];
+  const markers = [mention, markerFor("role-held-aside"), event];
   const written = (await comment(issueKey, `role:${role}`, mention)) as Json;
-  await roleMessage(markerFor("role-held-message"));
+  await roleAside(markerFor("role-held-aside"));
   await issueEvent(routed, event);
   note(
-    `with the role service stopped, the person commented ${String(written.id)}, sent a message and commented on ${routed}`
+    `with the role service stopped, the person commented ${String(written.id)}, commented aside and commented on ${routed}`
   );
   await Bun.sleep(silenceMs);
   const early = await onceEachFault(markers, 0, from);

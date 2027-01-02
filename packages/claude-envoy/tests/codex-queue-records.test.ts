@@ -67,7 +67,14 @@ function person(id: string): CodexInboxItem & { readonly identity: HandledIdenti
     identity: {
       sessionId: THREAD,
       source: "dispatch",
-      person: { resource: "message", id, target: `session:${THREAD}`, mode: "steer", attempt: 1 },
+      person: {
+        resource: "comment",
+        direct: true,
+        id,
+        target: `session:${THREAD}`,
+        mode: "steer",
+        attempt: 1,
+      },
     },
   }
 }

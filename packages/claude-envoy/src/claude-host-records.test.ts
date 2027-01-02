@@ -39,7 +39,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { blockedPaths } from "../tests/blocked-paths"
 import { storedRow } from "../tests/claude-stored-rows"
-import { personSendFrame } from "../tests/dispatch-frames"
+import { personPostFrame } from "../tests/dispatch-frames"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { createClaudeRecordRuntime } from "./claude-record-delivery"
@@ -338,7 +338,8 @@ test("person attribution persists before bytes and matches UUID rather than word
     source: "dispatch",
     eventId: "event",
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id: "019c0000-0000-7000-8000-000000000002",
       target: `session:${binding.sessionId}`,
       mode: "aside",
@@ -372,7 +373,8 @@ test("word-bound person attribution rejects changed words in find, confirm and l
     source: "dispatch",
     eventId: "event-words",
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id: "019c0000-0000-7000-8000-000000000003",
       target: `session:${binding.sessionId}`,
       mode: "steer",
@@ -453,7 +455,8 @@ const personMessage = (id: string, attempt = 1): HandledIdentity => ({
   source: "dispatch",
   eventId: `event-${id}-${attempt}`,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id,
     target: `session:${binding.sessionId}`,
     mode: "steer",
@@ -714,7 +717,7 @@ test("a note that a Stop withdrew takes no row, and one whose Stop left it not k
   })
   const answer = {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id: "b",
     attempt: 1,
     confirmedAt: SAVED_AT,
@@ -1019,10 +1022,10 @@ const OLDER_SENDERS: Readonly<Record<string, (eventId: string, name: string) => 
   "another agent": (eventId, name) =>
     inbound(eventId, "agent", { source_session: "ses_peer", dedupe_key: `publish.${name}` }),
   "a person on Dispatch": (eventId, name) =>
-    personSendFrame({
+    personPostFrame({
       session: binding.sessionId,
       eventId,
-      messageId: name,
+      postId: name,
       body: "Look at the tests.",
       attempt: eventId === "first-envelope" ? 1 : 2,
     }),

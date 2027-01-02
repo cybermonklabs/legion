@@ -56,7 +56,7 @@ export const names = (row: JournalRow, id: string): boolean => JSON.stringify(ro
 
 export type Reached = "nothing" | "stored" | "answered";
 
-export function dispatchReaching(step: "accept" | "state" | "reply", reached: Reached) {
+export function dispatchReaching(step: "state" | "direct-replies", reached: Reached) {
   const dispatch = new RecordedDispatch();
   const answer = dispatch.answer.bind(dispatch);
   const asked = Promise.withResolvers<void>();
@@ -87,25 +87,21 @@ export function issueComment(id: string, body?: string): string {
     personMail({ event: `comment-${id}`, message: id, ...(body !== undefined && { body }) })
   );
   const { event, delivery } = JSON.parse(direct.payload);
-  const { in_reply_to: _, target, ...post } = event.payload;
+  const { direct_session_id: _, ...post } = event.payload;
   const payload = {
     event: {
       ...event,
       issue_key: "CORE-1",
-      type: "comment.created",
       payload: {
         ...post,
-        artifact_id: null,
         artifact_name: "spec.md",
         artifact_slug: "spec",
-        ask_id: null,
         issue_key: "CORE-1",
         mentions: [],
         project_key: "CORE",
-        reply_to: null,
       },
     },
-    delivery: { ...delivery, comment_id: id, target },
+    delivery,
   };
   return JSON.stringify({ ...direct, payload: JSON.stringify(payload) });
 }
@@ -199,20 +195,19 @@ export async function bringTo(
   return { inbox, letGo: () => picture?.letGo() };
 }
 
-const replyPath = (id: string, post: boolean): string =>
-  post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`;
+const replyPath = (id: string): string => `/api/v1/comments/${id}/direct-replies`;
 
-export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
-  path: replyPath(id, post),
+export const toldNotKnown = (id = RECORDED_MESSAGE, attempt = 1) => ({
+  path: replyPath(id),
   body: expect.objectContaining({ attempt, error: expect.stringContaining("not known") }),
 });
 
-export const toldWithdrawn = (post = false) => ({
-  path: replyPath(RECORDED_MESSAGE, post),
+export const toldWithdrawn = () => ({
+  path: replyPath(RECORDED_MESSAGE),
   body: expect.objectContaining({ attempt: 1, error: STOP_WITHDREW }),
 });
 
-export async function leftOut(host: StoppedHost, post = false): Promise<void> {
+export async function leftOut(host: StoppedHost): Promise<void> {
   await until(
     "the person to be told while the records are down",
     rowProbe(() => {
@@ -227,7 +222,7 @@ export async function leftOut(host: StoppedHost, post = false): Promise<void> {
       return host.stopAnswers().length > 0;
     })
   );
-  expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, post)]);
+  expect(host.dispatch.replies).toEqual([toldNotKnown()]);
   expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
 }
 

@@ -16,7 +16,15 @@ interface RetiredWrite {
   readonly rule?: string;
 }
 
-export type RetiredCommand = RetiredRead | RetiredWrite;
+interface ReplacedCommand {
+  readonly name: string;
+  readonly method?: undefined;
+  readonly instead: string;
+}
+
+export type RetiredCall = RetiredRead | RetiredWrite;
+
+export type RetiredCommand = RetiredCall | ReplacedCommand;
 
 const ISSUE = "/api/v2/issues/DSP-1";
 const SPEC = "dispatch://DSP-1/spec";
@@ -36,6 +44,18 @@ const GONE_RULE =
   "Only a person can move a lens, finding, risk or constraint to gone; its author can mark it overtaken instead.";
 
 const RETIRED_COMMANDS: readonly RetiredCommand[] = [
+  {
+    name: "message",
+    instead:
+      "dispatch comment --issue <KEY> --note --body <text> for everyone on the issue, or dispatch comment --issue <KEY> --mention-person <login> to reach a person, or dispatch comment --reply-to <id> to answer",
+  },
+  {
+    name: "send-to-agent",
+    instead:
+      "dispatch comment --session <id>, which needs the person scope; without it, use envoy_send or comment on the issue",
+  },
+  { name: "edit-message", instead: "dispatch edit-comment --comment <id>" },
+  { name: "delete-message", instead: "dispatch delete-comment --comment <id>" },
   {
     name: "lens",
     method: "POST",
@@ -114,7 +134,7 @@ export function retiredCommand(name: string): RetiredCommand | undefined {
 }
 
 export function retiredCommandCall(
-  command: RetiredCommand,
+  command: RetiredCall,
   session: string | undefined
 ): Record<string, unknown> {
   const { path, method } = command;

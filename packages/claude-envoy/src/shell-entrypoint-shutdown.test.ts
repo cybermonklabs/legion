@@ -3,7 +3,7 @@ import { rmSync } from "node:fs"
 import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { createCommandScope } from "@legion/envoy-client/shell-host"
-import { personSendFrame } from "../tests/dispatch-frames"
+import { personPostFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server"
 import type { CodexShellState } from "./codex/codex-shell-adapter"
@@ -93,8 +93,8 @@ describe("shutdown gated reply: answersPosted waits for shell reply cycle", () =
       taken: async () => undefined,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
-            message_id: MESSAGE_ID,
+          acceptCommentDelivery: async () => ({
+            comment_id: MESSAGE_ID,
             body: "!sh -c 'printf gated_output'",
             delivery: "steer",
           }),
@@ -112,10 +112,10 @@ describe("shutdown gated reply: answersPosted waits for shell reply cycle", () =
       warn: () => undefined,
     })
 
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: SESSION,
       eventId: "evt-gated",
-      messageId: MESSAGE_ID,
+      postId: MESSAGE_ID,
       body: "!sh -c 'printf gated_output'",
     })
     const rendered = renderInbound(raw, SESSION, DIRECT)

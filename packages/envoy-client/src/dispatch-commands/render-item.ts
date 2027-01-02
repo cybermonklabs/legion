@@ -9,9 +9,6 @@ import type {
   CommentRead,
   GraphEdge,
   GraphReferences,
-  Message,
-  MessageDelivery,
-  MessageRead,
   OpenAsk,
   OpenAsksResponse,
   PostHistoryRead,
@@ -229,7 +226,7 @@ function utcMoment(time: string): string {
 }
 
 type Attempt = Pick<
-  CommentDelivery | MessageDelivery,
+  CommentDelivery,
   "attempt" | "error" | "first_tried_at" | "state" | "stopped_at"
 >;
 
@@ -256,25 +253,12 @@ function commentAttemptLines({ deliveries }: Pick<Comment, "deliveries">): strin
   );
 }
 
-function messageAttemptLines({
-  deliveries,
-  target,
-}: Pick<Message, "deliveries" | "target">): string[] {
-  return target === null ? [] : attemptLines(target, deliveries ?? []);
-}
-
-export function postHistorySummary(
-  kind: "Comment" | "Message",
-  ref: string,
-  id: string,
-  read: PostHistoryRead
-): string {
+export function postHistorySummary(ref: string, id: string, read: PostHistoryRead): string {
   const entries = read.entries ?? [];
   const deleted = read.deleted_at != null;
   const oldest = entries.at(-1);
-  const route = `/api/v1/${kind === "Comment" ? "comments" : "messages"}/${id}/history`;
   return [
-    `${kind} history: ${ref}`,
+    `Comment history: ${ref}`,
     ...(read.deleted_at == null ? [] : [deletedMark(read.deleted_at, read.deleted_by)]),
     ...(entries.length === 0
       ? ["- none"]
@@ -285,7 +269,7 @@ export function postHistorySummary(
     ...(entries.length < POST_HISTORY_PAGE_LIMIT || oldest === undefined
       ? []
       : [
-          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?before=${oldest.edited_at} reads any older rows.`,
+          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET /api/v1/comments/${id}/history?before=${oldest.edited_at} reads any older rows.`,
         ]),
   ].join("\n");
 }
@@ -393,32 +377,6 @@ export function positionText(block: BlockPath): string {
     ...segments.slice(0, tableAt + 1),
     table.column === null ? row : `${row}, column ${header}`,
   ].join(" › ");
-}
-
-export function messageSummary(
-  { message, replies }: MessageRead,
-  graph: readonly string[],
-  asOf?: string
-): string {
-  const root = [
-    `${message.id} · ${actorText(message.author)}`,
-    ...replyBlockLines(message, asOf),
-    ...postBodyLines(message, asOf),
-    ...messageAttemptLines(message),
-  ];
-  const chain = (replies ?? []).flatMap((reply) => [
-    `${reply.id} · ${actorText(reply.author)}`,
-    ...replyBlockLines(reply, asOf),
-    ...postBodyLines(reply, asOf),
-    ...messageAttemptLines(reply),
-  ]);
-  return [
-    "Message:",
-    ...root,
-    "Reply chain:",
-    ...(chain.length === 0 ? ["- none"] : chain),
-    ...graph,
-  ].join("\n");
 }
 
 export async function openAnchoredThreads(
