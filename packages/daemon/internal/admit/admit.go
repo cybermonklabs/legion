@@ -3028,7 +3028,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			statusAlreadyMoved := reserved && reservation.MoveToActive
-			keepsStatus := statusAlreadyMoved && inFlightStatus(issue.Status)
+			keepsStatus := false && statusAlreadyMoved && inFlightStatus(issue.Status)
 			switch candidate.Kind {
 			case record.LineReturning:
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
