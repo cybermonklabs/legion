@@ -53,12 +53,12 @@ func TestATaskProcessSearchFindsNoneInAPodWhoseContainersNeverStarted(t *testing
 			t.Fatalf("the search for the process in a pod whose containers never started = %+v, %t, %v; want none and no error", loc.Sandbox, found, err)
 		}
 	})
-	t.Run("MUSTPASS: the same pod inside its start bound", func(t *testing.T) {
+	t.Run("control: the same pod inside its start bound", func(t *testing.T) {
 		t.Parallel()
 		g, spec := unstartedFor(t, 30*time.Second, false)
 		silent(t, g, spec, "in a pod inside its start bound")
 	})
-	t.Run("MUSTPASS: a launcher that ran and lost its connection", func(t *testing.T) {
+	t.Run("control: a launcher that ran and lost its connection", func(t *testing.T) {
 		t.Parallel()
 		g := newRig(t, nil)
 		spec := workerSpec(t)

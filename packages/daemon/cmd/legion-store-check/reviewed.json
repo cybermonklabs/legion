@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "claims_task_start_row",
+      "sha256": "6c16c8ca238237ed225b5399d14c39b51de5431a5f8d5186fedee30e689308dc",
+      "effect": "adds"
     }
   ],
   "maps": {

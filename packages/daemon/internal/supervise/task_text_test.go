@@ -170,6 +170,75 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 	}
 }
 
+// TestAnEndFromBeforeTheLastStartLeavesTheWorker gives a machine an end and a close of its issue, each with a number from
+// before or after the worker's last start. A start row also gives the worker its task before it asks for the launch. The
+// number of a start for a task counts as soon as the start has it, and after a restart of the daemon.
+func TestAnEndFromBeforeTheLastStartLeavesTheWorker(t *testing.T) {
+	t.Parallel()
+	const started = 20
+	for _, start := range []struct {
+		name  string
+		start func(*harness) int64
+	}{
+		{"a start row that gave its task", func(h *harness) int64 {
+			start := replacingStart()
+			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+				h.t.Fatalf("record the start row: %v", err)
+			}
+			if p := h.m.Claim().Pending; p == nil || p.ID != start.ID {
+				h.t.Fatalf("the start row left the worker the task %+v, want its own %s", p, start.ID)
+			}
+			return start.Row
+		}},
+		{"a start for a task that is not stored yet", func(h *harness) int64 {
+			h.m.OrderTaskStart(started)
+			return started
+		}},
+		{"a start for a task, before a restart of the daemon", func(h *harness) int64 {
+			h.m.OrderTaskStart(started)
+			if err := h.m.KeepTaskStart(h.ctx); err != nil {
+				h.t.Fatalf("store the number of the start: %v", err)
+			}
+			h.restart()
+			return started
+		}},
+	} {
+		for _, end := range []struct {
+			name string
+			end  func(row int64) Event
+		}{
+			{"an end", func(row int64) Event {
+				return RequestEnd{Claim: testToken, Reason: "the end of the test", StartRow: row}
+			}},
+			{"a close of the issue", func(row int64) Event { return RequestIssueClose{Claim: testToken, Row: row} }},
+		} {
+			for _, order := range []struct {
+				name  string
+				after int64
+				stays bool
+			}{{"from before the start", -1, true}, {"from after the start", 1, false}} {
+				t.Run(start.name+"/"+end.name+" "+order.name, func(t *testing.T) {
+					t.Parallel()
+					h := newHarness(t)
+					h.launch()
+					h.must(removedTaskResume())
+					row := start.start(h)
+					before := h.m.Claim()
+
+					if err := h.handle(end.end(row + order.after)); err != nil && !errors.Is(err, ErrIssueCloseSuperseded) {
+						t.Fatalf("the end was answered %v", err)
+					}
+
+					c := h.m.Claim()
+					if stays := c.State == before.State && c.Pending != nil && c.Pending.ID == before.Pending.ID; stays != order.stays || stays == c.RunsNothing() {
+						t.Fatalf("after the end the worker went from %s to %s with the task %+v, want it left alone: %t", before.State, c.State, c.Pending, order.stays)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

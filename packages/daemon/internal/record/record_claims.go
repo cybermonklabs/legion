@@ -111,6 +111,7 @@ type RoleClaim struct {
 	CompletedPhase        supervise.PhaseCompletion
 	WorkRevision          supervise.WorkRevision
 	LastStartRow          int64
+	TaskStartRow          int64
 	StoppedStartRow       int64
 	UpdateRound           string
 	Role                  claim.Role
@@ -131,6 +132,11 @@ func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.Stat
 // after it (supervise.Claim.StopHolds, spec R36).
 func (c RoleClaim) StopHolds() bool {
 	return supervise.Claim{LastStartRow: c.LastStartRow, StoppedStartRow: c.StoppedStartRow}.StopHolds()
+}
+
+// LastStart is supervise.Claim.LastStart of the stored claim.
+func (c RoleClaim) LastStart() int64 {
+	return supervise.Claim{LastStartRow: c.LastStartRow, TaskStartRow: c.TaskStartRow}.LastStart()
 }
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {

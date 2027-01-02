@@ -357,7 +357,8 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 // takePosition is the outbox row id that the attempt's take reserved (store.TaskTakePosition), or 0 for none. The
 // claim's last start row moves up to it, as it does for a start that comes from an outbox row: a stop mark that was
 // written before the take is about an earlier attempt, so it no longer holds. A later launch of the same attempt moves
-// nothing, so a stop that is made after the take still holds.
+// nothing, so a stop that is made after the take still holds. A stop in the outbox from before the take ends nothing
+// after this, so the caller first waits for each one that is still owed (store.NumberTaskStart).
 func (m *Machine) TakeNewTaskAttempt(ctx context.Context, takePosition int64) error {
 	m.mu.Lock()
 	defer m.unlock()
