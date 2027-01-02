@@ -134,7 +134,8 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 	}
 	if !told {
 		failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
-			Reason:                ChildArchitectFailureReason(issue.Key),
+			Reason: fmt.Sprintf("%[1]s's own architect failed. The daemon starts it again at %[1]s's next phase start. "+
+				"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key),
 			ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
 		if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
 			return err
