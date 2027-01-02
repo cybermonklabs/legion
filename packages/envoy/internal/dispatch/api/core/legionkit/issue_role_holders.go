@@ -26,14 +26,7 @@ type IssueRoleHolderSetEntry struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
-type IssueRoleHolderSetRecord struct {
-	Role         string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session      string    `json:"session"`
-	Claim        string    `json:"claim"`
-	WorksStep    bool      `json:"works_step"`
-	RecordedAt   time.Time `json:"recorded_at"`
-	DaemonProven bool      `json:"-" dispatch:"private"`
-}
+type IssueRoleHolderSetRecord = model.IssueRoleHolderSetRecord
 
 type IssueRoleHolderSet struct {
 	Issue   string                     `json:"issue"`

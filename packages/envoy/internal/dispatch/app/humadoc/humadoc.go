@@ -1,6 +1,6 @@
 // Package humadoc builds the part of Dispatch's OpenAPI document that states the modules' Huma
-// operations. What only package api derives of an operation, its extensions and its answers, comes in
-// as values (Inputs), which package app passes on.
+// operations. It compiles no handler and no store: what only package api derives of an operation,
+// its extensions and its answers, comes in as values (Inputs), which package app passes on.
 package humadoc
 
 import (

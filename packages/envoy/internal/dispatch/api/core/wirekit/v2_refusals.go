@@ -34,8 +34,6 @@ func UnsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	)...)
 }
 
-var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
-
 var (
 	RetiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
 	RetiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}

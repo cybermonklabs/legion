@@ -3,15 +3,15 @@ package issues
 import (
 	"context"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
 )
 
-const issueRoleHoldersText = issuekit.IssueRoleHolderOrderText + "holds a role"
+const issueRoleHoldersText = ops.IssueRoleHolderOrderText + "holds a role"
 
 const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
 	"one more for each write that changed its pairs since, through any route and from any build; while a " +

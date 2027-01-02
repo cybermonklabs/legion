@@ -272,8 +272,5 @@ func (unknown nativeRunUnknowns) ofReport() bool         { return unknown.report
 func (unknown nativeRunUnknowns) ofLaunchOrReport() bool { return unknown.launch || unknown.report }
 
 func (unknown nativeRunUnknowns) members() []string {
-	return slices.DeleteFunc(UndatedNativeMembers(), func(member string) bool { return !undatedNativeMembers[member](unknown) })
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(undatedNativeMembers)), func(member string) bool { return !undatedNativeMembers[member](unknown) })
 }
-
-// UndatedNativeMembers is every member of a native run that a read at a cut can name as undated, sorted.
-func UndatedNativeMembers() []string { return slices.Sorted(maps.Keys(undatedNativeMembers)) }

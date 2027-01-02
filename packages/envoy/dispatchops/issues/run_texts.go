@@ -1,4 +1,4 @@
-package issuekit
+package issues
 
 const StepMembersText = "rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +

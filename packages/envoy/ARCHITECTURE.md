@@ -1911,7 +1911,6 @@ The six share one module, which pins their dependency versions, and one image; t
   Everyone else meets the route's own class.
   Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
   A route without the mark leaves out of a limited member's answer each part whose own route has it, as `GET /api/v2/issues/{key}/runs` does with an issue's attestations and role holders (`readFullMemberParts`, `internal/dispatch/api/issues/issue_runs.go`).
-  The `summary` of a run there is no such part: a limited member reads it in `GET /api/v2/issues/{key}/workflow` too, and the mark of `GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}` stands on a route that answers the issue's daemon and the report's own worker alone.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 

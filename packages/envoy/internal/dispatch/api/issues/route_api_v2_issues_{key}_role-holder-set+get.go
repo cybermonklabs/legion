@@ -3,10 +3,10 @@ package issues
 import (
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath, FullMembersOnly: true,
 		Read: s.DeclaredRead("GET /api/v1/issues/{key}/role-holders"),
 		Description: "The fold of the set the Legion daemon last published, one session per role: " +
-			issuekit.SeenIssueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
+			ops.SeenIssueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
 			"not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: routing.KindSingleton,
