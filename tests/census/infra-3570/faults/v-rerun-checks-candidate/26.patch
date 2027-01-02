@@ -1,5 +1,5 @@
 Fault: A manual check that holds no result at the head, whose earlier pass the gate only reuses (or the bot waives), counts as a passing published check: PullChecksAllowMerge takes a published no_result state as a pass, so the merger may go on to the protected write though no pass is stored or published at that head.
-Expect: the merger can launch at the merge of main [0-9a-f]{40} with the setting off; want it held, as proof holds no published result there
+Expect: workflow_task_approval_commit_test.go:427: the merger can launch at the merge of main [0-9a-f]{40} with the setting off; want it held, as proof holds no published result there
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
