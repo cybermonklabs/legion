@@ -257,7 +257,10 @@ func TestEditsBesideTypingAnswerAlikeWithAndWithoutACopyBeforeTheirLock(t *testi
 					*read = nil
 				}, model.EditOp{Op: "insert", After: "end", Markdown: g.words()}, op, model.EditOp{Op: "insert", After: "start", Markdown: g.words()})
 				answer := document.answered(t, excused, outcome, err)
-				answer.outcome, answer.text = drawnIDOrToken.ReplaceAllString(answer.outcome, "drawn"), roomMarkdown(t, service, document.id)
+				answer.text = roomMarkdown(t, service, document.id)
+				for _, said := range []*string{&answer.outcome, &answer.text, &answer.version} {
+					*said = drawnIDOrToken.ReplaceAllString(*said, "drawn")
+				}
 				answers = append(answers, answer)
 				if err == nil && outcome.Changed && between && !unprepared {
 					stored++
