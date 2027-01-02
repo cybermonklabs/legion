@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The Legion CLI release ships the Go `dispatch`.
+  The plugins pi-dispatch, pi-envoy, claude-envoy and codex-envoy carry it as `bin/dispatch`, and the worker image puts it at `/opt/legion/bin/dispatch`.
+time: 2027-01-02T13:45:27Z
+custom:
+  Issue: INFRA-3469

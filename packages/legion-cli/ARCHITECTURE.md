@@ -2,7 +2,7 @@
 
 `packages/legion-cli` ships Legion's native Go commands to the hosts that run agents.
 `.github/legion-cli.json` lists the commands; each command's Go code lives in its own module, such as `packages/envoy`.
-This package holds the launcher that the Envoy plugins carry and the guide; the release steps, including the carry that adds the launcher at pack time, are subcommands of `legion-cli-release` in `tools/legion-cli-release`.
+This package holds the launcher that the Envoy and Dispatch plugins carry and the guide; the release steps, including the carry that adds the launcher at pack time, are subcommands of `legion-cli-release` in `tools/legion-cli-release`.
 [README.md](README.md) says what each switch of the list does and how to publish the packages.
 
 ## Parts

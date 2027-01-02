@@ -13,7 +13,7 @@ Each command has five fields:
 - `stamp`: the `-X` variable that takes the release version, so that `<command> --version` prints `<command> <version>`.
 
 - `plugins`: the plugins that carry the command as `bin/<command>`.
-  Each must be a plugin that a release step carries: `claude-envoy`, `codex-envoy` or `pi-envoy`.
+  Each must be a plugin that a release step carries: `claude-envoy`, `codex-envoy`, `pi-dispatch` or `pi-envoy`.
   An empty list ships the command in the release without adding a launcher to any plugin.
 
 - `image`: `true` puts the command at `/opt/legion/bin/<command>` on the worker image's `PATH`.
