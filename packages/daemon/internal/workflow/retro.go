@@ -524,7 +524,7 @@ func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
 			return e.endRetrosOfFailedAgent(ctx, tx, agent)
 		}); err != nil {
 			pg.OnCommit(ctx, func() {
-				e.log.Error("workflow: the boot leaves open the retros of an agent whose claim failed, since their end failed; the boot goes on with the project's other retros",
+				e.log.Error("workflow: the boot leaves open the retros of an agent whose claim failed, since reading or ending them failed; the boot goes on with the project's other retros",
 					"issue", agent.Issue, "agent", agent.Agent, "role", agent.Role, "error", err)
 			})
 		}
