@@ -208,6 +208,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		}
 		for at, response := range one.inside {
 			gets := w.judge.inside[w.inside[at].who]
+			w.proveMissingSearchPage(route, one.call, one.headers, w.inside[at], one.member, response)
 			gets.gives(route, w.inside[at], one.call, one.member, response)
 			gets.inside.shows(name, one.call, response)
 		}
@@ -576,4 +577,32 @@ func sightKindsOf(body string, holds func(string) bool) map[string]bool {
 	}
 	walk(decoded)
 	return kinds
+}
+
+func (w *sightWalk) proveMissingSearchPage(route core.ApiRouteForTest, call apitest.SightCall, headers map[string]string, reader sightCaller, member, response *httptest.ResponseRecorder) {
+    if reader.who != "limited-in-HIDDEN" || !strings.Contains(call.Target,"q=Hidden") || !taken(member) || !taken(response) { return }
+    if route.Pattern != "/api/v1/search" && route.Pattern != "/api/v1/search/results" && route.Pattern != "/api/v2/search-results" { return }
+    gets:=w.judge.inside[reader.who]
+    _,before:=gets.missing(call,member.Body.String(),response.Body.String(),false)
+    if len(before)==0 { return }
+    fmt.Printf("MISSINGSEARCH\t%s\tmissing=%v\nFULLANSWER\t%s\nREADERANSWER\t%s\n",call.Target,before,member.Body.String(),response.Body.String())
+    all:=func(first *httptest.ResponseRecorder,control bool) string {
+        answer,_:=sightDecoded(first.Body.String()).(map[string]any)
+        key:="results"; if answer["items"]!=nil { key="items" }
+        rows:=sightListed(answer,key); total,_:=answer["total"].(float64)
+        for offset:=len(rows); offset<int(total) && offset<1000; {
+            u,_:=url.Parse(call.Target); q:=u.Query();q.Set("offset",fmt.Sprint(offset));q.Set("limit","50");u.RawQuery=q.Encode()
+            next:=call;next.Target=u.String()
+            var page *httptest.ResponseRecorder
+            if control { page=w.f.ServeReadControl(w.t,route,next,headers) } else { page=w.read(reader,route,next,headers) }
+            fmt.Printf("LATERPAGE\tcontrol=%v\t%s\tstatus=%d\tbody=%s\n",control,next.Target,page.Code,page.Body.String())
+            if !taken(page) { break }
+            body,_:=sightDecoded(page.Body.String()).(map[string]any); got:=sightListed(body,key)
+            if len(got)==0 { break }; rows=append(rows,got...);offset+=len(got)
+        }
+        answer[key]=rows; data,_:=json.Marshal(answer); return string(data)
+    }
+    whole,got:=all(member,true),all(response,false)
+    _,after:=gets.missing(call,whole,got,false)
+    fmt.Printf("RECOVEREDSEARCH\t%s\tbefore=%v\tafter=%v\n",call.Target,before,after)
 }
