@@ -44,7 +44,7 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 	listener.Calls.On(clock)
 	tries := &takeOverTries{clock: clock}
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask == envoytest.AskPresent && call.About("s1") {
+		if call.LooksUp("s1") {
 			tries.Took()
 		}
 		return nil
@@ -196,7 +196,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	listener := envoytest.New(t)
 	listener.Around(calls.Took)
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask == envoytest.AskPresent {
+		if call.LooksUp("") {
 			mu.Lock()
 			defer mu.Unlock()
 			reads = append(reads, call.Sessions...)

@@ -163,7 +163,7 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the first send's reads of the registry", reading)
-	clock.AwaitArmed(t, "the first send's resolution budget", 1)
+	clock.AwaitArmed(t, "the first send's resolution budget and the windows of its two held reads", 3)
 	retry := send()
 	if code, _ := testserver.RefusalOf(t, retry); retry.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a retry while the first runs: status=%d body=%s, want 409 %s", retry.Code, retry.Body.String(), contracts.IdempotencyKeyInFlight)

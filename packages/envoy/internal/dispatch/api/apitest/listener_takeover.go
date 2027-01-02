@@ -71,7 +71,7 @@ var takeOverSession = envoytest.Live("s1", "planner", "btw", "aside", "steer")
 func (l *TakeOverListener) step(ctx context.Context, call envoytest.Call) error {
 	var step TakeOverStep
 	switch call.Ask {
-	case envoytest.AskPresent:
+	case envoytest.AskRead:
 		step = TakeOverRead
 	case envoytest.AskResolve:
 		step = TakeOverSend

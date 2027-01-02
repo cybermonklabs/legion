@@ -253,17 +253,24 @@ func At(url string) (*Envoy, bool) {
 // Directory makes the directory of a server at DISPATCH_SESSION_DELIVERY=envoy, on the server's clock. A nil
 // clk is the real one.
 func (e *Envoy) Directory(clk clock.Clock) func(*envoy.Client) envoy.Directory {
-	return func(client *envoy.Client) envoy.Directory { return envoy.NewDirect(client, e.Sessions(clk), e) }
+	return func(client *envoy.Client) envoy.Directory {
+		return envoy.NewDirect(client, e.Sessions(clk), e.Stream(clk))
+	}
 }
 
 // Direct is the directory for a test that builds its own dependencies.
 func (e *Envoy) Direct(options ...envoy.Option) *envoy.Direct {
-	return envoy.NewDirect(envoy.New(e.URL, options...), e.Sessions(nil), e)
+	return envoy.NewDirect(envoy.New(e.URL, options...), e.Sessions(nil), e.Stream(nil))
 }
 
 // Sessions is the stand-in's side of the endpoints and the presence records. A session at work has a record
 // of clk's present moment.
 func (e *Envoy) Sessions(clk clock.Clock) envoy.SessionsClient {
+	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real())}
+}
+
+// Stream is the stand-in's side of the stream that Dispatch stores its messages in.
+func (e *Envoy) Stream(clk clock.Clock) envoy.PublisherClient {
 	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real())}
 }
 
@@ -371,7 +378,8 @@ func (e *Envoy) Undecided(pending bool) {
 }
 
 // Before has hook see each call before the Envoy answers it. The first error of the hooks is what Dispatch
-// gets, and the call then does nothing. A hook may wait, until its ctx ends.
+// gets, and the call then does nothing. A hook may wait until its ctx ends, which is envoy.CallWindow after the
+// call came at the latest.
 func (e *Envoy) Before(hook func(ctx context.Context, call Call) error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -467,15 +475,16 @@ func (e *Envoy) session(id string) (Session, bool) {
 	return Session{}, false
 }
 
-// everySession is the rows of one list. The two calls of a list come with the same ctx.
-func (e *Envoy) everySession(ctx context.Context) ([]Session, error) {
+// everySession is the rows of one list. The two calls of a list come with the same caller, and each has a
+// window, ctx, of its own.
+func (e *Envoy) everySession(ctx, caller context.Context) ([]Session, error) {
 	e.mu.Lock()
 	if answer := e.lists; answer != nil {
-		rows, begun := e.listed[ctx]
+		rows, begun := e.listed[caller]
 		if !begun {
 			list := len(e.listed) + 1
 			rows = sync.OnceValues(func() ([]Session, error) { return answer(ctx, list) })
-			e.listed[ctx] = rows
+			e.listed[caller] = rows
 		}
 		e.mu.Unlock()
 		return rows()
@@ -489,8 +498,19 @@ type endpoints struct {
 	clock clock.Clock
 }
 
+// serve is the time of one call, which the real clients end after the same window.
+func (s endpoints) serve(ctx context.Context) (window context.Context, done func()) {
+	served := s.envoy.serving()
+	window, cancel := s.clock.WithTimeout(ctx, envoy.CallWindow)
+	return window, func() {
+		cancel()
+		served()
+	}
+}
+
 func (s endpoints) Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	held := make(map[string]presence.SessionPresence, len(ids))
 	if len(ids) == 0 {
 		return held, nil
@@ -508,13 +528,14 @@ func (s endpoints) Present(ctx context.Context, ids []string) (map[string]presen
 }
 
 func (s endpoints) EverySession(ctx context.Context) ([]presence.SessionPresence, error) {
-	defer s.envoy.serving()()
-	if err := s.envoy.begin(ctx, Call{Ask: AskEverySession}); err != nil {
+	window, done := s.serve(ctx)
+	defer done()
+	if err := s.envoy.begin(window, Call{Ask: AskEverySession}); err != nil {
 		return nil, err
 	}
-	sessions, err := s.envoy.everySession(ctx)
+	sessions, err := s.envoy.everySession(window, ctx)
 	if err != nil {
-		return nil, ended(ctx, Call{Ask: AskEverySession}, err)
+		return nil, ended(window, Call{Ask: AskEverySession}, err)
 	}
 	var all []presence.SessionPresence
 	for _, session := range sessions {
@@ -526,23 +547,25 @@ func (s endpoints) EverySession(ctx context.Context) ([]presence.SessionPresence
 }
 
 func (s endpoints) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
-	defer s.envoy.serving()()
-	if err := s.envoy.begin(ctx, Call{Ask: AskRoles}); err != nil {
+	window, done := s.serve(ctx)
+	defer done()
+	if err := s.envoy.begin(window, Call{Ask: AskRoles}); err != nil {
 		return listenerwire.SessionsRolesAnswer{}, err
 	}
-	sessions, err := s.envoy.everySession(ctx)
+	sessions, err := s.envoy.everySession(window, ctx)
 	if err != nil {
-		return listenerwire.SessionsRolesAnswer{}, ended(ctx, Call{Ask: AskRoles}, err)
+		return listenerwire.SessionsRolesAnswer{}, ended(window, Call{Ask: AskRoles}, err)
 	}
 	answer := listenerwire.SessionsRolesAnswer{Outcome: listenerwire.DispatchOutcomeRoles}
 	for _, session := range sessions {
 		switch state := session.resolved(s.clock.Now()); {
 		case state == listenerwire.ResolvedGone:
 		case !session.Unrecorded:
-			answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: session.ID, Roles: session.Roles})
+			answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: session.ID, Roles: append([]string{}, session.Roles...)})
 		case state == listenerwire.ResolvedUnresponsive:
 			answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
-				SessionID: session.ID, Title: session.Title, Capabilities: session.Capabilities, LastSeen: session.LastSeen, Roles: session.Roles,
+				SessionID: session.ID, Title: session.Title, Capabilities: append([]string{}, session.Capabilities...),
+				LastSeen: session.LastSeen, Roles: append([]string{}, session.Roles...),
 			})
 		}
 	}
@@ -550,7 +573,8 @@ func (s endpoints) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer,
 }
 
 func (s endpoints) Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	if err := s.envoy.begin(ctx, Call{Ask: AskRead, Read: request.ReadOnly, Sessions: []string{request.SessionID}}); err != nil {
 		return listenerwire.SendsResolveAnswer{}, err
 	}
@@ -586,7 +610,8 @@ func (s Session) move(word string) listenerwire.SendsResolveAnswer {
 }
 
 func (s endpoints) Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	if err := s.envoy.begin(ctx, Call{Ask: AskFollows, Subject: subject}); err != nil {
 		return nil, err
 	}
@@ -616,7 +641,8 @@ func TopicsThatDeliver(topics []string, subject string) []string {
 }
 
 func (s endpoints) Unfollow(ctx context.Context, session string, topics []string, _ listenerwire.UnfollowAsker) ([]string, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	if err := s.envoy.begin(ctx, Call{Ask: AskUnfollow, Sessions: []string{session}, Topics: slices.Clone(topics)}); err != nil {
 		return nil, err
 	}
@@ -632,7 +658,8 @@ func (s endpoints) Unfollow(ctx context.Context, session string, topics []string
 }
 
 func (s endpoints) Successors(ctx context.Context, session string) (listenerwire.SessionSuccessors, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	if err := s.envoy.begin(ctx, Call{Ask: AskSuccessors, Sessions: []string{session}}); err != nil {
 		return listenerwire.SessionSuccessors{}, err
 	}

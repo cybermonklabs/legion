@@ -37,10 +37,8 @@ import (
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
-		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
-			`{"session_id":"s2","title":"reviewer","capabilities":["steer"]}]`
 		clock := clocktest.Held()
-		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "reviewer", "steer"))
 		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -61,7 +59,6 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	})
 
 	t.Run("role and direct mention share a session", func(t *testing.T) {
-		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 		clock := clocktest.Held()
 		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 		listener.Hold("reviewer", "s1")

@@ -48,7 +48,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			listener := apitest.NewMentionListener(t)
 			listener.Around(calls.Took)
 			listener.Before(func(ctx context.Context, call envoytest.Call) error {
-				if call.Ask != envoytest.AskPresent || !call.About("s1") {
+				if !call.LooksUp("s1") {
 					return nil
 				}
 				defer calls.Holding()()

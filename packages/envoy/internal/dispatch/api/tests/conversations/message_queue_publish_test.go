@@ -302,7 +302,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	var replied *httptest.ResponseRecorder
 	listener := envoytest.New(t)
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask != envoytest.AskPresent || !call.About("s1") {
+		if !call.LooksUp("s1") {
 			return nil
 		}
 		mu.Lock()
@@ -583,6 +583,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 						t.Error("the relay sent the handoff more than once")
 					}
 					time.Sleep(answerTakes)
+					return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
 				}
 				return nil
 			})

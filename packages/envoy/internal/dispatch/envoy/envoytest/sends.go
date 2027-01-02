@@ -93,7 +93,8 @@ func NoSession(session string) error {
 }
 
 func (s endpoints) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
-	defer s.envoy.serving()()
+	ctx, done := s.serve(ctx)
+	defer done()
 	if limitPassed != nil && limitPassed() {
 		return listenerwire.SendsResolveAnswer{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: envoybus.ErrLimitPassed}
 	}
@@ -131,8 +132,10 @@ func (s endpoints) Resolve(ctx context.Context, request listenerwire.SendsResolv
 }
 
 // PublishStoredAck keeps each message once by its publication id, as the stream does.
-func (e *Envoy) PublishStoredAck(ctx context.Context, _ string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
-	defer e.serving()()
+func (s endpoints) PublishStoredAck(ctx context.Context, _ string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	ctx, done := s.serve(ctx)
+	defer done()
+	e := s.envoy
 	e.mu.Lock()
 	send := e.resolved[item.EventID]
 	e.mu.Unlock()
@@ -153,11 +156,11 @@ func (e *Envoy) PublishStoredAck(ctx context.Context, _ string, item listenerwir
 	return envoybus.StoredAck{Sequence: sequence, Duplicate: send.Duplicate}, nil
 }
 
-func (e *Envoy) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, _ listenerwire.DirectSend, _ string) (envoybus.StoredAck, error) {
-	return e.PublishStoredAck(ctx, subject, item, id)
+func (s endpoints) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, _ listenerwire.DirectSend, _ string) (envoybus.StoredAck, error) {
+	return s.PublishStoredAck(ctx, subject, item, id)
 }
 
-func (e *Envoy) RecordDirectSendOrigin(context.Context, envoybus.DirectSendAttempt, envoybus.DirectSendPublication, envoybus.StoredAck) error {
+func (endpoints) RecordDirectSendOrigin(context.Context, envoybus.DirectSendAttempt, envoybus.DirectSendPublication, envoybus.StoredAck) error {
 	return nil
 }
 

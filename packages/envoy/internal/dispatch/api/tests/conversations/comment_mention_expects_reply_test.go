@@ -55,7 +55,7 @@ func TestCommentMentionExpectsReplyFollowsTheComment(t *testing.T) {
 		body string
 		want contracts.ExpectsReply
 	}{
-		{name: "a plain comment wants nothing back", body: plain, want: contracts.ExpectsReplyNone},
+		{name: "a plain comment wants nothing back", body: plain, want: contracts.ExpectsReplyUnset},
 		{name: "a reply in a thread invites one", body: threaded, want: contracts.ExpectsReplyOptional},
 		{name: "a comment under an ask invites one", body: underAsk, want: contracts.ExpectsReplyOptional},
 		{name: "a btw waits on one", body: interrupting, want: contracts.ExpectsReplyRequired},
