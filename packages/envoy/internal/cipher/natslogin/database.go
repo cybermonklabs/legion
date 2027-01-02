@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/signin"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const (
@@ -33,6 +36,9 @@ const (
 type Database struct {
 	*logindb.Database
 	metrics *natscallout.Metrics
+	log     *slog.Logger
+	waits   bool
+	newer   sync.Once
 	label   atomic.Pointer[func(kind, id string) string]
 	unread  atomic.Pointer[natscallout.ReadResult]
 	ready   chan struct{}
@@ -40,30 +46,44 @@ type Database struct {
 	id      atomic.Pointer[string]
 }
 
+var errNoDatabase = errors.New(config.NATSLoginDatabaseVariable + " is not set, and this program has no other database for the tables of the NATS login")
+
 // OpenDatabase opens the database that cfg names for the login's tables, or takes broker's where it names none. It asks
 // the login's own database nothing yet: Start does.
 func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
+	if cfg.LoginDatabaseURL == "" && broker == nil {
+		return nil, errNoDatabase
+	}
+	return openDatabase(ctx, cfg, broker, metrics)
+}
+
+func readOnly(pool *pgxpool.Config) {
+	pgdsn.SetRuntimeParam(pool.ConnConfig.RuntimeParams, "default_transaction_read_only", "on")
+}
+
+func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics, pools ...store.Option) (*Database, error) {
 	if cfg.LoginDatabaseURL == "" {
 		schema, err := MigratedSchema(ctx, broker)
 		if err != nil {
 			return nil, err
 		}
-		return &Database{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
+		return &Database{Database: logindb.In(broker, schema), metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
 	}
 	opts, err := signin.Options(ctx, cfg.LoginDatabaseIAM)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	database, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.LoginDatabaseURL, loginDatabaseDial, opts...)
+	database, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.LoginDatabaseURL, loginDatabaseDial, append(opts, pools...)...)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &Database{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
+	return &Database{Database: database, metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
 }
 
 // Start makes the login's tables where they are missing and reads what a sign-in needs. The broker's own database has to
 // answer. A database of the login's own gets five seconds, and is then asked on until ctx ends; only its refusal is an
-// error. Nothing waits for the database's id, and a login is judged without it.
+// error. Nothing waits for the database's id, and a login is judged without it. A program outside the broker makes no
+// table: it asks on until the broker has made them, also where the database refuses this release's list.
 func (l *Database) Start(ctx context.Context) error {
 	go l.learnID(ctx)
 	if !l.Apart() {
@@ -84,7 +104,7 @@ func (l *Database) Start(ctx context.Context) error {
 }
 
 func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
-	failing, refusing := false, false
+	said, refusing := "", false
 	for {
 		err := l.prepare(ctx)
 		refusal := pgmigrate.IsRefusal(err)
@@ -92,17 +112,17 @@ func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
 		case ctx.Err() != nil:
 			return
 		case err == nil:
-			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
+			l.log.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
 			return
-		case refusal:
+		case refusal && !l.waits:
 			select {
 			case refused <- err:
 			default:
 			}
 		}
-		if !failing || refusal && !refusing {
-			slog.Error("the NATS login's database cannot be read: the hub admits the operator alone until it can", "error", err)
-			failing, refusing = true, refusal
+		if why := l.unready(err); why != said || refusal && !refusing {
+			l.log.Error(why, "error", err)
+			said, refusing = why, refusal
 		}
 		pause := time.NewTimer(loginDatabasePause)
 		select {
@@ -114,10 +134,26 @@ func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
 	}
 }
 
+var errTablesMissing = errors.New("the login's tables are not all made")
+
+func (l *Database) unready(err error) string {
+	switch {
+	case !l.waits:
+		return "the NATS login's database cannot be read: the hub admits the operator alone until it can"
+	case errors.Is(err, errTablesMissing):
+		return "the NATS login's database lacks tables: this program decides no sign-in until the broker has made them"
+	}
+	return "the NATS login's database cannot be read: this program decides no sign-in until it can"
+}
+
 func (l *Database) prepare(ctx context.Context) error {
 	unread := natscallout.NoAnswer
 	defer func() { l.unread.Store(&unread) }()
-	if err := l.migrateWhereDue(ctx); err != nil {
+	tables := l.migrateWhereDue
+	if l.waits {
+		tables = l.tablesMade
+	}
+	if err := tables(ctx); err != nil {
 		return err
 	}
 	reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
@@ -149,11 +185,32 @@ func (l *Database) migrateWhereDue(ctx context.Context) error {
 		return err
 	}
 	l.due.Do(func() {
-		slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
+		l.log.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
 	})
 	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
 	defer cancel()
 	return l.Migrate(migrating)
+}
+
+// tablesMade is an error while the database lacks a change of this release, or records another build's file for one. A
+// change that only a later release has stops nobody, so that an older release can come back.
+func (l *Database) tablesMade(ctx context.Context) error {
+	checking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+	defer cancel()
+	check, err := l.CheckVersions(checking)
+	switch {
+	case err != nil:
+		return err
+	case len(check.Refusals) > 0:
+		return errors.Join(check.Refusals...)
+	case len(check.Pending)+len(check.Missing) > 0:
+		return fmt.Errorf("%w: %s lacks %s", errTablesMissing, check.Table, strings.Join(check.Pending, ", "))
+	case len(check.NoFile) > 0:
+		l.newer.Do(func() {
+			l.log.Warn("the NATS login's database is newer than this release, which has no file for some of its changes", "table", check.Table, "changes", check.NoFile)
+		})
+	}
+	return nil
 }
 
 func (l *Database) learnID(ctx context.Context) {
@@ -168,11 +225,15 @@ func (l *Database) learnID(ctx context.Context) {
 		cancel()
 		if err == nil {
 			l.id.Store(&id)
-			slog.Info("the NATS login's database", "id", id)
+			l.log.Info("the NATS login's database", "id", id)
 			return
 		}
 		if !failing && ctx.Err() == nil {
-			slog.Warn("the id of the NATS login's database cannot be read: the login that runs outside this broker is not told it until it can", "error", err)
+			unknown := "the login that runs outside this broker is not told it until it can"
+			if l.waits {
+				unknown = "this program does not know until then whether it has the broker's database"
+			}
+			l.log.Warn("the id of the NATS login's database cannot be read: "+unknown, "error", err)
 		}
 		pause := time.NewTimer(loginDatabasePause)
 		select {

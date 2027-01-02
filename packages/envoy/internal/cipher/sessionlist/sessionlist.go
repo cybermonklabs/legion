@@ -121,6 +121,47 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 	}
 }
 
+func (s Store) wouldHoldStatement() string {
+	return `select held.id, held.projects <> $2, held.access <> $3, held.identity <> $4, held.ends_at <= clock_timestamp()
+			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
+		from ` + s.table() + ` as held where held.session = $1`
+}
+
+// PrepareWouldHold prepares the statement of WouldHold on conn, as PrepareHold does those of Hold.
+func (s Store) PrepareWouldHold(ctx context.Context, conn *pgx.Conn) error {
+	statement := s.wouldHoldStatement()
+	if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+		return fmt.Errorf("sessionlist: prepare the statement of a login that stores nothing: %w", err)
+	}
+	return nil
+}
+
+// WouldHold answers what Hold would answer now, and stores and locks nothing. Where Hold would give l a new id, it
+// answers neither an id nor a part that differs.
+func (s Store) WouldHold(ctx context.Context, session string, l List, _ time.Duration) (id string, differs []string, err error) {
+	ctx, end, err := logindb.Ask(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
+	}
+	defer end()
+	var projects, access, identity, givesWay bool
+	err = s.Pool.QueryRow(ctx, s.wouldHoldStatement(), session, l.projects(), l.Access, l.Identity).Scan(&id, &projects, &access, &identity, &givesWay)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
+	}
+	differs = parts(projects, access, identity)
+	switch {
+	case differs == nil:
+		return id, nil, nil
+	case givesWay:
+		return "", nil, nil
+	}
+	return "", differs, nil
+}
+
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
 	write := logindb.Write{
@@ -167,6 +208,10 @@ func (s Store) differs(ctx context.Context, statement, session string, l List) (
 	if err != nil {
 		return nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
 	}
+	return parts(projects, access, identity), nil
+}
+
+func parts(projects, access, identity bool) []string {
 	var differs []string
 	for _, part := range []struct {
 		name    string
@@ -176,7 +221,7 @@ func (s Store) differs(ctx context.Context, statement, session string, l List) (
 			differs = append(differs, part.name)
 		}
 	}
-	return differs, nil
+	return differs
 }
 
 // Sweep deletes the lists that are over, the oldest first and at most 10,000. It leaves a row that a login

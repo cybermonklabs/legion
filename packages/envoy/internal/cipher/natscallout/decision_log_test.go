@@ -381,7 +381,7 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 			clk.Advance(7 * time.Millisecond)
 			return Decide(ctx, deps, services, req)
 		},
-		clock: clk, drops: &drops{}, hub: newHubClock(),
+		reply: (*nats.Msg).Respond, clock: clk, drops: &drops{}, hub: newHubClock(),
 		dropped: &tally{}, refusals: &tally{}, failures: &tally{}, unread: &tally{}, shortTokens: &tally{}, sessions: &refusedSessions{clock: clk},
 		release: "legion@example", decisions: newWaitingLines(1, 1),
 	}

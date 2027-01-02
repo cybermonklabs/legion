@@ -5,10 +5,10 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/that-a-listener-serves
 --- a/packages/envoy/internal/cipher/natslogin/database.go
 +++ b/packages/envoy/internal/cipher/natslogin/database.go
-@@ -43,7 +43,7 @@
- // OpenDatabase opens the database that cfg names for the login's tables, or takes broker's where it names none. It asks
- // the login's own database nothing yet: Start does.
- func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
+@@ -56,7 +56,7 @@
+ }
+ 
+ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics, pools ...store.Option) (*Database, error) {
 -	if cfg.LoginDatabaseURL == "" {
 +	if cfg.LoginDatabaseURL == "" || !cfg.Enabled() {
  		schema, err := MigratedSchema(ctx, broker)
