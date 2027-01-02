@@ -32,17 +32,19 @@ import (
 // records a defect. The architect then records the next change while B runs, and the daemon tries
 // to take the fix and to confirm its launch. The defect is the one defect on the issue at the first
 // read after it came; Dispatch grants no take and holds no attempt or launch of the fix; and the
-// retro of A and B's attempt go on, each with its one launch by its own session at its placement,
-// until the report of each is taken. The fix stays held after B reports and after B's review
-// passes, until B merges; after B merged and the retro of A reported, the fix is ready, taken and
-// launch-ready.
+// retro of A and B's attempt go on: each launch is live until its report is taken, and each stays
+// its one launch by its own session at its placement, with the report bound to it. The fix stays
+// held after B reports and after B's review passes, until B merges; after B merged and the retro
+// of A reported, the fix is ready and taken, and its launch 1 starts under the confirmed session.
 //
 // In the second case the implementer of Y declares a wait of 24 hours on the test's held clock
 // before A merges, and W needs Y. After the defect, the retro of A reports and every launch except
 // Y's waiting one has ended, so no agent takes a turn. The daemon tries to take the fix and to
 // confirm its launch; Dispatch grants no take and holds no attempt or launch of the fix, while, in
 // the same read, Y's original attempt stays in the same declared wait, W needs Y and W has no
-// attempt. The acknowledgement ends the wait, and the fix is ready only after Y and W merge.
+// attempt. The acknowledgement ends the wait; the daemon tries the take and the launch again before
+// Y reports, and Dispatch refuses them again. The fix is ready only after Y and W merge, and then
+// its launch 1 starts.
 func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("a defect is recorded while B runs beside the retro of A", func(t *testing.T) {
@@ -65,13 +67,13 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 		if !apitest.TaskAttemptIn(t, merged, aAttempt).Delivered {
 			t.Fatalf("UNKNOWN: A was not delivered while B and the retro of A ran: %+v", apitest.TaskAttemptIn(t, merged, aAttempt))
 		}
-		requireEarlyStartRunGoesOn(t, merged, "after A merged", bRun, false)
-		requireEarlyStartRunGoesOn(t, merged, "after A merged", retroRun, false)
+		requireEarlyStartRunGoesOn(t, merged, "after A merged", bRun, "")
+		requireEarlyStartRunGoesOn(t, merged, "after A merged", retroRun, "")
 
 		current, defect, first := r.failMergedA(t, a, aAttempt, current)
 		defects := []report.TaskDefect{defect}
-		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", bRun, false)
-		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", retroRun, false)
+		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", bRun, "")
+		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", retroRun, "")
 
 		next := append(slices.Clone(current), map[string]any{"id": "fix", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt})
 		r.selectPlan(t, next)
@@ -84,8 +86,8 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 			{stage: "when the next change was recorded while B runs", read: recorded},
 			{stage: "after a take of the next change while B runs", read: afterTake},
 		} {
-			requireEarlyStartRunGoesOn(t, read.read, read.stage, retroRun, false)
-			requireEarlyStartRunGoesOn(t, read.read, read.stage, bRun, false)
+			requireEarlyStartRunGoesOn(t, read.read, read.stage, retroRun, "")
+			requireEarlyStartRunGoesOn(t, read.read, read.stage, bRun, "")
 			requireEarlyStartHeld(t, read.read, read.stage, "fix")
 			requireEarlyStartDefects(t, read.read, read.stage, defects)
 		}
@@ -99,22 +101,17 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 		r.pass(t, b, "b-review")
 		reviewed := r.f.Workflow(t)
 		requireEarlyStartHeld(t, reviewed, "after B's review passed, before B merged", "fix")
-		requireEarlyStartRunGoesOn(t, reviewed, "after B's review passed, before B merged", retroRun, false)
+		requireEarlyStartRunGoesOn(t, reviewed, "after B's review passed, before B merged", retroRun, "")
 		b.merged(t, r.f)
 		deliveredB := r.f.Workflow(t)
-		requireEarlyStartRunGoesOn(t, deliveredB, "after B merged", bRun, true)
-		requireEarlyStartRunGoesOn(t, deliveredB, "after B merged", retroRun, false)
-		if kept := apitest.TaskAttemptIn(t, deliveredB, bAttempt); !kept.Delivered || kept.Report == nil || kept.Report.ID != bReport.ID ||
-			!kept.Report.ForLaunch(r.f.Issue.Key, bAttempt, 1, bWorker.Token) {
-			t.Errorf("B was not delivered with its report %s of launch 1 by %s: %+v", bReport.ID, bWorker.Token, kept)
+		requireEarlyStartRunGoesOn(t, deliveredB, "after B merged", bRun, bReport.ID)
+		requireEarlyStartRunGoesOn(t, deliveredB, "after B merged", retroRun, "")
+		if kept := apitest.TaskAttemptIn(t, deliveredB, bAttempt); !kept.Delivered {
+			t.Errorf("B was not delivered: %+v", kept)
 		}
 		retroReport := r.f.ReportFor(t, retro.attempt, retro.binding, retro.worker, report.Facts{Summary: "Retro of A"})
 		finished := r.f.Workflow(t)
-		requireEarlyStartRunGoesOn(t, finished, "after the retro of A reported", retroRun, true)
-		if kept := apitest.TaskAttemptIn(t, finished, retro.attempt); kept.Report == nil || kept.Report.ID != retroReport.ID ||
-			!kept.Report.ForLaunch(r.f.Issue.Key, retro.attempt, 1, retro.worker.Token) {
-			t.Errorf("the report %s of launch 1 of the retro of A by %s was not taken: %+v", retroReport.ID, retro.worker.Token, kept.Report)
-		}
+		requireEarlyStartRunGoesOn(t, finished, "after the retro of A reported", retroRun, retroReport.ID)
 		if t.Failed() {
 			t.FailNow()
 		}
@@ -149,7 +146,7 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 		if !declared.Current || declared.TaskWait == nil || !sameTaskWait(*declared.TaskWait, wait) {
 			t.Fatalf("UNKNOWN: the declaration of Y's wait answered %+v (current %t), want %+v", declared.TaskWait, declared.Current, wait)
 		}
-		r.readWhileYWaits(t, "before A merges", wait, yRun, nil)
+		r.readYAndW(t, "before A merges", wait, yRun, nil)
 		if t.Failed() {
 			t.Fatal("UNKNOWN: Y's wait and W's need of Y were not staged before A merges")
 		}
@@ -159,18 +156,13 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 		retroRun := r.run("the retro of A", retro.task, retro.attempt, retro.worker, a, false)
 		current, defect, first := r.failMergedA(t, a, aAttempt, current)
 		defects := []report.TaskDefect{defect}
-		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", yRun, false)
-		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", retroRun, false)
+		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", yRun, "")
+		requireEarlyStartRunGoesOn(t, first, "at the first read after the defect", retroRun, "")
 		retroReport := r.f.ReportFor(t, retro.attempt, retro.binding, retro.worker, report.Facts{Summary: "Retro of A"})
-		reported := r.f.Workflow(t)
-		requireEarlyStartRunGoesOn(t, reported, "after the retro of A reported", retroRun, true)
-		if kept := apitest.TaskAttemptIn(t, reported, retro.attempt); kept.Report == nil || kept.Report.ID != retroReport.ID ||
-			!kept.Report.ForLaunch(r.f.Issue.Key, retro.attempt, 1, retro.worker.Token) {
-			t.Errorf("the report %s of launch 1 of the retro of A by %s was not taken: %+v", retroReport.ID, retro.worker.Token, kept.Report)
-		}
+		requireEarlyStartRunGoesOn(t, r.f.Workflow(t), "after the retro of A reported", retroRun, retroReport.ID)
 		r.endLaunch(t, retro.attempt, retro.binding)
 
-		idle := r.readWhileYWaits(t, "while no agent takes a turn", wait, yRun, defects)
+		idle := r.readYAndW(t, "while no agent takes a turn", wait, yRun, defects)
 		for _, attempt := range idle.Attempts {
 			if attempt.ID == yAttempt {
 				continue
@@ -187,10 +179,10 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 
 		next := append(slices.Clone(current), map[string]any{"id": "fix", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt})
 		r.selectPlan(t, next)
-		recorded := r.readWhileYWaits(t, "after the next change was recorded", wait, yRun, defects)
+		recorded := r.readYAndW(t, "after the next change was recorded", wait, yRun, defects)
 		requireEarlyStartHeld(t, recorded, "when the next change was recorded while Y waits and W needs Y", "fix")
 		early, waiting := r.tryEarlyFix(t, "while Y waits and W needs Y, with no agent taking a turn", recorded, func() workflowstore.TaskWorkflow {
-			return r.readWhileYWaits(t, "after a take of the next change", wait, yRun, defects)
+			return r.readYAndW(t, "after a take of the next change", wait, yRun, defects)
 		})
 		requireEarlyStartHeld(t, waiting, "after a take of the next change while Y waits and W needs Y", "fix")
 		if t.Failed() {
@@ -208,18 +200,23 @@ func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 		if ended.Current || ended.TaskWait == nil || !sameTaskWait(*ended.TaskWait, over) {
 			t.Fatalf("UNKNOWN: the acknowledgement answered %+v (current %t), want %+v", ended.TaskWait, ended.Current, over)
 		}
-		afterEnd := r.readPerson(t, "after the acknowledgement of Y's wait")
-		if i := slices.IndexFunc(afterEnd.People.Waits, func(got workflowstore.WorkflowWait) bool { return got.ID == waitID }); i < 0 ||
-			afterEnd.People.Waits[i].Current || afterEnd.People.Waits[i].TaskWait == nil || !sameTaskWait(*afterEnd.People.Waits[i].TaskWait, over) {
-			t.Fatalf("Y's wait did not read back as ended and not current after the acknowledgement: want %+v, got %+v", over, afterEnd.People.Waits)
+		afterEnd := r.readYAndW(t, "after Y's wait ended", over, yRun, defects)
+		requireEarlyStartHeld(t, afterEnd, "after Y's wait ended, before Y reported", "fix")
+		late, resumed := r.tryEarlyFix(t, "after Y's wait ended, before Y reported", afterEnd, func() workflowstore.TaskWorkflow {
+			return r.readYAndW(t, "after Y's wait ended and a take of the next change", over, yRun, defects)
+		})
+		requireEarlyStartHeld(t, resumed, "after a take of the next change after Y's wait ended, before Y reported", "fix")
+		if t.Failed() {
+			t.FailNow()
 		}
+		apitest.RequireRefused(t, late, http.StatusConflict, apicode.RunReportConflict.Name())
 		yReport := r.f.ReportFor(t, yAttempt, yBinding, yWorker, y.published("y is ready"))
 		r.pass(t, y, "y-review")
 		y.merged(t, r.f)
 		deliveredY := r.f.Workflow(t)
-		if kept := apitest.TaskAttemptIn(t, deliveredY, yAttempt); !kept.Delivered || kept.Report == nil || kept.Report.ID != yReport.ID ||
-			!kept.Report.ForLaunch(r.f.Issue.Key, yAttempt, 1, yWorker.Token) {
-			t.Fatalf("Y's original attempt was not delivered with its report %s of launch 1 by %s: %+v", yReport.ID, yWorker.Token, kept)
+		requireEarlyStartRunGoesOn(t, deliveredY, "after Y merged", yRun, yReport.ID)
+		if kept := apitest.TaskAttemptIn(t, deliveredY, yAttempt); !kept.Delivered {
+			t.Fatalf("Y's original attempt was not delivered: %+v", kept)
 		}
 		requireEarlyStartHeld(t, deliveredY, "after Y merged, while W has not run", "fix")
 		wAttempt, wBinding, wWorker := w.launch(t, r.f, "w", "session-w")
@@ -249,9 +246,9 @@ type earlyStartRetro struct {
 }
 
 type earlyStartRun struct {
-	who, task, attempt string
-	worker             testserver.TourCaller
-	place              report.Placement
+	who, task, attempt, issue string
+	worker                    testserver.TourCaller
+	place                     report.Placement
 }
 
 func newEarlyStartRig(t *testing.T, tasks []map[string]any, pulls ...nextChangeWork) earlyStartRig {
@@ -272,7 +269,7 @@ func (r earlyStartRig) run(who, task, attempt string, worker testserver.TourCall
 	if identified {
 		repositoryID, pullID = apitest.TestPullIDs(apitest.SettlementRepo, work.pull)
 	}
-	return earlyStartRun{who: who, task: task, attempt: attempt, worker: worker, place: report.Placement{
+	return earlyStartRun{who: who, task: task, attempt: attempt, issue: r.f.Issue.Key, worker: worker, place: report.Placement{
 		Workspace: "issue", PlaceKey: r.f.Issue.Key, Repository: apitest.SettlementRepo, Revision: work.head, PullRequest: work.pull,
 		RepositoryID: repositoryID, PullID: pullID,
 	}}
@@ -402,12 +399,12 @@ func (r earlyStartRig) readPerson(t *testing.T, stage string) legionkit.IssueWor
 	return read
 }
 
-func (r earlyStartRig) readWhileYWaits(t *testing.T, stage string, wait report.TaskWait, y earlyStartRun, defects []report.TaskDefect) workflowstore.TaskWorkflow {
+func (r earlyStartRig) readYAndW(t *testing.T, stage string, wait report.TaskWait, y earlyStartRun, defects []report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
 	read := r.readPerson(t, stage)
 	if i := slices.IndexFunc(read.People.Waits, func(got workflowstore.WorkflowWait) bool { return got.ID == wait.ID }); i < 0 ||
-		!read.People.Waits[i].Current || read.People.Waits[i].TaskWait == nil || !sameTaskWait(*read.People.Waits[i].TaskWait, wait) {
-		t.Errorf("Y is not in its declared wait %s: want %+v, got %+v", stage, wait, read.People.Waits)
+		read.People.Waits[i].Current != wait.Current || read.People.Waits[i].TaskWait == nil || !sameTaskWait(*read.People.Waits[i].TaskWait, wait) {
+		t.Errorf("Y's wait does not read as %+v %s: %+v", wait, stage, read.People.Waits)
 	}
 	if i := slices.IndexFunc(read.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "w" }); i < 0 ||
 		read.Plan.Tasks[i].Needs == nil || !slices.Equal(*read.Plan.Tasks[i].Needs, []string{"y"}) {
@@ -423,7 +420,7 @@ func (r earlyStartRig) readWhileYWaits(t *testing.T, stage string, wait report.T
 			t.Errorf("W has an attempt %s while it needs Y: %+v", stage, attempt)
 		}
 	}
-	requireEarlyStartRunGoesOn(t, held, stage, y, false)
+	requireEarlyStartRunGoesOn(t, held, stage, y, "")
 	requireEarlyStartDefects(t, held, stage, defects)
 	return held
 }
@@ -453,8 +450,19 @@ func (r earlyStartRig) requireFixStarts(t *testing.T, read workflowstore.TaskWor
 	if grant.Task != slot.Key || grant.Attempt == "" || grant.TeamRun != r.f.Team {
 		t.Fatalf("the take %s granted the wrong task: %+v, want %s for team %s", stage, grant, slot.Key, r.f.Team)
 	}
-	if held := apitest.TaskSlotIn(t, r.f.Workflow(t), "fix"); held.Attempt != grant.Attempt || held.TeamRun != r.f.Team || !held.LaunchReady {
+	held := apitest.TaskSlotIn(t, r.f.Workflow(t), "fix")
+	if held.Attempt != grant.Attempt || held.TeamRun != r.f.Team || !held.LaunchReady {
 		t.Fatalf("the granted fix is not held launch-ready %s: %+v, want attempt %s of team %s", stage, held, grant.Attempt, r.f.Team)
+	}
+	worker := r.f.Worker(t, "session-fix")
+	apitest.WantStatus(t, "confirm launch 1 of the granted fix "+stage, r.f.Call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+apitest.DurableReportBind,
+		r.f.Daemon, map[string]any{"team_run": r.f.Team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"readiness_revision": r.f.LaunchRevision(t, grant.Attempt)}), http.StatusOK)
+	started := apitest.TaskAttemptIn(t, r.f.Workflow(t), grant.Attempt)
+	if !started.Current || len(started.Launches) != 1 || started.Launches[0].Number != 1 || started.Launches[0].Session != worker.Token ||
+		started.Launches[0].Retired || started.Launches[0].EndedAt != nil || started.Launches[0].ScopeEndedAt != nil {
+		t.Fatalf("the granted fix did not start %s: attempt %s current %t with the launches %+v, want launch 1 by %s running",
+			stage, grant.Attempt, started.Current, started.Launches, worker.Token)
 	}
 }
 
@@ -467,7 +475,7 @@ func requireEarlyStartHeld(t *testing.T, read workflowstore.TaskWorkflow, stage 
 	}
 }
 
-func requireEarlyStartRunGoesOn(t *testing.T, read workflowstore.TaskWorkflow, stage string, run earlyStartRun, reported bool) {
+func requireEarlyStartRunGoesOn(t *testing.T, read workflowstore.TaskWorkflow, stage string, run earlyStartRun, receipt string) {
 	t.Helper()
 	slot, kept := apitest.TaskSlotIn(t, read, run.task), apitest.TaskAttemptIn(t, read, run.attempt)
 	runs := 0
@@ -476,15 +484,24 @@ func requireEarlyStartRunGoesOn(t *testing.T, read workflowstore.TaskWorkflow, s
 			runs++
 		}
 	}
-	if slot.Attempt != run.attempt || runs != 1 || !kept.Current || kept.Previous != "" || len(kept.Launches) != 1 || (kept.Report != nil) != reported {
-		t.Errorf("%s did not go on %s: it ended, started again or got a new attempt (report taken %t): slot %+v, attempt %+v, %d attempts",
-			run.who, stage, reported, slot, kept, runs)
+	if slot.Attempt != run.attempt || runs != 1 || !kept.Current || kept.Previous != "" || len(kept.Launches) != 1 {
+		t.Errorf("%s did not go on %s: it started again or got a new attempt: slot %+v, attempt %+v, %d attempts", run.who, stage, slot, kept, runs)
 		return
 	}
 	launch := kept.Launches[0]
-	if launch.Number != 1 || launch.Session != run.worker.Token || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil ||
-		launch.Placement == nil || *launch.Placement != run.place {
-		t.Errorf("%s did not go on %s: its launch ended or moved: launch %+v at %+v, want launch 1 of %s running at %+v",
-			run.who, stage, launch, launch.Placement, run.worker.Token, run.place)
+	if receipt == "" {
+		if launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
+			t.Errorf("%s ended early %s: launch %d retired %t, ended %t, scope ended %t, before its report was taken",
+				run.who, stage, launch.Number, launch.Retired, launch.EndedAt != nil, launch.ScopeEndedAt != nil)
+		}
+		if kept.Report != nil {
+			t.Errorf("%s holds a report %s before it reported: %+v", run.who, stage, kept.Report)
+		}
+	} else if kept.Report == nil || kept.Report.ID != receipt || !kept.Report.ForLaunch(run.issue, run.attempt, 1, run.worker.Token) {
+		t.Errorf("the report %s of launch 1 of %s by %s was not taken %s: %+v", receipt, run.who, run.worker.Token, stage, kept.Report)
+	}
+	if launch.Number != 1 || launch.Session != run.worker.Token || launch.Placement == nil || *launch.Placement != run.place {
+		t.Errorf("%s is no longer its original launch %s: launch %d by %s at %+v, want launch 1 by %s at %+v",
+			run.who, stage, launch.Number, launch.Session, launch.Placement, run.worker.Token, run.place)
 	}
 }
