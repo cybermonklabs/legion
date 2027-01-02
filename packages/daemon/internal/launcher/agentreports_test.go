@@ -669,6 +669,45 @@ func TestANewPodSendsNoReportOfTheOldOne(t *testing.T) {
 	}
 }
 
+func TestTheReplacementPodReadsTheSavedReportWithoutResendingIt(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := board.podWithLogin(t)
+	leaveReport(t, cfg.StateHome, "tester")
+	board.answersWith(unnamed(http.StatusForbidden, `{"code":"RUN_REPORT_FORBIDDEN","error":"The sender has no authority for this launch."}`))
+	first := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	testwait.Eventually(t, "Dispatch received the original pod's report", func() bool { return len(board.reports()) > 0 })
+	first.cancel()
+	testwait.Receive(t, "the original pod's launcher to exit", first.result)
+	oldSends := len(board.reports())
+	replacement := newSessionRigWith(t, Config{PodUID: "pod-2", StateHome: cfg.StateHome},
+		shimwire.LauncherHelloAck{AgentRuns: true})
+	if replacement.hello.PodUID == first.hello.PodUID || replacement.hello.PodUID != "pod-2" {
+		t.Fatalf("replacement reports pod UID %q after original UID %q", replacement.hello.PodUID, first.hello.PodUID)
+	}
+	if replacement.latest.UnsentReports != 0 || replacement.latest.UnsentReportsUnknown {
+		t.Fatalf("replacement pod holds a report or its state is unknown: %+v", replacement.latest)
+	}
+	path := filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+	observed := filepath.Join(t.TempDir(), "report-read-on-replacement")
+	result := replacement.start(shimwire.LauncherStart{
+		ID: "read-retained-report", Generation: 4,
+		Argv: []string{"/bin/sh", "-ec", `cp -- "$1" "$2"`, "read-report", path, observed},
+	})
+	if !result.OK {
+		t.Fatalf("start a process in the replacement pod to read the saved report: %+v", result)
+	}
+	replacement.awaitExit(4)
+	data, err := os.ReadFile(observed)
+	if err != nil || string(data) != leftReport {
+		t.Fatalf("replacement %s did not read the original report bytes: %v", replacement.hello.PodUID, err)
+	}
+	if got := len(board.reports()); got != oldSends {
+		t.Fatalf("Dispatch received %d sends from the replacement pod", got-oldSends)
+	}
+	t.Logf("successor launcher %s read the original bytes retained from %s and sent no old report", replacement.hello.PodUID, first.hello.PodUID)
+}
+
 // leaveWait leaves a wait of the launch that the agent has, and returns the body of its request.
 func leaveWait(t *testing.T, m *manager, key string) (body string) {
 	t.Helper()

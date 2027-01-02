@@ -71,6 +71,7 @@ type rig struct {
 	*roleConn
 	stderr *lockedBuffer
 	root   string
+	podUID string
 }
 
 type roleConn struct {
@@ -111,7 +112,8 @@ func newSessionRigWith(t *testing.T, cfg Config, ack shimwire.LauncherHelloAck) 
 	keepRigLog(t, g.stderr)
 	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
-	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
+	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", cmp.Or(cfg.PodUID, "pod-1"), g.private, g.stderr
+	g.podUID = cfg.PodUID
 	go func() {
 		err := Run(ctx, cfg)
 		listener.codeReturned(err)
@@ -210,7 +212,7 @@ func (g *rig) accept() shimwire.LauncherState {
 		hello = g.hello
 	}
 	conn := acceptRole(g.t, g.listener)
-	if conn.hello.Role != "tester" || conn.hello.PodUID != "pod-1" {
+	if conn.hello.Role != "tester" || conn.hello.PodUID != cmp.Or(g.podUID, "pod-1") {
 		g.t.Fatalf("hello = %#v", conn.hello)
 	}
 	if hello.LauncherID != "" && conn.hello.LauncherID != hello.LauncherID {
