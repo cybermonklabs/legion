@@ -107,6 +107,7 @@ import {
 import {
   type OutsideAgent,
   outsideAgents,
+  outsideFirst,
   outsideLeftOut,
   outsideLines,
   outsidePresence,
@@ -530,7 +531,7 @@ function TimelineChart({
       ...own.flatMap(taskTimes),
       ...outputs.flatMap(outputTimes),
       ...childTimes(groups, now),
-      ...outsideTimes(outside),
+      ...outsideFirst(presence),
     ],
     [
       ...own.flatMap((task) => planned.get(task.key)?.to ?? []),

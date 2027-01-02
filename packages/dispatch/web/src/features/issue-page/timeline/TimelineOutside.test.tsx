@@ -15,6 +15,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { Timeline, type TimelineProps } from "./Timeline";
 import { OUTSIDE_LOOK } from "./TimelineRows";
 import {
+  childIssue,
   hoursFromNow,
   outsideWrite,
   pullRequest,
@@ -183,6 +184,41 @@ test("a Legion run and an agent outside Legion at the same time count two, and o
     );
   } finally {
     legion.unmount();
+  }
+});
+
+test("the time shown reaches back to the earliest writes the strip counts, the folded ones and the children's too", () => {
+  const view = renderTimeline(
+    timelineRead([], {
+      child_issues: [childIssue("CORE-2", "todo")],
+      folded_outside_writes: ["older-first", "older-second"].map((session) => ({
+        from: hoursFromNow(-100),
+        session_id: session,
+        to: hoursFromNow(-99),
+      })),
+    })
+  );
+  try {
+    const strip = view.container.querySelector('[role="img"][aria-label^="Agents:"]');
+    expect(strip?.getAttribute("aria-label")).toStartWith("Agents: up to 2 at once.");
+    expect(strip?.querySelectorAll("i").length).toBeGreaterThan(0);
+  } finally {
+    view.unmount();
+  }
+  const child = renderTimeline(
+    timelineRead([], {
+      child_issues: [
+        childIssue("CORE-2", "todo", {
+          outside_writes: [outsideWrite("child-writer", -100, -99, 3)],
+        }),
+      ],
+    })
+  );
+  try {
+    const strip = child.container.querySelector('[role="img"][aria-label^="Agents:"]');
+    expect(strip?.querySelectorAll("i").length).toBeGreaterThan(0);
+  } finally {
+    child.unmount();
   }
 });
 

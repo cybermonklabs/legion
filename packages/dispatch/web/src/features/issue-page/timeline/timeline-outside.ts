@@ -72,6 +72,16 @@ export function outsideTimes(agents: readonly OutsideAgent[]): readonly number[]
   return agents.flatMap((agent) => agent.spans.flatMap((span) => [span.from, span.to]));
 }
 
+/**
+ * The earliest moment of the spans the strip counts. The window starts from its times' earliest,
+ * and the read can hold 200,000 spans of the issues under it: too many to spread into `Math.min`.
+ */
+export function outsideFirst(presence: readonly AgentPresence[]): readonly number[] {
+  let first: number | undefined;
+  for (const { span } of presence) if (first === undefined || span.from < first) first = span.from;
+  return first === undefined ? [] : [first];
+}
+
 export function outputsIn(
   span: Span,
   outputs: readonly TimelineOutput[]
