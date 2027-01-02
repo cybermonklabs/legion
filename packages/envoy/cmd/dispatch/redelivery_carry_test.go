@@ -44,7 +44,7 @@ import (
 // before the limit exists; A runs no watch, so it applies no revision and cannot learn the limit
 // from the bucket, and only its read of the rate limits can hold the call. Fails at 3fc727af, whose
 // client read the rate limits first and the bucket only where they held nothing, and with the
-// control that restores that order (controls/fb17/fb10-17-order.patch).
+// control that restores that order (controls/fb10/fb10-17-order.patch).
 func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -97,7 +97,7 @@ func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit
 // begun their reads of the bucket and had two seconds to send. Exactly one request must reach
 // GitHub, and the two later calls must be held by the limit the first met. Fails at 3fc727af,
 // whose calls went out together when the bucket could not be read, and with the control that lets
-// them (controls/fb10/fb10-18-single-flight.patch). The cases with no bucket and with no NATS client
+// them (controls/fb17/fb10-18-single-flight.patch). The cases with no bucket and with no NATS client
 // fail at fc878f95, whose holds read no limit there and let every call go out at once, and with the
 // control that does so again (controls/fb10/fb10-19-missing.patch).
 func TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead(t *testing.T) {
@@ -536,7 +536,7 @@ func TestARefusalWhoseRecordFailsHoldsEveryAppCallOfTheProcess(t *testing.T) {
 // write of the rate limits, and Dispatch's App call must be held and send nothing. Fails at
 // 565d02db, whose failed carry let the call go out blind, one at a time, with nothing in the ledger
 // to hold it, and with the control that drops the hold of the limit read
-// (controls/fb10/fb10-6-unstored-debt.patch). The hold lasts the wait the sweep's client read, no
+// (controls/fb17/fb10-6-unstored-debt.patch). The hold lasts the wait the sweep's client read, no
 // longer than GitHub's wait as GitHub's clock reads it, from when the carry measured it.
 func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) {
 	t.Parallel()
@@ -565,7 +565,7 @@ func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) 
 // each answer until all three have come (or 3 s has passed, which marks them apart). GitHub must
 // get all three together, no call may wait for the slot, and the process must read the rate limits
 // once for each call. Fails with the control that gives every App call the slot
-// (controls/fb10/fb10-13-readable-slot.patch).
+// (controls/fb17/fb10-13-readable-slot.patch).
 func TestAppCallsGoTogetherAsOnMainWhileTheWatchIsCurrent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -924,7 +924,7 @@ func checkReportedAsMet(t *testing.T, got limitstate.Limit, start, until time.Ti
 // listener's clock is 30 s behind Dispatch's, and GitHub asks for 20 s, so the Until is 10 s past on
 // Dispatch's clock. Fails at 3fc727af, whose carry read the Until on Dispatch's clock (time.Until)
 // and recorded nothing, so Dispatch's App call went out inside GitHub's limit, and with the control
-// that holds until the sweep's Until again (controls/fb10/fb10-10-sweep-clock-end.patch).
+// that holds until the sweep's Until again (controls/fb17/fb10-10-sweep-clock-end.patch).
 func TestACarriedAppLimitLastsGitHubsWaitWhateverTheListenersClock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1278,7 +1278,7 @@ func TestAProcessThatCannotReportAPendingAppLimitLeavesItForTheServer(t *testing
 // that holds until GitHub's stated end on the database's clock, as fb14 did
 // (controls/fb17/fb15-3-absolute-end.patch); in the rows with the listener's clock off, with the
 // control that holds until the sweep's Until (controls/fb17/fb10-10-sweep-clock-end.patch); and in
-// every row, with the control that ends the hold 2 s early (controls/fb17/fb17-q1-early.patch).
+// every row, with the control that ends the hold 5 s early (controls/fb17/fb17-q1-early.patch).
 func TestDispatchHoldsTheAppForTheListenersWaitWhateverTheClocks(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"forward", "carry"} {
@@ -1438,7 +1438,7 @@ func (h *handoff) ageOwedLimit(cause githubrate.Cause, d time.Duration) {
 // reading the limit 2 s younger, as a write moment stamped on another leader's clock can read:
 // the row must end where A's record put it. Fails at 0e25112f, whose server carry moved the end 2 s
 // later, and with the control that drops the end kept in the bucket
-// (controls/fb10/fb10-16-recorded-once.patch), whose server carry records its own end 2 s later.
+// (controls/fb17/fb10-16-recorded-once.patch), whose server carry records its own end 2 s later.
 func TestALimitWithNoStatedEndEndsWhereItsFirstRecordPutIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1588,7 +1588,7 @@ func TestALateReleaseOfAnAppCallsSlotFreesNoSlotALaterCallTook(t *testing.T) {
 // the limit and is held; once the App's row in the rate limits has ended, the process must admit an
 // App call with no hold. Fails at bc018dd4, which compared the limit's end with the process's clock
 // and held 30 s longer, and with the control that holds a dated limit until GitHub's stated end
-// read on the process's clock, also after its record (controls/fb15/fb15-4-process-clock-end.patch).
+// read on the process's clock, also after its record (controls/fb17/fb15-4-process-clock-end.patch).
 func TestACarriedLimitEndsInTheProcessAtTheDatabasesEndWhenTheProcessClockIsBehind(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1795,7 +1795,7 @@ func TestACarryLongAfterANoDateRefusalEndsAtTheRefusalsWritePlusItsWait(t *testi
 // the watch is not current (no beat confirmation within holdWatchCurrent), an App call must take
 // the process's slot and reach GitHub within a second, under githubapp.AppHoldsTimeout (2 s), which
 // bounds one read of NATS. Fails with the control that reads NATS on the call path
-// (controls/fb13/fb13-2-nats-read-on-call-path.patch).
+// (controls/fb17/fb13-2-nats-read-on-call-path.patch).
 func TestAStalledWatchSendsTheAppCallBlindAndDoesNotWaitOnNATS(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1829,7 +1829,7 @@ func TestAStalledWatchSendsTheAppCallBlindAndDoesNotWaitOnNATS(t *testing.T) {
 // process's App holds must hold the limit at once, and Dispatch's App call must send GitHub
 // nothing. The test waits only for the watch to apply the revision, which it does with or without
 // a carry, and then checks the App holds once: a missing hold fails an assertion, not a wait. Fails
-// with the control whose watch carries nothing (controls/fb13/fb13-3-watch-carries-nothing.patch).
+// with the control whose watch carries nothing (controls/fb17/fb13-3-watch-carries-nothing.patch).
 func TestALimitWrittenToTheBucketReachesADispatchCallThroughTheWatch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
