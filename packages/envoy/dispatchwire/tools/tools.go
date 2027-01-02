@@ -16,8 +16,9 @@ const (
 	Public Document = "/api/v2/openapi"
 	// Internal is the document of GET /api/internal/openapi, which lists each /api/internal route.
 	Internal Document = "/api/internal/openapi"
-	// Unlisted marks an /api/v1 route. No document that the server serves lists /api/v1 routes, so
-	// the client compares such a route with none and sends it unchecked.
+	// Unlisted marks an /api/v1 route. The client's route check reads no document for it and sends
+	// it unchecked; the declaration test finds it in the /api/v1 document that a server of the same
+	// tree renders.
 	Unlisted Document = "unlisted"
 )
 
