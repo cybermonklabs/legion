@@ -9,13 +9,17 @@ export function useStillListed(
   project: string,
   emptyAnswer: object | undefined
 ): {
-  readonly failed: boolean;
+  readonly error: Error | null;
   readonly listed: boolean;
+  readonly reading: boolean;
   readonly refetch: () => Promise<unknown>;
 } {
   const client = useQueryClient();
-  const { data, dataUpdatedAt, refetch } = useQuery({ ...projectsQuery(), enabled: false });
-  const failed = useFailedRead(projectsQuery().queryKey) !== undefined;
+  const { data, dataUpdatedAt, isFetching, refetch } = useQuery({
+    ...projectsQuery(),
+    enabled: false,
+  });
+  const failed = useFailedRead(projectsQuery().queryKey);
   const [checked, setChecked] = useState<{ answer: object; readAfter: number }>();
   useEffect(() => {
     if (emptyAnswer === undefined) return;
@@ -35,7 +39,12 @@ export function useStillListed(
     checked?.answer === emptyAnswer &&
     dataUpdatedAt > checked.readAfter;
   const listed = isRead && data?.some(({ key }) => key === project) === true;
-  return { failed: emptyAnswer !== undefined && !listed && failed, listed, refetch };
+  return {
+    error: emptyAnswer === undefined || listed ? null : (failed?.error ?? null),
+    listed,
+    reading: isFetching,
+    refetch,
+  };
 }
 
 export function useIssueCount(

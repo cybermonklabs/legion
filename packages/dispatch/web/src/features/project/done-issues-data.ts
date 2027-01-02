@@ -1,7 +1,7 @@
 import { hashKey, type QueryKey, type UseQueryOptions, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useState } from "react";
 
-import { isMissingOrForbidden } from "../../api/client";
+import { errorWorthRetry, isMissingOrForbidden } from "../../api/client";
 import {
   donePageQuery,
   everyDoneIssueQuery,
@@ -127,23 +127,28 @@ export function useDoneIssues(
     () => (answer?.items ?? []).filter(({ status }) => status === "done"),
     [answer]
   );
-  const isError = projects.failed || error !== null;
+  const failures = [error, projects.error].filter((failure) => failure !== null);
+  const failure = errorWorthRetry(failures) ?? null;
+  const isError = failure !== null;
   const { refetch } = source;
   const recount = failedCount?.refetch;
-  const readProjects = projects.failed ? projects.refetch : undefined;
-  const retrying = isError && (source.isFetching || failedCount?.isFetching === true);
+  const unread = projects.error === null ? undefined : projects;
+  const readProjects = unread?.refetch;
+  const retrying =
+    isError &&
+    (source.isFetching || failedCount?.isFetching === true || unread?.reading === true);
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
       data: settled ? rows : undefined,
-      error,
+      error: failure,
       isError,
       isPending: !settled && !isError,
       refetch: () => Promise.all([refetch(), recount?.(), readProjects?.()]),
       retrying,
       total: answer?.total,
     }),
-    [answer, error, isError, readProjects, recount, refetch, retrying, rows, settled, whole]
+    [answer, failure, isError, readProjects, recount, refetch, retrying, rows, settled, whole]
   );
   const rowCount = whole || !known ? undefined : answer.total;
   return {

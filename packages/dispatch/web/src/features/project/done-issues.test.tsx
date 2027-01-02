@@ -620,7 +620,6 @@ const noneClosedThen = {
 test.each([
   { ends: "an outage", how: "a Retry", status: 503, ...noDoneIssue },
   { ends: "an outage", how: "a later read", status: 503, ...noDoneIssue },
-  { ends: "a refusal", how: "a Retry", status: 400, ...noDoneIssue },
   { ends: "a refusal", how: "a later read", status: 400, ...noDoneIssue },
   { ends: "an outage", how: "a Retry", status: 503, ...noneClosedThen },
 ] as const)(
@@ -639,12 +638,24 @@ test.each([
         }
         expect(projects()).toMatchObject({ fetchStatus: "idle", status: "error" });
         expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+        expect(screen.queryAllByRole("button", { name: "Retry loading issues" })).toHaveLength(
+          status === 503 ? 1 : 0
+        );
         expect(screen.getByRole("tab", { name: "Done" })).toBeVisible();
 
         server.failingProjects = undefined;
         await tick(1_000);
         if (how === "a Retry") {
-          act(() => screen.getByRole("button", { name: /^Retry/ }).click());
+          const held = Promise.withResolvers<void>();
+          server.hold = { projects: held.promise };
+          const retry = screen.getByRole("button", { name: "Retry loading issues" });
+          act(() => retry.click());
+          await onRealTurns(
+            () => client.isFetching({ queryKey: doneIssuesKey("CORE") }) === 0,
+            "Done is read"
+          );
+          expect(retry).toHaveAttribute("aria-busy", "true");
+          held.resolve();
         } else {
           act(() => void client.invalidateQueries({ queryKey: projectsQuery().queryKey }));
         }
