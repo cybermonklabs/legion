@@ -47,6 +47,7 @@ func (a *Asks) RecordApprovalReview(ctx context.Context, snapshot ApprovalReview
 func (a *Asks) recordReview(ctx context.Context, snapshot ApprovalReviewSnapshot, answer Answer, who model.Actor) (Written, error) {
 	var written Written
 	var appended []*model.Event
+	var dismissed Dismissal
 	var lock store.OwnerLock
 	var owner store.Owner
 	hold := func(ctx context.Context, tx store.Tx) error {
@@ -65,7 +66,7 @@ func (a *Asks) recordReview(ctx context.Context, snapshot ApprovalReviewSnapshot
 		lock, _, err = a.Server.HoldOwner(ctx, tx, askOwner)
 		return err
 	}
-	if err := a.withDocuments(ctx, hold, nil, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, hold, nil, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		request, err := snapshot.check(joined, tx, ledger, lock, owner)
 		if err != nil {
 			return err
@@ -76,17 +77,19 @@ func (a *Asks) recordReview(ctx context.Context, snapshot ApprovalReviewSnapshot
 		if err := refuseMovedWaitingPerson(joined, tx, *request, snapshot.ExpectedWaitingOnPerson); err != nil {
 			return err
 		}
-		answered, event, err := a.AnswerRequest(joined, tx, ledger, request.ID, answer.Selected, answer.Text, who)
+		answered, event, err := a.AnswerRequest(joined, tx, ledger, request.ID, answer.Selected, answer.Text, who, &dismissed)
 		if err != nil {
 			return err
 		}
 		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, answered, *answered.Answer, who)
 		written.Ask, appended = answered, append([]*model.Event{event}, reviews...)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	dismissed.Note(ctx)
+	written.Events, written.CommittedAt = stored(appended), committed
 	return written, nil
 }
 
