@@ -329,13 +329,13 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 						http.Error(w, "workflow temporarily unreadable", http.StatusServiceUnavailable)
 						return
 					}
-					view := dispatch.WorkflowLaunch{Number: launch.Launch, BindingID: binding, Agent: string(claim.RoleImplementer)}
+					view := dispatch.WorkflowLaunch{Number: launch.Launch, Agent: string(claim.RoleImplementer)}
 					select {
 					case <-retired:
 						view.Retired = true
 					default:
 						if finish == "retirement survives a daemon restart" {
-							view.Retired, view.BindingID = true, ""
+							view.Retired, view.Number = true, launch.Launch+1
 						}
 					}
 					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
