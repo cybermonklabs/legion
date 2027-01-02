@@ -894,8 +894,9 @@ the bot deletes the Job at once by the name and UID of the answer, with the UID 
 precondition, as the answer shows the Job is Dispatch's and no later step could bind it, and
 journals the delete, which ends the listing of the create's intent; where the manager refuses that
 precondition, as another Job of the name replaced Dispatch's, the bot journals a refusal that names
-that Job. A Job that no step deletes stops at
-its own deadline (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as
+that Job. Where the delete fails for another reason, no later step knows the answer's UID, so the
+Job counts as one of a create that got no answer. A Job that no step deletes stops at its own
+deadline (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as
 Kubernetes counts the deadline only while the Job runs.
 
 The cleanup reads only the journal of the build stagings whose cleanup is open: those in flight, and
