@@ -76,6 +76,9 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
   "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
+  "POST /api/v2/agents/{session}/artifacts": "POST /api/v2/artifacts",
+  "POST /api/v2/issues/{key}/artifacts": "POST /api/v2/artifacts",
+  "POST /api/v2/projects/{key}/artifacts": "POST /api/v2/artifacts",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -160,6 +163,14 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     expect(commands).toBeDefined();
     expect(writeRoute(method, moved)?.commands).toEqual(commands);
   }
+});
+
+test("an upload names each command that makes one", () => {
+  expect(writeRoute("POST", "/api/v2/artifacts")?.commands).toEqual([
+    "artifact",
+    "message",
+    "comment",
+  ]);
 });
 
 test("the shared conversation write route offers both authoring commands", () => {

@@ -438,7 +438,7 @@ async function paneSendHarness(
         const { body: read, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
         const { pathname: path, search } = new URL(request.url)
-        if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
+        if (request.method === "GET" && path === "/api/v2/artifacts") {
           pictureReads.push(path)
           await options.pictureGate
           return new Response(null, { status: 404 })

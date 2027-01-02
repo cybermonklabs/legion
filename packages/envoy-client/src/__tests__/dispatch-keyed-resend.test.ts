@@ -276,7 +276,7 @@ describe("a keyed write stored, then answered 502, then answered with no route",
   });
 });
 
-const ISSUE_ARTIFACTS = "/api/v2/issues/DSP-1/artifacts";
+const ISSUE_ARTIFACTS = "/api/v2/artifacts";
 
 function rollingUploads() {
   const posts: { key: string | null; stored: boolean; bytes: string }[] = [];
@@ -309,7 +309,7 @@ function rollingUploads() {
         });
       }
       uploads += 1;
-      const made = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+      const made = routeAnswer("POST /api/v2/artifacts", {
         artifact: { id: `artifact-${uploads}`, issue_key: "DSP-1" },
       });
       posts.push({ key, stored: true, bytes });

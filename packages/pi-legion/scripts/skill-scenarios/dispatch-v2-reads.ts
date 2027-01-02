@@ -425,7 +425,9 @@ export function documentsAtV1(template: string, asked: URLSearchParams) {
   query.delete("slug");
   if (unlinked) query.delete("issue");
   const named =
-    slug !== null && query.size === 0 && (unlinked || !template.startsWith("/projects/"));
+    slug !== null &&
+    [...query.keys()].every((key) => key === "include_deleted") &&
+    (unlinked || !template.startsWith("/projects/"));
   if (unlinked) query.set("unlinked", "true");
   return { slug, query, suffix: named ? `/${encodeURIComponent(slug)}` : undefined };
 }
@@ -447,6 +449,36 @@ function artifactList(read: Read, template: string): Json {
     kept.map((artifact) => artifactRow(read, artifact)),
     { total: slug === null || total === undefined ? total : kept.length }
   );
+}
+
+const OWNER_LISTS = [
+  ["project", "/projects/{key}/artifacts", "key"],
+  ["issue", "/issues/{key}/artifacts", "key"],
+  ["agent", "/agents/{session_id}/artifacts", "session_id"],
+] as const;
+
+export function listOfOwner(asked: URLSearchParams) {
+  for (const [owner, template, param] of OWNER_LISTS) {
+    const id = asked.get(owner);
+    if (id === null) continue;
+    const query = new URLSearchParams(asked);
+    query.delete(owner);
+    return { template, params: { [param]: id }, query };
+  }
+  return undefined;
+}
+
+function artifactListOfOwner(read: Read): Json {
+  const owned = listOfOwner(read.url.searchParams);
+  if (owned === undefined || read.query.has("page_token")) throw new Ended(undefined);
+  const { template, params, query } = owned;
+  const url = new URL(v1At(template, params, query).replace("/api/v1/", "/api/v2/"), read.url);
+  const issue = template.startsWith("/issues/")
+    ? read.v1.known(v1At("/issues/{key}", params))
+    : undefined;
+  if (issue?.status === 404) throw new Ended(dataRefusal(url, issue));
+  const page = artifactList(new Read(url, params, read.declared, read.v1), template);
+  return picked(page, read.declared.members ?? []);
 }
 
 function versionMissing(number: string): ApiAnswer {
@@ -956,6 +988,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/agents/{session_id}/answers": sessionAnswers,
   "/agents/{session_id}/artifacts": artifactList,
   "/agents/{session_id}/messages": threads,
+  "/artifacts": artifactListOfOwner,
   "/artifacts/{id}": artifactRead,
   "/artifacts/{id}/asks": askList,
   "/artifacts/{id}/comments": commentList,

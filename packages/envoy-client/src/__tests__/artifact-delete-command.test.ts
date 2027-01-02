@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -83,12 +84,6 @@ function deletedAnswer(document: Document & { deleted: NonNullable<Document["del
   );
 }
 
-function listed(owner: (document: Document) => boolean, includeDeleted: boolean) {
-  return documents
-    .filter((document) => owner(document) && (includeDeleted || document.deleted === undefined))
-    .map(served);
-}
-
 const notFound = () =>
   Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 });
 
@@ -100,61 +95,23 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   const query = url.searchParams.toString();
   requests.push(`${request.method} ${pathname}${query === "" ? "" : `?${query}`}`);
   const includeDeleted = url.searchParams.get("include_deleted") === "true";
-  if (includeDeleted && refuseDeletedList) {
+  if (includeDeleted && !url.searchParams.has("slug") && refuseDeletedList) {
     return Response.json({ code: "BAD_REQUEST", error: "the list failed" }, { status: 400 });
   }
-  const onIssue = (document: Document) => document.issue === "DSP-1";
-  const onProject = (document: Document) => document.issue === null;
   if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       title: "Native workspace",
       status: "in_progress",
       primary_artifact_id: "spec-1",
-      artifacts: listed(onIssue, false),
+      artifacts: documents
+        .filter(({ issue, deleted }) => issue === "DSP-1" && deleted === undefined)
+        .map(served),
       open_asks: [],
     });
   }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
-    return Response.json(listed(onIssue, includeDeleted));
-  }
-  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
-    const reference = url.searchParams.get("reference");
-    const rows = listed(onProject, includeDeleted).filter(
-      (document) =>
-        reference === null ||
-        document.id === reference ||
-        document.slug === reference ||
-        document.name === reference
-    );
-    const offset = Number(url.searchParams.get("offset"));
-    const limit = Number(url.searchParams.get("limit"));
-    return Response.json({
-      items: rows.slice(offset, offset + limit).map(({ versions, ...document }) => ({
-        ...document,
-        latest_version: null,
-        latest_version_at: null,
-        latest_version_size: null,
-        version_count: versions.length,
-        unsettled: null,
-      })),
-      limit,
-      offset,
-      total: rows.length,
-    });
-  }
-  const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
-  if (request.method === "GET" && projectRoute !== null) {
-    const reference = decodeURIComponent(projectRoute[1] ?? "");
-    const document = documents.find(
-      (candidate) =>
-        onProject(candidate) && (candidate.slug === reference || candidate.name === reference)
-    );
-    if (document === undefined) return notFound();
-    if (document.deleted !== undefined) {
-      return deletedAnswer({ ...document, deleted: document.deleted });
-    }
-    return Response.json(served(document));
+  if (request.method === "GET" && listsArtifacts(url)) {
+    return artifactListAnswer(url, documents.map(served));
   }
   const byId = /^\/api\/v2\/artifacts\/([^/]+)$/.exec(pathname);
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
@@ -237,8 +194,10 @@ describe("a command that names a deleted document", () => {
     expect(stdout).toContain(DESIGN_GONE);
     expect(requests).toEqual([
       "GET /api/v2/issues/DSP-1?include=open_asks",
-      `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      `GET /api/v2/artifacts?issue=DSP-1&slug=${reference}&include_deleted=true`,
+      ...(reference === "design-2"
+        ? ["GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200"]
+        : []),
       "GET /api/v2/artifacts/design-2",
     ]);
   });
@@ -252,9 +211,9 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(requests).toEqual([
-      "GET /api/v1/projects/DSP/artifacts/runbook-3",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=runbook-3&include_deleted=true",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook-3&limit=200",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook-3&include_deleted=true&limit=200",
       "GET /api/v2/artifacts/runbook-3",
     ]);
   });
@@ -271,14 +230,15 @@ describe("a command that names a deleted document", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("was already deleted by session ses-other");
     expect(requests).toEqual([
-      "GET /api/v1/projects/DSP/artifacts/runbook.md",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=runbook.md&include_deleted=true",
+      "GET /api/v2/artifacts/runbook-3",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook.md&limit=200",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook.md&include_deleted=true&limit=200",
       "DELETE /api/v2/artifacts/runbook-3",
     ]);
   });
 
-  test("inclusive project ambiguity reads every filtered page before choosing its refusal", async () => {
+  test("a name that many deleted documents hold is refused from one page, which counts them all", async () => {
     documents.push(
       ...Array.from({ length: 201 }, (_, index) => ({
         id: `deleted-${index}`,
@@ -300,10 +260,7 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain('"shared.md" names 201 documents on this project');
     expect(requests).toEqual([
-      "GET /api/v1/projects/DSP/artifacts/shared.md",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=199",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=shared.md&include_deleted=true",
     ]);
   });
 
@@ -337,11 +294,11 @@ describe("a command that names a deleted document", () => {
     deletedBefore("design-2");
     refuseDeletedList = true;
 
-    const read = await run(["doc-read", "--issue", "DSP-1", "--artifact", "design-md"]);
+    const read = await run(["doc-read", "--issue", "DSP-1", "--artifact", "design-2"]);
     const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design-md"]);
 
     expect(read.code).not.toBe(0);
-    expect(read.stdout).toContain('document "design-md" not found by slug');
+    expect(read.stdout).toContain('document "design-2" not found by slug');
     expect(deleted.code).not.toBe(0);
     expect(deleted.stdout).toContain("BAD_REQUEST: the list failed");
   });
@@ -381,7 +338,7 @@ describe("dispatch artifact-delete", () => {
     );
     expect(requests).toEqual([
       "GET /api/v2/issues/DSP-1",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      "GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200",
       "DELETE /api/v2/artifacts/design-2",
     ]);
   });

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command reads the blocks of a document that `dispatch read` names by its slug at Dispatch's `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`, with `include=blocks`. Before, it read them at addresses under `/api/v1`. What the command prints stays the same.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10464

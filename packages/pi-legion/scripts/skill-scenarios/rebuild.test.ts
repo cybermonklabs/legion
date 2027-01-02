@@ -3940,13 +3940,13 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
     );
   });
   expect(first).toEqual([
-    expect.objectContaining({ method: "POST", path: "/api/v2/issues/DEMO-21/artifacts" }),
+    expect.objectContaining({ method: "POST", path: "/api/v2/artifacts?issue=DEMO-21" }),
   ]);
   expect(JSON.parse(first[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v2/artifacts?issue=DEMO-21"],
+    ["POST", "/api/v2/artifacts?issue=DEMO-21"],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     name: "plan.md",
@@ -4169,7 +4169,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   expect(runs[4]?.stdout).not.toContain(token);
   expect(runs[5]?.stdout).toContain("PRECONDITION_FAILED");
   const uploads = (await writeRows(run)).filter(
-    (row) => row.path === "/api/v2/issues/DEMO-30/artifacts"
+    (row) => row.path === "/api/v2/artifacts?issue=DEMO-30"
   );
   expect(uploads.map(({ answered }) => answered)).toEqual([true, true, true]);
   expect(JSON.parse(uploads[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
@@ -4334,8 +4334,8 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
     (await writeRows(run)).map(({ path, answered, status }) => [path, answered, status])
   ).toEqual([
     ["/api/v2/issues", true, 201],
-    ["/api/v2/issues/DEMO-30/artifacts", true, 201],
-    ["/api/v2/issues/DEMO-30/artifacts", true, 409],
+    ["/api/v2/artifacts?issue=DEMO-30", true, 201],
+    ["/api/v2/artifacts?issue=DEMO-30", true, 409],
     ["/api/v2/issues/DEMO-21/asks", false, 403],
   ]);
 
@@ -4374,7 +4374,7 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/issues"],
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v2/artifacts?issue=DEMO-21"],
     ["POST", "/api/v1/issues/DEMO-21/comments"],
     ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
@@ -5083,7 +5083,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
   const writes = await writeRows(run);
   expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
-    ["/api/v2/issues/DEMO-24/artifacts", true, 201],
+    ["/api/v2/artifacts?issue=DEMO-24", true, 201],
   ]);
   expect((await readRows(run)).filter((read) => !read.captured)).toEqual([]);
 

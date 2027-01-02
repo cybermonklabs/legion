@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
+import { artifactRow, type HeldArtifact } from "../artifact-list";
 import { textReadOf, versionRead, versionReadOf } from "../document-reads";
 import { onlyAsked, withoutVersions } from "../issue-answers";
 
@@ -208,6 +209,35 @@ function issueReadV2(issue: RecordedIssue, query: URLSearchParams) {
   );
 }
 
+function ownerList({ pathname, searchParams }: URL): string | undefined {
+  if (pathname !== "/api/v2/artifacts") return undefined;
+  const project = searchParams.get("project");
+  return project === null
+    ? `/issues/${searchParams.get("issue")}/artifacts`
+    : `/projects/${project}/artifacts`;
+}
+
+function asArtifactList(exchange: Exchange, url: URL): Exchange {
+  const read = jsonBody<HeldArtifact | HeldArtifact[]>(exchange);
+  const items = (Array.isArray(read) ? read : [read]).map(artifactRow);
+  const headers = exchange.headers.map((value, index) =>
+    exchange.headers[index - 1]?.toLowerCase() === DISPATCH_AS_OF_ABSENT_HEADER.toLowerCase() &&
+    !Array.isArray(read)
+      ? parseAsOfAbsent(value)
+          .map((pointer) => `/items/0${pointer}`)
+          .join(",")
+      : value
+  );
+  return {
+    ...exchange,
+    headers,
+    route: `${url.pathname}${url.search}`,
+    body_base64: Buffer.from(JSON.stringify({ items, total: items.length, next: null })).toString(
+      "base64"
+    ),
+  };
+}
+
 function responseOf(exchange: Exchange): Response {
   const headers = new Headers();
   for (let index = 0; index < exchange.headers.length; index += 2) {
@@ -239,13 +269,31 @@ function underTheNewCode(exchange: Exchange): Exchange {
   return { ...exchange, body_base64: Buffer.from(body).toString("base64") };
 }
 
-function versionAnswer(route: string, recorded: (route: string) => Exchange): Exchange | undefined {
+const NAMED_BY_SLUG = /^\/api\/v1\/(?:issues|projects)\/[^/]+\/artifacts\/[^/]+$/;
+
+function namesArtifact(exchange: Exchange, id: string, cut: string | null): boolean {
+  const url = new URL(exchange.route, "http://dispatch.test");
+  return (
+    exchange.status === 200 &&
+    NAMED_BY_SLUG.test(url.pathname) &&
+    url.searchParams.get("as_of") === cut &&
+    jsonBody<{ id?: string }>(exchange).id === id
+  );
+}
+
+function versionAnswer(
+  route: string,
+  exchanges: readonly Exchange[],
+  recorded: (route: string) => Exchange
+): Exchange | undefined {
   const url = new URL(route, "http://dispatch.test");
   const [id, number] = versionReadOf(url)?.split("@") ?? [];
   if (id === undefined) return undefined;
   const cut = url.searchParams.get("as_of");
   const at = cut === null ? "" : `?as_of=${encodeURIComponent(cut)}`;
-  const artifact = recorded(`/api/v1/artifacts/${id}${at}`);
+  const artifact =
+    exchanges.find((exchange) => namesArtifact(exchange, id, cut)) ??
+    recorded(`/api/v1/artifacts/${id}${at}`);
   const { versions, ...row } = jsonBody<{ versions: { number: number; sha256?: string }[] }>(
     artifact
   );
@@ -292,8 +340,19 @@ export function replay(
       query.delete("exclude");
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
     }
+    const list = ownerList(url);
+    if (list !== undefined && !recorded.has(routeKey(method, route))) {
+      const slug = url.searchParams.get("slug");
+      const query = new URLSearchParams(slug === null ? { unlinked: "true" } : {});
+      const cut = url.searchParams.get("as_of");
+      if (cut !== null) query.set("as_of", cut);
+      const named = slug === null ? list : `${list}/${slug}`;
+      return asArtifactList(lookup(method, `/api/v1${named}?${query}`), url);
+    }
     const version =
-      method === "GET" ? versionAnswer(route, (stored) => lookup("GET", stored)) : undefined;
+      method === "GET"
+        ? versionAnswer(route, [...recorded.values()], (stored) => lookup("GET", stored))
+        : undefined;
     if (version !== undefined) return version;
     const text = method === "GET" ? recordedTextRoute(route) : undefined;
     const key = routeKey(method, text ?? route);

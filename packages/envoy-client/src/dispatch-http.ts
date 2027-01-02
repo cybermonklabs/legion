@@ -165,7 +165,6 @@ import {
   type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
-  type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type PageOfReferenceRowV2,
@@ -695,56 +694,9 @@ export function listMoved(path: readonly string[]): string {
   );
 }
 
-const PROJECT_DOCUMENT_PAGE = 200;
-
 const ARTIFACT_REVIEW_PAGE = 200;
 
-const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
-
-const PROJECT_DOCUMENT_READINGS = 3;
-
-export class ProjectDocumentsMovedError extends Error {
-  override readonly name = "ProjectDocumentsMovedError";
-
-  constructor(project: string) {
-    super(
-      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
-        "so this command did not read all of it. Run the command again."
-    );
-  }
-}
-
-async function readProjectDocumentPages(
-  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
-): Promise<ArtifactV2[] | undefined> {
-  const others = new AbortController();
-  const first = await readPage(0, others.signal);
-  const step = PROJECT_DOCUMENT_PAGE - 1;
-  const planned = Math.ceil(first.total / step);
-  const pages = [first];
-  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
-    const left = Math.max(planned - pages.length, 1);
-    const offsets = Array.from(
-      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
-      (_, ahead) => (pages.length + ahead) * step
-    );
-    try {
-      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
-    } catch (error) {
-      others.abort();
-      throw error;
-    }
-  }
-  const documents: ArtifactV2[] = [];
-  for (const [index, page] of pages.entries()) {
-    const items = page.items ?? [];
-    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
-    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
-    if (short || apart || page.total !== first.total) return undefined;
-    documents.push(...(index === 0 ? items : items.slice(1)));
-  }
-  return documents;
-}
+const ARTIFACTS_NAMED_MAX = 8;
 
 export interface AsOfRead {
   readonly asOf?: string | undefined;
@@ -772,12 +724,55 @@ export type DocumentText = ArtifactReadV2 & { readonly markdown: string };
 
 export type ArtifactVersionRead = ArtifactReadV2 & { readonly selected_version: Version };
 
-function newestVersionsOf(read: AsOfRead): { readonly versions?: "latest" } {
-  return read.asOf === undefined ? { versions: "latest" } : {};
+type DocumentOwner =
+  | { readonly issue: string; readonly project?: never }
+  | { readonly project: string; readonly issue?: never };
+
+interface ArtifactListQuery {
+  readonly slug?: string;
+  readonly reference?: string | undefined;
+  readonly include_deleted?: boolean;
+  readonly include?: "blocks" | undefined;
+  readonly limit?: number;
+}
+
+interface ArtifactPage {
+  readonly items: readonly ArtifactV2[];
+  readonly total: number;
+  readonly next: string | null;
+}
+
+const ARTIFACTS = ["api", "v2", "artifacts"];
+
+export interface UploadOptions {
+  readonly key?: string | undefined;
+  readonly freeName?: boolean;
+}
+
+function ownerKeys(
+  owner: DocumentOwner | { readonly agent: string }
+): Readonly<Record<string, string>> {
+  if ("agent" in owner) return { agent: owner.agent };
+  return owner.project === undefined
+    ? { issue: owner.issue }
+    : { project: owner.project, issue: "none" };
+}
+
+function refuseEmptyNames(names: Readonly<Record<string, string | undefined>>): void {
+  for (const [key, value] of Object.entries(names)) {
+    if (value !== undefined && pathNamesNothingPattern.test(value)) {
+      throw new DispatchEmptyPathError(ARTIFACTS, { [key]: value });
+    }
+  }
 }
 
 function notDocument(): DispatchServiceError {
   return new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+}
+
+function blocksOf<Block>({ blocks }: { readonly blocks?: Block[] | undefined }): Block[] {
+  if (blocks === undefined) throw notDocument();
+  return blocks;
 }
 
 function documentText(read: ArtifactReadV2): DocumentText {
@@ -1631,16 +1626,13 @@ export class DispatchAnswerMissingError extends Error {
 export class DispatchEmptyPathError extends Error {
   override readonly name = "DispatchEmptyPathError";
 
-  constructor(path: readonly string[]) {
-    const route = path
-      .map((segment) =>
-        segment === ""
-          ? "{empty}"
-          : pathNamesNothingPattern.test(segment)
-            ? `{${JSON.stringify(segment)}}`
-            : segment
-      )
-      .join("/");
+  constructor(path: readonly string[], query: Readonly<Record<string, string>> = {}) {
+    const shown = (value: string) => {
+      if (value === "") return "{empty}";
+      return pathNamesNothingPattern.test(value) ? `{${JSON.stringify(value)}}` : value;
+    };
+    const asked = Object.entries(query).map(([key, value]) => `${key}=${shown(value)}`);
+    const route = [path.map(shown).join("/"), ...asked].join("?");
     super(
       `/${route} holds a value that names nothing where the call names what it is about (empty, only white space, or only dots and slashes, which name no step of a path), so nothing was sent: a variable that gives it may be empty or unset`
     );
@@ -1806,8 +1798,6 @@ export type HeldReason = "record_unsaved";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
-  readonly #olderServerDocuments = new Map<string, readonly Artifact[]>();
-  #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
@@ -1920,13 +1910,9 @@ export class DispatchClient {
   async listIssueArtifacts(
     issue: string,
     read: AsOfRead = {},
-    { includeDeleted = false }: ArtifactListOptions = {}
-  ): Promise<Artifact[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      { ...(includeDeleted ? { include_deleted: "true" } : {}), ...newestVersionsOf(read) },
-      read
-    );
+    options: ArtifactListOptions = {}
+  ): Promise<readonly ArtifactV2[]> {
+    return this.#artifacts({ issue: await this.#resolveIssue(issue, read) }, options, read);
   }
 
   async markdownRoundTrip(markdown: string, newDocument = false): Promise<string> {
@@ -1949,68 +1935,76 @@ export class DispatchClient {
     return answer.markdown;
   }
 
-  async listProjectArtifacts(
-    project: string,
-    unlinked = false,
-    read: AsOfRead = {},
-    { includeDeleted = false }: ArtifactListOptions = {}
-  ): Promise<Artifact[]> {
-    return this.#read(
-      ["api", "v1", "projects", project, "artifacts"],
-      {
-        ...(unlinked ? { unlinked: "true" } : {}),
-        ...(includeDeleted ? { include_deleted: "true" } : {}),
-      },
-      read
-    );
-  }
-
   async listProjectDocuments(
     project: string,
-    { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
-  ): Promise<readonly DocumentArtifact[]> {
-    if (reference !== undefined && !this.#referenceRefused) {
-      try {
-        return await this.#projectDocuments(project, includeDeleted, reference);
-      } catch (error) {
-        if (!queryKeyUnknown(error, "reference")) throw error;
-        this.#referenceRefused = true;
-      }
-    }
-    if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
-    const list = `${project} ${includeDeleted}`;
-    const documents =
-      this.#olderServerDocuments.get(list) ??
-      (await this.listProjectArtifacts(project, true, {}, { includeDeleted }));
-    this.#olderServerDocuments.set(list, documents);
-    return reference === undefined
-      ? documents
-      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+    options: ProjectDocumentListOptions = {},
+    read: AsOfRead = {}
+  ): Promise<readonly ArtifactV2[]> {
+    return this.#artifacts({ project }, options, read);
   }
 
-  async #projectDocuments(
-    project: string,
-    includeDeleted: boolean,
-    reference?: string
+  async #artifactPage(
+    owner: DocumentOwner | { readonly agent: string },
+    query: ArtifactListQuery,
+    read: AsOfRead
+  ): Promise<ArtifactPage> {
+    const names = ownerKeys(owner);
+    refuseEmptyNames({ ...names, slug: query.slug });
+    return this.#read(ARTIFACTS, { ...names, ...query }, read);
+  }
+
+  async #artifacts(
+    owner: DocumentOwner,
+    { reference, includeDeleted = false }: ProjectDocumentListOptions,
+    read: AsOfRead
   ): Promise<readonly ArtifactV2[]> {
-    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
-      const documents = await readProjectDocumentPages((offset, signal) =>
-        this.#read<PageOfArtifactV2>(
-          ["api", "v2", "projects", project, "artifacts"],
-          {
-            issue: "none",
-            ...(reference === undefined ? {} : { reference }),
-            ...(includeDeleted ? { include_deleted: "true" } : {}),
-            limit: PROJECT_DOCUMENT_PAGE,
-            offset,
-          },
-          {},
-          signal
-        )
-      );
-      if (documents !== undefined) return documents;
+    const query = {
+      reference,
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      limit: LIST_PAGE,
+    };
+    let page = await this.#artifactPage(owner, query, read);
+    const artifacts = [...page.items];
+    while (page.next !== null) {
+      const next = new URL(page.next.slice(1), `${this.#baseUrl}/`).toString();
+      page = await this.#jsonAt<ArtifactPage>("GET", next, undefined, undefined, read);
+      artifacts.push(...page.items);
     }
-    throw new ProjectDocumentsMovedError(project);
+    return artifacts;
+  }
+
+  async #artifactNamed(
+    owner: DocumentOwner,
+    name: string,
+    read: DocumentRead,
+    include?: "blocks"
+  ): Promise<ArtifactV2> {
+    const query = { slug: name, include_deleted: true, include };
+    const page = await this.#artifactPage(owner, query, read);
+    const artifacts = page.items;
+    const [first] = artifacts;
+    if (first === undefined) {
+      throw new DispatchServiceError(
+        "ARTIFACT_NOT_FOUND",
+        404,
+        `document "${name}" not found by slug`
+      );
+    }
+    const artifact =
+      artifacts.find(({ slug }) => slug === name) ?? (page.total === 1 ? first : undefined);
+    if (artifact === undefined) {
+      const labels = artifacts
+        .slice(0, ARTIFACTS_NAMED_MAX)
+        .map((row) => `${row.slug} (${row.name})`);
+      throw new DispatchServiceError(
+        "ARTIFACT_REFERENCE_AMBIGUOUS",
+        400,
+        `"${name}" names ${page.total} documents on this ${owner.project === undefined ? "issue" : "project"}; use a slug: ${labels.join(", ")}`
+      );
+    }
+    if (artifact.deleted_at !== undefined) return this.getArtifact(artifact.id, read);
+    if (artifact.retired === true) read.retired?.();
+    return artifact;
   }
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
@@ -2024,45 +2018,46 @@ export class DispatchClient {
   async projectArtifact(
     project: string,
     input: CreateArtifactInput,
-    key?: string
+    options: UploadOptions = {}
   ): Promise<DocumentAdvised<ArtifactUploadV2>> {
-    return this.#upload(
-      ["api", "v2", "projects", project, "artifacts"],
-      input,
-      WRITE_ROWS.projectArtifact,
-      key
-    );
+    return this.#upload({ project }, input, WRITE_ROWS.projectArtifact, options);
   }
 
   async getProjectArtifact(
     project: string,
     slug: string,
     read: DocumentRead = {}
-  ): Promise<Artifact> {
-    return this.#read(["api", "v1", "projects", project, "artifacts", slug], undefined, read);
+  ): Promise<ArtifactV2> {
+    return this.#artifactNamed({ project }, slug, read);
   }
 
   async agentArtifact(
     sessionId: string,
-    input: CreateArtifactInput
+    input: CreateArtifactInput,
+    options: UploadOptions = {}
   ): Promise<Advised<ArtifactUploadV2>> {
-    return this.#upload(
-      ["api", "v2", "agents", sessionId, "artifacts"],
-      input,
-      WRITE_ROWS.agentArtifact
-    );
+    return this.#upload({ agent: sessionId }, input, WRITE_ROWS.agentArtifact, options);
   }
 
-  async getAgentArtifact(sessionId: string, slug: string, read: AsOfRead = {}): Promise<Artifact> {
-    return this.#read(["api", "v1", "agents", sessionId, "artifacts", slug], undefined, read);
+  async getAgentArtifact(
+    sessionId: string,
+    slug: string,
+    read: AsOfRead = {}
+  ): Promise<ArtifactV2> {
+    const { items } = await this.#artifactPage({ agent: sessionId }, { slug }, read);
+    const artifact = items.find((row) => row.slug === slug);
+    if (artifact === undefined) {
+      throw new DispatchServiceError("ARTIFACT_NOT_FOUND", 404, "artifact not found");
+    }
+    return artifact;
   }
 
-  async getIssueArtifact(issue: string, slug: string, read: DocumentRead = {}): Promise<Artifact> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts", slug],
-      undefined,
-      read
-    );
+  async getIssueArtifact(
+    issue: string,
+    slug: string,
+    read: DocumentRead = {}
+  ): Promise<ArtifactV2> {
+    return this.#artifactNamed({ issue: await this.#resolveIssue(issue, read) }, slug, read);
   }
 
   async search(
@@ -2976,20 +2971,18 @@ export class DispatchClient {
 
   async artifact(
     issue: string,
-    input: CreateArtifactInput
+    input: CreateArtifactInput,
+    options: UploadOptions = {}
   ): Promise<
     Advised<ArtifactUploadV2> & {
       readonly artifact: { readonly issue_key: string };
     }
   > {
     const key = await this.#resolveIssue(issue);
-    return this.#upload(
-      ["api", "v2", "issues", key, "artifacts"],
-      input,
-      WRITE_ROWS.artifact,
-      undefined,
-      [...UPLOAD_REFUSALS, missingIssueRefusal(key, "not found")]
-    );
+    return this.#upload({ issue: key }, input, WRITE_ROWS.artifact, options, [
+      ...UPLOAD_REFUSALS,
+      missingIssueRefusal(key, "not found"),
+    ]);
   }
 
   async getArtifact(id: string, read: DocumentRead = {}): Promise<ArtifactV2> {
@@ -3108,34 +3101,30 @@ export class DispatchClient {
   }
 
   async artifactBlocks(id: string): Promise<ArtifactBlock[]> {
-    const { blocks } = await this.#json<{ readonly blocks?: ArtifactBlock[] }>(
-      "GET",
-      ["api", "v2", "artifacts", id],
-      undefined,
-      { include: "blocks" }
+    return blocksOf(
+      await this.#json<{ readonly blocks?: ArtifactBlock[] }>(
+        "GET",
+        ["api", "v2", "artifacts", id],
+        undefined,
+        { include: "blocks" }
+      )
     );
-    if (blocks === undefined) throw notDocument();
-    return blocks;
   }
 
   async issueArtifactBlocks(
     issue: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<ArtifactBlock[]> {
-    return this.#read(["api", "v1", "issues", issue, "artifacts", slug, "blocks"], undefined, read);
+  ): Promise<NonNullable<ArtifactV2["blocks"]>> {
+    return blocksOf(await this.#artifactNamed({ issue }, slug, read, "blocks"));
   }
 
   async projectArtifactBlocks(
     project: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<ArtifactBlock[]> {
-    return this.#read(
-      ["api", "v1", "projects", project, "artifacts", slug, "blocks"],
-      undefined,
-      read
-    );
+  ): Promise<NonNullable<ArtifactV2["blocks"]>> {
+    return blocksOf(await this.#artifactNamed({ project }, slug, read, "blocks"));
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
@@ -4028,8 +4017,20 @@ export class DispatchClient {
     headers?: Readonly<Record<string, string>>,
     refusals?: readonly RefusalWording[]
   ): Promise<T> {
-    const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
+    return this.#jsonAt(request, url, body, signal, read, headers, refusals);
+  }
+
+  async #jsonAt<T>(
+    request: JsonRequest,
+    url: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    read: RequestRead = {},
+    headers?: Readonly<Record<string, string>>,
+    refusals?: readonly RefusalWording[]
+  ): Promise<T> {
+    const { method, writes } = UNKEYED_REQUESTS[request];
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
@@ -4161,14 +4162,16 @@ export class DispatchClient {
   }
 
   async #upload<T>(
-    path: readonly string[],
+    owner: Readonly<Record<string, string>>,
     input: CreateArtifactInput,
     row: WriteRow,
-    key?: string,
+    { key, freeName = false }: UploadOptions,
     refusals: readonly RefusalWording[] = UPLOAD_REFUSALS
   ): Promise<T> {
+    refuseEmptyNames(owner);
+    const query = freeName ? { ...owner, free_name: true } : owner;
     if (input.file === undefined) {
-      return this.#write("POST", path, row, input, { key, refusals });
+      return this.#write("POST", ARTIFACTS, row, input, { query, key, refusals });
     }
     const form = new FormData();
     form.set("name", input.name);
@@ -4178,16 +4181,16 @@ export class DispatchClient {
     if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
-    return this.#form(path, form, row, { key, refusals });
+    return this.#form(ARTIFACTS, form, row, { query, key, refusals });
   }
 
   async #form<T>(
     path: readonly string[],
     form: FormData,
     row: WriteRow,
-    options: Pick<WriteOptions, "key" | "refusals">
+    options: Pick<WriteOptions, "query" | "key" | "refusals">
   ): Promise<T> {
-    const url = this.#url(path);
+    const url = this.#url(path, options.query);
     const encoded = new Response(form);
     const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
     const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };

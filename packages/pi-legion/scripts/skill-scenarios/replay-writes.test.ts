@@ -534,7 +534,7 @@ test("the stand-in answers a Markdown round trip, an upload and a document's blo
     upload: uploadRoute,
     blocks: "/api/v1/artifacts/art-21/blocks",
   });
-  const uploads = "/api/v2/issues/DEMO-21/artifacts";
+  const uploads = "/api/v2/artifacts?issue=DEMO-21";
   const moved = await repliesTo({
     trip: "/api/v2/markdown-round-trips",
     upload: uploads,

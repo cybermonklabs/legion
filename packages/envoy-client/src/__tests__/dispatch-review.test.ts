@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
@@ -74,38 +75,16 @@ let noRoute = false;
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    const projectRoute = /^\/api\/v1\/projects\/CORE\/artifacts\/([^/]+)$/.exec(pathname);
-    if (projectRoute !== null && request.method === "GET") {
-      const reference = decodeURIComponent(projectRoute[1] ?? "");
-      return reference === NOTES.slug || reference === NOTES.name
-        ? Response.json(NOTES)
-        : Response.json(
-            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
-            { status: 404 }
-          );
-    }
-    if (pathname === "/api/v2/projects/CORE/artifacts" && request.method === "GET") {
-      const search = new URL(request.url).searchParams;
-      const reference = search.get("reference");
-      const limit = Number(search.get("limit"));
-      const offset = Number(search.get("offset"));
-      const { versions, ...summary } = NOTES;
-      const rows = [NOTES.id, NOTES.slug, NOTES.name].includes(reference ?? NOTES.id)
-        ? [{ ...summary, version_count: versions.length }]
-        : [];
-      return Response.json({
-        items: rows.slice(offset, offset + limit),
-        limit,
-        offset,
-        total: rows.length,
-      });
+    if (listsArtifacts(url) && request.method === "GET") {
+      return artifactListAnswer(url, [NOTES]);
     }
     const review = /^\/api\/v2\/artifacts\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {
@@ -288,14 +267,11 @@ describe("dispatch review", () => {
   });
 
   test.each([
-    ["slug", "notes-md", ["GET /api/v1/projects/CORE/artifacts/notes-md"]],
+    ["slug", "notes-md", ["GET /api/v2/artifacts"]],
     [
       "id",
       "01234567-0000-4000-8000-00000000000b",
-      [
-        "GET /api/v1/projects/CORE/artifacts/01234567-0000-4000-8000-00000000000b",
-        "GET /api/v2/projects/CORE/artifacts",
-      ],
+      ["GET /api/v2/artifacts", "GET /api/v2/artifacts"],
     ],
   ])(
     "an approval of a project document named by its %s goes to that document's reviews",

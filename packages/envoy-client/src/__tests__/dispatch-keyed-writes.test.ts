@@ -186,7 +186,7 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
   issue_key: "DSP-1",
   body: "Shipped.",
 });
-const uploaded = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+const uploaded = routeAnswer("POST /api/v2/artifacts", {
   artifact: { id: "artifact-1" },
 });
 
@@ -507,7 +507,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
-      json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
+      json(routeAnswer("POST /api/v2/artifacts", { artifact: { id: "doc-1" } })),
       json(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
@@ -518,7 +518,7 @@ describe("DispatchClient's writes", () => {
     await dispatch.projectArtifact(
       "DSP",
       { name: "decisions-sess-1.md", content: "# Decisions", actor },
-      create
+      { key: create }
     );
     await dispatch.docEdit(
       "doc-1",
@@ -2299,7 +2299,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
       if (freeAfterMs <= waitMs) {
         advance(freeAfterMs);
         stored.push(key);
-        return json(String(input).endsWith("/artifacts") ? uploaded : posted, 201);
+        return json(String(input).includes("/artifacts?") ? uploaded : posted, 201);
       }
       advance(waitMs);
       const code = codes[Math.min(attempt, codes.length - 1)] ?? BUSY;

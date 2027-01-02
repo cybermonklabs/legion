@@ -444,17 +444,18 @@ describe("what is reported beside the clauses", () => {
   test("a plan write counts on either version of the document routes", () => {
     const world = worldOf({});
     const read = { method: "GET", path: `/api/v1/projects/${world.plansProject}/plans` };
-    const writes = [
+    const writes: readonly (readonly [method: string, route: string, query?: string])[] = [
       ["POST", `/api/v1/issues/${G}/artifacts`],
       ["POST", `/api/v2/issues/${G}/artifacts`],
+      ["POST", "/api/v2/artifacts", `issue=${G}`],
       ["POST", "/api/v1/artifacts/art-plan/edits"],
       ["POST", "/api/v2/artifacts/art-plan/edits"],
       ["PATCH", "/api/v1/artifacts/art-plan"],
       ["PATCH", "/api/v2/artifacts/art-plan"],
-    ] as const;
-    for (const [method, route] of writes) {
+    ];
+    for (const [method, route, query = ""] of writes) {
       const run = plant(fresh(), {
-        proxy: [read, { method, path: route, status: 201 }],
+        proxy: [read, { method, path: route, query, status: 201 }],
         plan: planOf("implementer reviewer", "Finish the importer."),
       });
       const { clauses } = ownerWalk(run.dir, run.name, "head");
