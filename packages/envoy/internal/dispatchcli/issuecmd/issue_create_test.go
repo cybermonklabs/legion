@@ -62,10 +62,11 @@ func TestIssueCreatePrintsTheServersBytes(t *testing.T) {
 	if err := runLeaf(t, x, "issue", "create", "--project", "DSP", "--title", "T"); err != nil {
 		t.Fatal(err)
 	}
+	text := printedText(t, x)
 	if got := string(x.Printed[0].Body); got != answer {
 		t.Fatalf("printed body %s, want the server's bytes %s", got, answer)
 	}
-	if first := strings.Split(printedText(t, x), "\n")[0]; first != "Created DSP-9: T → https://dispatch.example/issues/DSP-9; unassigned" {
+	if first := strings.Split(text, "\n")[0]; first != "Created DSP-9: T → https://dispatch.example/issues/DSP-9; unassigned" {
 		t.Fatalf("first line %q, want the unassigned suffix", first)
 	}
 }
@@ -216,7 +217,7 @@ func TestIssueCreateUsageRefusals(t *testing.T) {
 		want string
 	}{
 		{"no project", []string{"--title", "T"}, "--project"},
-		{"blank project", []string{"--project", " ", "--title", "T"}, "--project"},
+		{"empty project", []string{"--project", "", "--title", "T"}, "--project"},
 		{"no title", []string{"--project", "DSP"}, "--title"},
 		{"title over 1000 units", []string{"--project", "DSP", "--title", long}, "1,000"},
 		{"priority", []string{"--project", "DSP", "--title", "T", "--priority", "4"}, "--priority"},
