@@ -299,7 +299,7 @@ export interface Keymap {
   dropPending(): void;
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
-  handleKeyDown(event: KeyboardEvent): void;
+  handleKeyDown(event: KeyboardEvent, options?: { rowChord?: boolean }): void;
   pending(): string;
   pushScope(scope: KeymapScope): () => void;
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
@@ -434,12 +434,13 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   };
 
   const readThePress = (
-    event: KeyboardEvent
+    event: KeyboardEvent,
+    rowChord = false
   ): { presses: KeyPress[]; resolution: Resolution } | undefined => {
     if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
       return undefined;
     }
-    const editable = isEditableTarget(event.target);
+    const editable = !rowChord && isEditableTarget(event.target);
     const press: KeyPress = {
       altKey: event.altKey,
       code: event.code,
@@ -455,11 +456,24 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       last !== undefined &&
       event.timeStamp - last.pressedAt >= CHORD_TIMEOUT_MS;
     const before = tooLate ? [] : pending;
+    if (rowChord) {
+      if (scopes.includes(DIALOG_SCOPE)) return undefined;
+      const start = before[0] ?? press;
+      if (
+        (start.key !== "g" && start.key !== "t") ||
+        start.altKey ||
+        start.ctrlKey ||
+        start.metaKey ||
+        start.shiftKey
+      )
+        return undefined;
+    }
     const presses = [...before, press];
     const resolution = resolve(presses, editable);
-    if (resolution.exact === undefined && !resolution.partial && before.length > 0) {
+    if (!rowChord && resolution.exact === undefined && !resolution.partial && before.length > 0) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
+    if (rowChord && presses.length === 1 && !resolution.partial) return undefined;
     return { presses, resolution };
   };
 
@@ -564,14 +578,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return resolution?.partial === true ? "moves nothing" : undefined;
     },
-    handleKeyDown(event) {
+    handleKeyDown(event, options) {
+      const read = readThePress(event, options?.rowChord);
+      if (options?.rowChord && read === undefined) return;
       const key = event.code || event.key;
       if (!event.repeat) consumedKey = undefined;
       else if (consumedKey === key && !inputMethodKey(event)) {
         event.preventDefault();
         return;
       }
-      const read = readThePress(event);
       if (read === undefined) {
         if (event.defaultPrevented && pendingTimer === undefined) clearPending();
         return;

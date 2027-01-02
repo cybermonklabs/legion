@@ -69,11 +69,17 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A host enables outline rows with `outlineRows`.
   Node decorations give each row its depth, fold state and gutter.
   The single focusable control sits over the current row's bullet.
-  The editor keeps folds in its current view.
-  A block address, caret entry or peer edit can reveal folded content.
+  When the host supplies saved folds, the editor restores them as it builds the visible batches.
+  The store changes only when the reader folds or unfolds a row.
+  A split keeps the row's ID with its children.
+  A temporary reveal leaves the saved fold in place.
   The table's outer row carries the bullet while the table inside it provides horizontal scrolling.
+  Escape replaces the caret with a selection of the current row.
+  The reader's row selection and folds make no collaborative edits.
+  Structural keys act through document transactions, which the editor shares and records for undo.
 
-- In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
+- In a text that takes keys, Tab changes a heading's level, converts adjacent outline paragraphs to nested list items, moves a list item (`src/list-tab.ts`) or goes from cell to cell.
+  Where Tab can move nothing, the editor keeps it and names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
   Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
   The plugin stands behind the others that take Tab, the reference picker's and the list's, but before the table preset's own Tab keys, since Milkdown puts its key bindings behind every plugin, so it goes from cell to cell itself.
 

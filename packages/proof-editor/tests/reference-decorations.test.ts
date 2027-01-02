@@ -13,7 +13,7 @@ import type {
 } from "../src/lib";
 import { referenceDecorationsPlugin } from "../src/reference-decorations";
 import { drawReferenceTitle, serializeWithTitles } from "../src/reference-titles";
-import { withMarksEditor } from "./marks-editor";
+import { press, withMarksEditor } from "./marks-editor";
 import { seeded } from "./seeded";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
 
@@ -287,6 +287,39 @@ test("a resolved candidate is drawn as its title and an unresolved one as its st
     expect(question?.querySelector("[data-status-mark]")).toBeNull();
     expect(question?.hasAttribute("aria-label")).toBe(false);
   });
+});
+
+test("row keys cycle past a resolved reference and can activate it", async () => {
+  const host = hostReferences();
+  const opened: string[] = [];
+  await withMarksEditor(
+    "See CORE-1 or [the field guide](https://example.com/guide).",
+    ({ handle, view }) => {
+      handle.setReferences(host.references);
+      resolve(handle, host, { "CORE-1": { ...CORE_1, path: "/issues/CORE-1" } });
+      view.focus();
+      press(view, "Escape", {});
+      press(view, "f", {});
+      const title = view.dom.querySelector("a.dispatch-reference");
+      const guide = view.dom.querySelector('a[href="https://example.com/guide"]');
+      const focusedHref = () => view.dom.ownerDocument.activeElement?.getAttribute("href");
+      expect(focusedHref()).toBe("/issues/CORE-1");
+      const key = (target: Element | null, value: string) =>
+        target?.dispatchEvent(
+          new window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })
+        );
+      key(title, "f");
+      expect(focusedHref()).toBe("https://example.com/guide");
+      key(guide, "f");
+      expect(focusedHref()).toBe("/issues/CORE-1");
+      key(title, "Escape");
+      expect(view.dom.ownerDocument.activeElement === view.dom).toBe(true);
+      press(view, "f", {});
+      key(title, "Enter");
+      expect(opened).toEqual(["dispatch://CORE-1"]);
+    },
+    { outlineRows: true, openLink: (target) => void opened.push(target) }
+  );
 });
 
 test("a target's new status redraws its mark and its name", async () => {

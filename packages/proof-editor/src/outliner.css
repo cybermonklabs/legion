@@ -31,6 +31,24 @@
   padding-inline-start: calc(var(--outline-fold-column) + var(--outline-bullet-column));
 }
 
+.proof-editor [data-outline-selected] {
+  background-color: var(--color-page-selected);
+  border-radius: var(--radius-md);
+}
+
+.proof-editor li[data-outline-selected] {
+  background-color: transparent;
+}
+
+.proof-editor li[data-outline-selected] > p:first-of-type {
+  background-color: var(--color-page-selected);
+  border-radius: var(--radius-md);
+}
+
+.proof-editor [data-outline-row-mode] .ProseMirror-gapcursor {
+  display: none;
+}
+
 .proof-editor
   [data-outline-depth]:not(
     :where(.proof-outline-unindented-paragraph:not([data-proof-block-highlight]))

@@ -129,6 +129,7 @@ import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { documentFoldEntry, documentFoldStore } from "./document-folds";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
@@ -603,6 +604,11 @@ export function ProofDocument({
   }, [artifact.id, asksQuery.data, liveTextQuery.data]);
   const documentProject = owner.kind === "document" ? owner.project : undefined;
   const documentSlug = owner.kind === "document" ? owner.slug : undefined;
+  const foldEntry = documentFoldEntry(
+    user.login,
+    owner.kind === "issue" ? owner.key : owner.project,
+    artifact.id
+  );
   const blockOwner = useMemo<DocumentOwner | undefined>(
     () =>
       documentProject === undefined || documentSlug === undefined
@@ -1305,6 +1311,7 @@ export function ProofDocument({
                   : undefined,
                 documentRef,
                 outlineRows: true,
+                outlineFoldStore: documentFoldStore(foldEntry),
                 beforeBuild: (view) => {
                   if (mounted && document === connection) {
                     handedOver = true;
@@ -1369,6 +1376,7 @@ export function ProofDocument({
     definable,
     firstTextTiming,
     documentRef,
+    foldEntry,
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,

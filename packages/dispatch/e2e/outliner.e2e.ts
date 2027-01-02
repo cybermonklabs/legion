@@ -4,6 +4,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  editArtifact,
   getArtifactText,
   listComments,
   patchIssue,
@@ -35,7 +36,7 @@ import {
 import { settledValue, standingValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { pressFinger } from "./touch";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 async function keys(page: Page) {
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
@@ -1056,9 +1057,10 @@ async function pressOutlineChevron(page: Page, row: Locator, scroll = true) {
   }
 }
 
-// SLOW(>=2s): Folds a project and a typed block in a live document.
-test("outline rows fold a four-level project and a typed block during the visit @phone", async ({
+// SLOW(>=2s): Opens two issues and switches accounts in one browser with real document rooms.
+test("outline rows keep a four-level project's fold per account and issue after reload @phone", async ({
   page,
+  context,
 }) => {
   const projects = [
     "- Cloudberry garden",
@@ -1075,7 +1077,7 @@ test("outline rows fold a four-level project and a typed block during the visit 
     ":::",
     "",
   ].join("\n");
-  const { editor } = await openOutliner(page, projects, "Choose the glazing");
+  const { editor, issue } = await openOutliner(page, projects, "Choose the glazing");
   const project = editor.locator("li", {
     has: page.getByText("Cloudberry garden", { exact: true }),
   });
@@ -1096,12 +1098,59 @@ test("outline rows fold a four-level project and a typed block during the visit 
   await fold();
   await pressOutlineChevron(page, rule);
   await expect(stakes).toHaveAttribute("hidden", "until-found");
+  await openSpec(page, issue.key, "Choose the glazing");
+  await expect(childList).toHaveAttribute("hidden", "until-found");
+  await expect(stakes).toHaveAttribute("hidden", "until-found");
+  const second = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: projects,
+    title: "Another garden",
+  });
+  await openSpec(page, second.key, "Choose the glazing");
+  await expect(childList).not.toHaveAttribute("hidden");
+  await expect(editor.getByText("Mark the middle post", { exact: true })).toBeVisible();
+  await expect(rule).toHaveAttribute("data-block-id", "garden-rule");
+  await expect(stakes).not.toHaveAttribute("hidden");
+  await expect(stakes).toBeVisible();
+  await pressOutlineChevron(page, project);
+  await expect(childList).toHaveAttribute("hidden", "until-found");
+  expect(
+    await page.evaluate(
+      (keys) =>
+        keys.map((key) =>
+          Object.keys(localStorage).some((entry) => entry.includes(`:${key}:doc:`))
+        ),
+      [issue.key, second.key]
+    )
+  ).toEqual([true, true]);
+  await openSpec(page, issue.key, "Choose the glazing");
+  await expect(childList).toHaveAttribute("hidden", "until-found");
+  await expect(stakes).toHaveAttribute("hidden", "until-found");
+  await signIn(context, "bob");
+  await openSpec(page, issue.key, "Choose the glazing");
+  await expect(childList).not.toHaveAttribute("hidden");
+  await expect(editor.getByText("Mark the middle post", { exact: true })).toBeVisible();
+  await expect(stakes).toBeVisible();
+  const glasshouse = editor.locator("li", {
+    has: page.getByText("Glasshouse model", { exact: true }),
+  });
+  await pressOutlineChevron(page, glasshouse);
+  await expect(glasshouse.locator(":scope > ul")).toHaveAttribute("hidden", "until-found");
+  await signIn(context, "alice");
+  await openSpec(page, issue.key, "Choose the glazing");
+  await expect(childList).toHaveAttribute("hidden", "until-found");
+  await expect(otherProject).toBeVisible();
+  await expect(stakes).toHaveAttribute("hidden", "until-found");
+  await pressOutlineChevron(page, project);
+  await openSpec(page, issue.key, "Choose the glazing");
+  await expect(childList).not.toHaveAttribute("hidden");
 });
 
-// SLOW(>=2s): Splits a live folded item and indents the original item under the new row.
-test("outline rows show a folded list's children after splitting and indenting @webkit @phone", async ({
+// SLOW(>=2s): Splits a folded item at its end and reloads the saved document.
+test("outline rows keep list children on native Enter at the end @webkit @phone", async ({
   page,
-}) => {
+}, info) => {
   const { editor, issue } = await openOutliner(
     page,
     "- Parent words\n  - Child words\n",
@@ -1109,27 +1158,130 @@ test("outline rows show a folded list's children after splitting and indenting @
   );
   const items = editor.locator(":scope > ul > li");
   const first = items.first();
-  const firstText = first.locator(":scope > p");
-  const child = (item: Locator) => item.getByText("Child words", { exact: true });
+  const originalId = await first.getAttribute("data-block-id");
+  if (!originalId) throw new Error("The original item needs a block ID before Enter");
   await pressOutlineChevron(page, first);
   await expect(first).toHaveAttribute("data-outline-folded", "");
-  await expect(child(first)).toBeHidden();
+  const child = editor.getByText("Child words", { exact: true });
+  await expect(child).toBeHidden();
 
-  await placeCaret(page, "before", "Parent words", firstText);
-  await page.keyboard.press("Enter");
-  await expect(items).toHaveCount(2);
-  await expect(firstText).toBeEmpty();
-  const second = items.nth(1);
-  await expect(child(second)).toBeVisible();
-  await firstText.click();
-  await page.keyboard.type("New parent");
-  await placeCaret(page, "before", "Parent words", second.locator(":scope > p"));
-  await page.keyboard.press("Tab");
-  await expect(items).toHaveCount(1);
-  await expect(child(first)).toBeVisible();
+  await placeCaret(page, "after", "Parent words", first.locator(":scope > p"));
+  const beforeInput = await editor.evaluateHandle((element) => {
+    const events: InputEvent[] = [];
+    element.addEventListener(
+      "beforeinput",
+      (event) => {
+        if (event instanceof InputEvent) events.push(event);
+      },
+      { capture: true, once: true }
+    );
+    return events;
+  });
+  try {
+    await page.keyboard.press("Enter");
+    await expect(items).toHaveCount(2);
+    if (info.project.name === "webkit-iphone") {
+      const events = await beforeInput.evaluate((events) =>
+        events.map(({ defaultPrevented, inputType, isTrusted }) => ({
+          defaultPrevented,
+          inputType,
+          isTrusted,
+        }))
+      );
+      expect(events).toContainEqual({
+        defaultPrevented: false,
+        inputType: "insertParagraph",
+        isTrusted: true,
+      });
+    }
+  } finally {
+    await beforeInput.dispose();
+  }
+  await expect(first).toHaveAttribute("data-block-id", originalId);
+  await expect(first).toHaveAttribute("data-outline-folded", "");
+  await expect(first.getByText("Child words", { exact: true })).toHaveCount(1);
+  await expect(first.getByText("Child words", { exact: true })).toBeHidden();
+  await expect(items.nth(1).locator(":scope > p")).toBeEmpty();
+  await expect(items.nth(1)).not.toHaveAttribute("data-block-id", originalId);
   await expect
-    .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-    .toMatch(/^- New parent\n +[-*] Parent words/m);
+    .poll(async () => {
+      const { markdown } = await getArtifactText(issue.primary_artifact_id);
+      return markdown.split("\n").filter((line) => line.startsWith("-")).length;
+    })
+    .toBe(2);
+
+  await openSpec(page, issue.key, "Parent words");
+  await expect(first).toHaveAttribute("data-block-id", originalId);
+  await expect(first).toHaveAttribute("data-outline-folded", "");
+  await expect(first.getByText("Child words", { exact: true })).toBeHidden();
+});
+
+// SLOW(>=2s): Two tabs share the fold store while the background one opens a revision without its row.
+test("outline rows keep a front-tab fold when a background tab reads without the row @webkit @phone", async ({
+  context,
+  page,
+}) => {
+  const opening = "Labels on the first shelf.";
+  const id = "shelf-rule";
+  const body = "Save a packet for spring.";
+  const section = `:::requirement{#${id}}\nKeep this tray.\n\n${body}\n:::`;
+  const { editor, issue } = await openOutliner(page, `${opening}\n\n${section}\n`, body);
+  const entry = `dispatch.tree-lines.v2:alice:${issue.key}:doc:${issue.primary_artifact_id}:folds`;
+  const background = await context.newPage();
+  try {
+    await installEditorHandles(background);
+    await background.addInitScript(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    });
+    await openSpec(background, issue.key, body);
+    await page.bringToFront();
+    const row = editor.locator(`[data-block-id="${id}"]`);
+    await pressOutlineChevron(page, row);
+    const kept = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), entry);
+    await expect.poll(kept).toEqual([id]);
+
+    await editArtifact(
+      issue.primary_artifact_id,
+      { ops: [{ block: id, op: "delete" }] },
+      { as: "agent" }
+    );
+    await expect(row).toHaveCount(0);
+    expect(await kept(), "the front tab still holds the fold").toEqual([id]);
+    await openSpec(background, issue.key, opening);
+    const stale = documentEditor(background);
+    await expect
+      .poll(() => stale.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true))
+      .toBe(true);
+    await expect(stale.locator(`[data-block-id="${id}"]`)).toHaveCount(0);
+    expect(await background.evaluate(() => document.visibilityState)).toBe("hidden");
+    expect(await kept(), "the background read must preserve the front tab's fold").toEqual([id]);
+    await page.bringToFront();
+    await installEditorHandles(page);
+    await openSpec(page, issue.key, opening);
+    await expect
+      .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true))
+      .toBe(true);
+    expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+    expect(await kept(), "a foreground read also keeps the fold of an absent row").toEqual([id]);
+
+    await editArtifact(
+      issue.primary_artifact_id,
+      { ops: [{ after: "end", markdown: section, op: "insert" }] },
+      { as: "agent" }
+    );
+    for (const reader of [page, background]) {
+      await openSpec(reader, issue.key, opening);
+      const restored = documentEditor(reader).locator(`[data-block-id="${id}"]`);
+      await expect(restored).toHaveAttribute("data-outline-folded", "");
+      await expect(restored.locator("p").filter({ hasText: body })).toHaveAttribute(
+        "hidden",
+        "until-found"
+      );
+    }
+    expect(await kept()).toEqual([id]);
+  } finally {
+    await background.close();
+  }
 });
 
 interface OutlineFrameRow {
@@ -1147,13 +1299,13 @@ interface OutlineFrameGeometry {
 }
 
 // SLOW(>=2s): Compares the first visible editor frame with the geometry after Mermaid renders.
-test("outline rows keep their geometry after the first visible frame @webkit @phone", async ({
+test("outline rows restore a saved fold before the first visible frame @webkit @phone", async ({
   page,
 }, testInfo) => {
   const following = "The next section";
   const markdown = [
     "# Greenhouse",
-    "The shelves hold seed trays.",
+    "The hidden shelves hold seed trays.",
     `# ${following}`,
     "The path stays open.",
     [
@@ -1167,6 +1319,12 @@ test("outline rows keep their geometry after the first visible frame @webkit @ph
     "> Leave the porch clear.",
     ...Array.from({ length: 300 }, (_, index) => `A row of garden tools ${index + 1}.`),
   ].join("\n\n");
+  const { editor, issue } = await openOutliner(page, markdown, "A row of garden tools 300.");
+  await pressOutlineChevron(page, editor.getByRole("heading", { name: "Greenhouse" }));
+  await expect(editor.getByText("The hidden shelves hold seed trays.")).toHaveAttribute(
+    "hidden",
+    "until-found"
+  );
 
   await page.addInitScript(() => {
     function read(): OutlineFrameRow[] | undefined {
@@ -1196,7 +1354,7 @@ test("outline rows keep their geometry after the first visible frame @webkit @ph
     };
     requestAnimationFrame(measure);
   });
-  const { editor } = await openOutliner(page, markdown, "The path stays open.");
+  await openSpec(page, issue.key, "The path stays open.");
   await expect(editor.getByRole("img", { name: "Rendered Mermaid diagram" })).toBeVisible();
   const result = await page.waitForFunction(
     () => {
@@ -1218,7 +1376,7 @@ test("outline rows keep their geometry after the first visible frame @webkit @ph
   });
   expect(first.map(({ kind }) => kind)).toContain("mermaid");
   expect(first.length).toBeGreaterThanOrEqual(8);
-  expect(first[1]).toMatchObject({ kind: "P", hidden: null });
+  expect(first[1]).toMatchObject({ kind: "P", hidden: "until-found" });
   expect(settled.length).toBeGreaterThanOrEqual(first.length);
   for (const [index, initial] of first.entries()) {
     const final = settled[index];
@@ -1229,12 +1387,15 @@ test("outline rows keep their geometry after the first visible frame @webkit @ph
         .toBeLessThan(1);
     }
   }
-  await expect(editor.getByText("The shelves hold seed trays.")).toBeVisible();
+  await expect(editor.getByText("The hidden shelves hold seed trays.")).toHaveAttribute(
+    "hidden",
+    "until-found"
+  );
 });
 
 for (const cause of ["block link", "caret entry", "peer edit"] as const) {
-  // SLOW(>=2s): Folds a live section and reveals it through a document link, the caret, or a peer.
-  test(`outline rows reveal folded content by ${cause} during a visit @webkit @phone`, async ({
+  // SLOW(>=2s): Folds a live section and reopens the document after the temporary reveal.
+  test(`outline rows restore a fold after ${cause} reveals it @webkit @phone`, async ({
     page,
     browser,
   }) => {
@@ -1288,6 +1449,10 @@ for (const cause of ["block link", "caret entry", "peer edit"] as const) {
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
       .toContain(cause === "peer edit" ? peerWords : wordsAfter);
+    await openSpec(page, issue.key, following);
+    await expect(hidden).toHaveText(wordsAfter);
+    await expect(hidden).toHaveAttribute("hidden", "until-found");
+    if (cause === "peer edit") await expect(peerRow).toHaveAttribute("hidden", "until-found");
   });
 }
 
@@ -2005,4 +2170,247 @@ test("outline rows refuse to move a heading with a filtered table @phone", async
     "data-outline-row",
     "table"
   );
+});
+
+interface SavedFoldPicture {
+  folded: string[];
+  hidden: string[];
+}
+
+function savedFoldItem(editor: Locator, words: string) {
+  return editor.locator(`xpath=.//li[p[normalize-space(.)="${words}"]]`);
+}
+
+function savedFoldPicture(editor: Locator): Promise<SavedFoldPicture> {
+  return editor.evaluate((root) => {
+    const label = (element: Element) =>
+      (element.matches("li")
+        ? element.querySelector(":scope > p")
+        : element
+      )?.textContent?.trim() ?? "";
+    const blocks = new Set<Element>();
+    for (const hidden of root.querySelectorAll('[hidden="until-found"]')) {
+      if (hidden.matches("p, h1, h2, h3, h4, h5, h6")) blocks.add(hidden);
+      for (const block of hidden.querySelectorAll("p, h1, h2, h3, h4, h5, h6")) blocks.add(block);
+    }
+    return {
+      folded: [...root.querySelectorAll("[data-outline-folded]")].map(label),
+      hidden: [...root.querySelectorAll("p, h1, h2, h3, h4, h5, h6")]
+        .filter((block) => blocks.has(block))
+        .map((block) => block.textContent?.trim() ?? ""),
+    };
+  });
+}
+
+async function steadySavedFoldPicture(editor: Locator): Promise<SavedFoldPicture> {
+  let previous = "";
+  let steady = 0;
+  await expect
+    .poll(
+      async () => {
+        const now = JSON.stringify(await savedFoldPicture(editor));
+        steady = now === previous ? steady + 1 : 0;
+        previous = now;
+        return steady;
+      },
+      { intervals: [150], message: "the folded rows did not settle" }
+    )
+    .toBeGreaterThanOrEqual(4);
+  return JSON.parse(previous) as SavedFoldPicture;
+}
+
+async function markdownOf(issue: { primary_artifact_id: string }) {
+  return (await getArtifactText(issue.primary_artifact_id)).markdown;
+}
+
+async function openSavedFolds(
+  page: Page,
+  editor: Locator,
+  issue: { key: string },
+  wait: string,
+  step: string
+): Promise<SavedFoldPicture> {
+  await openSpec(page, issue.key, wait);
+  const saved = await steadySavedFoldPicture(editor);
+  await test.info().attach(`saved folds after ${step}`, {
+    body: JSON.stringify(saved),
+    contentType: "application/json",
+  });
+  return saved;
+}
+
+async function reopenSavedFolds(
+  page: Page,
+  editor: Locator,
+  issue: { key: string },
+  wait: string,
+  step: string
+): Promise<SavedFoldPicture> {
+  const live = await steadySavedFoldPicture(editor);
+  await test.info().attach(`live folds before ${step}`, {
+    body: JSON.stringify(live),
+    contentType: "application/json",
+  });
+  return openSavedFolds(page, editor, issue, wait, step);
+}
+
+async function splitAsPeer(
+  browser: Parameters<typeof asUser>[0],
+  issue: { key: string; primary_artifact_id: string },
+  edge: "before" | "after",
+  quote: string,
+  words: string
+) {
+  const original = await markdownOf(issue);
+  const context = await asUser(browser, "bob");
+  try {
+    const peer = await context.newPage();
+    await openSpec(peer, issue.key, "Tail note");
+    const row = savedFoldItem(documentEditor(peer), words).locator(":scope > p");
+    await placeCaret(peer, edge, quote, row);
+    await peer.keyboard.press("Enter");
+    await expect.poll(() => markdownOf(issue)).not.toBe(original);
+  } finally {
+    await context.close();
+  }
+}
+
+const savedFoldList = "- Parent words\n  - Child words\n- Sibling\n\nTail note\n";
+
+// SLOW(>=2s): Folds an item, splits it at its start, nests it under the new item and reloads.
+test("outline rows keep a saved fold on its row after the reader splits it at the start and nests it @phone", async ({
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(page, savedFoldList, "Tail note");
+  const parent = savedFoldItem(editor, "Parent words");
+  await pressOutlineChevron(page, parent);
+  await expect(parent).toHaveAttribute("data-outline-folded", "");
+  await placeCaret(page, "before", "Parent words", parent.locator(":scope > p"));
+  await page.keyboard.press("Enter");
+  await savedFoldItem(editor, "").first().locator(":scope > p").click();
+  await page.keyboard.type("New");
+  await placeCaret(page, "before", "Parent words", parent.locator(":scope > p"));
+  await page.keyboard.press("Tab");
+  await expect.poll(() => markdownOf(issue)).toMatch(/^[-*] New\n\s+[-*] Parent words/m);
+
+  const after = await reopenSavedFolds(page, editor, issue, "Tail note", "the reload");
+  expect(after.folded, "the reader never folded New").not.toContain("New");
+  expect(after, "Enter at a folded row's start leaves that row folded").toEqual({
+    folded: ["Parent words"],
+    hidden: ["Child words"],
+  });
+});
+
+// SLOW(>=2s): A second reader splits the folded item while its reader is away; the reader nests and reloads.
+test("outline rows keep a saved fold on its row after a peer splits it while the reader is away @phone", async ({
+  browser,
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(page, savedFoldList, "Tail note");
+  const parent = savedFoldItem(editor, "Parent words");
+  await pressOutlineChevron(page, parent);
+  await expect(parent).toHaveAttribute("data-outline-folded", "");
+  await page.goto("about:blank");
+  await splitAsPeer(browser, issue, "before", "Parent words", "Parent words");
+
+  const reopened = await openSavedFolds(page, editor, issue, "Tail note", "the reopen");
+  expect(reopened, "the peer's split leaves the fold on the row the reader folded").toEqual({
+    folded: ["Parent words"],
+    hidden: ["Child words"],
+  });
+  await savedFoldItem(editor, "").first().locator(":scope > p").click();
+  await page.keyboard.type("New");
+  await placeCaret(page, "before", "Parent words", parent.locator(":scope > p"));
+  await page.keyboard.press("Tab");
+  await expect.poll(() => markdownOf(issue)).toMatch(/^[-*] New\n\s+[-*] Parent words/m);
+
+  const after = await reopenSavedFolds(page, editor, issue, "Tail note", "the reload");
+  expect(after.folded, "the reader never folded New").not.toContain("New");
+  expect(after).toEqual({ folded: ["Parent words"], hidden: ["Child words"] });
+});
+
+// SLOW(>=2s): An agent deletes a paragraph inside a folded section below an opening paragraph; the reader reloads.
+test("outline rows keep a saved heading fold when a peer deletes a paragraph in its section @phone", async ({
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(
+    page,
+    "Intro\n\n# Orchard\n\nBark\n\nShade\n\n# Shore\n\nTail note\n",
+    "Tail note"
+  );
+  const orchard = editor.getByRole("heading", { name: "Orchard", exact: true });
+  const bark = await editor.getByText("Bark", { exact: true }).getAttribute("data-block-id");
+  expect(bark).toBeTruthy();
+  await pressOutlineChevron(page, orchard);
+  await expect(orchard).toHaveAttribute("data-outline-folded", "");
+  await editArtifact(
+    issue.primary_artifact_id,
+    { ops: [{ block: bark as string, op: "delete" }] },
+    { as: "agent" }
+  );
+  await expect(editor.getByText("Bark", { exact: true })).toHaveCount(0);
+
+  const after = await reopenSavedFolds(page, editor, issue, "Tail note", "the reload");
+  expect(after, "a peer's edit in the section keeps the saved fold").toEqual({
+    folded: ["Orchard"],
+    hidden: ["Shade"],
+  });
+});
+
+// SLOW(>=2s): Splits a folded heading in the middle, types under its first half and reloads.
+test("outline rows keep a saved heading fold when Enter splits the folded heading in the middle @phone", async ({
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(
+    page,
+    "# Orchard\n\nShade\n\n# Shore\n\nTail note\n",
+    "Tail note"
+  );
+  const orchard = editor.getByRole("heading", { name: "Orchard", exact: true });
+  await pressOutlineChevron(page, orchard);
+  await expect(orchard).toHaveAttribute("data-outline-folded", "");
+  await placeCaret(page, "after", "Orc", orchard);
+  await page.keyboard.press("Enter");
+  const first = editor.getByRole("heading", { name: "Orc", exact: true });
+  await expect(first).toHaveCount(1);
+  await placeCaret(page, "after", "Orc", first);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Typed later");
+  await expect.poll(() => markdownOf(issue)).toContain("Typed later");
+
+  const after = await reopenSavedFolds(page, editor, issue, "Tail note", "the reload");
+  expect(after.folded, "only the reader's own toggle changes a saved fold").toEqual(["Orc"]);
+  expect(after.hidden, "the first half keeps the whole section").toEqual(["Typed later", "Shade"]);
+  await expect(editor.getByRole("heading", { name: "hard", exact: true })).toBeVisible();
+});
+
+// SLOW(>=2s): A second reader splits the folded item in the middle while its reader is away; the reader nests and reloads.
+test("outline rows keep a saved fold when a peer splits the item in the middle while the reader is away @phone", async ({
+  browser,
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(
+    page,
+    "- Applepie\n  - Child words\n- Sibling\n\nTail note\n",
+    "Tail note"
+  );
+  const apple = savedFoldItem(editor, "Applepie");
+  await pressOutlineChevron(page, apple);
+  await expect(apple).toHaveAttribute("data-outline-folded", "");
+  await page.goto("about:blank");
+  await splitAsPeer(browser, issue, "after", "Apple", "Applepie");
+  await expect.poll(() => markdownOf(issue)).toMatch(/^[-*] Apple$/m);
+
+  const reopened = await openSavedFolds(page, editor, issue, "Tail note", "the reopen");
+  expect(reopened, "the first half keeps the row's children and its fold").toEqual({
+    folded: ["Apple"],
+    hidden: ["Child words"],
+  });
+  await placeCaret(page, "before", "pie", savedFoldItem(editor, "pie").locator(":scope > p"));
+  await page.keyboard.press("Tab");
+  await expect.poll(() => markdownOf(issue)).toMatch(/^\s+[-*] pie$/m);
+
+  const after = await reopenSavedFolds(page, editor, issue, "Tail note", "the reload");
+  expect(after.folded).toEqual(["Apple"]);
+  expect(after.hidden).toContain("Child words");
 });

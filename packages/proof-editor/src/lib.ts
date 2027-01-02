@@ -115,6 +115,7 @@ import { dispatchMarkHandler } from "./dispatch-marks";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
+import { documentRowKeysPlugin } from "./document-row-keys";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -168,7 +169,12 @@ import {
 import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
-import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
+import {
+  attachReaderFolds,
+  type OutlineFoldStore,
+  outlinerFoldsPlugin,
+  revealFoldsAt,
+} from "./outliner-folds";
 import { outlinerRowsPlugin } from "./outliner-rows";
 import {
   afterTheComposition,
@@ -191,7 +197,7 @@ import {
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
-  updateReferenceTabStops,
+  updateLinkTabStops,
 } from "./reference-decorations";
 import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
 import {
@@ -201,6 +207,7 @@ import {
 } from "./reference-picker";
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
+import { rowSelectionPlugin } from "./row-selection";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
@@ -342,6 +349,7 @@ export interface CreateProofEditorOptions {
   renderBlock?: HostBlockRenderer;
   documentRef?: string;
   outlineRows?: boolean;
+  outlineFoldStore?: OutlineFoldStore;
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
@@ -572,12 +580,17 @@ async function theConstruction(
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
   const sharedUndo = opts.undo === "shared";
+  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 
   const builder = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, "");
-      configureDispatchLinks(ctx, opts.webLinkReference);
+      configureDispatchLinks(
+        ctx,
+        opts.webLinkReference,
+        () => opts.outlineRows === true && currentAccess === "edit"
+      );
       configureListTab(ctx);
     })
     .config(nord)
@@ -686,11 +699,12 @@ async function theConstruction(
     .use(lineHostsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
+    .use(opts.outlineRows ? [rowSelectionPlugin, documentRowKeysPlugin] : [])
     .use(listTabPlugin)
     .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(opts.outlineRows ? outlinerRowsPlugin : [])
-    .use(outlinerActionsPlugin(opts.blockSchema))
+    .use(outlinerActionsPlugin(opts.blockSchema, opts.outlineRows))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks)
@@ -748,13 +762,12 @@ async function theConstruction(
       },
     })
   );
-  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
     setAccess(view, access);
     const editable = view.editable;
     view.setProps({ editable: () => access === "edit" });
-    if (view.editable !== editable) updateReferenceTabStops(view);
+    if (view.editable !== editable) updateLinkTabStops(view, opts.outlineRows === true);
   };
   applyAccess(currentAccess);
 
@@ -1019,6 +1032,9 @@ async function theConstruction(
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");
+    const store = opts.outlineFoldStore;
+    const folds = store?.read();
+    let finishFolds: (() => void) | undefined;
     try {
       await buildTheDocumentInBatches({
         adopt: (mapping) => {
@@ -1034,6 +1050,7 @@ async function theConstruction(
         fragment,
         live: () => {
           if (sharedUndo) startSharedUndo(view, fragment);
+          if (store && folds) finishFolds = attachReaderFolds(view, store, folds);
           if (holdsRoot(root, claim)) {
             show(root);
             root.dataset.writePath = "live";
@@ -1048,6 +1065,9 @@ async function theConstruction(
       throw error;
     }
     if (!alive) return handle;
+    if (store && folds) {
+      (finishFolds ?? attachReaderFolds(view, store, folds))();
+    }
     await endOfTask();
     if (!alive) return handle;
 
