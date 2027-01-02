@@ -100,8 +100,9 @@ import (
 // interests and role claims to that rule. Where the listener found a newer registration, or has
 // no known-session store open, a registration with a broker token is refused without that.
 // With no store open, or over a record that does not decode, one without a broker token is answered
-// known_record_unreadable, or 403 where the session's entry names a key. Wildcard interests stay
-// accepted and their messages are judged at delivery.
+// known_record_unreadable, or 403 where the session's entry names a key or says that the last
+// registration came without a token. Wildcard interests stay accepted and their messages are judged
+// at delivery.
 //
 // registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
 // session's recorded projects to those the token of its registration names
