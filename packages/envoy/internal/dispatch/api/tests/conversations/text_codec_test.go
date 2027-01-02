@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -257,38 +258,64 @@ func countedLines(t *testing.T) (handler http.Handler, answer func(failure error
 
 func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 	t.Parallel()
-	handler, answer := countedLines(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long lines", "A spec")
-	lead := func(words string) string { return words + strings.Repeat("x", 151-len(words)) + " " }
-	link := "[the spec](dispatch://" + issue.Key + "/spec) agrees."
-	thread := func(subject, reply string) string {
-		root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": subject}, "alice")
-		apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": reply, "reply_to": root.ID})
-		return root.ID
-	}
-	linked := thread(lead("first ")+link, lead("second ")+link)
-	unlinked := thread(lead(unlinkedByTheCodec)+link, lead("third ")+link)
-	whole := func(words string) string { return strings.TrimSpace(lead(words)) + "…" }
-	byLength := func(words string) string { return lead(words) + "[the sp…" }
-	for _, read := range []struct {
-		name    string
-		failure error
-		calls   int
-		lines   [4]string
+	for _, page := range []struct {
+		name string
+		rows func(t *testing.T, handler http.Handler) displaymodel.MyRepliesResponse
 	}{
-		{"without an answer", doctext.ErrUnavailable, 1, [4]string{byLength("first "), byLength("second "), byLength(unlinkedByTheCodec), byLength("third ")}},
-		{"with an answer", nil, 1, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
-		{"once the answer is kept", nil, 0, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
+		{"replies", func(t *testing.T, handler http.Handler) displaymodel.MyRepliesResponse {
+			return apitest.GetMyReplies(t, handler, "alice", "")
+		}},
+		{"inbox", func(t *testing.T, handler http.Handler) (rows displaymodel.MyRepliesResponse) {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read the Inbox: status=%d body=%s", response.Code, response.Body)
+			}
+			for _, item := range apitest.DecodeBody[struct {
+				Items []struct{ Thread *displaymodel.MyReplyRow }
+			}](t, response).Items {
+				if item.Thread != nil {
+					rows.Rows = append(rows.Rows, *item.Thread)
+				}
+			}
+			return rows
+		}},
 	} {
-		answer(read.failure)
-		page := apitest.GetMyReplies(t, handler, "alice", "")
-		asked := answer(nil)
-		first, second := apitest.ReplyRow(t, page, linked), apitest.ReplyRow(t, page, unlinked)
-		if got := [4]string{first.Subject, first.Reply.FirstLine, second.Subject, second.Reply.FirstLine}; got != read.lines {
-			t.Errorf("%s the lines are %q, want %q", read.name, got, read.lines)
+		handler, answer := countedLines(t)
+		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long lines", "A spec")
+		lead := func(words string) string {
+			words = page.name + " " + words
+			return words + strings.Repeat("x", 151-len(words)) + " "
 		}
-		if asked != read.calls {
-			t.Errorf("%s the page made %d calls, want %d", read.name, asked, read.calls)
+		link := "[the spec](dispatch://" + issue.Key + "/spec) agrees."
+		thread := func(subject, reply string) string {
+			root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": subject}, "alice")
+			apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": reply, "reply_to": root.ID})
+			return root.ID
+		}
+		linked := thread(lead("first ")+link, lead("second ")+link)
+		unlinked := thread(lead(unlinkedByTheCodec)+link, lead("third ")+link)
+		whole := func(words string) string { return strings.TrimSpace(lead(words)) + "…" }
+		byLength := func(words string) string { return lead(words) + "[the sp…" }
+		for _, read := range []struct {
+			name    string
+			failure error
+			calls   int
+			lines   [4]string
+		}{
+			{"without an answer", doctext.ErrUnavailable, 1, [4]string{byLength("first "), byLength("second "), byLength(unlinkedByTheCodec), byLength("third ")}},
+			{"with an answer", nil, 1, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
+			{"once the answer is kept", nil, 0, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
+		} {
+			answer(read.failure)
+			shown := page.rows(t, handler)
+			asked := answer(nil)
+			first, second := apitest.ReplyRow(t, shown, linked), apitest.ReplyRow(t, shown, unlinked)
+			if got := [4]string{first.Subject, first.Reply.FirstLine, second.Subject, second.Reply.FirstLine}; got != read.lines {
+				t.Errorf("%s the lines of %s are %q, want %q", read.name, page.name, got, read.lines)
+			}
+			if asked != read.calls {
+				t.Errorf("%s %s made %d calls, want %d", read.name, page.name, asked, read.calls)
+			}
 		}
 	}
 }

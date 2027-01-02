@@ -529,7 +529,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	lines.cutInto(ctx, response.Rows, s.Deps.Display.ForAnswer(), s.Deps.Origins)
+	lines.cutInto(ctx, s.Deps.Display.ForAnswer(), s.Deps.Origins, response.Rows)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
 		documentkit.RegisterApprovalGateTrees(reader, gate)
@@ -862,15 +862,20 @@ func (l myReplyLines) hold(thread, subject, reply string) (subjectPiece bool) {
 	return held.subject.Piece
 }
 
-func (l myReplyLines) cutInto(ctx context.Context, rows []displaymodel.MyReplyRow, reads *doctext.DisplayReads, origins text.Origins) {
-	cuts := make([]mentions.Cut, 0, 2*len(rows))
-	for index := range rows {
-		held := l[rows[index].ThreadID]
-		cuts = append(cuts, held.subject, held.reply)
+func (l myReplyLines) cutInto(ctx context.Context, reads *doctext.DisplayReads, origins text.Origins, pages ...[]displaymodel.MyReplyRow) {
+	var cuts []mentions.Cut
+	for _, rows := range pages {
+		for index := range rows {
+			held := l[rows[index].ThreadID]
+			cuts = append(cuts, held.subject, held.reply)
+		}
 	}
 	heads := reads.Heads(ctx, cuts, origins)
-	for index := range rows {
-		rows[index].Subject, rows[index].Reply.FirstLine = heads[2*index], heads[2*index+1]
+	for _, rows := range pages {
+		for index := range rows {
+			rows[index].Subject, rows[index].Reply.FirstLine = heads[0], heads[1]
+			heads = heads[2:]
+		}
 	}
 }
 

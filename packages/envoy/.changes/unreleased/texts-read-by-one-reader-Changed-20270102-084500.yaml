@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch divides a comment or a message into blocks as the document editor does. A table directly
+  under a paragraph is a block of its own, with its own `b<number>` id, where it was part of the
+  paragraph's block. A comment that starts with a byte order mark is read without the mark, so the
+  heading or the list right after it is one. A comment that is stored keeps its blocks and its
+  links until somebody edits it.
+
+  The `/api/v2` routes that store a comment, a message, a broadcast, a notice or a task report name
+  `503 DOC_SERVICE_UNAVAILABLE` among their refusals, as the routes that write a document do: the
+  server could not read the text in time and stored nothing. Send the same request again.
+time: 2027-01-02T08:45:00Z
+custom:
+    Issue: texts-read-by-one-reader
