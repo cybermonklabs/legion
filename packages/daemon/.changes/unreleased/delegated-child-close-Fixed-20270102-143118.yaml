@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon requires the child's verified close result before it counts a delegated task as finished.
+time: 2027-01-02T14:31:18Z
+custom:
+  Issue: INFRA-3570
