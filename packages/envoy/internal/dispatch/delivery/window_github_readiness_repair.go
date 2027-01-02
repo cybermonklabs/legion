@@ -157,6 +157,8 @@ var windowReadinessDue = `with open_pulls as (
 		case when landing and (evidence->>'base' is distinct from base_sha or base_ref = trunk and evidence->>'base_behind_read' = 'true'
 			or (evidence->>'conflict' = 'UNKNOWN' and (base_ref = trunk or evidence->>'base_pushed' = 'true')))
 			then '-infinity'::timestamptz end,
+		case when landing and base_ref = trunk and evidence->>'base' is distinct from moved_to
+			then coalesce(read_at, '-infinity') + $3::interval end,
 		case when landing and evidence->>'conflict' = 'UNKNOWN' then read_at + $2::interval end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to

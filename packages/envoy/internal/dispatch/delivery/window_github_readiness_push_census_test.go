@@ -980,6 +980,44 @@ func TestGitHubReadinessLandingRetriesAfterOutOfOrderBaseMove(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessLandingReadsAgainAtTheRepositoryBase checks that a landing pull whose evidence
+// and the newer stored tip name one commit, while the repository's record of the default branch
+// names another, is read again 15 seconds after its last read, as main reads a landing pull whose
+// evidence differs from that record.
+func TestGitHubReadinessLandingReadsAgainAtTheRepositoryBase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, "main", 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	seedLandingReadinessPull(t, f.r)
+	if _, err := f.r.pool.Exec(ctx, `
+		with tip as (
+			insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+			values ($1, 'main', 'tip-b', clock_timestamp())
+			on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at
+		)
+		update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{base}', '"tip-b"')
+		where repo = $1 and number = 7`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	before := f.named.Load()
+	f.runTargeted(t)
+	if got := f.named.Load() - before; got != 0 || f.evidenceBase(t, 7) != "tip-b" {
+		t.Fatalf("control: within 15 seconds of its last read the landing pull was read %d times and names %q", got, f.evidenceBase(t, 7))
+	}
+	f.advanceTo(t, f.clock.Now().Add(windowReadinessRefusedRetry+time.Second))
+	f.runTargeted(t)
+	if got, base := f.named.Load()-before, f.evidenceBase(t, 7); got != 1 || base != "base" {
+		t.Fatalf("the landing pull at the newer tip was read %d times and names %q, want one read at the repository base", got, base)
+	}
+	f.runTargeted(t)
+	if got := f.named.Load() - before; got != 1 {
+		t.Fatalf("the landing pull read at the repository base was read again: %d reads", got)
+	}
+}
+
 func TestGitHubReadinessStoresAttemptedBaseForIncompleteLandingRead(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
