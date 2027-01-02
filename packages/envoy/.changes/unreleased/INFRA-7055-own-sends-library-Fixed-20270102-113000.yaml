@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A late goodbye of a program that has started again under the same id no longer removes the new
+  process's presence.
+
+  After a hand-over whose ends had no answer in time, a session of Envoy's Go library tries the
+  end of its list again until it is answered, as it does with its goodbye.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-7055

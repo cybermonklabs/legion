@@ -7,12 +7,6 @@ body: |-
   not stored. The session sends this way only where the answer to its token says `envoy_sends:
   own`, which `cipherclient` now reads; otherwise the caller gets `ErrNotOwnSends` and uses the
   listener.
-
-  A late goodbye of a program that has started again under the same id no longer removes the new
-  process's presence.
-
-  After a hand-over whose ends had no answer in time, the end of a session's list goes again until
-  it is answered, as the goodbye does.
 time: 2027-01-02T07:40:00Z
 custom:
   Issue: INFRA-7055
