@@ -897,7 +897,7 @@ func TestADroppedPersonTaskIsQueuedAgainOnceItIsCurrent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row, err := record.NewOutboxRow("CAPTURE-100", record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, WaitID: gapAnswerID}, time.Now())
+			row, err := record.NewOutboxRow("CAPTURE-100", record.SuperviseRequest{Op: "start", Tree: "CAPTURE-100", Role: claim.RoleArchitect, WaitID: gapAnswerID}, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
