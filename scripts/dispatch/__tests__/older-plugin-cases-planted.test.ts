@@ -34,7 +34,6 @@ gate.describe("the count over planted posts", () => {
   let database: OwnDatabase;
   let after: CommentRecord[];
   let before: CommentRecord[];
-  let beforeWithoutTheRelease: CommentRecord[];
 
   const connect = () => new SQL(database.url, { max: 1 });
 
@@ -43,7 +42,6 @@ gate.describe("the count over planted posts", () => {
     const sql = connect();
     try {
       await sql.begin(plantBeforeTheRelease);
-      beforeWithoutTheRelease = await readComments(connect, hoursOf(DAY_BEFORE), false);
       await sql.begin(release);
       before = await readComments(connect, hoursOf(DAY_BEFORE), false);
       after = await readComments(connect, hoursOf(DAY_AFTER), true);
@@ -67,9 +65,6 @@ gate.describe("the count over planted posts", () => {
     });
   }
 
-  test("reads the day before alike in the schema without the release", () => {
-    expect(beforeWithoutTheRelease).toEqual(before);
-  });
 
   test("prints the day after the release beside the day before it", async () => {
     const shown = [

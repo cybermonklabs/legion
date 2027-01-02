@@ -1061,16 +1061,16 @@ func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 			f.hiddenWriterWrites(t, post)
 		}
 		seed("the post's mention", `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, post, target)
+		seed("the attempt", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, requested_by)
+			values ($1, $2, 1, 'steer', $3, $4, now(), jsonb_build_object('kind', 'user', 'id', $5::text))`,
+			post, target, taker, state, apitest.BrokerTestPerson)
 		if addressed {
 			seed("the intent of the attempt, which no relay sends yet", `
 				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at)
 				values ($1, $2, $3, 1, $4, 'direct', 'steer', gen_random_uuid()::text, now() + interval '1 hour')`,
 				model.IntentPostComment, post, target, directHiddenWriter)
 		}
-		seed("the attempt", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, requested_by)
-			values ($1, $2, 1, 'steer', $3, $4, now(), jsonb_build_object('kind', 'user', 'id', $5::text))`,
-			post, target, taker, state, apitest.BrokerTestPerson)
 		return post
 	}
 

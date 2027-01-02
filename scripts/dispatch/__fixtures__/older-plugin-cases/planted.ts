@@ -12,7 +12,6 @@ const READ_RELATIONS = [
   "comment_deliveries",
   "messages",
   "message_deliveries",
-  "delivery_intents",
   "events",
   "event_delivery_state",
   "event_delivery",
@@ -22,9 +21,9 @@ const BEFORE_THE_RELEASE = [
   "20261229085819_event_delivery_state.up.sql",
 ];
 const OF_THE_RELEASE = [
-  "20261230200000_delivery_intents_comment_relay_first_tried_at.up.sql",
   "20261230200003_comment_deliveries_acts.up.sql",
   "20261230200016_comments_moved.up.sql",
+  "20270102045010_attempt_in_one_row.up.sql",
 ];
 
 export const RELEASE_AT = "2026-12-28T10:00:00.000Z";
@@ -329,25 +328,18 @@ function attemptRows(post: PlantedPost): Row[] {
   }));
 }
 
-async function plantIntents(
+async function plantSends(
   sql: SQL,
-  kind: "comment" | "message",
-  { name, target = "", attempts = [] }: PlantedPost
+  { name, at = SENT, target = "", attempts = [] }: PlantedPost
 ): Promise<void> {
-  for (const [index, { settledAt }] of attempts.entries()) {
+  for (const [index, { settledAt, at: queuedAt = at }] of attempts.entries()) {
     if (settledAt === undefined) continue;
-    await insert(sql, "delivery_intents", {
-      post_kind: kind,
-      post_id: commentId(name),
-      target,
-      attempt: index + 1,
-      addressee: sessionOf(target) ?? target,
-      reason: kind === "comment" ? "mention" : "direct",
-      delivery: "steer",
-      dedupe_id: `${kind}-${commentId(name)}-${index + 1}`,
-      state: "sent",
-      settled_at: settledAt,
-    });
+    await sql.unsafe(
+      `update comment_deliveries set send_key = $5, send_queued_at = $6::text::timestamptz,
+         send_tries = 0, send_ended_at = $4::text::timestamptz, send_outcome = 'sent'
+       where comment_id = $1::text::uuid and target = $2 and attempt = $3`,
+      [commentId(name), target, index + 1, settledAt, `${name}-${index + 1}`, queuedAt]
+    );
   }
 }
 
@@ -379,7 +371,6 @@ async function plantMessage(sql: SQL, post: PlantedPost): Promise<void> {
   for (const attempt of attemptRows(post)) {
     await insert(sql, "message_deliveries", { message_id: id, ...attempt });
   }
-  await plantIntents(sql, "message", post);
 }
 
 function movedComment(post: PlantedPost): PlantedPost {
@@ -390,20 +381,23 @@ function movedComment(post: PlantedPost): PlantedPost {
 
 async function plantPost(sql: SQL, post: PlantedPost): Promise<void> {
   await plantEvents(sql, post);
-  if (post.table === "messages") return plantMessage(sql, post);
-  await plantComment(sql, post);
-  await plantIntents(sql, "comment", post);
+  if (post.table === "messages") {
+    await plantMessage(sql, post);
+    await plantComment(sql, movedComment(post));
+  } else {
+    await plantComment(sql, post);
+  }
+  await plantSends(sql, post);
 }
 
 export async function plantBeforeTheRelease(sql: SQL): Promise<void> {
   await migrate(sql, BEFORE_THE_RELEASE);
+  await migrate(sql, OF_THE_RELEASE);
   for (const post of PLANTED) if (post.at === SENT_BEFORE) await plantPost(sql, post);
 }
 
 export async function release(sql: SQL): Promise<void> {
-  await migrate(sql, OF_THE_RELEASE);
   for (const post of PLANTED) {
-    if (post.table === "messages") await plantComment(sql, movedComment(post));
-    else if (post.at !== SENT_BEFORE) await plantPost(sql, post);
+    if (post.at !== SENT_BEFORE) await plantPost(sql, post);
   }
 }

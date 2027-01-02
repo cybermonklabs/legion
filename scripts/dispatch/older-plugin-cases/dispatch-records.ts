@@ -93,10 +93,9 @@ const WRITTEN_AS_A_MESSAGE = "coalesce((to_jsonb(d) ->> 'queues_unknown_session'
 const written = (table: string): string =>
   `${table}.created_at >= $1::text::timestamptz and ${table}.created_at < $2::text::timestamptz`;
 
-const settledAt = (postKinds: string): string => `(
-    select i.settled_at from delivery_intents i
-    where i.post_kind in (${postKinds}) and i.post_id = p.id and i.target = a.target
-      and i.attempt = a.attempt
+const settledAt = `(
+    select d.send_ended_at from comment_deliveries d
+    where d.comment_id = p.id and d.target = a.target and d.attempt = a.attempt
   )`;
 
 const COMMENTS = `
@@ -159,7 +158,6 @@ const eventsOf = (types: string): string => `
 const recordsOf = (
   posts: string,
   attempts: string,
-  postKinds: string,
   more: string = ""
 ): string => `
   select coalesce(json_agg(json_build_object(
@@ -183,7 +181,7 @@ const recordsOf = (
         'envelopeId', a.envelope_id, 'state', a.state, 'error', a.error,
         'resolveError', a.resolve_error, 'replyId', a.reply_id,
         'requestedByKind', a.retried_by ->> 'kind', 'createdAt', a.created_at,
-        'settledAt', ${settledAt(postKinds)},
+        'settledAt', ${settledAt},
         'withdrawnAt', a.withdrawn_at, 'mentionAddedAt', a.added_at
       ) order by a.target, a.attempt), '[]'::json)
       from (${attempts}) a
@@ -231,11 +229,8 @@ export const readComments = (
     connect,
     window,
     after
-      ? [recordsOf(COMMENTS_AFTER, COMMENT_ATTEMPTS, "'comment'")]
-      : [
-          recordsOf(COMMENTS_BEFORE, COMMENT_ATTEMPTS, "'comment'"),
-          recordsOf(MESSAGES, MESSAGE_ATTEMPTS, "'message'"),
-        ],
+      ? [recordsOf(COMMENTS_AFTER, COMMENT_ATTEMPTS)]
+      : [recordsOf(COMMENTS_BEFORE, COMMENT_ATTEMPTS), recordsOf(MESSAGES, MESSAGE_ATTEMPTS)],
     CommentRow
   );
 
@@ -249,8 +244,8 @@ export const readDirectPosts = (
     window,
     [
       after
-        ? recordsOf(DIRECT_COMMENTS, COMMENT_ATTEMPTS, "'comment'", OF_A_DIRECT_POST)
-        : recordsOf(DIRECT_MESSAGES, MESSAGE_ATTEMPTS, "'message', 'broadcast'", OF_A_DIRECT_POST),
+        ? recordsOf(DIRECT_COMMENTS, COMMENT_ATTEMPTS, OF_A_DIRECT_POST)
+        : recordsOf(DIRECT_MESSAGES, MESSAGE_ATTEMPTS, OF_A_DIRECT_POST),
     ],
     DirectRow
   );
