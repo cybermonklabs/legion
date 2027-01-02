@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -598,7 +597,7 @@ func TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads(t *testing.T) {
 		inputs := testInputs(2)
 		inputs.Operations = nil
 		for _, facts := range servedBefore(set) {
-			inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
+			inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusOK}}})
 		}
 		part, err := Build(2, inputs)
 		if err != nil {
