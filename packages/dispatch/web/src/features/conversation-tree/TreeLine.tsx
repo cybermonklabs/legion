@@ -15,6 +15,7 @@ import { TreeLineBullet } from "./TreeLineBullet";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
 import { kindsTyped, optionTyped } from "./tree-line-kinds";
+import { useLineNow } from "./tree-line-now";
 import { holdsNoWords, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
 import { TREE_WORDS } from "./tree-words";
@@ -77,7 +78,7 @@ export interface TreeLineProps {
 }
 
 function TreeLineView({
-  line,
+  line: drawn,
   depth,
   parent,
   position,
@@ -94,7 +95,8 @@ function TreeLineView({
   menuItems,
   menuOpen,
 }: TreeLineProps): ReactNode {
-  const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
+  const line = useLineNow(drawn.key) ?? drawn;
+  const waits = drawn.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
@@ -274,13 +276,13 @@ function TreeLineView({
             {TREE_WORDS.needsFailsWhen}
           </span>
         )}
-        {line.failed === undefined ? null : (
+        {drawn.failed === undefined ? null : (
           <span
             className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
-            {line.failed}
+            {drawn.failed}
           </span>
         )}
       </div>

@@ -104,6 +104,7 @@ export interface LinesShown {
 }
 
 export interface TreeLineStore {
+  readonly lineOf: (key: string) => Line | undefined;
   readonly snapshot: () => LinesShown;
   readonly subscribe: (listener: () => void) => () => void;
   readonly sync: () => void;
@@ -1318,6 +1319,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       window.removeEventListener("pagehide", leaveAll);
     },
     ended: () => ended,
+    lineOf,
     leave: (key) => {
       stopPause(key);
       sync();

@@ -190,11 +190,7 @@ function moveItem(moves: readonly MoveBack[]): UndoItem {
   };
 }
 
-interface SavedCaret {
-  type: string;
-  anchor: Y.RelativePosition;
-  head: Y.RelativePosition;
-}
+type SavedCaret = ReturnType<typeof getRelativeSelection>;
 
 interface ListKeyCarets {
   before: SavedCaret;

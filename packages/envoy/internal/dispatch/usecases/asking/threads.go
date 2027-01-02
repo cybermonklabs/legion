@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -38,6 +40,9 @@ type Showing struct {
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
 	Threads, Answers bool
+	// MovedTo, where set, asks for the address of the item that each ask became where its kind changed
+	// and its reader, who sees the projects it holds, may see that item (refs.QueueItemMovedTo).
+	MovedTo *model.Viewer
 	// AskAt and ThreadAt are the JSON pointers of each ask and of its thread in the answer, by the
 	// number of the ask, for a read at a past time: what no record gives then is left out there, with
 	// its trees where Trees is set.
@@ -54,6 +59,9 @@ type Shown struct {
 	Threads *Threads
 	// UndatedBlocks are the asks whose anchor names no block and no record says that of it.
 	UndatedBlocks map[string]bool
+	// MovedTo is, by the id of each ask whose kind changed, the address of the item it became, where
+	// the request asked for it.
+	MovedTo map[string]string
 }
 
 // Show reads the asks of a case for reader, in tx, which writes nothing, or outside a transaction
@@ -94,6 +102,8 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 	}
 	shown := Shown{UndatedBlocks: map[string]bool{}}
 	leaveOut := func(model.Ask, string) bool { return false }
+	var movedIDs, moved []string
+	var movedErr error
 	var err error
 	shown.Answer, err = reads.ReadWith(ctx, first, reader, c, func(b *store.ReadBatch, answer *asks.Answer, ids []string) {
 		if show.Threads {
@@ -104,12 +114,33 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		if show.AskAt != nil {
 			leaveOut = reads.QueueLeaveOut(ctx, b, ids, show.Trees)
 		}
+		if show.MovedTo != nil {
+			who := reader.Who
+			who.Viewer = show.MovedTo
+			movedIDs, moved = ids, make([]string, len(ids))
+			for index, id := range ids {
+				if movedErr = refs.QueueItemMovedTo(b, who, graphstore.KindAsk, id, &moved[index]); movedErr != nil {
+					break
+				}
+			}
+		}
 		if show.Beside != nil {
 			show.Beside(b, answer)
 		}
 	})
+	if err == nil {
+		err = movedErr
+	}
 	if err != nil {
 		return Shown{}, err
+	}
+	for index, id := range movedIDs {
+		if moved[index] != "" {
+			if shown.MovedTo == nil {
+				shown.MovedTo = map[string]string{}
+			}
+			shown.MovedTo[id] = moved[index]
+		}
 	}
 	viewer := shown.Viewer
 	if viewer == nil {

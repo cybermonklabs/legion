@@ -1,6 +1,6 @@
 import type { AskOption } from "@legion/contracts";
 import {
-  attributeValue,
+  directiveAttributeValue,
   parseCanonicalBlockReference,
   readAskBlocks,
   typedBlockOpening,
@@ -79,7 +79,7 @@ function typedOpener(line: string) {
       attributes: new Map(
         opening.attributes.map(({ name, quoted, text }) => [
           name,
-          quoted === undefined ? text.slice(1) : attributeValue(quoted),
+          quoted === undefined ? text.slice(1) : directiveAttributeValue(quoted),
         ])
       ),
       colons: opening.colons,

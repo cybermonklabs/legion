@@ -36,6 +36,7 @@ import type {
 import { useNodeTurns } from "./tree-node-turns";
 import type { MoveOperation } from "./tree-placing";
 import { applyAnswer, type NodePatch, patchRead, resultsOf, textsOf } from "./tree-read-patch";
+import { refusedOutright } from "./tree-refusals";
 import { TREE_WORDS } from "./tree-words";
 
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
@@ -54,6 +55,8 @@ export function useNodeActs({
   login,
   treeNow,
   forget,
+  onTakeAway,
+  onTakeAwayRefused,
   onUndone,
   onPlace,
   unsavedWords,
@@ -63,6 +66,8 @@ export function useNodeActs({
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
+  readonly onTakeAway?: (rows: readonly string[]) => void;
+  readonly onTakeAwayRefused?: (rows: readonly string[]) => void;
   readonly onUndone?: (row: string) => void;
   readonly onPlace?: (op: MoveOperation, held: boolean) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
@@ -145,6 +150,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      if (refusedOutright(error) && !endedWithoutVerdict(error)) onTakeAwayRefused?.(press.rows);
       settleRows(press.step?.group, press.rows);
       turnEnded(press.ops);
       const acted = press.rows.slice(0, 1);
@@ -173,11 +179,12 @@ export function useNodeActs({
 
   const send = useCallback(
     (press: Press) => {
+      if (press.act !== "accept" && press.act !== "reopen") onTakeAway?.(press.rows);
       hold(press.rows, true);
       placeAll(press.ops, true);
       mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate, placeAll, stamp]
+    [hold, mutate, onTakeAway, placeAll, stamp]
   );
 
   const revisionOf = useCallback(
@@ -377,19 +384,23 @@ export function useNodeActs({
 
   const takeBack = useCallback(
     (rows: readonly string[], created: StoredNode) => {
+      onTakeAway?.(rows);
       hold(rows, true);
       api
         .send(takeBackRequest(created), { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
-          (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
+          (error: unknown) => {
+            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
+            note(rows, refusalWords(error, TREE_WORDS.notes.refused));
+          }
         )
         .finally(() => {
           hold(rows, false);
           void readAgain();
         });
     },
-    [hold, login, note, readAgain]
+    [hold, login, note, onTakeAway, onTakeAwayRefused, readAgain]
   );
 
   const takeBackAll = useCallback(
