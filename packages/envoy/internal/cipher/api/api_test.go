@@ -188,7 +188,7 @@ func newBrokerTestServer(t *testing.T, file string, clk clock.Clock, arm oidc.Wa
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
-		Clock:    clk,
+		Clock:    clk, NATSLogin: hubsLoginOf(provider),
 	}
 	adjust(&deps)
 	api.Register(mux, deps)

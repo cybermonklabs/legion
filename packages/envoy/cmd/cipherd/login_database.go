@@ -33,6 +33,7 @@ type loginDatabase struct {
 	unread  atomic.Pointer[natscallout.ReadResult]
 	ready   chan struct{}
 	due     sync.Once
+	id      atomic.Pointer[string]
 }
 
 func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
@@ -55,6 +56,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 }
 
 func (l *loginDatabase) start(ctx context.Context) error {
+	go l.learnID(ctx)
 	if !l.Apart() {
 		return l.prepare(ctx)
 	}
@@ -143,6 +145,42 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
 	defer cancel()
 	return l.Migrate(migrating)
+}
+
+// learnID reads the database's id until it has it. Nothing waits for it, and a login is judged without it.
+func (l *loginDatabase) learnID(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-l.ready:
+	}
+	for failing := false; ; failing = true {
+		reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+		id, err := l.ID(reading)
+		cancel()
+		if err == nil {
+			l.id.Store(&id)
+			slog.Info("the NATS login's database", "id", id)
+			return
+		}
+		if !failing && ctx.Err() == nil {
+			slog.Warn("the id of the NATS login's database cannot be read: the login that runs outside this broker is not told it until it can", "error", err)
+		}
+		pause := time.NewTimer(loginDatabasePause)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return
+		case <-pause.C:
+		}
+	}
+}
+
+func (l *loginDatabase) readID() string {
+	if id := l.id.Load(); id != nil {
+		return *id
+	}
+	return ""
 }
 
 func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {
