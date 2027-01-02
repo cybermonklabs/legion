@@ -440,7 +440,7 @@ func TestDecideCountsNoNeededTasksAttestationOfAThirdPullRequest(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
 	baseOnItsOwnPull(r, &workflowstore.StepPullRequest{Repo: repo, Number: number + 2})
-	wantMissing(t, decide(t, r, headA), "task base: step 2 of task base has no attestation record at "+headA[:10])
+	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at "+headA[:10])
 }
 
 func TestDecideCountsNoAttestationOfTheOwnTaskThatNamesANeededTasksPullRequest(t *testing.T) {
@@ -452,7 +452,7 @@ func TestDecideCountsNoAttestationOfTheOwnTaskThatNamesANeededTasksPullRequest(t
 			r.attestations[i].PullRequest = neededTaskPull()
 		}
 	}
-	wantMissing(t, decide(t, r, headA), "task impl: step 2 of task impl has no attestation record at "+headA[:10])
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at "+headA[:10])
 }
 
 func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
