@@ -1,14 +1,16 @@
-"""read-run.py --open-docs <open-docs.json> --role <name> <series.json> <limit in bytes> <processes> [--role ...]
+"""read-run.py --open-docs <open-docs.json> --series <series.json> --kind <name> <pattern of pod names> <limit in bytes> <processes> [--kind ...]
 
 What loadgen open-docs-judge does not say of a run: each process against production's limit and not its own, the
-number of processes of each role, and the pages that were refused. Run the judge too; this does not take its place.
+number of processes of each kind, and the pages that were refused. Run the judge too; this does not take its place.
+The sampler gives web servers and workers one role, so one series holds both, and the pod's name tells them apart.
 Exit 0: nothing found. Exit 1: a finding. Any other exit: the files could not be read."""
-import argparse, json
+import argparse, json, re
 from datetime import datetime
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--open-docs", required=True)
-parser.add_argument("--role", nargs=4, action="append", required=True, metavar=("NAME", "SERIES", "LIMIT", "PROCESSES"))
+parser.add_argument("--series", required=True)
+parser.add_argument("--kind", nargs=4, action="append", required=True, metavar=("NAME", "PATTERN", "LIMIT", "PROCESSES"))
 args = parser.parse_args()
 found = []
 
@@ -17,16 +19,23 @@ def moment(text):
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-for role, path, limit, wanted in args.role:
-    series, limit, wanted = json.load(open(path)), int(limit), int(wanted)
-    start, end = (moment(series["measured"][key]) for key in ("from", "to"))
-    hours = (end - start).total_seconds() / 3600
-    print(f"{role}: measured {hours:.2f} h, {len(series['processes'])} processes")
-    if hours < 1:
-        found.append(f"{role}: the measured window is {hours:.2f} h, not one hour")
-    if len(series["processes"]) != wanted:
-        found.append(f"{role}: {len(series['processes'])} processes, production's number is {wanted}")
-    for process in series["processes"]:
+series = json.load(open(args.series))
+start, end = (moment(series["measured"][key]) for key in ("from", "to"))
+hours = (end - start).total_seconds() / 3600
+print(f"measured {series['measured']['from']} to {series['measured']['to']}, {hours:.2f} h, {len(series['processes'])} processes")
+if hours < 1:
+    found.append(f"the measured window is {hours:.2f} h, not one hour")
+for process in series["processes"]:
+    kinds = [name for name, pattern, _, _ in args.kind if re.search(pattern, process["name"])]
+    if len(kinds) != 1:
+        found.append(f"{process['name']} belongs to {len(kinds)} kinds: {kinds}")
+for role, pattern, limit, wanted in args.kind:
+    limit, wanted = int(limit), int(wanted)
+    processes = [p for p in series["processes"] if re.search(pattern, p["name"])]
+    print(f"{role}: {len(processes)} processes")
+    if len(processes) != wanted:
+        found.append(f"{role}: {len(processes)} processes, production's number is {wanted}")
+    for process in processes:
         seen = [r for r in process["readings"] if r["working_set"] is not None]
         own = sorted({r["limit"] for r in process["readings"]}, key=str)
         if not seen:

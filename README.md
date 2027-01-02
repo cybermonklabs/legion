@@ -37,9 +37,9 @@ The run that counts is one measured hour of `main` at ten times, with its load a
 
 1. Ask for: `series.json`, `open-docs.json`, `cgroup.jsonl`, both container snapshots, the server's commit, and the load that the run reached.
 2. Read production's memory limits and the number of its processes on that day, from production itself. Production runs its background work in processes of their own, with another limit than the servers.
-3. The series holds one role of the sampler. Where the run has worker processes, build theirs too: `loadgen open-docs-series -role <worker role> -cgroup ... -drive ... -access-log ... -snapshot-before ... -snapshot-after ... -out ...`.
-4. `memory/start-judge.sh <commit> <log> <series.json>...`. Each must end with `verdict: pass`. The judge compares a process with its own limit.
-5. `python3 -I memory/read-run.py --open-docs <open-docs.json> --role server <series.json> <limit in bytes> <processes> --role worker <series.json> <limit in bytes> <processes>`. It compares with production's limit, and it finds refused pages, missing processes, missing readings and processes that ended.
+3. The sampler gives the web servers and the workers one role, `dispatch`. So one series holds all of them, and the pod's name tells them apart. If there is no series, build it: `loadgen open-docs-series -cgroup ... -drive ... -lines ... -snapshot-before ... -snapshot-after ... -out ...`.
+4. `memory/start-judge.sh <commit> <log> <series.json>`. It must end with `verdict: pass`. The judge compares a process with its own limit.
+5. `python3 -I memory/read-run.py --open-docs <open-docs.json> --series <series.json> --kind web '-dispatch-(?!worker-)' <limit in bytes> <processes> --kind worker '-dispatch-worker-' <limit in bytes> <processes>`. It compares with production's limit, and it finds refused pages, missing processes, missing readings and processes that ended. `memory/try-read-run.py <out dir>` shows that it finds each of these.
 6. Look in each server's log for "pages are refused as busy". The drive counts only its own pages.
 7. It passes only if all of this holds: the measured hour is whole, the load was the asked one, the judge passes, and `read-run.py` finds nothing. Record a fail with the number if one process reaches 80%.
 
