@@ -399,7 +399,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	if peerErr != nil {
 		log.Error("dispatch: merge window: read peer read deadlines", "error", peerErr)
 	}
-	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+	if e.judgesFor(m.repo) {
 		evaluation.InputFingerprint, evaluation.InputReadAt = m.fingerprint, m.inputReadAt
 		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
