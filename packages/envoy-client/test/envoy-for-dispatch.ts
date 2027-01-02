@@ -159,7 +159,9 @@ export async function startEnvoyForDispatch({
       return encodeRoleSendAnswer({ publication_id, outcome: "refused", reason: "unclaimed" });
     }
     if (!response.ok) {
-      console.error(`the listener refused a role send: ${response.status} ${await response.text()}`);
+      console.error(
+        `the listener refused a role send: ${response.status} ${await response.text()}`
+      );
       return encodeRoleSendAnswer({
         publication_id,
         outcome: "unavailable",
