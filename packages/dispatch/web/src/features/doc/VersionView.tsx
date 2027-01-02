@@ -247,11 +247,15 @@ export function VersionView({
     return <PageError message="Could not load this document version." reads={[read]} />;
   }
   if (markdown === undefined) {
-    return <p>Loading version…</p>;
+    return <p aria-busy="true">Loading version…</p>;
   }
 
   return (
-    <section aria-label={`Document version ${version}`} className="space-y-3">
+    <section
+      aria-busy={(editorHandle === undefined && renderError === undefined) || undefined}
+      aria-label={`Document version ${version}`}
+      className="space-y-3"
+    >
       {factsInHeader ? null : (
         <h2>
           Version {version}

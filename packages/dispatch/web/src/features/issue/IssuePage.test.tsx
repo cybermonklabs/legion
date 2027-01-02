@@ -100,6 +100,7 @@ import {
 } from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -256,6 +257,18 @@ function focusedWords(): string | null | undefined {
   const { activeElement } = document;
   if (activeElement?.matches("body, main") === true) return activeElement.tagName;
   return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+}
+
+function layPageFootBelowWindow(): () => void {
+  const measured = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.closest(`[${PAGE_FOOT_ATTRIBUTE}]`) === null
+      ? measured.call(this)
+      : new DOMRect(0, window.innerHeight + 100, 100, 44);
+  });
+  return () => boxes.mockRestore();
 }
 
 let stubbedIssue: IssueDetails = issue;
@@ -5344,6 +5357,7 @@ test.each([
   async (_ending, answer, landing) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
+    const restoreBoxes = layPageFootBelowWindow();
     const restore = stubIssuePage(issue);
     const getIssue = spyOn(api, "getIssue").mockRejectedValue(noAnswer());
     const queryClient = new DispatchQueryClient({
@@ -5374,6 +5388,7 @@ test.each([
       onlineManager.setOnline(true);
       cleanup();
       queryClient.clear();
+      restoreBoxes();
       stopFocusFixup();
       getIssue.mockRestore();
       restore();
@@ -6019,6 +6034,7 @@ for (const answers of [true, false]) {
   for (const [kind, address, spy, answer, landing] of ITEM_ADDRESSES) {
     test(`at the address of one ${kind}, Retry of a read with no answer stays, held, while it reads again, and hands the focus on once Dispatch ${answers ? "answers" : "says that there is no such item"}`, async () => {
       const stopFocusFixup = emulateChromiumFocusFixup();
+      const restoreBoxes = layPageFootBelowWindow();
       const restore = stubIssuePage(issue);
       const comment = spyOn(api, "getComment").mockResolvedValue({
         comment: shortIdComment,
@@ -6051,6 +6067,7 @@ for (const answers of [true, false]) {
       } finally {
         cleanup();
         queryClient.clear();
+        restoreBoxes();
         stopFocusFixup();
         read.mockRestore();
         comment.mockRestore();

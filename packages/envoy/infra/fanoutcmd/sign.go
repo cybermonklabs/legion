@@ -364,7 +364,7 @@ func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error 
 	}
 	wrong, unnamed := wrongServers(notes, s.servers, c.now())
 	if unsettled == nil && len(unnamed) != 0 {
-		unsettled = fmt.Errorf("no entry names %s, since no server is known to be better", strings.Join(unnamed, ", "))
+		unsettled = fmt.Errorf("no entry names %s, since no server is known to be better, or it alone has another noted message", strings.Join(unnamed, ", "))
 	}
 	last, err := s.record.end(ctx, func(topology.LackingEntry) bool { return unsettled == nil }, wrong)
 	if err != nil {

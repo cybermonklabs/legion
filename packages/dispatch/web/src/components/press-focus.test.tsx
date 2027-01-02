@@ -181,8 +181,9 @@ test.each(["Enter", "a click"])(
           body="Call it umber."
           drop={{ label: "Discard my draft", press: () => setKept(false) }}
           landing="#reading-column"
-          lead="The comment is deleted."
-        />
+        >
+          The comment is deleted.
+        </DraftOffer>
       ) : null;
     }
     shell(

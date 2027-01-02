@@ -109,6 +109,7 @@ type Result struct {
 }
 
 type request struct {
+	over    unanswered.Publisher
 	copy    route.Copy
 	message route.Message
 	done    func(Result)
@@ -249,7 +250,11 @@ func (w *Writer) resume(name string, place func(*session)) bool {
 
 // Send queues a copy after this session's earlier copies; the caller retains immutable inputs. A held
 // session's copy ends in its turn, unwritten.
-func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
+func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) { w.SendOver(w.js, c, m, done) }
+
+// SendOver is Send for a copy that is written over this handle and not over the writer's own. The mailbox is read over
+// the writer's own in any case.
+func (w *Writer) SendOver(over unanswered.Publisher, c route.Copy, m route.Message, done func(Result)) {
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -265,7 +270,7 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 		w.drained = make(chan struct{})
 	}
 	w.pending++
-	s.queue = append(s.queue, request{copy: c, message: m, done: done})
+	s.queue = append(s.queue, request{over: over, copy: c, message: m, done: done})
 	if len(s.queue) == 1 && !s.busy {
 		w.ready = append(w.ready, s)
 	}
@@ -598,7 +603,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
 		sent := time.Now()
 		r.At = sent.UnixNano()
-		ack, err := unanswered.Write(w.ctx, w.js, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)
+		ack, err := unanswered.Write(w.ctx, req.over, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)
 		if answer := classify(ack, err); answer.Outcome == Stored {
 			r.Answer = answer
 			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At
