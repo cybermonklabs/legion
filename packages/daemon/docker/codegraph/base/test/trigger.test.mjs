@@ -1,0 +1,835 @@
+// Rows of `codegraph-base trigger`: one pass's decisions, the builder Job it renders, its arguments, the tip read,
+// the usable-entry read, the manager's API and the command end to end. GitHub, the buckets, the metadata server and
+// the Kubernetes API are fakes here.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import http from "node:http";
+import { after, before, describe, test } from "node:test";
+import { SOURCES_NAME } from "../lib/model.mjs";
+import { openBackend, readJson } from "../lib/store.mjs";
+import {
+  ATTEMPT_LABEL,
+  BUILDER_LABEL,
+  builderJob,
+  COMMIT_LABEL,
+  createIndexReader,
+  createKube,
+  createTrigger,
+  ENGINE_ANNOTATION,
+  ENGINE_LABEL,
+  jobName,
+  MAX_ACTIVE,
+  managerEndpoint,
+  parseArgs,
+  parseHead,
+  READ_REASON,
+  REPOSITORY_LABEL,
+  readHead,
+} from "../trigger.mjs";
+import { TOOL, tmpdir, env as toolEnv } from "./helpers.mjs";
+import {
+  ENGINE_A,
+  fakeGitHub,
+  INFRA,
+  image,
+  LEGION,
+  origin,
+  publishEntry,
+} from "./trigger-world.mjs";
+
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const C = "c".repeat(40);
+const E1 = { hash: "1".repeat(64), image: image("1") };
+const E2 = { hash: "2".repeat(64), image: image("2") };
+const PAIR = { west: "theorem-codegraph-bases", central: "theorem-codegraph-bases-us-central1" };
+
+// A builder Job as the manager lists it: the trigger's own render, with a UID and a status.
+function listed(source, commit, { engine = E1, attempt = 1, finished = null } = {}) {
+  const job = builderJob({
+    source,
+    branch: "main",
+    commit,
+    engine,
+    attempt,
+    productionBuckets: PAIR,
+  });
+  job.metadata.uid = crypto.randomUUID();
+  job.status = finished ? { conditions: [{ type: finished, status: "True" }] } : {};
+  return job;
+}
+
+// A Jobs API that answers list by label equality and records each create; conflict makes every create a 409.
+function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
+  const state = { jobs: [...jobs], created: [], selectors: [] };
+  return {
+    state,
+    async list(labels) {
+      state.selectors.push(labels);
+      if (listError) throw listError;
+      return state.jobs.filter((job) =>
+        Object.entries(labels).every(([key, value]) => job.metadata.labels[key] === value)
+      );
+    },
+    async create(job) {
+      if (conflict) return "exists";
+      state.created.push(job);
+      state.jobs.push(job);
+      return "created";
+    },
+  };
+}
+
+// newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
+function trigger({ tips, newest = {}, kube, log = () => {}, engines = [E1], sourceBrokers }) {
+  return createTrigger({
+    sources: [LEGION, INFRA],
+    engines,
+    productionBuckets: PAIR,
+    readTip: async (source) => {
+      const tip = tips[source.repo];
+      if (tip instanceof Error) throw tip;
+      return typeof tip === "string" ? { branch: "main", commit: tip } : tip;
+    },
+    newestUsable: async (bucket, source, engine) => {
+      const commit = newest[bucket]?.[source.repo]?.[engine];
+      if (commit instanceof Error) throw commit;
+      return commit ? { commit } : null;
+    },
+    kube,
+    log,
+    sourceBrokers,
+  });
+}
+
+// Both buckets list legion at legion and agent-infra at infra, for each engine named.
+function published(legion, infra, engines = [E1]) {
+  const one = (commit) => Object.fromEntries(engines.map((e) => [e.hash, commit]));
+  const bucket = () => ({ [LEGION.repo]: one(legion), [INFRA.repo]: one(infra) });
+  return { [PAIR.west]: bucket(), [PAIR.central]: bucket() };
+}
+
+describe("one pass", () => {
+  test("creates one Job of each engine for a tip no bucket has, named for repository, engine, commit and attempt", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B, [E1, E2]),
+      kube,
+      log: (r) => records.push(r),
+      engines: [E1, E2],
+    }).tick();
+    assert.deepEqual(result, { created: 2, errors: 0 });
+    const names = kube.state.created.map((job) => job.metadata.name);
+    assert.deepEqual(names, [
+      jobName({ repositoryId: LEGION.repositoryId, engine: E1.hash, commit: A, attempt: 1 }),
+      jobName({ repositoryId: LEGION.repositoryId, engine: E2.hash, commit: A, attempt: 1 }),
+    ]);
+    assert.notEqual(names[0], names[1]);
+    assert.deepEqual(
+      kube.state.created.map((job) => job.spec.template.spec.containers[0].image),
+      [E1.image, E2.image]
+    );
+    assert.deepEqual(
+      records.map((r) => [r.event, r.repo, r.engine, r.job ?? null]),
+      [
+        ["created", LEGION.repo, E1.hash.slice(0, 32), names[0]],
+        ["created", LEGION.repo, E2.hash.slice(0, 32), names[1]],
+        ["published", INFRA.repo, E1.hash.slice(0, 32), null],
+        ["published", INFRA.repo, E2.hash.slice(0, 32), null],
+      ]
+    );
+    assert.deepEqual(kube.state.selectors[0], {
+      [BUILDER_LABEL]: "true",
+      [REPOSITORY_LABEL]: String(LEGION.repositoryId),
+      [ENGINE_LABEL]: E1.hash.slice(0, 32),
+    });
+  });
+
+  test("creates nothing when the tip is the newest usable entry in both buckets", async () => {
+    const kube = fakeKube();
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      kube,
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 0 });
+    assert.deepEqual(kube.state.selectors, [], "no Job list when both buckets hold the tip");
+  });
+
+  test("creates the Job when only one bucket's newest usable entry is the tip", async () => {
+    const kube = fakeKube();
+    const newest = published(A, B);
+    newest[PAIR.central][LEGION.repo][E1.hash] = C;
+    await trigger({ tips: { [LEGION.repo]: A, [INFRA.repo]: B }, newest, kube }).tick();
+    assert.equal(kube.state.created.length, 1);
+    assert.equal(kube.state.created[0].metadata.labels[COMMIT_LABEL], A);
+  });
+
+  test("creates nothing while a Job of the commit is active, and the next attempt once its Jobs have finished", async () => {
+    const records = [];
+    const active = fakeKube({
+      jobs: [listed(LEGION, A, { finished: "Failed" }), listed(LEGION, A, { attempt: 2 })],
+    });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: active,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.equal(active.state.created.length, 0);
+    assert.equal(records[0].event, "building");
+    assert.equal(records[0].job, listed(LEGION, A, { attempt: 2 }).metadata.name);
+    for (const finished of ["Complete", "Failed"]) {
+      const kube = fakeKube({
+        jobs: [
+          listed(LEGION, A, { finished: "Failed" }),
+          listed(LEGION, A, { attempt: 3, finished }),
+        ],
+      });
+      await trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest: published(null, B),
+        kube,
+      }).tick();
+      assert.deepEqual(
+        kube.state.created.map((job) => [job.metadata.name, job.metadata.labels[ATTEMPT_LABEL]]),
+        [
+          [
+            jobName({ repositoryId: LEGION.repositoryId, engine: E1.hash, commit: A, attempt: 4 }),
+            "4",
+          ],
+        ]
+      );
+    }
+  });
+
+  test("takes AlreadyExists (409) as the Job made", async () => {
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: fakeKube({ conflict: true }),
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 0 });
+    assert.equal(records[0].event, "exists");
+  });
+
+  test(`keeps at most ${MAX_ACTIVE} active builder Jobs of a repository and engine`, async () => {
+    const records = [];
+    const full = fakeKube({ jobs: [listed(LEGION, B), listed(LEGION, C)] });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: full,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.equal(full.state.created.length, 0);
+    assert.deepEqual([records[0].event, records[0].active], ["at-capacity", 2]);
+    const otherEngine = fakeKube({
+      jobs: [listed(LEGION, B, { engine: E2 }), listed(LEGION, C, { engine: E2 })],
+    });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: otherEngine,
+    }).tick();
+    assert.equal(otherEngine.state.created.length, 1, "another engine's Jobs do not count");
+  });
+
+  test("counts only the scheduler's builder Jobs of the engine: its name form, account and engine hash", async () => {
+    const foreignName = listed(LEGION, A, { attempt: 2 });
+    foreignName.metadata.name = "codegraph-base-acceptance-x";
+    const foreignAccount = listed(LEGION, A, { attempt: 3 });
+    foreignAccount.spec.template.spec.serviceAccountName = "default";
+    // The same 32-hex engine label with another full hash in the annotation.
+    const foreignEngine = listed(LEGION, A, { attempt: 4 });
+    foreignEngine.metadata.annotations[ENGINE_ANNOTATION] =
+      `${E1.hash.slice(0, 32)}${"f".repeat(32)}`;
+    const kube = fakeKube({ jobs: [foreignName, foreignAccount, foreignEngine] });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube,
+    }).tick();
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.labels[ATTEMPT_LABEL]),
+      ["1"]
+    );
+  });
+
+  test("an unreadable bucket counts an error and reads as lacking the tip", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const newest = published(A, B);
+    newest[PAIR.central][LEGION.repo][E1.hash] = Object.assign(new Error("HTTP 503"), {
+      status: 503,
+    });
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest,
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 1 });
+    assert.deepEqual(
+      [records[0].event, records[0].bucket, records[0].status],
+      ["bucket-unreadable", PAIR.central, 503]
+    );
+  });
+
+  test("an unreadable tip or Job list creates nothing for its repository and says so; the others go on", async () => {
+    const records = [];
+    const kube = fakeKube();
+    const tips = {
+      [LEGION.repo]: Object.assign(new Error("exit"), { exit: 128 }),
+      [INFRA.repo]: B,
+    };
+    const result = await trigger({
+      tips,
+      newest: published(null, null),
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 1 });
+    assert.deepEqual(
+      [records[0].event, records[0].repo, records[0].exit],
+      ["tip-unreadable", LEGION.repo, 128]
+    );
+    const broken = fakeKube({ listError: Object.assign(new Error("HTTP 403"), { status: 403 }) });
+    const lines = [];
+    const again = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: broken,
+      log: (r) => lines.push(r),
+    }).tick();
+    assert.deepEqual(again, { created: 0, errors: 1 });
+    assert.deepEqual([lines[0].event, lines[0].status], ["jobs-unreadable", 403]);
+  });
+
+  test("logs name only the repository, commit, engine, Job, bucket, counts, statuses and exit codes", async () => {
+    const records = [];
+    const newest = published(null, null);
+    newest[PAIR.west][LEGION.repo][E1.hash] = new Error("PRIVATE-PATH internal/secret.go");
+    const tips = { [LEGION.repo]: A, [INFRA.repo]: new Error("PRIVATE server text") };
+    await trigger({ tips, newest, kube: fakeKube(), log: (r) => records.push(r) }).tick();
+    const allowed = new Set([
+      "event",
+      "repo",
+      "commit",
+      "engine",
+      "job",
+      "bucket",
+      "attempt",
+      "active",
+      "status",
+      "exit",
+    ]);
+    for (const record of records) {
+      for (const key of Object.keys(record)) assert.ok(allowed.has(key), `log field ${key}`);
+      assert.doesNotMatch(JSON.stringify(record), /PRIVATE/);
+    }
+    assert.ok(records.length >= 3);
+  });
+});
+
+describe("the builder Job", () => {
+  const job = builderJob({
+    source: LEGION,
+    branch: "trunk",
+    commit: A,
+    engine: E1,
+    attempt: 2,
+    productionBuckets: PAIR,
+  });
+  const pod = job.spec.template.spec;
+  const [container] = pod.containers;
+
+  test("is named cgb-<repository ID>-<16 hex of sha256(engine:commit)>-<attempt>, with the labels and the engine hash", () => {
+    const key = crypto.createHash("sha256").update(`${E1.hash}:${A}`).digest("hex").slice(0, 16);
+    assert.equal(job.metadata.name, `cgb-1146927990-${key}-2`);
+    assert.ok(job.metadata.name.length <= 63);
+    assert.equal(job.metadata.namespace, "builds");
+    assert.deepEqual(job.metadata.labels, {
+      [BUILDER_LABEL]: "true",
+      [REPOSITORY_LABEL]: "1146927990",
+      [COMMIT_LABEL]: A,
+      [ENGINE_LABEL]: E1.hash.slice(0, 32),
+      [ATTEMPT_LABEL]: "2",
+      "kueue.x-k8s.io/queue-name": "build-on-demand",
+    });
+    assert.deepEqual(job.metadata.annotations, { [ENGINE_ANNOTATION]: E1.hash });
+    assert.deepEqual(pod.serviceAccountName, "codegraph-base-builder");
+    assert.deepEqual(job.spec.template.metadata.labels, {
+      [BUILDER_LABEL]: "true",
+      [REPOSITORY_LABEL]: "1146927990",
+    });
+    assert.throws(
+      () => jobName({ repositoryId: 1, engine: E1.hash, commit: A, attempt: 0 }),
+      /attempt/
+    );
+    assert.throws(() => jobName({ repositoryId: 1, engine: "x", commit: A, attempt: 1 }), /engine/);
+    assert.throws(
+      () => jobName({ repositoryId: 1, engine: E1.hash, commit: "HEAD", attempt: 1 }),
+      /commit/
+    );
+  });
+
+  test("runs one builder pod of the engine's image on demand, with the limits and the policy of s4's render", () => {
+    assert.equal(container.image, E1.image);
+    assert.equal(job.spec.activeDeadlineSeconds, 14400);
+    assert.equal(pod.activeDeadlineSeconds, 14400);
+    assert.equal(job.spec.backoffLimit, 1);
+    assert.equal(job.spec.podReplacementPolicy, "Failed");
+    assert.equal(job.spec.ttlSecondsAfterFinished, 86400);
+    assert.equal(pod.restartPolicy, "Never");
+    assert.deepEqual(pod.nodeSelector, { "cloud.google.com/compute-class": "build-nosandbox" });
+    assert.equal(pod.securityContext.runAsUser, 65532);
+    const amounts = { cpu: "4", memory: "16Gi", "ephemeral-storage": "60Gi" };
+    assert.deepEqual(container.resources, { requests: amounts, limits: amounts });
+    assert.deepEqual(container.volumeMounts, [{ name: "scratch", mountPath: "/scratch" }]);
+  });
+
+  test("builds the tip's default branch into the production pair; a broker only where the deployment names one", () => {
+    assert.deepEqual(container.command, ["/opt/codegraph/bin/codegraph-base"]);
+    assert.deepEqual(container.args, [
+      "build",
+      "--repo",
+      LEGION.repo,
+      "--repository-id",
+      "1146927990",
+      "--branch",
+      "trunk",
+      "--production-buckets",
+      `${PAIR.west},${PAIR.central}`,
+      "--workdir",
+      "/scratch",
+    ]);
+    const brokered = builderJob({
+      source: INFRA,
+      branch: "main",
+      commit: A,
+      engine: E1,
+      attempt: 1,
+      productionBuckets: PAIR,
+      sourceBroker: "http://broker.example:8080",
+    });
+    assert.deepEqual(brokered.spec.template.spec.containers[0].args.slice(-2), [
+      "--source-broker",
+      "http://broker.example:8080",
+    ]);
+    assert.throws(
+      () =>
+        builderJob({
+          source: LEGION,
+          branch: "-x",
+          commit: A,
+          engine: E1,
+          attempt: 1,
+          productionBuckets: PAIR,
+        }),
+      /branch/
+    );
+  });
+
+  test("tells the builder its Job and pod, and mounts no credential", () => {
+    const field = (name) =>
+      container.env.find((variable) => variable.name === name)?.valueFrom?.fieldRef?.fieldPath;
+    assert.equal(field("POD_JOB_NAME"), "metadata.labels['batch.kubernetes.io/job-name']");
+    assert.equal(field("POD_UID"), "metadata.uid");
+    assert.equal(pod.automountServiceAccountToken, false);
+    assert.doesNotMatch(
+      JSON.stringify(job),
+      /secret|projected|hostPath|CODEGRAPH_BASES_METADATA|GCE_METADATA_HOST|TEST_IDENTITY|--source-url|--backend/i
+    );
+  });
+});
+
+describe("arguments", () => {
+  // The deployment names its own cluster: this public code holds no project of ours.
+  const CLUSTER = "projects/p/locations/l/clusters/manager";
+  const base = ["--once", "--production-buckets", "w,c", "--manager-cluster", CLUSTER];
+
+  test("takes the pair, the engines, the manager, read profiles, brokers, one pass and the dry-run switch", () => {
+    assert.deepEqual(
+      parseArgs([
+        ...base,
+        "--engine",
+        `${E1.hash}=${E1.image}`,
+        `--engine=${E2.hash}=${E2.image}`,
+        "--read-profile",
+        `${INFRA.repo}=GITHUB_CODEGRAPH_SCHEDULER_READ`,
+        "--source-broker",
+        `${INFRA.repo}=http://broker.example:8080`,
+        "--dry-run",
+      ]),
+      {
+        productionBuckets: { west: "w", central: "c" },
+        engines: [E1, E2],
+        managerCluster: CLUSTER,
+        readProfiles: { [INFRA.repo]: "GITHUB_CODEGRAPH_SCHEDULER_READ" },
+        sourceBrokers: { [INFRA.repo]: "http://broker.example:8080" },
+        dryRun: true,
+      }
+    );
+  });
+
+  test("refuses a bad pair, engine, image, manager, profile or broker, a repeated key, a loop and an unknown flag", () => {
+    const engine = ["--engine", `${E1.hash}=${E1.image}`];
+    const refused = [
+      [
+        ["--production-buckets", "w", "--manager-cluster", CLUSTER, "--once", ...engine],
+        /production-buckets/,
+      ],
+      [base, /at least one --engine/],
+      [[...base, "--engine", `${E1.hash}=ghcr.io/x/y:latest`], /--engine/],
+      [[...base, "--engine", `abc=${E1.image}`], /--engine/],
+      [[...base, ...engine, ...engine], /--engine/],
+      [[...base.slice(0, 3), "--manager-cluster", "manager", ...engine], /manager-cluster/],
+      [[...base, ...engine, "--read-profile", `${INFRA.repo}=lower`], /--read-profile/],
+      [[...base, ...engine, "--read-profile", "agent-infra=GITHUB_X"], /--read-profile/],
+      [[...base, ...engine, "--source-broker", `${INFRA.repo}=ftp://x`], /--source-broker/],
+      [[...base.slice(1), ...engine], /--once/],
+      [[...base, ...engine, "--image", E1.image], /unknown argument --image/],
+      [[...base, ...engine, "--app-key-secret", "projects/p/secrets/s"], /unknown argument/],
+    ];
+    for (const [args, message] of refused)
+      assert.throws(() => parseArgs(args), message, args.join(" "));
+  });
+});
+
+describe("tips", () => {
+  test("parses the default branch and its tip from ls-remote --symref", () => {
+    assert.deepEqual(parseHead(`ref: refs/heads/trunk\tHEAD\n${A}\tHEAD\n`), {
+      branch: "trunk",
+      commit: A,
+    });
+    assert.throws(() => parseHead(`${A}\tHEAD\n`), /default branch/);
+    assert.throws(() => parseHead("ref: refs/heads/main\tHEAD\n"), /tip/);
+    assert.throws(() => parseHead(`ref: refs/heads/-x\tHEAD\n${A}\tHEAD\n`), /default branch/);
+  });
+
+  test("reads HEAD's branch and tip with one ls-remote, anonymously or inside agent-secrets with the repository's profile", async () => {
+    const legion = origin();
+    legion.commit({ a: "1" });
+    const tip = legion.commit({ a: "2" }, "trunk");
+    legion.setDefault("trunk");
+    const github = fakeGitHub({ [LEGION.repo]: legion.dir, [INFRA.repo]: legion.dir });
+    const env = { ...github.env, AGENT_SECRETS_URL: "http://broker.example" };
+    assert.deepEqual(await readHead({ repo: LEGION.repo, env }), { branch: "trunk", commit: tip });
+    assert.deepEqual(github.asks(), [
+      ["ls-remote", "--symref", "https://github.com/cybermonklabs/legion.git", "HEAD"],
+    ]);
+    const profile = "GITHUB_CODEGRAPH_SCHEDULER_READ";
+    assert.deepEqual(await readHead({ repo: INFRA.repo, profile, env }), {
+      branch: "trunk",
+      commit: tip,
+    });
+    const url = "https://github.com/theorem-labs/agent-infra.git";
+    assert.deepEqual(github.asks(), [
+      [
+        "agent-secrets",
+        "http://broker.example",
+        profile,
+        "--target",
+        "theorem-labs/agent-infra",
+        "--reason",
+        READ_REASON,
+        "--wait",
+        "0s",
+        "--",
+        "git",
+        "ls-remote",
+        "--symref",
+        url,
+        "HEAD",
+      ],
+      ["ls-remote", "--symref", url, "HEAD"],
+    ]);
+    await assert.rejects(
+      readHead({ repo: INFRA.repo, profile, env: { ...env, FAKE_SECRETS_EXIT: "77" } }),
+      (error) => error.exit === 77
+    );
+    assert.equal(
+      github.asks().filter((ask) => ask[0] === "ls-remote").length,
+      0,
+      "a denied grant reads nothing"
+    );
+  });
+});
+
+describe("usable entries", () => {
+  test("the newest entry whose manifest and database are live at the generations it names", async () => {
+    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
+    const read = createIndexReader({ backend, readJson });
+    assert.equal(await read("west", LEGION, E1.hash), null);
+    await publishEntry(backend, "west", LEGION, E1.hash, A, 1);
+    const newest = await publishEntry(backend, "west", LEGION, E1.hash, B, 2);
+    assert.equal((await read("west", LEGION, E1.hash)).commit, B);
+    const index = (
+      await readJson(
+        backend,
+        "west",
+        `v1/${LEGION.repo}/repositories/${LEGION.repositoryId}/engines/${E1.hash}/index.json`
+      )
+    ).value;
+    const entry = index.entries.find((e) => e.generation === newest);
+    await backend.remove("west", entry.database.object, {
+      generation: entry.database.objectGeneration,
+    });
+    assert.equal(
+      (await read("west", LEGION, E1.hash)).commit,
+      A,
+      "an entry without its database is not usable"
+    );
+    // An object written again under the entry's name is another generation: not the one the entry names.
+    await backend.upload(
+      "west",
+      entry.database.object,
+      { data: Buffer.from("x") },
+      { ifGenerationMatch: 0 }
+    );
+    assert.equal((await read("west", LEGION, E1.hash)).commit, A);
+  });
+});
+
+// One HTTP server per row: handler(req, body) -> [status, json]; requests land in seen.
+async function fakeServer(handler) {
+  const seen = [];
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    seen.push({ method: req.method, url: req.url, body, headers: req.headers });
+    const [status, json] = await handler(req, body);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(json));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    seen,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+describe("the manager's API", () => {
+  let api;
+  const jobs = new Map();
+  before(async () => {
+    api = await fakeServer(async (req, body) => {
+      const url = new URL(req.url, "http://x");
+      if (req.headers.authorization !== "Bearer meta-token") return [401, {}];
+      if (url.pathname === "/apis/batch/v1/namespaces/builds/jobs" && req.method === "GET") {
+        // One Job per page: the client must follow continue.
+        const all = [...jobs.values()];
+        const from = Number(url.searchParams.get("continue") || 0);
+        const next = from + 1 < all.length ? { continue: String(from + 1) } : {};
+        return [200, { items: all.slice(from, from + 1), metadata: next }];
+      }
+      if (url.pathname === "/apis/batch/v1/namespaces/builds/jobs" && req.method === "POST") {
+        const job = JSON.parse(body);
+        if (job.metadata.name === "forbidden") return [403, { message: "PRIVATE policy text" }];
+        if (jobs.has(job.metadata.name)) return [409, { reason: "AlreadyExists" }];
+        if (url.searchParams.get("dryRun") !== "All") jobs.set(job.metadata.name, job);
+        return [201, job];
+      }
+      if (url.pathname === "/v1/projects/p/locations/l/clusters/manager")
+        return [
+          200,
+          {
+            controlPlaneEndpointsConfig: {
+              dnsEndpointConfig: { endpoint: "gke-0123.us-central1.gke.goog" },
+            },
+          },
+        ];
+      return [404, {}];
+    });
+  });
+  after(() => api.close());
+
+  test("lists builder Jobs by label over every page, creates one and answers exists for a second", async () => {
+    const kube = createKube({ endpoint: api.url, token: async () => "meta-token" });
+    const first = listed(LEGION, A);
+    assert.equal(await kube.create(first), "created");
+    assert.equal(await kube.create(first), "exists");
+    assert.equal(await kube.create(listed(LEGION, B)), "created");
+    const selector = { [BUILDER_LABEL]: "true", [REPOSITORY_LABEL]: "1146927990" };
+    assert.equal((await kube.list(selector)).length, 2);
+    const lists = api.seen.filter((r) => r.method === "GET");
+    assert.equal(lists.length, 2, "two pages");
+    assert.equal(
+      new URL(lists[0].url, "http://x").searchParams.get("labelSelector"),
+      `${BUILDER_LABEL}=true,${REPOSITORY_LABEL}=1146927990`
+    );
+  });
+
+  test("a dry run asks the server to admit and stores nothing", async () => {
+    const kube = createKube({ endpoint: api.url, token: async () => "meta-token", dryRun: true });
+    const job = listed(LEGION, C);
+    assert.equal(await kube.create(job), "created");
+    assert.equal(new URL(api.seen.at(-1).url, "http://x").searchParams.get("dryRun"), "All");
+    assert.ok(!jobs.has(job.metadata.name));
+  });
+
+  test("a refused create is an error with the status and without the server's text", async () => {
+    const kube = createKube({ endpoint: api.url, token: async () => "meta-token" });
+    const job = listed(LEGION, C);
+    job.metadata.name = "forbidden";
+    await assert.rejects(
+      kube.create(job),
+      (error) => error.status === 403 && !/PRIVATE/.test(error.message)
+    );
+  });
+
+  test("finds the manager's DNS endpoint from the cluster's record", async () => {
+    const endpoint = await managerEndpoint({
+      cluster: "projects/p/locations/l/clusters/manager",
+      token: async () => "meta-token",
+      api: api.url,
+    });
+    assert.equal(endpoint, "https://gke-0123.us-central1.gke.goog");
+  });
+});
+
+// The command as the CronJob runs it: codegraph-base's entry point, the file:// buckets, a local repository behind
+// git's insteadOf in place of GitHub, and one HTTP server for the metadata server and the manager.
+describe("codegraph-base trigger", () => {
+  const jobs = new Map();
+  let api;
+  before(async () => {
+    api = await fakeServer(async (req, body) => {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname === "/computeMetadata/v1/instance/service-accounts/default/token")
+        return [200, { access_token: "meta-token", expires_in: 3600 }];
+      if (req.headers.authorization !== "Bearer meta-token") return [401, {}];
+      if (url.pathname !== "/apis/batch/v1/namespaces/builds/jobs") return [404, {}];
+      if (req.method === "GET") return [200, { items: [...jobs.values()] }];
+      const job = JSON.parse(body);
+      if (jobs.has(job.metadata.name)) return [409, {}];
+      if (url.searchParams.get("dryRun") !== "All") jobs.set(job.metadata.name, job);
+      return [201, job];
+    });
+  });
+  after(() => api.close());
+
+  function runTool(args, environment) {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [TOOL, "trigger", ...args], { env: environment });
+      let stdout = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.on("close", (code) => {
+        const lines = stdout
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
+        resolve({ code, lines });
+      });
+    });
+  }
+
+  const ARGS = [
+    "--once",
+    "--production-buckets",
+    "west,central",
+    "--engine",
+    `${ENGINE_A.hash}=${ENGINE_A.image}`,
+    "--manager-cluster",
+    "projects/p/locations/l/clusters/manager",
+  ];
+
+  // Legion at two commits, whose older one is the newest usable base in both buckets; the buckets' list is newer
+  // than the baked one and lists legion alone, so no row reads the real GitHub.
+  async function world(extra) {
+    const legion = origin();
+    const old = legion.commit({ a: "1" });
+    const tip = legion.commit({ a: "2" });
+    const github = fakeGitHub({ [LEGION.repo]: legion.dir });
+    const e = toolEnv({ ...github.env, CODEGRAPH_BASES_MANAGER_URL: api.url, ...extra });
+    const backend = openBackend(e.CODEGRAPH_BASES_BACKEND, e);
+    await backend.upload(
+      "west",
+      SOURCES_NAME,
+      { data: Buffer.from(JSON.stringify({ revision: 2, sources: [LEGION] })) },
+      { ifGenerationMatch: 0 }
+    );
+    for (const bucket of ["west", "central"])
+      await publishEntry(backend, bucket, LEGION, ENGINE_A.hash, old, 1);
+    return { e, tip, github };
+  }
+
+  test("reads the buckets' newer list, the tip and both indexes, creates the tip's Job, and creates nothing on a rerun", async () => {
+    const { e, tip, github } = await world({
+      CODEGRAPH_BASES_METADATA: "",
+      CODEGRAPH_BASES_METADATA_HOSTS: api.url.replace("http://", ""),
+    });
+    const first = await runTool(ARGS, e);
+    assert.equal(first.code, 0, JSON.stringify(first.lines));
+    const name = jobName({
+      repositoryId: LEGION.repositoryId,
+      engine: ENGINE_A.hash,
+      commit: tip,
+      attempt: 1,
+    });
+    const fields = ["event", "repo", "job", "repositories", "created", "errors"];
+    assert.deepEqual(
+      first.lines.map((line) =>
+        Object.fromEntries(fields.filter((f) => f in line).map((f) => [f, line[f]]))
+      ),
+      [
+        { event: "created", repo: LEGION.repo, job: name },
+        { event: "pass", repositories: 1, created: 1, errors: 0 },
+      ]
+    );
+    const built = jobs.get(name).spec.template.spec.containers[0];
+    assert.equal(built.image, ENGINE_A.image);
+    assert.deepEqual(built.args.slice(0, 7), [
+      "build",
+      "--repo",
+      LEGION.repo,
+      "--repository-id",
+      "1146927990",
+      "--branch",
+      "main",
+    ]);
+    assert.equal(built.args[built.args.indexOf("--production-buckets") + 1], "west,central");
+
+    const second = await runTool(ARGS, e);
+    assert.equal(second.code, 0);
+    assert.deepEqual(
+      second.lines.map((line) => line.event),
+      ["building", "pass"]
+    );
+    assert.equal(jobs.size, 1);
+    assert.deepEqual(github.asks(), [
+      ["ls-remote", "--symref", "https://github.com/cybermonklabs/legion.git", "HEAD"],
+      ["ls-remote", "--symref", "https://github.com/cybermonklabs/legion.git", "HEAD"],
+    ]);
+  });
+
+  test("with no token for the manager it creates nothing, logs the Job list unreadable and exits 1", async () => {
+    // git alone on PATH beside the fake's: no gcloud to fall back on.
+    const gitDir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+    const held = jobs.size;
+    const probe = await world({ CODEGRAPH_BASES_METADATA: "off" });
+    const bin = probe.e.PATH.split(":")[0];
+    const { code, lines } = await runTool(ARGS, { ...probe.e, PATH: `${bin}:${gitDir}` });
+    assert.equal(code, 1);
+    assert.deepEqual(
+      lines.map((line) => line.event),
+      ["jobs-unreadable", "pass"]
+    );
+    assert.equal(jobs.size, held);
+  });
+
+  test("refuses bad arguments with exit 2 and creates nothing", async () => {
+    const { code } = await runTool(["--once"], toolEnv());
+    assert.equal(code, 2);
+  });
+});
