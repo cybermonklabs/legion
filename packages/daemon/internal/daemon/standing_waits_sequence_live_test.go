@@ -167,7 +167,7 @@ func TestStandingWaitsLiveSequence(t *testing.T) {
 	standing := []standingNative{{wait: nativeA, worker: a}}
 	r.wantStanding("after the news", store.SavedTaskLaunch{}, standing, nil, nativeB.ID, retainedB.id)
 
-	successor := r.retry(b)
+	successor := r.work(r.retry(b))
 	r.wantStanding("after the retry of task b", successor.launch, standing, nil, nativeB.ID, retainedB.id)
 	r.wantNativeEnded(nativeB, b, report.WaitEndInterrupted)
 	unchanged("after the retry of task b,")

@@ -192,7 +192,9 @@ func (r *standingWaitRig) startWork(id string) standingWorker {
 	return r.attach(id, saved)
 }
 
-func (r *standingWaitRig) attach(id string, saved store.SavedTaskLaunch) standingWorker {
+// connect dials the worker stream for the process of the launch, registers its session and reports it
+// ready.
+func (r *standingWaitRig) connect(id string, saved store.SavedTaskLaunch) standingWorker {
 	r.t.Helper()
 	token := saved.Claim
 	launch := lastLaunch(r.t, r.rt, token)
@@ -204,19 +206,29 @@ func (r *standingWaitRig) attach(id string, saved store.SavedTaskLaunch) standin
 	if status != http.StatusNoContent {
 		r.t.Fatalf("ready %s = %d %s", token, status, body)
 	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	testwait.Eventually(r.t, "the working claim of tester "+id, func() bool {
-		worker, found, err := r.built.store.ReadClaim(r.ctx, token)
+	saved.Session = session
+	return standingWorker{task: id, launch: saved, shim: sh, request: api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret}}
+}
+
+// work takes the first prompt the daemon sends the worker's process and starts the turn it asks for.
+func (r *standingWaitRig) work(w standingWorker) standingWorker {
+	r.t.Helper()
+	w.prompt = w.shim.prompt()
+	w.shim.send(shimwire.Response{ID: w.prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	w.shim.send(shimwire.AgentStart{DeliveryID: w.prompt.DeliveryID})
+	testwait.Eventually(r.t, "the working claim of tester "+w.task, func() bool {
+		worker, found, err := r.built.store.ReadClaim(r.ctx, w.request.ClaimToken)
 		if err != nil {
 			r.t.Fatal(err)
 		}
 		return found && worker.State == supervise.StateWorking
 	})
-	saved.Session = session
-	return standingWorker{task: id, launch: saved, shim: sh, prompt: prompt,
-		request: api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret}}
+	return w
+}
+
+func (r *standingWaitRig) attach(id string, saved store.SavedTaskLaunch) standingWorker {
+	r.t.Helper()
+	return r.work(r.connect(id, saved))
 }
 
 func (r *standingWaitRig) endTurn(w standingWorker) {
@@ -612,8 +624,9 @@ type standingNative struct {
 }
 
 // retry stops the worker through the operator route, closes the stopped process's stream as its exit
-// would, retries it and attaches the launch the retry starts. A retry that keeps the worker's session
-// resumes it, so the runtime sees a Resume and no Spawn.
+// would, retries it and connects the launch the retry starts. A retry that keeps the worker's session
+// resumes it, so the runtime sees a Resume and no Spawn. The daemon's first delivery to that process
+// tells it what the relaunch ended; work takes it, and wantRelaunchHeld checks a step run wait holds it.
 func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 	r.t.Helper()
 	token := w.request.ClaimToken
@@ -641,12 +654,37 @@ func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 		successor = launch
 		return found && launch.Launch > w.launch.Launch && launch.ProcessGeneration != 0 && launchesOfToken(r.rt, token) > launched
 	})
-	next := r.attach(w.task, successor)
+	next := r.connect(w.task, successor)
 	if next.request.ClaimToken != token || next.launch.Attempt != w.launch.Attempt || next.launch.Launch != w.launch.Launch+1 {
 		r.t.Fatalf("the retry of task %s started %+v, want launch %d of attempt %s under %s", w.task, next.launch,
 			w.launch.Launch+1, w.launch.Attempt, token)
 	}
 	return next
+}
+
+// wantRelaunchHeld checks that the daemon's own delivery, which tells the worker what its relaunch ended,
+// waits unsent while the worker's kept step run wait stands: the claim stays ready, and the wait stands
+// with its own declaration.
+func (r *standingWaitRig) wantRelaunchHeld(when string, w standingWorker, kept standingRetained) {
+	r.t.Helper()
+	token := w.request.ClaimToken
+	var held supervise.Claim
+	testwait.Eventually(r.t, "the ready claim "+string(token)+" to hold its relaunch delivery ("+when+")", func() bool {
+		c, found, err := r.built.store.ReadClaim(r.ctx, token)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		held = c
+		return found && c.State == supervise.StateReady && c.Pending != nil && c.Pending.Relaunch()
+	})
+	if p := held.Pending; p.Prompted || !p.ConfirmedAt.IsZero() || p.TaskLaunch != nil {
+		r.t.Fatalf("%s: the claim %s holds the relaunch delivery %+v, want it unsent and unconfirmed while %s stands", when, token, *p, kept.id)
+	}
+	if stored := r.storedDeclaration(kept.id); stored.EndedAt != nil || stored.ID != kept.id || !stored.WakeAt.Equal(kept.wakeAt) ||
+		!stored.DeclaredAt.Equal(kept.at) || stored.WaitingOn != standingWaitReason {
+		r.t.Fatalf("%s: the run of task %s stores %+v, want %s standing with reason %q, declared %s and deadline %s", when, kept.task, stored,
+			kept.id, standingWaitReason, kept.at.Format(time.RFC3339Nano), kept.wakeAt.Format(time.RFC3339Nano))
+	}
 }
 
 // restart stops the daemon and starts it again on the same store, Dispatch and ports, and connects each
@@ -802,6 +840,10 @@ func (r *standingWaitRig) wantStanding(when string, successor store.SavedTaskLau
 	}
 }
 
+// TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart stops a worker in the middle of its turn while its
+// native wait and its retained step run wait stand, retries it and restarts the daemon. The retry ends the
+// native wait as operator_retry; the step run wait stays on its own run, holds the daemon's relaunch
+// delivery to the resumed process, and never names the successor launch.
 func TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart(t *testing.T) {
 	t.Parallel()
 	r := newStandingWaitRig(t)
@@ -818,12 +860,13 @@ func TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart(t *testing.T) {
 	r.wantStanding("before the retry", store.SavedTaskLaunch{},
 		[]standingNative{{wait: retried, worker: a}, {wait: nativeB, worker: b}}, retained)
 	successor := r.retry(a)
-	t.Logf("the retry of %s started launch %d of attempt %s", successor.request.ClaimToken, successor.launch.Launch, successor.launch.Attempt)
+	r.wantRelaunchHeld("after the retry", successor, kept)
 	r.wantNativeEnded(retried, a, report.WaitEndOperatorRetry)
 	r.wantStanding("after the retry", successor.launch, []standingNative{{wait: nativeB, worker: b}}, retained, retried.ID)
 	workers := r.restart(successor, b)
 	successor, b = workers[0], workers[1]
 	r.wantStanding("after the daemon restarted", successor.launch, []standingNative{{wait: nativeB, worker: b}}, retained, retried.ID)
+	r.wantRelaunchHeld("after the daemon restarted", successor, kept)
 	r.wantNativeEnded(retried, a, report.WaitEndOperatorRetry)
 	if after := r.receipt(); after != receipt {
 		t.Fatalf("the retry and the restart changed the import receipt from %s to %s", receipt, after)
