@@ -165,7 +165,9 @@ func movedCensusStore(t *testing.T) *store.Store {
 	}
 	drainMovedCensusBlockIndex(t, service)
 	storetest.CopyMovedPosts(t, db)
-	migrateSQL(t, db, `update table_copies set copied_at = now() where copy = 'text_links'`)
+	if err := storetest.LinksCompared(ctx, db); err != nil {
+		t.Fatalf("end and compare the copy of the links: %v", err)
+	}
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store whose messages are copied: %v", err)
 	}

@@ -18,10 +18,7 @@ const EveryEdge = `
 		l.to_id
 	from text_links l
 	left join artifacts document on l.from_kind = 'artifact' and l.block_id <> '' and document.id = l.from_id
-	where not exists (
-			select from graph_nodes block
-			where block.kind = 'block' and block.id = document.ref_key || '#' || l.block_id and block.state = 'gone')
-		and (l.kind = 'mentions' or block_ref_listed(block_pointer_targets(document.ref_key || '#' || l.block_id, l.kind), l.to_id))`
+	where (l.kind = 'mentions' or block_ref_listed(block_pointer_targets(document.ref_key || '#' || l.block_id, l.kind), l.to_id))`
 
 const edgesIntoItsBlocks = ` union all
 	select part.%[1]s_id::text, e.from_kind, e.kind from edge e
@@ -32,11 +29,14 @@ func EdgeBacklinkCounts(t testing.TB, q store.Queryer, toKind string, ids, nodeK
 	t.Helper()
 	into := `select e.to_id, e.from_kind, e.kind from edge e where e.to_kind = $1 and e.to_id = any($2)`
 	switch toKind {
-	case "ask", "comment", "message":
+	case "ask", "comment":
 		into += fmt.Sprintf(edgesIntoItsBlocks, toKind)
 	}
 	rows, err := q.Query(context.Background(), `
-		with edge as (`+EveryEdge+`)
+		with edge as (
+			select from_kind, kind, case to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else to_kind end to_kind,
+				case to_kind when 'message_block' then 'comment/' || substr(to_id, 9) else to_id end to_id
+			from (`+EveryEdge+`) every_edge)
 		select counted.id, count(*)::int from (`+into+`) counted (id, from_kind, kind)
 		where counted.from_kind = any($3) and not (counted.kind = any(coalesce($4::text[], '{}')))
 		group by counted.id`, toKind, ids, nodeKinds, excludeKinds)

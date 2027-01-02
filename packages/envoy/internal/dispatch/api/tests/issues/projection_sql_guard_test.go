@@ -426,6 +426,8 @@ var migrationsReadByHand = map[string]migrationReadByHand{
 	"20261229080520_search_builtin_candidates.up.sql":     {"2b8f121b650d136f1f35fbf4435e71f9b5f126c839ef5d3c0ee608c7231ce538", 1},
 	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
 	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+	"20270102080001_text_links_walk.up.sql":               {"95a3fee8fc68776766bb80ff7461cc2a7c26007bdde81e1cd4ed5d2d51622cdf", 2},
+	"20270102080002_text_links_back.up.sql":               {"45aadabcaec2b607a327603f6db76a9e92e42d8f8ba127acfb0712d3b9782123", 3},
 }
 
 func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {

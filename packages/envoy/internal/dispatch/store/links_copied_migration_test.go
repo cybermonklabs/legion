@@ -7,7 +7,11 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const linksCopiedVersion = 20270102083000
+const (
+	linksCopiedVersion = 20270102083000
+
+	linksCompared = `update table_copies set copied_at = now(), compared_at = now(), place = '{"stage": "both-ways"}' where copy = 'text_links'`
+)
 
 func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 	t.Parallel()
@@ -19,52 +23,68 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 		{
 			name:    "a comment's link",
 			holds:   `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
-			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
-			refusal: "text_links does not hold every link",
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
 			name: "a link of a document's block",
 			holds: `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 				values (` + text + `, 'b1', 'CORE/notes#b1', 'issue', 'CORE-1', 'mentions', 1)`,
-			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
-			refusal: "text_links does not hold every link",
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
 			name: "a link of a comment's block",
 			holds: `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 				values (` + text + `, 'b1', 'comment/1#b1', 'issue', 'CORE-1', 'mentions')`,
-			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
-			refusal: "text_links does not hold every link",
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
 			name: "a link of a question's part",
 			holds: `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
 				values (` + text + `, 'question', 'ask/1#question', 'issue', 'CORE-1', 'mentions')`,
-			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
-			refusal: "text_links does not hold every link",
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
-			name:  "a text that the copy has still to build",
-			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
-			then: `update table_copies set copied_at = now() where copy = 'text_links';
-				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'to_build', 'slow')`,
-			ended:   `delete from table_copy_open where copy = 'text_links'`,
-			refusal: "text_links does not hold every link",
+			name:    "a copy that no comparison has checked",
+			holds:   `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then:    `update table_copies set copied_at = now(), place = '{"stage": "both-ways"}' where copy = 'text_links'`,
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
-			name:  "a link to a part of a question under its older kind",
-			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
-			then: `update table_copies set copied_at = now() where copy = 'text_links';
-				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-				values ('comment', ` + text + `, '', 'mentions', 'ask_block', 'ask/1#question', now())`,
-			ended:   `set session_replication_role = replica; update text_links set to_kind = 'block'; reset session_replication_role`,
-			refusal: "text_links does not hold every link",
+			name:    "a comparison beside servers of an older build",
+			holds:   `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then:    `update table_copies set copied_at = now(), compared_at = now() where copy = 'text_links'`,
+			ended:   linksCompared,
+			refusal: "nothing shows that text_links holds every link",
 		},
 		{
 			name:  "a text whose two places differ",
 			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
-			then: `update table_copies set copied_at = now() where copy = 'text_links';
+			then: linksCompared + `;
 				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'differs', 'created_at')`,
+			ended:   `delete from table_copy_open where copy = 'text_links'`,
+			refusal: "nothing shows that text_links holds every link",
+		},
+		{
+			name:  "a link to a part of a question under its older kind",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then: linksCompared + `;
+				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				values ('comment', ` + text + `, '', 'mentions', 'ask_block', 'ask/1#question', now())`,
+			ended:   `set session_replication_role = replica; update text_links set to_kind = 'block'; reset session_replication_role`,
+			refusal: "nothing shows that text_links holds every link",
+		},
+		{
+			name:  "texts that the job does again after this file",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then: linksCompared + `;
+				insert into table_copy_open (copy, kind, id, why, detail) values
+				('text_links', 'comment', ` + text + `, 'to_build', 'large'),
+				('text_links', 'comment', '00000000-0000-4000-8000-000000000002', 'failed', '23514')`,
 		},
 		{
 			name: "a message that no comment holds yet",

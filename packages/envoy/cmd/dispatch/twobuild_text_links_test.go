@@ -9,15 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables: the previous release and this build save documents, comments
-// and messages that link to one issue, and each changes what the other saved. text_links has each link once, and no save
-// states a fact that repeats a link. Then the previous release migrates the database that this build has migrated, starts
-// on it and saves again, as it does in a rollback.
+// TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables rolls this build out as a release does. The previous release
+// saves texts with links and serves on while this build's migrations drop the older tables. Every link stands after
+// them. Then both builds save documents, comments and messages that link to one issue, and each changes what the other
+// saved. text_links has each link once, and no save states a fact that repeats a link. Then the previous release
+// migrates the database that this build has migrated, starts on it and saves again, as it does in a rollback.
 func TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
-	previous, current := builds.startPrevious(t, nil), builds.startCurrent(t, nil)
+	previous := builds.startPrevious(t, nil)
 	project := uniqueProjectKey(t, "TL")
 	previous.createProject(t, project, "Links saved in turn")
 	target, _ := createDocument(t, previous, project, "The target", "# The target\n\n:::requirement{#r1}\nA requirement.\n:::\n")
@@ -30,13 +31,29 @@ func TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables(t *testing.T) {
 		}
 		return links
 	}
-	save := func(writer, editor *dispatchProcess, round int) {
+	cite := func(writer *dispatchProcess, round int) string {
 		t.Helper()
-		before, beforeOther := linksTo(target), linksTo(other)
 		issue, _ := createDocument(t, writer, project, fmt.Sprintf("Cites in round %d", round), "# Cites\n\nSee dispatch://"+target+".\n\nAgain: dispatch://"+target+"\n")
 		for _, kind := range blockItemKinds {
 			kind.write(t, writer, issue, "See dispatch://"+target+".")
 		}
+		return issue
+	}
+	cite(previous, 0)
+	saved := linksTo(target)
+	if want := 2 + len(blockItemKinds); saved != want {
+		t.Fatalf("the saves of the previous release left %d links in text_links, want %d", saved, want)
+	}
+	builds.migrateLane(t, builds.executable)
+	if left := linksTo(target); left != saved {
+		t.Errorf("after this build's migrations text_links has %d links to the target, want the %d from before", left, saved)
+	}
+	current := builds.startCurrent(t, nil)
+
+	save := func(writer, editor *dispatchProcess, round int) {
+		t.Helper()
+		before, beforeOther := linksTo(target), linksTo(other)
+		issue := cite(writer, round)
 		if added, want := linksTo(target)-before, 2+len(blockItemKinds); added != want {
 			t.Errorf("round %d: the saves of the %s added %d links to text_links, want %d", round, builds.buildName(writer), added, want)
 		}
@@ -61,8 +78,8 @@ func TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables(t *testing.T) {
 		}
 	}
 	for round := range 3 {
-		save(previous, current, 2*round)
-		save(current, previous, 2*round+1)
+		save(previous, current, 2*round+1)
+		save(current, previous, 2*round+2)
 	}
 	requireNoFact("after both builds saved")
 
@@ -70,7 +87,7 @@ func TestTwoBuildsSaveTheLinksOfTextsWithoutTheOlderTables(t *testing.T) {
 	previous.WaitExit(t, "SIGTERM")
 	builds.migrateLane(t, builds.build.executable())
 	previous = builds.startPrevious(t, nil)
-	save(previous, current, 6)
-	save(current, previous, 7)
+	save(previous, current, 7)
+	save(current, previous, 8)
 	requireNoFact("after the previous release migrated and started again")
 }
