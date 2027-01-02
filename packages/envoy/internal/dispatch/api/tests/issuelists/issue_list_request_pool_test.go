@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -107,7 +107,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
 	setIssueStreamBlockSize(rig.Served, 2)
 	for _, priority := range []string{harbour, reef} {
@@ -147,15 +147,20 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 	issue("Inherits its components", filedWork{first, top, noPriority, nil, false}, nil)
 	blocked := issue("Blocked by both projects", filedWork{first, "", noPriority, nil, false}, map[string]any{
 		"blocked_by": []string{root, top}, "spec": "# Spec\n\n- [x] The first task\n- [ ] The second task\n"})
-	cancel := func(title string) string {
-		key := issue(title, filedWork{first, "", noPriority, nil, true}, nil)
+	cancel := func(title, parent, foldedInto string) string {
+		key := issue(title, filedWork{first, parent, noPriority, nil, true}, nil)
 		patch(key, map[string]any{"status": "done"})
 		apitest.SeedExec(t, rig.Database, "make the closing a cancelled one", `
-			update events set payload = jsonb_set(payload, '{close}', '{"disposition": "cancelled"}') where issue_key = $1 and type = 'issue.closed'`, key)
+			update events set payload = jsonb_set(payload, '{close}', jsonb_build_object('disposition', 'cancelled', 'folded_into', $2::text))
+			where issue_key = $1 and type = 'issue.closed'`, key, foldedInto)
 		return key
 	}
-	cancelled := cancel("Cancelled")
-	finished := cancel("Cancelled at first, and finished later")
+	cancelled := []string{
+		cancel("Cancelled", "", ""),
+		cancel("Folded into an issue of the second project", "", root),
+		cancel("Cancelled below an issue of the second project", root, ""),
+	}
+	finished := cancel("Cancelled at first, and finished later", "", "")
 	patch(finished, map[string]any{"status": "todo"})
 	patch(finished, map[string]any{"status": "done"})
 	filedByAgent := apitest.CreatedIssue(t, "file an agent's issue", rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues", apitest.ScopedToken,
@@ -391,7 +396,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 			if moved := row.MovedBy != nil; moved != (row.Key == parked) {
 				t.Errorf("%s: %s tells who moved it: %t", who, row.Key, moved)
 			}
-			if closing := row.CancelledCloseSeq != 0; closing != (row.Key == cancelled) {
+			if closing := row.CancelledCloseSeq != 0; closing != slices.Contains(cancelled, row.Key) {
 				t.Errorf("%s: %s names a cancelled closing: %t", who, row.Key, closing)
 			}
 		}
@@ -485,7 +490,7 @@ func TestTheV1IssueListHoldsItsReaderToTheSnapshotOfItsRows(t *testing.T) {
 	hook := &apitest.AfterTheViewerRead{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Tracer:   hook,
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
 	apitest.RequireTaken(t, "make the priority "+harbour,
 		rig.AsPerson(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": harbour, "title": harbour}), http.StatusCreated)
