@@ -273,5 +273,6 @@ func refuseWorkloadPrincipal(front rolefront.Front, issuer Issuer, account strin
 			return err
 		}
 	}
-	return identity.RefuseWorkloadCredential(front, strings.TrimPrefix(account, AccountPrefix+issuer.Name+":"))
+	_ = identity.RefuseWorkloadCredential(front, strings.TrimPrefix(account, AccountPrefix+issuer.Name+":"))
+	return nil
 }
