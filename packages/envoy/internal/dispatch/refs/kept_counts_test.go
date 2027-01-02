@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
@@ -107,7 +108,7 @@ func keptSQL(text string, args ...string) string {
 
 func keptLinks(rows ...string) string {
 	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, text_link_kind(link.to_kind), link.to_id, now(),
+		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, ` + graphstore.StoredLinkKindSQL("link.to_kind") + `, link.to_id, now(),
 			case link.from_kind when 'artifact' then 1 end
 		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
 }
