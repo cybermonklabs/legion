@@ -27,11 +27,16 @@ import (
 //     for another instance, generation or request, can never be relabelled as this one.
 //   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
 //     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
+//     A launch right the log still holds open keeps its incarnation owing too, whatever the
+//     evidence says, because the log will not settle the incarnation while it is open.
 func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
 	}
+	// The closes this incarnation still owes are tried first. Each one that the log takes also
+	// settles the evidence it was holding back, so the status read next already reflects it.
+	e.retryCloses(ctx, r.Session)
 	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
 	if err != nil {
 		return nil, fmt.Errorf("executor: read the session's stop: %w", err)
@@ -58,6 +63,12 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
 		if err != nil {
 			return nil, err
+		}
+		if outcome.Status == command.OutcomeEnded &&
+			e.ticketsOpen(ctx, r.Session, wait.Incarnation.ExecutorID, wait.Incarnation.Incarnation) {
+			// The processes are gone and the evidence is written, but a right of the incarnation
+			// is still open, so the log has not settled it: it still owes.
+			outcome.Status = command.OutcomeUnknown
 		}
 		outcomes = append(outcomes, outcome)
 	}
@@ -97,6 +108,15 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		// Without a delegated subtree there is no group to kill or to read empty, and the cgroup
 		// this executor sits in is not this session's. The incarnation still owes evidence.
 		return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, ErrSharedCgroup)
+	}
+	if gen.adopted && wait.Incarnation.Incarnation != reporter.Incarnation {
+		// The earlier incarnation's consumed rights are closed through its own reaper before
+		// anything is sealed or ended: a started attempt is handed off against the child the
+		// reaper recorded, and one that never cloned is aborted with the reaper's proof. A right
+		// the reaper cannot account for stays open, and the incarnation keeps owing.
+		if err := e.adoptTickets(ctx, reporter, r.Session, wait, gen); err != nil {
+			e.cfg.Logf("executor: incarnation %s keeps a launch right open: %v", wait.Incarnation.Incarnation, err)
+		}
 	}
 
 	// The challenge binds this reading to this instance, generation and request. It is taken

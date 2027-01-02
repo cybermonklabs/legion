@@ -474,6 +474,18 @@ func (l *execLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, report
 	return l.log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
 }
 
+func (l *execLog) AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child sessionlog.Forker) error {
+	return l.log.AdoptLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, detail, reaper, child)
+}
+
+func (l *execLog) AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper sessionlog.Forker) error {
+	return l.log.AdoptAbortLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, proof, reaper)
+}
+
+func (l *execLog) OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error) {
+	return l.log.OpenLaunchTickets(ctx, sid, executorID, incarnation)
+}
+
 // The stop path goes to the executor's own login too, unanswered by the wrapper: a pending stop,
 // a drain challenge and each evidence row are the log's to accept or refuse.
 func (l *execLog) StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error) {

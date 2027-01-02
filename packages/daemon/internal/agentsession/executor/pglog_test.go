@@ -27,6 +27,41 @@ type pgLog struct {
 	// beforeStarted, when set, runs before a tool_started reaches the log, so a test can move
 	// the lease between a call's admission and its fenced start.
 	beforeStarted func(sid uuid.UUID)
+	// failClose, when set, is asked before a launch right is handed off or aborted, and a
+	// non-nil answer is returned in place of the close, so a test can hold a right open.
+	failClose func(reason, detail string) error
+}
+
+// closeRefused answers the failClose hook for one close.
+func (p *pgLog) closeRefused(reason, detail string) error {
+	p.mu.Lock()
+	hook := p.failClose
+	p.mu.Unlock()
+	if hook == nil {
+		return nil
+	}
+	return hook(reason, detail)
+}
+
+// setFailClose sets or clears the failClose hook.
+func (p *pgLog) setFailClose(hook func(reason, detail string) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failClose = hook
+}
+
+func (p *pgLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
+	if err := p.closeRefused("handoff", detail); err != nil {
+		return err
+	}
+	return p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
+}
+
+func (p *pgLog) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
+	if err := p.closeRefused("abort", proof); err != nil {
+		return err
+	}
+	return p.PG.AbortLaunchTicket(ctx, sid, reporter, attemptID, launcherID, proof)
 }
 
 func newTestLog(t *testing.T) *pgLog {
