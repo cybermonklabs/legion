@@ -206,7 +206,9 @@ async function withTree(
         : Response.json({ comment, replaced_session: null, replies: [] });
     }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
-    http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+    http.get("/api/v2/people", () =>
+      Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 })
+    ),
     http.get("/api/v2/search-results", () => Response.json({ items: [], took_ms: 1 })),
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })

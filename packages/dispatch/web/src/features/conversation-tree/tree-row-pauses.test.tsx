@@ -377,8 +377,8 @@ test("a saved post sends nothing at its pause while its calendar is open", async
     withServer(async (server) => {
       answerRequests(
         http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
-        http.get("/api/v2/users", () =>
-          Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        http.get("/api/v2/people", () =>
+          Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 })
         )
       );
       const before = textOf(server, POST);

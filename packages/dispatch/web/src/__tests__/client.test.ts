@@ -2115,26 +2115,30 @@ test("API client mints an agent token and sets its scopes on v2 under the write'
 });
 
 test("API client reads every person who can sign in, page by page", async () => {
-  const people = Array.from({ length: 201 }, (_, index) => ({
-    login: `person-${index}@example.com`,
-  }));
+  const first = "/api/v2/people?limit=200";
+  const second = "/api/v2/people?page_token=a%2Fb%2Bc%3D&limit=200";
+  const third = "/api/v2/people?limit=200&page_token=3";
+  const pages = new Map([
+    [first, { emails: ["ann@example.com", "bob@example.com"], next: second }],
+    [second, { emails: [], next: third }],
+    [third, { emails: ["cat@example.com"], next: null }],
+  ]);
   const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
+    const page = pages.get(path);
     return Response.json({
-      items: people.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: people.length,
+      items: page?.emails.map((email) => ({ email, name: null })),
+      left_out: ["member_kind"],
+      next: page?.next,
+      total: 3,
     });
   });
 
-  expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/users?limit=200&offset=0",
-    "/api/v2/users?limit=200&offset=199",
+  expect(await createApiClient(stub.fetch).listUsers()).toEqual([
+    { login: "ann@example.com" },
+    { login: "bob@example.com" },
+    { login: "cat@example.com" },
   ]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([first, second, third]);
 });
 
 test("API client reads a project's architecture and a person's nodes from their routes", async () => {

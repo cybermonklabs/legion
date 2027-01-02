@@ -142,9 +142,10 @@ chose, and `dispatch whoami` names the person the token acts for.
 To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/issues/{key}/asks` or `POST /api/v2/artifacts/{id}/asks`.
 Name somebody who can read the project: Dispatch answers `400 ASSIGNEE_NOT_ALLOWED` and writes nothing for anybody else, also where the ask names nobody and would wait on such a person.
 An approval request is refused in the same way: assign the issue to somebody who can read the project, then ask again.
-To find email addresses, use `GET /api/v2/users`.
-Each item holds `login`, the person's email, and `name`, which is null until a sign-in supplies it.
-A page holds 50 items by default and 200 at most (`limit`), and `offset` reads the next one.
+To find email addresses, use `GET /api/v2/people`.
+Each item holds `email` and `name`, which is null until a sign-in supplies it.
+A page holds 50 items by default and 200 at most (`limit`).
+To read the next page, send the address in `next` as it stands. It is null on the last page.
 A time-cut token cannot read this present-only list.
 
 ## The commands

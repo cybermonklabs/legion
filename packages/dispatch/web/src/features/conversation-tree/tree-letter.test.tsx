@@ -50,7 +50,9 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(nodes))),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
-    http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+    http.get("/api/v2/people", () =>
+      Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 })
+    ),
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
