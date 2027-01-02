@@ -18,8 +18,7 @@ import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AppShell, signIns, unsentChanges } from "./app-shell";
 import { KeymapProvider } from "./components/KeymapProvider";
 import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
-import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
-import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { DRAFT_STORES } from "./drafts.generated";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
@@ -139,8 +138,7 @@ export function AuthGate(): ReactNode {
       writesOf(queryClient).onSignedOut((person) => {
         if (person === login) resetQuotes();
         setGitHubSnippetReader("");
-        liveViewsSignedOut(queryClient, person);
-        draftStoresSignedOut(queryClient, person);
+        for (const store of DRAFT_STORES) store.signedOut(queryClient, person);
       }),
     [login, queryClient]
   );
@@ -160,8 +158,7 @@ export function AuthGate(): ReactNode {
     }
     readsFor.current = login;
     writesOf(queryClient).signedIn(login);
-    liveViewsSignedIn(queryClient, login);
-    draftStoresSignedIn(queryClient, login);
+    for (const store of DRAFT_STORES) store.signedIn?.(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
   }, [known, login, queryClient]);

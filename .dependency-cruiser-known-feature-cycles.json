@@ -206,12 +206,6 @@
   {
     "rule": "feature-cycle",
     "from": "conversation",
-    "to": "conversation-tree",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "conversation",
     "to": "doc",
     "owner": "INFRA-7732"
   },
