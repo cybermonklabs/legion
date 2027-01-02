@@ -286,7 +286,9 @@ func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *
 }
 
 // WritePiece writes blocks as form says. before holds the lists right before blocks, which decide
-// the marker of a list that blocks start with. They are not written.
+// the marker of a list that blocks start with. They are not written. A rule that a piece opens the
+// document with is written as ***: what follows the piece can hold a ---, and the text up to there
+// would read as front matter.
 func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	doc := documentOf(blocks)
 	if !form.Whole && len(blocks) == 0 {
@@ -307,6 +309,9 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	written := r.b.String()
 	from := r.layout.start(len(lead))
 	markdown := written[from:min(int(r.layout.ends[len(lead)+len(blocks)-1])+1, len(written))]
+	if form.Opens && blocks[0].Type == "hr" {
+		markdown = "***" + markdown[len("---"):]
+	}
 	writing := PieceWriting{Markdown: markdown, Starts: make([]int, len(blocks)), Offsets: r.blockOffsets}
 	for index := range blocks {
 		writing.Starts[index] = r.layout.start(len(lead)+index) - from
