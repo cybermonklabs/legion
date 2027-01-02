@@ -123,7 +123,7 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 					select 1 from check_run_verdicts v
 					where v.repo = heads.repo and v.head_sha = heads.head_sha and v.check_name = $3
 					  and v.confirmed and v.app_id = $2
-					  and v.decision_revision >= (
+					  and v.decision_revision >= 0 and 0 <= (
 						select max(d.revision) from verification_decisions d
 						join pull_request_heads o on lower(o.repo) = lower(d.repo) and o.number = d.number
 						  and o.head_sha = d.head_sha and o.state = 'open'
