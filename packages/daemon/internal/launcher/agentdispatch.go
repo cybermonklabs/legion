@@ -123,7 +123,7 @@ func (m *manager) dispatchForSession(ctx context.Context, session string) (*disp
 	settings := map[string]string{
 		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.KeyDirVar: roleKeyDirHere(m.cfg, m.role),
 	}
-	key256, err := cipherclient.MachineKey(func(name string) string { return settings[name] })
+	key256, err := cipherclient.OwnKeyMachineKey(func(name string) string { return settings[name] }, "the Legion daemon's report as a role")
 	if err != nil {
 		return nil, unreadKey(err)
 	}

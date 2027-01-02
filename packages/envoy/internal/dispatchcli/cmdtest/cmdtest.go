@@ -4,7 +4,6 @@
 package cmdtest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -59,24 +58,29 @@ type Printed struct {
 // Exec records what a leaf does. Replies maps a step name to the replies of its calls, in order.
 // Files maps a path, or - for stdin, to its bytes.
 type Exec struct {
-	Cmd        *cobra.Command
-	Identity   dispatchcli.Identity
-	SessionErr error
-	Replies    map[string][]Reply
-	RawReplies []Reply
-	Files      map[string][]byte
-	Env        map[string]string
-	Now        time.Time
-	Held       []clikit.Right
-	HeldKnown  bool
-	Documents  map[tools.Document][]byte
-	Place      dispatchcli.Origin
-	Repo       string
+	Cmd         *cobra.Command
+	Identity    dispatchcli.Identity
+	SessionErr  error
+	Replies     map[string][]Reply
+	RawReplies  []Reply
+	Files       map[string][]byte
+	Env         map[string]string
+	Now         time.Time
+	Held        []clikit.Right
+	HeldKnown   bool
+	Documents   map[tools.Document][]byte
+	Place       dispatchcli.Origin
+	Repo        string
+	Topics      []string
+	TopicsKnown bool
+	Dry         bool
+	LinkBase    string
 
 	Calls         []Call
 	RawCalls      []RawCall
 	Printed       []Printed
 	SessionReads  int
+	Warnings      []string
 	DocumentReads []tools.Document
 }
 
@@ -140,6 +144,12 @@ func (x *Exec) Origin(context.Context) (dispatchcli.Origin, error) { return x.Pl
 // CwdRepo returns Repo, found when it is not empty.
 func (x *Exec) CwdRepo(context.Context) (string, bool) { return x.Repo, x.Repo != "" }
 
+// Subscriptions returns Topics and TopicsKnown.
+func (x *Exec) Subscriptions(context.Context) ([]string, bool) { return x.Topics, x.TopicsKnown }
+
+// DryRun returns Dry.
+func (x *Exec) DryRun() bool { return x.Dry }
+
 // ReadFile returns the bytes of Files[path] and refuses with exit 2 a file past limit or a path
 // that Files lacks.
 func (x *Exec) ReadFile(flag, path string, limit int64) ([]byte, error) {
@@ -155,14 +165,7 @@ func (x *Exec) ReadFile(flag, path string, limit int64) ([]byte, error) {
 
 // ReadText returns inline, or the bytes of file through ReadFile with the 1,048,576-byte limit.
 func (x *Exec) ReadText(flag, inline, file string) (string, error) {
-	if file == "" {
-		return inline, nil
-	}
-	b, err := x.ReadFile(flag+"-file", file, 1<<20)
-	if err != nil {
-		return "", err
-	}
-	return string(bytes.Clone(b)), nil
+	return dispatchcli.ReadTextValue(flag, inline, file, x.ReadFile)
 }
 
 // Print records a success.
@@ -170,6 +173,12 @@ func (x *Exec) Print(kind clikit.Kind, body []byte, text string) error {
 	x.Printed = append(x.Printed, Printed{Kind: kind, Body: body, Text: text})
 	return nil
 }
+
+// Warn records line.
+func (x *Exec) Warn(line string) { x.Warnings = append(x.Warnings, line) }
+
+// Link returns LinkBase followed by path.
+func (x *Exec) Link(path string) string { return x.LinkBase + path }
 
 // State returns a state that holds Held.
 func (x *Exec) State() dispatchcli.State { return state{x} }

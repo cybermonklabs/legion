@@ -23,12 +23,25 @@ type Run func(ctx context.Context, x Exec, args []string) error
 // Command is what one leaf registers beside its Cobra command. Tool names the declaration in
 // dispatchwire/tools that gives the leaf's steps, guards and right, and the frame copies them into
 // Declaration. A leaf outside the declarations, such as help, completion, route check or auth login,
-// leaves Tool empty and sets Declaration.Right itself.
+// leaves Tool empty and sets Declaration.Right itself. A built-in leaf with no Tool that sends
+// requests, such as a launcher leaf, declares them in Steps, and the frame treats them as the steps
+// of a declaration: Step resolves its names there, the route check reads each step's Route, and help
+// lists each step with its Route and Final. Guards holds the check of each guard that the
+// declaration names, by the name of the step it guards. The frame gives each leaf with a Tool the
+// flag --dry-run: in a dry run Step sends nothing and refuses, except a read step of a leaf whose
+// DryRunReads is true, so the leaf prints its parsed input and returns.
 type Command struct {
 	Tool        string
+	Steps       []tools.Step
 	Declaration clikit.Declaration
 	Run         Run
+	Guards      map[string]Guard
+	DryRunReads bool
 }
+
+// Guard is the client check of one declared guard. The frame runs it before its step, only when
+// the command made the step's key; an error stops the call before the step is sent.
+type Guard func(ctx context.Context, x Exec, in StepInput) error
 
 // AddGroup registers one group of leaves. cmd/dispatch passes one AddGroup for each group, one
 // line each, so a new command changes only its own files and that one line.
@@ -70,11 +83,34 @@ type Identity struct {
 }
 
 // StepInput fills the request of one declared step: the route's {name} parameters, the query keys
-// and the body, a value of a dispatchwire type or nil.
+// and the body, a value of a dispatchwire type, a *Multipart or nil. Step sends a *Multipart as
+// multipart/form-data and every other body as JSON.
 type StepInput struct {
 	Path  map[string]string
 	Query url.Values
 	Body  any
+}
+
+// Multipart is a body sent as multipart/form-data, fields first and then files, each in the order
+// given. A file's bytes come from Exec.ReadFile, so the bounds of spec R21 apply to them.
+type Multipart struct {
+	Fields []FormField
+	Files  []FormFile
+}
+
+// FormField is one text part of a Multipart body.
+type FormField struct {
+	Name  string
+	Value string
+}
+
+// FormFile is one file part of a Multipart body: the form field, the file name and the media type
+// of the part.
+type FormFile struct {
+	Field       string
+	Name        string
+	ContentType string
+	Body        []byte
 }
 
 // Exec is what a leaf's Run uses for one call. Session reads the identity once; a launcher identity
@@ -90,7 +126,11 @@ type StepInput struct {
 // a -file value or - for stdin and refuses with exit 2, naming flag and limit, a read past limit.
 // ReadText reads the value of a free-text flag or its -file twin with the 1,048,576-byte limit,
 // refuses a stdin path in the inline value, a NUL and invalid UTF-8. Print writes a success through
-// clikit's output.
+// clikit's output. Warn writes one line on stderr beside a success. Link is the address of path at
+// the Dispatch that people open: the public address when the settings give one, else the address
+// the call goes to. DryRun is true when the caller gave --dry-run. Subscriptions reads the topics of
+// the session's listener interest; known is false when the read failed, and a listener that knows
+// no interest gives none.
 type Exec interface {
 	Command() *cobra.Command
 	Session(ctx context.Context) (Identity, error)
@@ -99,9 +139,13 @@ type Exec interface {
 	OpenAPI(ctx context.Context, doc tools.Document) (body []byte, served bool, err error)
 	Origin(ctx context.Context) (Origin, error)
 	CwdRepo(ctx context.Context) (repo string, found bool)
+	Subscriptions(ctx context.Context) (topics []string, known bool)
+	DryRun() bool
 	ReadFile(flag, path string, limit int64) ([]byte, error)
 	ReadText(flag, inline, file string) (string, error)
 	Print(kind clikit.Kind, body []byte, text string) error
+	Warn(line string)
+	Link(path string) string
 	State() State
 	Clock() dispatchclient.Clock
 	Getenv(name string) string

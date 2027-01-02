@@ -1,14 +1,81 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "dispatchcli",
-    srcs = ["dispatchcli.go"],
+    srcs = [
+        "actor.go",
+        "dispatchcli.go",
+        "exec.go",
+        "exec_local.go",
+        "files.go",
+        "http.go",
+        "identity.go",
+        "main.go",
+        "migration.go",
+        "origin.go",
+        "registrar.go",
+        "runtime.go",
+        "state.go",
+        "topics.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/agentsession",
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/listenerclient",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+        "@org_golang_x_text//encoding/unicode",
+    ],
+)
+
+# keep
+go_binary(
+    name = "dispatchcli_test_program",
+    testonly = True,
+    srcs = ["testdata/frameprog/main.go"],
+    pure = "on",
+    race = "off",
+    deps = [
+        ":dispatchcli",
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/tools",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "dispatchcli_test",
+    srcs = [
+        "actor_test.go",
+        "credentials_test.go",
+        "exec_test.go",
+        "files_test.go",
+        "identity_test.go",
+        "main_test.go",
+        "migration_test.go",
+        "origin_test.go",
+        "state_test.go",
+    ],
+    data = [":dispatchcli_test_program"],
+    embed = [":dispatchcli"],
+    env = {"DISPATCH_FRAME_FIXTURE": "$(rootpath :dispatchcli_test_program)"},
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/launcherwire",
         "@com_github_spf13_cobra//:cobra",
     ],
 )

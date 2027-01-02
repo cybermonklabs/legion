@@ -1,0 +1,134 @@
+package dispatchcli
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
+	"github.com/spf13/cobra"
+)
+
+func TestProgramHelpAndVersion(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	group := func(r Registrar) {
+		parent := r.Group("issue", "Work with issues")
+		for _, name := range []string{"view", "close"} {
+			cmd := &cobra.Command{Use: name, Short: "Work with an issue"}
+			c := Command{Declaration: clikit.Declaration{Kind: clikit.Resource, Right: clikit.NoRight}, Run: func(context.Context, Exec, []string) error {
+				calls++
+				return nil
+			}}
+			if name == "close" {
+				c.Tool = "dispatch_issue_close"
+				c.Guards = map[string]Guard{"close": func(context.Context, Exec, StepInput) error { return nil }}
+			}
+			r.Add(parent, cmd, c)
+		}
+	}
+	declarations := []tools.Declaration{{
+		Tool: "dispatch_issue_close", Right: tools.RightPerson,
+		Steps:  []tools.Step{{Name: "close", Role: tools.Main, Writes: true, BuiltFrom: "read"}},
+		Guards: []tools.Guard{{Step: "close", Description: "Check if the issue can close", ServerTwin: "close"}},
+	}}
+	run := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		getenv := func(name string) string {
+			if name != "DISPATCH_STATE_DIR" {
+				t.Errorf("Unexpected settings read of %s", name)
+				return ""
+			}
+			return dir
+		}
+		if code := Main(args, getenv, Stdio{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr}, declarations, group); code != 0 || stderr.Len() > 0 {
+			t.Fatalf("dispatch %v returned %d, stderr %q", args, code, stderr.String())
+		}
+		return stdout.String()
+	}
+	if got := run("--version"); !strings.HasPrefix(got, "dispatch ") {
+		t.Fatalf("Version output = %q", got)
+	}
+	if got := run("-h"); !strings.Contains(got, "dispatch issue close") {
+		t.Fatalf("Without a rights file, help omitted the close command: %s", got)
+	}
+	before := run("help", "--json")
+	for _, want := range []string{`"right":"person"`, `"name":"close","role":"main"`, `"built_from_read":true`, "Check if the issue can close"} {
+		if !strings.Contains(before, want) {
+			t.Errorf("Catalogue omitted %s", want)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "held-rights.json"), []byte("[]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("help"); strings.Contains(got, "dispatch issue close") || !strings.Contains(got, "1 more command needs the right person") {
+		t.Errorf("Help with no rights held: %s", got)
+	}
+	if got := run("help", "--all"); !strings.Contains(got, "dispatch issue close") {
+		t.Errorf("Unfiltered help omitted the close command: %s", got)
+	}
+	if after := run("help", "--json"); after != before {
+		t.Error("Catalogue changed after saving held rights")
+	}
+	if got := run("help", "environment"); !strings.Contains(got, "DISPATCH_URL") || !strings.Contains(got, "DISPATCH_STATE_DIR") {
+		t.Errorf("Environment help omitted settings: %s", got)
+	}
+	if got := run("completion", "bash"); !strings.Contains(got, "__dispatch") {
+		t.Error("Bash completion did not produce a dispatch script")
+	}
+	if calls != 0 {
+		t.Errorf("Help or completion ran %d operation handlers", calls)
+	}
+}
+
+func TestProgramParsesBeforeReadingSettings(t *testing.T) {
+	var stderr bytes.Buffer
+	code := Main([]string{"--unrecognized"}, func(name string) string {
+		t.Fatalf("Invalid arguments read %s", name)
+		return ""
+	}, Stdio{Stdout: io.Discard, Stderr: &stderr}, nil)
+	if code != 2 || !strings.Contains(stderr.String(), "--unrecognized") {
+		t.Fatalf("Unknown flag returned %d and %q", code, stderr.String())
+	}
+}
+
+func TestProgramFixture(t *testing.T) {
+	binary := os.Getenv("DISPATCH_FRAME_FIXTURE")
+	if binary == "" {
+		t.Skip("DISPATCH_FRAME_FIXTURE names the Bazel-built command")
+	}
+	root := t.TempDir()
+	for _, row := range []struct {
+		args   []string
+		exit   int
+		stdout string
+		stderr string
+	}{
+		{[]string{"--version"}, 0, "dispatch ", ""},
+		{[]string{"issue", "view", "--json"}, 0, "{\"key\":\"DSP-1\"}\n", ""},
+		{[]string{"issue-view"}, 2, "", "dispatch issue view"},
+	} {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.CommandContext(t.Context(), binary, row.args...)
+		cmd.Env = []string{"HOME=" + root, "DISPATCH_STATE_DIR=" + root}
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if err != nil && cmd.ProcessState == nil {
+			t.Fatalf("dispatch %v did not start: %v", row.args, err)
+		}
+		if cmd.ProcessState.ExitCode() != row.exit ||
+			(row.stdout == "" && stdout.Len() != 0 || !strings.HasPrefix(stdout.String(), row.stdout)) ||
+			(row.stderr == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), row.stderr)) {
+			t.Errorf("dispatch %v exit %d, stdout %q, stderr %q", row.args, cmd.ProcessState.ExitCode(), stdout.String(), stderr.String())
+		} else {
+			t.Logf("dispatch %v exit %d, stdout %q, stderr %q", row.args, row.exit, stdout.String(), stderr.String())
+		}
+	}
+}

@@ -60,14 +60,14 @@ func TestReadManifest(t *testing.T) {
 
 func TestInventoryProblems(t *testing.T) {
 	m := Manifest{Program: "p", Branch: "br", Leaves: []string{"a b", "a c"}, Frame: []string{"version"}}
-	if problems := inventoryProblems([]byte(`{"commands":[{"path":["a","b"]},{"path":["a","c"]},{"path":["version"]}]}`), m); len(problems) != 0 {
+	if _, problems := inspectInventory([]byte(`{"commands":[{"path":["a","b"]},{"path":["a","c"]},{"path":["version"]}]}`), m); len(problems) != 0 {
 		t.Errorf("a whole head: %q", problems)
 	}
-	problems := inventoryProblems([]byte(`{"commands":[{"path":["a","b"]},{"path":["version"]}]}`), m)
+	_, problems := inspectInventory([]byte(`{"commands":[{"path":["a","b"]},{"path":["version"]}]}`), m)
 	if len(problems) != 1 || !strings.Contains(problems[0], `"a c"`) {
 		t.Errorf("a head without a c: %q, want one problem that names it", problems)
 	}
-	if problems := inventoryProblems([]byte(`{"commands":[]}`), m); len(problems) != 1 || !strings.Contains(problems[0], "UNKNOWN") {
+	if _, problems := inspectInventory([]byte(`{"commands":[]}`), m); len(problems) != 1 || !strings.Contains(problems[0], "UNKNOWN") {
 		t.Errorf("no command rows: %q, want UNKNOWN", problems)
 	}
 }
@@ -109,11 +109,11 @@ hello
 `
 
 func TestScenarioProblems(t *testing.T) {
-	m := Manifest{Program: "p", Branch: "br", Leaves: []string{"a b"}, Frame: []string{"version"}}
+	m := Manifest{Program: "envoy", Branch: "br", Leaves: []string{"a b"}, Frame: []string{"version"}}
 	check := func(t *testing.T, script string, oldForms []string) []string {
 		dir := t.TempDir()
 		writeFiles(t, dir, map[string]string{"one.txtar": script})
-		return scenarioProblems(m, LeafScenarios{Dirs: []string{dir}, OldForms: oldForms})
+		return scenarioProblems(m, LeafScenarios{Dirs: []string{dir}, OldForms: oldForms}, nil)
 	}
 	if problems := check(t, testBlocks, []string{"a b"}); len(problems) != 0 {
 		t.Fatalf("a whole set: %q", problems)
@@ -161,9 +161,48 @@ func TestScenarioProblems(t *testing.T) {
 		}
 	})
 	t.Run("no directory", func(t *testing.T) {
-		problems := scenarioProblems(m, LeafScenarios{Dirs: []string{filepath.Join(t.TempDir(), "none")}})
+		problems := scenarioProblems(m, LeafScenarios{Dirs: []string{filepath.Join(t.TempDir(), "none")}}, nil)
 		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "UNKNOWN") }) {
 			t.Fatalf("problems %q, want UNKNOWN", problems)
 		}
 	})
+}
+
+func TestOldFormsUseManifestProgram(t *testing.T) {
+	dir := t.TempDir()
+	manifest := Manifest{Program: "dispatch", Branch: "br", Leaves: []string{"a b"}}
+	scenarios := LeafScenarios{Dirs: []string{dir}, OldForms: []string{"a b"}}
+	dispatchScript := strings.Replace(testBlocks, "envoy a b --message", "dispatch a b --message", 1)
+	writeFiles(t, dir, map[string]string{"one.txtar": dispatchScript})
+	if problems := scenarioProblems(manifest, scenarios, nil); len(problems) != 0 {
+		t.Fatalf("Dispatch migration names its new form: %q", problems)
+	}
+	writeFiles(t, dir, map[string]string{"one.txtar": testBlocks})
+	if problems := scenarioProblems(manifest, scenarios, nil); !slices.ContainsFunc(problems, func(p string) bool {
+		return strings.Contains(p, `names no "dispatch a b"`)
+	}) {
+		t.Fatalf("the Envoy form should be refused in a Dispatch manifest: %q", problems)
+	}
+}
+
+func TestCheckScenariosAssertRequests(t *testing.T) {
+	dir := t.TempDir()
+	script := strings.Replace(testBlocks, "fake-fed listener stdout", "fake-expect listener reads.json", 1)
+	script = strings.Replace(script, "envoy a b --message", "dispatch a b --message", 1)
+	writeFiles(t, dir, map[string]string{"one.txtar": script})
+	m := Manifest{Program: "dispatch", Branch: "br", Leaves: []string{"a b"}}
+	scenarios := LeafScenarios{Dirs: []string{dir}, OldForms: []string{"a b"}}
+	kinds, problems := inspectInventory([]byte(`{"commands":[{"path":["a","b"],"kind":"check"}]}`), m)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	if problems := scenarioProblems(m, scenarios, kinds); len(problems) != 0 {
+		t.Fatalf("check with exact request assertions: %q", problems)
+	}
+	kinds["a b"] = "resource"
+	if problems := scenarioProblems(m, scenarios, kinds); !slices.ContainsFunc(problems, func(p string) bool {
+		return strings.Contains(p, "neither fake-fed nor fake-idle")
+	}) {
+		t.Fatalf("a resource must show what its request feeds: %q", problems)
+	}
 }

@@ -74,10 +74,10 @@ func TestValidateNamesEachPlantedFault(t *testing.T) {
 		{"step with an unknown document", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = "/openapi"; return c }, "document"},
 		{"route in the wrong document", func(c []Declaration) []Declaration { c[2].Steps[0].Route.Document = Public; return c }, "document"},
 		{"unlisted route outside /api/v1", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = Unlisted; return c }, "document"},
-		{"final route with no path", func(c []Declaration) []Declaration {
-			c[0].Steps[0].Final = &Route{Method: "GET", Document: Public}
+		{"second final route with no path", func(c []Declaration) []Declaration {
+			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public}, {Method: "GET", Document: Public}}
 			return c
-		}, "no path"},
+		}, "final route 2"},
 		{"step with no name", func(c []Declaration) []Declaration { c[0].Steps[1].Name = ""; return c }, "no name"},
 		{"step name twice", func(c []Declaration) []Declaration { c[0].Steps[1].Name = "read-issue"; return c }, "twice"},
 		{"step with no role", func(c []Declaration) []Declaration { c[0].Steps[0].Role = ""; return c }, "role"},

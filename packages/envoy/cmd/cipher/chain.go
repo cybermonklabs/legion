@@ -144,6 +144,9 @@ func keyDirSource(dir string) signerSource {
 		}
 		id, err := readEnrollment(filepath.Join(dir, enrollmentFile), keyDirFile("the enrollment file"))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && strings.TrimSpace(clientGetenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
+				return "", nil, absent("the pane's key is for its session")
+			}
 			if reason, rerr := readTrimmed(filepath.Join(dir, enrollmentErrorFile)); rerr == nil {
 				return "", nil, fmt.Errorf("%w (%s: %s)", err, enrollmentErrorFile, reason)
 			}
@@ -421,9 +424,11 @@ func machineChainSource(revision string) signerSource {
 }
 
 var noLauncherCredential = map[string]string{
-	cipherclient.IdentityKubernetes:    "a Kubernetes identity",
-	cipherclient.IdentityOIDC:          "an OIDC token",
-	cipherclient.IdentityGitHubActions: "a GitHub Actions run",
+	cipherclient.IdentityKubernetes:    "the broker mints no launcher credential for a Kubernetes identity, so no session could be registered under it",
+	cipherclient.IdentityOIDC:          "the broker mints no launcher credential for an OIDC token, so no session could be registered under it",
+	cipherclient.IdentityGitHubActions: "the broker mints no launcher credential for a GitHub Actions run, so no session could be registered under it",
+	cipherclient.IdentityPane:          "a pane's key is a session key that its launcher enrolled, and the broker mints no launcher credential for it",
+	cipherclient.IdentityDeviceLogin:   "a device login is the launcher credential that dispatch login --device keeps in its own file, and agent-secrets trades only an identity the broker mints its own launcher credential for",
 }
 
 func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []cipherclient.Skipped, error) {
@@ -432,11 +437,11 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 
 func machineSourceAt(ctx context.Context, base cipheraddr.Address, keep bool) (cipherclient.Source, []cipherclient.Skipped, error) {
 	if kind := strings.TrimSpace(clientGetenv(cipherclient.IdentityVar)); kind != "" {
-		if what, refused := noLauncherCredential[kind]; refused {
-			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: the broker mints no launcher credential for %s, so no session could be registered under it; set %s or %s, or unset it to find this machine's identity from the broker's settings",
-				cipherclient.IdentityVar, kind, what, cipherclient.IdentityMetadata, cipherclient.IdentityPool)}
+		if why, refused := noLauncherCredential[kind]; refused {
+			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: %s; set %s or %s, or unset it to find this machine's identity from the broker's settings",
+				cipherclient.IdentityVar, kind, why, cipherclient.IdentityMetadata, cipherclient.IdentityPool)}
 		}
-		identity, err := cipherclient.MachineIdentity(clientGetenv)
+		identity, err := cipherclient.OwnKeyIdentity(clientGetenv, "agent-secrets")
 		return identity, nil, err
 	}
 	if base.Empty() {
