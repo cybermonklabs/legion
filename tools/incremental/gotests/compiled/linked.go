@@ -130,7 +130,14 @@ func threadOf(f *elf.File, symbols []elf.Symbol) int64 {
 		}
 		return int64(s.Value) - int64((size+align-1)/align*align)
 	}
-	return 0
+	// Go's own linker puts nothing else there, and leaves out the name (cmd/link/internal/ld, genelfsym).
+	switch {
+	case size != 8:
+		return 0
+	case f.Machine == elf.EM_AARCH64:
+		return 16
+	}
+	return -8
 }
 
 // under gives what stands in the program under a symbol's name. There the linker writes another dot than the assembler, and tells by an ending the
