@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,6 +42,8 @@ const failoverPort = "5432"
 const failoverLockFile = ".s.PGSQL." + failoverPort + ".lock"
 
 const failoverRoute = "/api/v1/whoami"
+
+const failoverReserve = 3
 
 const failoverWindow = ciphertoken.ProofLifespan + ciphertoken.ProofClockSkew
 
@@ -115,7 +119,8 @@ func (s *failoverServer) initdb(extra ...string) error {
 	return s.configure(append([]string{
 		"listen_addresses = ''",
 		"port = " + failoverPort,
-		"max_connections = 300",
+		"max_connections = " + strconv.Itoa(testlimits.MinServerConnections()+failoverReserve),
+		"superuser_reserved_connections = " + strconv.Itoa(failoverReserve),
 		"shared_buffers = 32MB",
 		"jit = off",
 	}, extra...)...)
