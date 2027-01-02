@@ -508,10 +508,9 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	if attempt != 1 {
 		element = bytes.Replace(element, []byte(`"attempt": 1,`), fmt.Appendf(nil, `"attempt": %d,`, attempt), 1)
 	}
-	return encodeReadAsBefore(t, element)
+	return encodeReadAsBefore(t, json.RawMessage(element))
 }
 
-// answersFirstEnvelope is the one envelope of an answer, as the answers number the ids that they hold.
 var answersFirstEnvelope = fmt.Appendf(nil, `"%032x"`, 1)
 
 func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
@@ -527,8 +526,6 @@ func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int
 	return encodeReadAsBefore(t, json.RawMessage(answer))
 }
 
-// answersRepeat is a Retry's answer where Envoy holds the message of the first attempt already: the attempt that
-// Envoy took names no envelope of its own and says that it repeats.
 func answersRepeat(answer, envelope []byte) []byte {
 	if !bytes.Contains(answer, envelope) && !bytes.Contains(answer, []byte(`"state": "queued"`)) {
 		return answer
