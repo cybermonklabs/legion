@@ -604,7 +604,6 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newOnePlaceService(t)
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
 			seedServiceText(t, service, d.artifactID, row.markdown+asking)
 			for _, kind := range onePlaceComments {
@@ -638,7 +637,6 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
 			decideParcels(t, service, d.artifactID, true)
@@ -812,7 +810,6 @@ func TestACommentOnAnOptionsLineThatAnOldPagePastesTwiceStaysOnBothCopies(t *tes
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument)
 			decideParcels(t, service, d.artifactID, true)
@@ -864,7 +861,6 @@ func TestACommentOnAChangedWordThatLeavesADecidedOptionIsAnOrphanInTheSameSettle
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument)
 			decideParcels(t, service, d.artifactID, true)

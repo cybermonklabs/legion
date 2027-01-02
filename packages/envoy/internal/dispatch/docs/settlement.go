@@ -298,6 +298,9 @@ func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleO
 	defer waited()
 	background := store.BackgroundStep{
 		Name: "settlement", Subject: st.room, Hold: -1,
+		Begin: func(ctx context.Context, tx pgx.Tx) error {
+			return st.service.hooks.nameSettlement(ctx, st.service.store.Pool, tx)
+		},
 		Opening: st.open,
 		Work: func(ctx context.Context, tx pgx.Tx) error {
 			defer tx.Rollback(ctx)
@@ -325,9 +328,6 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 	st.ledger.Discard()
 	st.ledger, st.tx = &Ledger{service: s, ownTx: true, attempt: st.ledger.attempt, pinned: true}, tx
 	ctx = withLedger(ctx, st.ledger)
-	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
-		return err
-	}
 	st.ledger.openQueue(tx)
 	owner, open, err := lockArtifactOwner(ctx, tx, st.room)
 	if err != nil {
