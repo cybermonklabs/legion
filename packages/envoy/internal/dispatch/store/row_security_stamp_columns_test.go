@@ -284,10 +284,32 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
+func readStampedRow(row pgx.Row) (stampedRow, error) {
+	var after stampedRow
+	err := row.Scan(&after.keys, &after.want, &after.value, &after.written)
+	return after, err
+}
+
+func tryStampWriteBatch(ctx context.Context, tx pgx.Tx, updateSQL, readSQL, column string, value *string) (stampedRow, error) {
+	var batch pgx.Batch
+	batch.Queue(updateSQL, value)
+	batch.Queue(readSQL, column, value)
+	results := tx.SendBatch(ctx, &batch)
+	tag, err := results.Exec()
+	if err != nil {
+		return stampedRow{}, errors.Join(err, results.Close())
+	}
+	if tag.RowsAffected() != 1 {
+		return stampedRow{}, errors.Join(errStampTried, results.Close())
+	}
+	after, err := readStampedRow(results.QueryRow())
+	return after, errors.Join(err, results.Close())
+}
+
 func everyPlace(int) bool { return true }
 
 // stampProblems writes the columns of table whose place writes picks, and names the others in left.
-func stampProblems(t *testing.T, database *Store, table string, everyColumn bool, writes func(place int) bool) (wrong, unmoved, putBack, left []string) {
+func stampProblems(t *testing.T, database *Store, table string, everyColumn bool, writes func(place int) bool, batchTrials bool) (wrong, unmoved, putBack, left []string) {
 	t.Helper()
 	ctx := t.Context()
 	metadata := rowSecurityMetadataOf(t, table)
@@ -332,11 +354,13 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if len(others) != 0 {
 			held = " t.ctid <> all(array['" + strings.Join(others, "', '") + "']::tid[])"
 		}
-		read := func(q pgx.Tx, column, kind string, value *string) (row stampedRow, err error) {
-			err = q.QueryRow(ctx, "select jsonb_build_array("+strings.Join(stored, ", ")+")::text, (select jsonb_build_array("+strings.Join(expected, ", ")+
-				") from ("+metadata.ExpectedKeys+") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::"+kind+")::text, 'null') from public."+
-				table+" t where"+held, column, value).Scan(&row.keys, &row.want, &row.value, &row.written)
-			return row, err
+		readSQL := func(kind string) string {
+			return "select jsonb_build_array(" + strings.Join(stored, ", ") + ")::text, (select jsonb_build_array(" + strings.Join(expected, ", ") +
+				") from (" + metadata.ExpectedKeys + ") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::" + kind + ")::text, 'null') from public." +
+				table + " t where" + held
+		}
+		read := func(q pgx.Tx, column, kind string, value *string) (stampedRow, error) {
+			return readStampedRow(q.QueryRow(ctx, readSQL(kind), column, value))
 		}
 
 		states := append([]string{""}, stampStates[table]...)
@@ -393,13 +417,21 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					if err != nil {
 						return err
 					}
+					updateSQL := "update public." + table + " t set " + assignment + " where" + held
+					trialReadSQL := readSQL(column.kind)
 					for _, value := range written {
 						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
-							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
-							if err != nil || tag.RowsAffected() != 1 {
-								return errors.Join(err, errStampTried)
+							var after stampedRow
+							var err error
+							if batchTrials {
+								after, err = tryStampWriteBatch(ctx, try, updateSQL, trialReadSQL, column.name, value)
+							} else {
+								tag, updateErr := try.Exec(ctx, updateSQL, value)
+								if updateErr != nil || tag.RowsAffected() != 1 {
+									return errors.Join(updateErr, errStampTried)
+								}
+								after, err = read(try, column.name, column.kind, value)
 							}
-							after, err := read(try, column.name, column.kind, value)
 							if err != nil {
 								return err
 							}
@@ -604,7 +636,7 @@ func requireWritesStamp(t *testing.T, tables []string, writes func(place int) bo
 
 	explained, elsewhere := map[string]bool{}, map[string]bool{}
 	for _, table := range tables {
-		wrong, unmoved, putBack, left := stampProblems(t, database, table, slices.Contains(triggered, table), writes)
+		wrong, unmoved, putBack, left := stampProblems(t, database, table, slices.Contains(triggered, table), writes, false)
 		for _, column := range left {
 			elsewhere[table+"."+column] = true
 		}
@@ -655,7 +687,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			named := func(problem string) bool {
 				return strings.HasPrefix(problem, removed.table+"."+removed.column+" ")
 			}
-			wrong, unmoved, _, _ := stampProblems(t, database, removed.table, false, everyPlace)
+			wrong, unmoved, _, _ := stampProblems(t, database, removed.table, false, everyPlace, true)
 			if len(wrong) != 0 || slices.ContainsFunc(unmoved, named) {
 				t.Fatalf("the whole list already leaves other keys, or keys that %s does not move: %v %v", removed.column, wrong, unmoved)
 			}
@@ -667,7 +699,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			}
 			changeRow(t, database, "create or replace trigger zz_row_security_stamp before insert or update of "+strings.Join(listed, ", ")+
 				" on public."+removed.table+" for each row execute function public."+removed.table+"_row_security_stamp()")
-			wrong, unmoved, _, _ = stampProblems(t, database, removed.table, false, everyPlace)
+			wrong, unmoved, _, _ = stampProblems(t, database, removed.table, false, everyPlace, true)
 			if !slices.ContainsFunc(slices.Concat(wrong, unmoved), named) {
 				t.Errorf("without %s in its list, %s keeps the expected keys: %v %v", removed.column, removed.table, wrong, unmoved)
 			}
