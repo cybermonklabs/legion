@@ -313,6 +313,20 @@ const blankBesideLetters = (text: string, { starts, ends }: Inside) =>
 const blankAtEnds = (text: string, { starts, ends }: Inside) =>
   (starts ? /^\S/ : /^ \S/).test(text) && (ends ? /\S$/ : /\S $/).test(text);
 
+const outerBlanks = (block: ProseMirrorNode) => {
+  const line = firstLine(block);
+  const text = line.textBetween(0, line.content.size, null, (node) =>
+    node.type.name === "hardbreak" ? "\n" : "\ufffc"
+  );
+  return [
+    text.slice(0, text.length - text.trimStart().length),
+    text.slice(text.trimEnd().length),
+  ].join("|");
+};
+
+const readsAs = (stored: ProseMirrorNode, read: ProseMirrorNode) =>
+  sameButForSpaces(stored, read) && outerBlanks(stored) === outerBlanks(read);
+
 const holdsEnds = (line: ProseMirrorNode, { before, after }: Stretch) =>
   [
     [line.firstChild, before.nodes[0]],
@@ -578,7 +592,7 @@ export class EngineHost {
     }
     const own = this.#heldBlock(block, inside);
     const [{ blocks, open }] = (yield { part, texts: [text] }) as [Read];
-    return !open && eachSame([own], plainBlocks(blocks), sameButForSpaces) ? undefined : "stored";
+    return !open && eachSame([own], plainBlocks(blocks), readsAs) ? undefined : "stored";
   }
 
   #seated(line: ProseMirrorNode, seat: Seat): ProseMirrorNode {

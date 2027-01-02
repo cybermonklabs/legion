@@ -128,7 +128,10 @@ func isPlain(node *pmdoc.Node) bool {
 	})
 }
 
-// place gives the bytes of the text in which a paragraph stands.
+func isWordLetter(char rune) bool { return char >= 128 || isLetter[char] }
+
+// place gives the bytes of the text in which a paragraph stands. A paragraph with a blank before its first
+// letter has none: the text before that letter is not known by letters.
 func (s *seats) place(index int) (span, bool) {
 	p := s.each[index]
 	if p.broken && !p.inCell || p.node.Type != "paragraph" || len(p.runs) == 0 {
@@ -143,6 +146,9 @@ func (s *seats) place(index int) (span, bool) {
 		if !isPlain(child) {
 			break
 		}
+	}
+	if before := strings.IndexFunc(p.flat[:first], isWordLetter); before > 0 && strings.ContainsAny(p.flat[:before], " \t") {
+		return span{}, false
 	}
 	letters := onlyLetters(nil, p.flat[:first])
 	letters = letters[:min(len(letters), fewLetters)]

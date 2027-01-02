@@ -419,6 +419,36 @@ describe("a stretch of a paragraph", () => {
   });
 
   test.each([
+    ["every rain", "  every rain", "line", false],
+    ["every rain", "\u00a0 every rain", "cell", false],
+    ["every rain", "every rain  ", "item", false],
+    ["every rain", "every rain\n", "cell", false],
+    ["&#x20; every rain", "  every rain", "line", true],
+    ["every rain&#x20;", "every rain ", "item", true],
+  ] as const)(
+    "as a whole paragraph is taken only if its stored text %p holds the blanks at the ends of %p: in a %s, %p",
+    (markdown, text, seat, same) => {
+      const words = text.replace("\n", "");
+      const content = [
+        { type: "text", text: words },
+        ...(words === text ? [] : [{ type: "hardbreak", attrs: { isInline: false } }]),
+      ];
+      const block = { type: "paragraph", content } as DocumentJSON;
+      const own = inside({ starts: true, ends: true, nested: true, seat, markdown, block });
+      const at = words.indexOf("rain") + 1;
+      const changes = [{ from: at, to: at, with: "the " }];
+      const next = markdown.replace("rain", "the rain");
+      for (const got of [
+        answer({ op: "upload", parts: [{ markdown: next, inside: own }] }),
+        answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }),
+      ]) {
+        expect(got.same).toBe(same);
+        if (same) expect(got.markdown).toBe(next);
+      }
+    }
+  );
+
+  test.each([
     ["in a bold run", "strong", " one two ", " one road two "],
     ["in a struck run", "strike_through", " one two ", " one road two "],
     ["in an italic run", "emphasis", " one \\*two ", " one road \\*two "],

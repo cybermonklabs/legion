@@ -167,6 +167,137 @@ var kinds = []kind{
 	{"spellings that the file would not write", "changes", func(w *writer) string {
 		return w.withBareSign([]string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)], w.beside(w.phrase()))
 	}, atPhrase(func(w *writer) string { return w.turning([]string{"*", "**", "_", "__"}[w.random.IntN(4)], w.word()) }), true},
+	{"an unusual character at the end of a paragraph", "changes", (*writer).withUnusualEnds, atUnusualEnds, false},
+	{"an unusual character at the end of a paragraph, as it was typed", "changes", (*writer).withUnusualEnds, atUnusualEnds, true},
+	{"what the file reads as the same but for spaces", "changes", (*writer).sameButForSpaces, atUnusualEnds, true},
+}
+
+// unusual are characters that Markdown writes otherwise at the beginning or the end of a paragraph, that are
+// no letters, or that a comparison of texts can take for a blank.
+var unusual = []string{
+	"&#x20;", "&#x20;&#x20;", "&#x20; ", "&#32;", "&#x9;", "&nbsp;", "\u00a0", "&#xA0; ", "\u3000", "\u2028", "\u2029", "\u2003", "\u202f",
+	"\ufeff", "&#xFEFF;", "\u200b", "\u200d", "\u00ad", "🙂", "👩‍💻", "e\u0301", "\u0301", "é", "—", "→", "“", "7", "0.", "-", "--", "+", "=", "==", "&", "&amp;",
+	`\*`, `\_`, `\~`, "\\`", `\[`, `\]`, `\<`, `\>`, `\#`, `\|`, `\\`, `\&`, `\:`, `\-`, `\+`, `\.`, "::", "(", ")", "!", "/", "<br>", "[^note]",
+}
+
+// unusualOne is an unusual character, by itself or as it stands in bold, in code or in a link.
+func (w *writer) unusualOne() string {
+	one := unusual[w.random.IntN(len(unusual))]
+	switch w.random.IntN(8) {
+	case 0:
+		return "**" + one + "**"
+	case 1:
+		return "`" + strings.NewReplacer("`", "", `\`, "").Replace(one) + " `"
+	case 2:
+		return "[" + one + "](https://example.com/" + w.word() + ")"
+	case 3:
+		return one + " " + unusual[w.random.IntN(len(unusual))]
+	}
+	return one
+}
+
+// withEnds puts two texts at the ends of some words, with a blank between or directly beside them, or in
+// one mark with them.
+func (w *writer) withEnds(before, after string) string {
+	blank := func() string { return []string{" ", " ", ""}[w.random.IntN(3)] }
+	words := w.words(2 + w.random.IntN(6))
+	if w.random.IntN(6) == 0 {
+		mark := []string{"**", "*", "~~"}[w.random.IntN(3)]
+		return mark + before + blank() + words + blank() + after + mark
+	}
+	if before != "" {
+		before += blank()
+	}
+	if after != "" {
+		after = blank() + after
+	}
+	return before + words + after
+}
+
+// placedIn makes a block of some kind of paragraphs: by themselves, in cells, in items, in a quotation or
+// in a typed block.
+func (w *writer) placedIn(one func() string) string {
+	switch w.random.IntN(6) {
+	case 0, 1:
+		return w.table(func() (string, string) { return one(), one() })
+	case 2:
+		return "- " + one() + "\n  - " + one() + "\n- " + one() + "\n\n  " + one()
+	case 3:
+		return "> " + one() + "\n>\n> " + one()
+	case 4:
+		return ":::callout{#c7 kind=\"note\" title=\"t\"}\n" + one() + "\n\n" + one() + "\n:::"
+	}
+	return one()
+}
+
+func (w *writer) withUnusualEnds() string {
+	return w.placedIn(func() string {
+		switch w.random.IntN(4) {
+		case 0:
+			return w.withEnds(w.unusualOne(), w.unusualOne())
+		case 1:
+			return w.withEnds("", w.unusualOne())
+		case 2:
+			return w.withEnds(w.unusualOne(), "")
+		}
+		return w.words(4)
+	})
+}
+
+// sameButForSpaces makes one case of each thing that the file's function of this name leaves out: blanks at
+// the ends, a mark on a blank or over the blanks beside it, a line break in code and line breaks at the end.
+func (w *writer) sameButForSpaces() string {
+	return w.placedIn(func() string {
+		words, more := w.words(2), w.words(2)
+		return []string{
+			"&#x20; " + words + " " + more, words + " " + more + " &#x20;", "&#x20;" + words, words + "&#x20;",
+			words + "** **" + more, words + "**&#x20;**" + more, "**&#x20;** " + words, words + " **&#x20;**",
+			"**" + words + "&#x20;**" + more, "**&#x20;" + words + "** " + more, "~~" + words + "&#x20;~~ " + more, "[&#x20;" + words + "](https://example.com/a) " + more, "*" + words + "&#x20;*",
+			"`" + w.word() + "&#10;" + w.word() + "` " + words, "`" + w.word() + "  " + w.word() + "` " + words, "` " + w.word() + " ` " + words, words + " ` " + w.word() + " `",
+			words + "<br>", words + " <br><br>", words + "<br> &#x20;", "<br>" + words, "**" + words + "<br>**", words + " <br>" + more,
+		}[w.random.IntN(23)]
+	})
+}
+
+// atUnusualEnds changes what stands at an end of a paragraph: it takes away one character or a few, adds one,
+// or changes the words beside it.
+func atUnusualEnds(w *writer, op string, block *pmdoc.Node, text string) []oneChange {
+	places := textblocksOf(block)
+	if op == "upload blocks" && strings.HasPrefix(text, "|") {
+		places = cellsOf(text)
+	} else if op == "upload blocks" {
+		places = nil
+		for index, from := range lineStarts(text) {
+			line := strings.TrimRight(lineOf(text, lineStarts(text), index), "\n")
+			if size := len(line) - len(strings.TrimLeft(line, "-> ")); size < len(line) && !strings.HasPrefix(line, ":::") {
+				places = append(places, span{from + size, from + len(line)})
+			}
+		}
+	}
+	if len(places) == 0 {
+		return nil
+	}
+	at := places[w.random.IntN(len(places))]
+	size := at.to - at.from
+	few := min([]int{1, 1, 2, 3, 6, 8, 12}[w.random.IntN(7)], size)
+	inner := at.from + w.random.IntN(size+1)
+	switch w.random.IntN(8) {
+	case 0:
+		return []oneChange{{at.from, at.from + few, ""}}
+	case 1:
+		return []oneChange{{at.to - few, at.to, ""}}
+	case 2:
+		return []oneChange{{at.from, at.from, w.unusualOne() + []string{" ", ""}[w.random.IntN(2)]}}
+	case 3:
+		return []oneChange{{at.to, at.to, []string{" ", ""}[w.random.IntN(2)] + w.unusualOne()}}
+	case 4:
+		return []oneChange{{at.from, at.from + few, w.unusualOne()}}
+	case 5:
+		return []oneChange{{at.to - few, at.to, w.unusualOne()}}
+	case 6:
+		return []oneChange{{at.from, at.from, w.word() + " "}, {at.to, at.to, " " + w.word()}}
+	}
+	return []oneChange{{inner, inner, w.word()}}
 }
 
 func (w *writer) around(middle string) string {
