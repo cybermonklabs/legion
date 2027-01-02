@@ -66,8 +66,10 @@ func everyVersion(int) bool { return true }
 // replay every template records the candidate's migrations, so the store first takes the candidate's
 // ways back through testrollback.Newer, as an operator runs a newer release's ways back with that
 // release's image before this release's runner; outside the replay Newer runs nothing, and the store
-// opens no session for it. A migration that a newer release keeps recorded stops the test here, where
-// the runner would refuse the store.
+// opens no session for it. Where the store then still records a migration of the newer release that
+// carries no way back, or whose way back keeps its row, the replay skips the test in Newer: no
+// operator can take that store back to this release. Any other migration that a newer release keeps
+// recorded stops the test here, where the runner would refuse the store.
 func runnerStore(t *testing.T) *Store {
 	t.Helper()
 	st := migratedStore(t)

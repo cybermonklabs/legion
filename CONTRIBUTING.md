@@ -386,7 +386,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
   The replay refuses a previous release whose `testrollback.Run` it does not recognize.
   It starts the previous daemon's `testrollback.Newer` the same way, where that release has it.
-  The tests of the ways-back runner (`internal/waysback`) give their database to `Newer` before the runner reads it: the runner refuses a database that records a migration its release lacks, so an operator runs the candidate's ways back with the candidate's image first.
+  The store's tests of the ways-back runner (`internal/waysback`) give their database to `Newer` before the runner reads it: the runner refuses a database that records a migration its release lacks, so an operator runs the candidate's ways back with the candidate's image first.
+  After those ways back, `Newer` asks whether the database still records a candidate migration for one of two causes: the migration carries no way back (`migrations.ErrNoWayBack`), or its way back keeps its `schema_version` row.
+  The replay writes each such migration and its cause beside the candidate migrations, in `.rollback-still-recorded.json`.
+  No operator can take such a database back to the previous release, so the test skips on the candidate-migrated run, with a reason that starts `rollback replay: not covered:` and names each such migration and its cause.
+  The check leaves that test, and each subtest it never ran, out as not covered only when each migration that the reason names is in that file with the same cause.
+  It prints a line for each, and a warning that names the tests, each migration and its cause, and the previous release.
+  Any other skip on the candidate-migrated run alone, and any failure there, such as the runner's refusal of a migration that a way back should have taken out, still fails the check.
   Outside the replay, `Newer` runs nothing.
   A release before the runner has no `Newer`, and the replay refuses a `Newer` it does not recognize.
 

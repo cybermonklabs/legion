@@ -1340,9 +1340,18 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	slices.Sort(names)
 	var withClone, withoutClone int
 	covered := map[string]bool{}
-	var uncovered []string
+	var uncovered, leftOut []string
+	keptItems := map[string]bool{}
 	for _, name := range names {
 		old, next := baseline.cases[name], migrated.cases[name]
+		if reason, items, ok := migrated.keptByDesign(name); ok && old != nil && old.result != "" && (next == nil || next.result == "skip" && old.result != "skip") {
+			fmt.Fprintf(out, "%s not covered: %s\n", name, reason)
+			leftOut = append(leftOut, name)
+			for _, item := range items {
+				keptItems[item] = true
+			}
+			continue
+		}
 		switch {
 		case next == nil || next.result == "":
 			problems = append(problems, fmt.Errorf("%s has no migrated result", name))
@@ -1407,6 +1416,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		problems = append(problems, errors.New(unread))
 	}
 	reportUncovered(out, uncovered)
+	reportKeptByDesign(out, release, leftOut, slices.Sorted(maps.Keys(keptItems)))
 	return errors.Join(problems...)
 }
 
@@ -1420,11 +1430,78 @@ func reportUncovered(out io.Writer, names []string) {
 	if len(names) == 1 {
 		line = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
 	}
-	if len(names) > 0 {
-		line += ": " + strings.Join(names, ", ")
+	if len(names) == 0 {
+		fmt.Fprintln(out, line)
+		return
 	}
+	warnReplay(out, line+": "+strings.Join(names, ", "))
+}
+
+// reportKeptByDesign ends the replay's output, where the comparison left out tests that skip on the
+// candidate-migrated schema (keptByDesign), with how many tests and subtests it left out, each
+// migration their database still records and its cause, the release, and their names. On GitHub
+// Actions the same words are a warning annotation of the run.
+func reportKeptByDesign(out io.Writer, release string, names, items []string) {
+	if len(names) == 0 {
+		return
+	}
+	line := fmt.Sprintf("%d previous daemon tests or subtests skip on the candidate-migrated schema, so the replay does not cover them: after the candidate's ways back their database still records %s, which no operator can take back to %s: %s",
+		len(names), strings.Join(items, ", "), release, strings.Join(names, ", "))
+	if len(names) == 1 {
+		line = fmt.Sprintf("1 previous daemon test or subtest skips on the candidate-migrated schema, so the replay does not cover it: after the candidate's ways back its database still records %s, which no operator can take back to %s: %s",
+			strings.Join(items, ", "), release, names[0])
+	}
+	warnReplay(out, line)
+}
+
+// warnReplay writes line to the replay's output and, on GitHub Actions, as a warning annotation of
+// the run.
+func warnReplay(out io.Writer, line string) {
 	fmt.Fprintln(out, line)
-	if len(names) > 0 && os.Getenv("GITHUB_ACTIONS") == "true" {
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(out, "::warning title=Daemon rollback replay::%s\n", strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(line))
 	}
+}
+
+// replayNotCoveredLine matches the line of a skip by rollbackReplayNewer: the test's file and line,
+// then the skip's reason.
+var replayNotCoveredLine = regexp.MustCompile(`^ +\S+\.go:[0-9]+: ` + regexp.QuoteMeta(replayNotCovered) + `(.+)$`)
+
+// keptByDesign returns the reason for which rollbackReplayNewer skipped name on this run, and each
+// migration it names as "<name> (<cause>)". A test that ran must have skipped with that reason itself;
+// a subtest that never ran takes it from the nearest test above it that ran. Each migration the reason
+// names must be one of stillRecorded, with the same cause: no other skip is left out.
+func (suite replaySuite) keptByDesign(name string) (string, []string, bool) {
+	test := suite.cases[name]
+	for test == nil {
+		slash := strings.LastIndex(name, "/")
+		if slash < 0 {
+			return "", nil, false
+		}
+		name = name[:slash]
+		test = suite.cases[name]
+	}
+	if test.result != "skip" {
+		return "", nil, false
+	}
+	for _, line := range test.lines {
+		match := replayNotCoveredLine.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		list, found := strings.CutPrefix(match[1], replayStillRecords)
+		list, ended := strings.CutSuffix(list, replayRefused)
+		if !found || !ended {
+			return "", nil, false
+		}
+		items := strings.Split(list, ", ")
+		for _, item := range items {
+			migration, _, _ := strings.Cut(item, " (")
+			if cause, kept := suite.stillRecorded[migration]; !kept || item != migration+" ("+cause+")" {
+				return "", nil, false
+			}
+		}
+		return match[1], items, true
+	}
+	return "", nil, false
 }
