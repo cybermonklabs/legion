@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
+import { sessionMoveReservationMethod } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
 import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
@@ -611,9 +611,9 @@ export async function runDispatchCli(
       : programWithoutPlugin(program);
   const privateReservation =
     parsed.tool === "dispatch_api" &&
-    parsed.args["method"] === "POST" &&
     typeof parsed.args["path"] === "string" &&
-    isSessionMoveAPIPath(parsed.args["path"]);
+    parsed.args["method"] !== undefined &&
+    parsed.args["method"] === sessionMoveReservationMethod(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({

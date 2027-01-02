@@ -244,7 +244,7 @@ Two settings drive it, each read once at boot:
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) is above it, so every release that Dispatch may be rolled back to reads delta rows.
 A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.
