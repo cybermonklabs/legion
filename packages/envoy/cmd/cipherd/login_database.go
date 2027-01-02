@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/signin"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -44,7 +45,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		}
 		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
 	}
-	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
+	opts, err := signin.Options(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}

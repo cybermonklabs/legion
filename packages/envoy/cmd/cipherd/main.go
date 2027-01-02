@@ -45,7 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -79,6 +78,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/signin"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -851,13 +851,13 @@ func fatal(err error) {
 }
 
 // openStore opens the broker's database as cfg says, signing each new connection in with the
-// minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
+// minter signin.Options answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
 // this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, after-restore,
 // issuer-keys, policy-head and policy-addresses subcommands must not. All nine open the store here,
 // so each subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
-	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
+	opts, err := signin.Options(ctx, cfg.DatabaseIAM)
 	if err != nil {
 		return nil, err
 	}
@@ -866,25 +866,6 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
 	return st, nil
-}
-
-func signInOptions(ctx context.Context, iam bool) ([]store.Option, error) {
-	mint, err := databaseSignIn(ctx, iam)
-	if err != nil || mint == nil {
-		return nil, err
-	}
-	return []store.Option{store.WithTokenMinter(mint)}, nil
-}
-
-func databaseSignIn(ctx context.Context, iam bool) (store.TokenMinter, error) {
-	if !iam {
-		return nil, nil
-	}
-	awsCfg, err := awssdk.LoadConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load the AWS configuration: %w", err)
-	}
-	return rdsAuthTokens(awsCfg)
 }
 
 // refusePortZeroPublicURLInProduction refuses a BROKER_PUBLIC_URL whose port is 0
