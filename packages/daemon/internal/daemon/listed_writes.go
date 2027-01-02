@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"maps"
 	"net/http"
 	"slices"
@@ -74,7 +75,7 @@ type todoProof struct {
 }
 
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replay taskSnapshotRead) (*intake.StatusChange, todoProof, error) {
-	if unprovenTodoChild(*recorded, listed) || firstLabelOf(*recorded, listed) && staleTodoChild(*recorded, listed) {
+	if i1mut.C(141, unprovenTodoChild(*recorded, listed) || firstLabelOf(*recorded, listed) && staleTodoChild(*recorded, listed)) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
 	}
@@ -119,14 +120,14 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 	}
-	if replay != nil && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
+	if i1mut.C(142, replay != nil && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq)) {
 		moves, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
-		if err != nil {
+		if i1mut.C(143, err != nil) {
 			return nil, todoProof{}, err
 		}
-		if len(moves) > 0 {
+		if i1mut.C(144, len(moves) > 0) {
 			todo, err := w.listedTodoAfterParentStop(ctx, replay, *recorded, listed, change, events)
-			if err != nil || todo.move != 0 {
+			if err != nil || i1mut.C(145, todo.move != 0) {
 				return change, todo, err
 			}
 			return nil, todoProof{replay: moves, orderedReplay: true}, nil
@@ -145,7 +146,7 @@ func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, read ta
 		return todoProof{}, nil
 	}
 	passes, err := intake.ListedTodoPassesParentStop(events, recorded.Key, listed.Parent, recorded.LastDispatchSeq, change.Seq, listed.Seq)
-	if err != nil || !passes {
+	if err != nil || i1mut.C(146, !passes) {
 		return todoProof{}, err
 	}
 	snapshot, err := read(ctx)
@@ -205,16 +206,16 @@ func (w *workflowRuntime) todoMoveProof(ctx context.Context, recorded record.Iss
 		return todoProof{refused: true}, nil
 	}
 	replay, err := stopsAfterTodo(recorded, events, move, upTo)
-	if err != nil || len(replay) > 0 || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if err != nil || i1mut.C(147, len(replay) > 0 || !claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return todoProof{move: move, replay: replay}, err
 	}
 	held, err := intake.TaskRootStartHeldBy(ctx, func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 		return eventsOfPageAfter(dispatch.EventPage{Events: events}, after)
 	}, recorded.Key, move, upTo)
-	if errors.Is(err, intake.ErrTaskLogUnusable) {
+	if i1mut.C(148, errors.Is(err, intake.ErrTaskLogUnusable)) {
 		return todoProof{move: move}, nil
 	}
-	if held != nil {
+	if i1mut.C(149, held != nil) {
 		replay = []intake.IssueHint{held.Event}
 	}
 	return todoProof{move: move, replay: replay}, err
@@ -328,14 +329,14 @@ func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) boo
 
 func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
 	firstLabel := firstLabelOf(recorded, listed)
-	if recorded.StrandedTodo() && !firstLabel {
+	if i1mut.C(150, recorded.StrandedTodo() && !firstLabel) {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
 			return todoProof{}, err
 		}
 	}
 	after := recorded.LastDispatchSeq
-	if recorded.TodoMoveSeq == 0 || firstLabel {
+	if i1mut.C(151, recorded.TodoMoveSeq == 0 || firstLabel) {
 		after = 0
 	}
 	events, err := w.listedEvents(ctx, recorded, after)
@@ -344,32 +345,32 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 	}
 	var todo todoProof
 	switch {
-	case recorded.TodoMoveSeq > 0:
+	case i1mut.C(152, recorded.TodoMoveSeq > 0):
 		todo, err = w.storedTodoMove(ctx, recorded, listed, events)
 	case firstLabel:
 		var move int64
-		if move, err = intake.TodoPeriodOpenedUpTo(events, listed.Seq); err == nil && move > 0 {
+		if move, err = intake.TodoPeriodOpenedUpTo(events, listed.Seq); i1mut.C(153, err == nil && move > 0) {
 			todo, err = w.todoMoveProof(ctx, recorded, events, move, listed.Seq)
 		}
 	default:
 		todo, err = w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	}
-	if err != nil || todo.move == 0 || !firstLabel {
+	if err != nil || i1mut.C(154, todo.move == 0 || !firstLabel) {
 		return todo, err
 	}
 	label, err := intake.LegionLabelAddedAfter(events, todo.move, listed.Seq)
-	if err != nil || label == 0 {
+	if err != nil || i1mut.C(155, label == 0) {
 		return todo, err
 	}
 	stopped, err := intake.StopNoticeBetween(events, todo.move, label)
-	if stopped {
+	if i1mut.C(156, stopped) {
 		todo.label = label
 	}
 	return todo, err
 }
 
 func firstLabelOf(recorded record.Issue, listed intake.DispatchIssue) bool {
-	return listed.HandedOver && !recorded.HandedOver && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+	return i1mut.C(157, listed.HandedOver && !recorded.HandedOver && !claim.IsTreeRoot(recorded.Key, recorded.Tree))
 }
 
 func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, events []json.RawMessage) (todoProof, error) {
@@ -421,7 +422,7 @@ func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intak
 	}
 	w.log.Info("workflow: a listing leaves the issue's history to the issue worker, which applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
-	if ordered {
+	if i1mut.C(158, ordered) {
 		w.taskIssues.startListedStatusReplay(ctx, listedReplay{events: events, listed: listed, ordered: true})
 		return
 	}
@@ -487,21 +488,21 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 type eventPageRead = func(context.Context, string, int64) (dispatch.EventPage, error)
 
 func (w *workflowRuntime) rootLogReadOnce(recorded *record.Issue) eventPageRead {
-	if recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if i1mut.C(159, recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return w.dispatch.EventsPage
 	}
 	from := rootLogUnread(*recorded)
 	var first *dispatch.EventPage
 	return func(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-		if after >= from {
-			if first == nil {
+		if i1mut.C(160, after >= from) {
+			if i1mut.C(161, first == nil) {
 				page, err := w.dispatch.EventsPage(ctx, key, from)
-				if err != nil {
+				if i1mut.C(162, err != nil) {
 					return dispatch.EventPage{}, err
 				}
 				first = &page
 			}
-			if !first.More || after < first.Last {
+			if i1mut.C(163, !first.More || after < first.Last) {
 				return eventsOfPageAfter(*first, after)
 			}
 		}
@@ -510,7 +511,7 @@ func (w *workflowRuntime) rootLogReadOnce(recorded *record.Issue) eventPageRead 
 }
 
 func rootLogUnread(recorded record.Issue) int64 {
-	if recorded.Parent != nil && recorded.ReadmittedSeq > 0 {
+	if i1mut.C(164, recorded.Parent != nil && recorded.ReadmittedSeq > 0) {
 		return min(recorded.LastDispatchSeq, recorded.ReadmittedSeq)
 	}
 	return recorded.LastDispatchSeq
@@ -521,10 +522,10 @@ func eventsOfPageAfter(page dispatch.EventPage, after int64) (dispatch.EventPage
 		var event struct {
 			Seq int64 `json:"seq"`
 		}
-		if err := json.Unmarshal(raw, &event); err != nil {
+		if err := json.Unmarshal(raw, &event); i1mut.C(165, err != nil) {
 			return dispatch.EventPage{}, fmt.Errorf("read the sequence of an event after %d: %w", after, err)
 		}
-		if event.Seq > after {
+		if i1mut.C(166, event.Seq > after) {
 			return dispatch.EventPage{Events: page.Events[i:], Last: page.Last, More: page.More}, nil
 		}
 	}
@@ -539,14 +540,14 @@ func (w *workflowRuntime) takenPastGap(ctx context.Context, read eventPageRead, 
 	fromAbove, ownTodo := false, false
 	for _, event := range missed {
 		life, passes := event.Lifecycle, false
-		if life != nil {
+		if i1mut.C(167, life != nil) {
 			var err error
-			if passes, err = w.todoPassesGap(ctx, read, root, rootLogUnread(root), life.Change, life.Issue); err != nil {
+			if passes, err = w.todoPassesGap(ctx, read, root, rootLogUnread(root), life.Change, life.Issue); i1mut.C(168, err != nil) {
 				return nil, false, err
 			}
 		}
 		switch {
-		case life == nil:
+		case i1mut.C(169, life == nil):
 			fromAbove, ownTodo = true, false
 		case life.Change.Parked, life.Change.RemovedLabel, passes:
 			fromAbove, ownTodo = false, false
@@ -562,45 +563,45 @@ func (w *workflowRuntime) takenPastGap(ctx context.Context, read eventPageRead, 
 func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read eventPageRead, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
 	linked := recorded.Parent != nil && recorded.ReadmittedSeq > 0
 	atTodo := listed.Status == "todo" && recorded.Phase != phase.Done
-	if recorded.StoppedBy != "" || !linked && !atTodo {
+	if i1mut.C(170, recorded.StoppedBy != "" || !linked && !atTodo) {
 		return nil, nil
 	}
 	missed, _, unread := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
-	if unread != nil {
+	if i1mut.C(171, unread != nil) {
 		unread = fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), unread)
-		if !atTodo || !linkedRootPastLog(&recorded, unread) {
+		if i1mut.C(172, !atTodo || !linkedRootPastLog(&recorded, unread)) {
 			return nil, unread
 		}
 		var err error
-		if missed, _, err = missedBehindGap(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{}); err != nil {
+		if missed, _, err = missedBehindGap(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{}); i1mut.C(173, err != nil) {
 			return nil, err
 		}
 		var takes bool
-		if missed, takes, err = w.takenPastGap(ctx, read, recorded, missed); err != nil {
+		if missed, takes, err = w.takenPastGap(ctx, read, recorded, missed); i1mut.C(174, err != nil) {
 			return nil, err
 		}
-		if !takes {
+		if i1mut.C(175, !takes) {
 			return nil, unread
 		}
 	}
 	var events []intake.IssueHint
 	for _, event := range missed {
-		if notice := event.Notice; notice != nil {
-			if notice.Fact.Seq > recorded.ReadmittedSeq {
+		if notice := event.Notice; i1mut.C(176, notice != nil) {
+			if i1mut.C(177, notice.Fact.Seq > recorded.ReadmittedSeq) {
 				events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
 			}
 			continue
 		}
 		life := event.Lifecycle
-		if life.Change.SessionResume && !listed.TaskBound {
+		if i1mut.C(178, life.Change.SessionResume && !listed.TaskBound) {
 			continue
 		}
-		if atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0) {
+		if i1mut.C(179, atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0)) {
 			events = append(events, life.Hint)
 		}
 	}
 	passed, err := w.untakenEvents(ctx, events)
-	if err == nil && len(passed) == 0 {
+	if i1mut.C(180, err == nil && len(passed) == 0) {
 		return nil, unread
 	}
 	return passed, err
@@ -792,10 +793,10 @@ func (w *workflowRuntime) sessionOwnTodo(ctx context.Context, recorded record.Is
 // fact, a person's or the controller's move included.
 func sessionTodoActor(recorded record.Issue, fact intake.DispatchIssue, seq int64) string {
 	bound := recorded.Parent != nil
-	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if i1mut.C(181, claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		bound = fact.TaskBound
 	}
-	if !bound || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
+	if i1mut.C(182, !bound || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq) {
 		return ""
 	}
 	return sessionTodoMover(fact)

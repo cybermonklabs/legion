@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -110,7 +111,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 		}
 	}
 	for _, key := range recorded {
-		if _, seen := places.parents[key]; !seen {
+		if _, seen := places.parents[key]; i1mut.C(361, !seen) {
 			joined = append(joined, key)
 		}
 	}

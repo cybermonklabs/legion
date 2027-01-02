@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"slices"
 	"strings"
 	"time"
@@ -96,12 +97,12 @@ func WithClearedStop(ctx context.Context, cleared func(string) bool) context.Con
 // StopCleared reports whether the task custody write of this fact cleared the stop of key.
 func StopCleared(ctx context.Context, key string) bool {
 	cleared, ok := ctx.Value(clearedStopKey{}).(func(string) bool)
-	return ok && cleared(key)
+	return i1mut.C(345, ok && cleared(key))
 }
 
 func taskStopMarked(ctx context.Context, key string) bool {
 	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
-	return ok && marked(key)
+	return i1mut.C(346, ok && marked(key))
 }
 
 // fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
@@ -1403,7 +1404,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
 		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
 		closed := ClosedHere(*issue) && issue.Behind(fact.Seq)
-		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if i1mut.C(347, claim.IsTreeRoot(issue.Key, issue.Tree)) {
 			closed = issue.Phase == phase.Done && issue.Status == record.DoneStatus
 		}
 		return intake.Result{Unspent: reach == stopShownDone && !held && closed && !checked}, nil
@@ -1412,7 +1413,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, unsequencedStop(fact)
 	}
 	claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
-	if err != nil || !claimed && !noticeEndsReadmission(*issue, fact) {
+	if err != nil || i1mut.C(348, !claimed && !noticeEndsReadmission(*issue, fact)) {
 		return intake.Result{}, err
 	}
 	if held {
@@ -1433,7 +1434,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 // earlier stop, and only the notice's own sequence tells that the stop came after the todo that has
 // started the root since.
 func noticeEndsReadmission(issue record.Issue, fact intake.StopReached) bool {
-	return issue.StoppedBy == "" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.ReadmittedSeq > 0 && fact.Seq > issue.ReadmittedSeq
+	return i1mut.C(349, issue.StoppedBy == "" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.ReadmittedSeq > 0 && fact.Seq > issue.ReadmittedSeq)
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {

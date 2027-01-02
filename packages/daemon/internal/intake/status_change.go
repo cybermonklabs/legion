@@ -3,6 +3,7 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -248,9 +249,9 @@ func LegionLabelAddedAfter(events []json.RawMessage, after, upTo int64) (int64, 
 		}
 		labeled := dispatch.CarriesLegionLabel(event.Labels)
 		switch {
-		case !labeled:
+		case i1mut.C(343, !labeled):
 			added = 0
-		case !carried && event.Seq > after:
+		case i1mut.C(344, !carried && event.Seq > after):
 			added = event.Seq
 		}
 		carried = labeled

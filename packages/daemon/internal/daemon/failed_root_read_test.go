@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -153,7 +154,10 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 		if i%failedReadParts != part-1 {
 			continue
 		}
-		for _, read := range []string{"a listing", "a restart"} {
+		for ri, read := range []string{"a listing", "a restart"} {
+			if os.Getenv("I1_ROW") != fmt.Sprintf("F.%s.%d.%d", edit.name, i, ri) {
+				continue
+			}
 			t.Run(history.name+", by "+read, func(t *testing.T) {
 				t.Parallel()
 				listedOnce := func(fails int64, shown func(listedEnd) bool) (end listedEnd, reads int64) {
