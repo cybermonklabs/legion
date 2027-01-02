@@ -216,8 +216,13 @@ The six share one module, which pins their dependency versions, and one image; t
   Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
   Until then no call decides by that list, unless the entry is a mere renewal.
   A loss is noted in the session's record before the list goes on, so a stop between two writes can tell a loss twice and never hides one.
+  A call that settles a list reads the copy before the record, so a slow one can hold an older copy beside a newer record.
+  Before it writes such a record it therefore reads the copy once more, unless it has written the copy itself, and begins anew where the copy has changed.
+  It does the same after a write of the record that another replica can have made with the same bytes.
+  A call that goes by the last finished list, such as a receipt, reads the record before the copy instead.
   Whoever takes up an entry that somebody else has left unfinished writes that into the copy first, so of two calls at once only one notes its loss.
   A call that goes on with its own entry after another write of the record does the same, so it leaves the record alone where somebody else has finished that entry meanwhile.
+  Its answer then names the gap that they have noted for the entry, as if the call had noted it itself.
   The write that notes it also names what was lost: the new identity of a store, or in `noted_list_lost` and `noted_list_again` the number of the list.
   So a call that has read the older copy at the same moment finds the loss noted, brings the copy up to date and tells nothing; a lost `base` that a program names comes with a gap at each call all the same.
   A number of a store counts only under the identity of the store under which it was read.
@@ -277,6 +282,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The caller's names keep that as `led`, and a name that leads here leaves the record only after it, since nothing can prove it once the replaced session's list has ended.
   Only a name for which 1,000 newer ones leave no room goes without it.
   A page doesn't wait for that write.
+  Where the log's leader answers that it does not hold a handover of this log, the minute for which own mail waits counts from the `since` in the copy of that handover, so the page goes out.
+  Once such a page is built, the service settles the replaced session.
+  That writes the handover back where fan-out's place has reached its number and fan-out's row for the session does not name it, so fan-out has gone past it without reading it.
+  Where fan-out has read it, or has not come that far, this writes nothing.
+  It has a second at most and decides nothing about the page.
+  An operator's report names the same time and writes nothing.
   The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   The word `member` of a session's rights says whether its person sees every public project, and without that word the session counts as one of a person who sees only some.
@@ -444,6 +455,12 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
+
+- `internal/redact/credentials` finds the credentials in a text that a writer publishes or records: the result lines that Dispatch answers for a check, a recorded result's and ci's (`internal/dispatch/api/core/checkkit`), and the command that a release of the secrets broker records (`internal/cipher/requests`).
+  It runs gitleaks' default rules and the rules of its own `credentials.toml` through the gitleaks engine, and reads curl's options in Go, so it also finds a secret of no fixed form, such as a password in a URL, a value assigned to a name that holds a secret or a curl cookie.
+  That costs about the findings times the text, so it reads at most the first 4 KiB of a text (`ScanBytes`) and hides the rest.
+  `internal/credentialform` differs in what it finds and where it runs: it holds the fixed forms of the tokens that Legion and its vendors issue, imports the standard library alone, and masks them in each line of the listener's, Dispatch's and the broker's logs, at a cost that every line can bear.
+  It cannot find a secret that no form names, so each writer that runs the detector applies both.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
@@ -850,6 +867,14 @@ The six share one module, which pins their dependency versions, and one image; t
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.
   Whether an ask is open is asked in three ways, by its row, by its node or by both, and each list keeps its own: one test for all would change answers while two builds run.
 
+- Who follows the thread of a comment, and who left it, is read from the `followed_by` links of the thread's first comment alone (`recipients.ThreadFollows`).
+  The newest link to a session decides: it is asserted where the session follows, and not where it left.
+  A comment that the session writes in the thread after it left ends that leave: the session gets replies again, and its newest link still says that it left.
+  A session that only wrote in the thread has no link.
+  A follow and a leave are still stored in `comment_thread_follows` alone, and the trigger `comment_thread_follows_link` gives each write of that table its link before the commit, because the release before reads only the table.
+  The link takes its actor from the event `thread.follower_added` or `thread.follower_removed` of the same transaction, so a write of the table without that event fails.
+  A link to a follower does not change the revision of a comment, and changes that of an ask.
+
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
 
@@ -879,6 +904,9 @@ The six share one module, which pins their dependency versions, and one image; t
 - Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
   So the answers of that agent close to them.
   The settings for new issues name such an agent to them where a login of it names a project of theirs (`access.AddressedSessionClause`).
+  To such an agent they may write too, and they read the threads that they wrote in, answers included.
+  In the conversation with their own agent, they also read what another agent wrote that they may write to.
+  In both, a message that stands in a project that they do not see stays closed to them (`access.DirectProjectClause`).
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -887,6 +915,29 @@ The six share one module, which pins their dependency versions, and one image; t
 - `internal/dispatch/asks/routes` answers the requests for asks.
   It holds no SQL and no handle on the database: it calls `asks` and the use cases, and takes from the web server, through one interface (`Kit`), what a request and its caller are, and whether that caller may read the ask that a write names.
   `api`'s table of routes still names each of these routes, who may call it and what it answers, so the tests that walk that table hold them too.
+
+- `dispatch ask` has a new question compared with earlier answers before the question exists (`internal/dispatch/asks/compare`), because a person must not get a repeat first and see it withdrawn later.
+  The comparison is a dry run of the create: the same route with `dry_run=true`, which answers the verdict and opens nothing.
+  The model needs seconds, so the request stays open for up to 15 and holds no database connection meanwhile, and it ends with its caller or with the server.
+  Its time is measured apart from the creates, since it is the model's and not the route's.
+  The command refuses a likely repeat, and the create does not: a create that refused a late result would stop a question after the command had given up waiting.
+  So nothing that a create says of its comparison makes it fail, and a program that calls the API without a comparison creates questions as before.
+  The create fixes the outcome in its own transaction, and a verdict that comes after it changes nothing.
+  Only an answer that the person gave themselves refuses a question: an agent's record of what a person meant would else stop the very question that could correct it.
+  The package finds nothing and judges nothing itself, because a subject imports neither the search nor `internal/dispatch/reviewer`.
+  `api/core/conversationkit` gives it the model, and the server gives it the search when it starts, since `api/core` stands below `api/search`.
+  It keeps one row for each question that the command sends in `near_copy_checks`, beside the checks of new issues, so that one query counts both checks by one set of words.
+  A refused question stands nowhere else, so a refusal whose row cannot be written is none.
+  `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
+
+- The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.
+  Its time therefore grows with the project's answered questions.
+  One such read runs at a time in a server process, since several slow the creates beside them, and a comparison whose read gets no turn soon is not made.
+
+- `internal/dispatch/reviewer` holds each call that asks a model about one record: Rewrite, Define, and the comparison's `Settle`.
+  `Settle` sends exactly the request whose error rates were measured, with no effort, no thinking and no cache mark, and it asks for one reply.
+  Its model group is its own, so that a change of Rewrite's model changes no refusal.
+  A change of its prompt, of its cuts, of what `internal/dispatch/credentialtext` replaces or of the number of earlier questions needs a new measurement.
 
 - A change that no single subject can make is a use case (`internal/dispatch/usecases`).
   It opens the transaction and takes the owner's lock, or runs under its caller's where the change is a part of a larger one, as the asks of a closing issue are.
@@ -1080,6 +1131,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The list asks which agents its reader sees in its own transaction, since many lists that each waited for a second pooled connection could wait for each other.
   After a question that fails, the list asks no more, and it hides every agent that it has no answer about, except the reader itself.
 
+- An unpaged issue list of 4,000 issues or more writes its first 50 issues early, since its readers wait for its first byte.
+  The list of one priority does so only from 12,000 issues, since its readers wait for its last byte and the early block costs it one more planning of the statement that reads the values beside the issues.
+  A list whose first block holds 500 issues or more encodes and compresses each of its blocks in two or three parts at one time, and its handler waits for all of them before it writes, so an issue of the first block that does not encode is still refused before the first byte.
+  A list takes at most three CPUs at one time, so that it leaves most of production's to other requests.
+  The last block gives the list's connection back before its parts start.
+  The parts join into one gzip member (`wirekit.GzipMember`), since a browser ignores what follows the first one.
+
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
@@ -1110,7 +1168,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
   The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
-  A block can still have both rows of its own: one that an earlier build wrote, and one that is written together with its document.
+  A block can still have both rows of its own: one that an earlier build wrote, and one whose document had no node when the block was written, as in the backfill, which writes the blocks before the documents.
   This rests on two of these rules: a document never changes its project, and it cannot be reserved for its author.
   A change that breaks one of the two first writes the rows of that document's blocks.
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
@@ -1136,6 +1194,14 @@ The six share one module, which pins their dependency versions, and one image; t
   `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
+
+- `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
+  The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
+  In the servers' Go code, only `internal/dispatch/graphstore` adds rows to the table, and each of its writes ends in one conflict clause, `repeatKey`.
+  The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
+  A write that names one fails on each database that does not have it.
+  The trigger on `comment_thread_follows` adds rows as well.
+  It has no conflict clause, and first looks whether the link stands.
 
 - A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
   The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
@@ -1471,7 +1537,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
-  An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
+  An `/api/v1` address that no route serves answers `410 API_V1_ENDED`.
+  The answer names what took the address's place: the route that the file of the same method and path in `ended/` names, or the one in `going/` once that route is served.
+  Where that file names `none` or a successor `for programs:`, the answer names the list of the routes alone.
+  In every other case it names the same path under `/api/v2` where a route serves it, unless a word stands where the route takes the id of an issue, a project, an artifact, an ask, a comment or a message, and otherwise the list alone.
+  It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
@@ -2001,13 +2071,13 @@ The six share one module, which pins their dependency versions, and one image; t
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
-  Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.
+  Where the time of its reads is over, only the first repository gets a retry time, so failing repositories cannot keep the others out.
   Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.
-  The read that a project's setup makes stores no retry time, so the next pass tries again a repository that the App did not see yet.
+  The read that a project's setup makes stores no retry time and leaves one that a pass stored, so the next pass tries again a repository that the App did not see yet, unless an earlier refusal still makes it wait.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and the first batch of its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
   Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
-  They need no answer of GitHub, so a repository that the App has lost still gets them.
+  They need no answer of GitHub and have a time of their own after the reads, so a repository that the App has lost still gets them, and reads that hang do not hold them back.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   The partitions of `meaning_vectors` are the exception: after the other freezes, the same pass vacuums each of them, with index cleanup, whose freeze is due or whose dead rows autovacuum leaves for too long.
@@ -2029,6 +2099,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
   Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.
+  The same holds for the lines of the report on the search indexes (`search.RunSearchIndexReport`).
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
@@ -2544,7 +2615,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An operator's gap is recorded before the purge and does not prove that the purge succeeded, so its range counts as lost only when all of it lies before the first message of the stream.
   The receipts count as covered up to the time that the broker gave with the end of their stream, because every receipt up to that end is committed: a later receipt does not move that time in the same pass.
 
-- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_budget.go`).
+- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_limits.go`).
   GitHub keeps two counters for one limit, and its answers, `GET /rate_limit` included, can name the lower one for many minutes, so the pass goes by the higher one although the newest answer named less.
   A count that is good for 1 minute alone would end whole passes for that reason, and the lost objects of a long outage would come late.
   An older count hides more of what other callers have sent since, and no stop can bound that, so the promise is about the count that is known and not about GitHub's own.
@@ -3955,6 +4026,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
+  That question alone decides, so a limited member gets the history of an agent of their own, as they get its live view.
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
   Access can end while the agent answers, so a page of history and a stop ask once more after the request to the agent, whether it answered or not, with the caller's projects read again (`ViewerAfterWait`).
   A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
@@ -3997,11 +4069,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
   On the same condition, a frame leaves out the `attempt` of a `step.recorded`, because the listener cannot count the runs that the session sees.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
+  Dispatch's event lists and its live socket leave out the entry of each holder that the reader does not see, so a role that only such an agent holds reads as vacant there, as in the reads of the holders.
+  The event stores one holder for each role, so a role with a hidden holder and a visible one can have no holder in the event, while the reads name the visible one.
   A session that a post's own text or address names stays.
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title, directory or token, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
   `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.
   An answer of that API names an agent by its id and its kind to every reader of what it wrote, and one layer of the route table takes the `origin` and the `project` of an agent that the reader does not see out of the encoded answer, and the id, the name and the scopes of its token out of an `act` (`hideAgentOrigins`, `internal/dispatch/api/actor_origins.go`).
-  The Legion daemon of a project is the exception, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
+  The reads that list who holds or held a role of an issue (`role-holder-set`, `role-holder-session-set`, `runs` and `collaborators`, and the v1 forms) leave out each agent that the reader does not see (`SessionHidden`, `internal/dispatch/api/core/actor_origins.go`).
+  The list of one session per role is made from the rest, so a role that only such an agent holds reads as vacant.
+  The comment about a send that reached no holder of its role gives a cause only in Dispatch's own words, and points to the server's log for any other (`rolesend.Account.Own`), because everybody who reads the issue reads it, and a text of Envoy, of the listener or of a failed try can name the agent that holds the role.
+  The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
   A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
@@ -4075,6 +4152,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The recipients that a write's answer names follow what its caller may see, also when the write is sent again (`recipientsShown`, `internal/dispatch/api/core/write_recipients.go`): an agent or a role that the caller does not see is left out, and one that the caller's own comment or message is addressed to stays, without a `session_id`.
   A notice that Dispatch writes within that write is not the caller's own, so a recipient of it that the caller does not see is left out too.
+  An agent whose person may not see the item's project gets no copy (`access.CopiesOutOfSight`), so the answer does not name it among the followers, and a role that it holds reads `will_keep`, without a `session_id`.
   Which sessions get a copy does not depend on that answer.
 
 - A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
@@ -4271,6 +4349,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
   A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
+  A read passes over a copy whose outcome the store keeps and cannot read in the same way: three spoiled values, or a block that the stream's leader cannot open.
   So all replicas of the role service run releases with the same fields of the outcome.
   A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 
