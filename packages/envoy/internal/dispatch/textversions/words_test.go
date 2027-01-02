@@ -196,3 +196,38 @@ func TestANewTitleStartsAVersionOfAnIssueWhoseLogLacksItsStart(t *testing.T) {
 		t.Errorf("after the new title the versions have the titles %q, want %q: no title for the one before, which nothing holds", got, want)
 	}
 }
+
+func TestTheReReadNeedsNoStoredWords(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	textversionstest.DropStoredWords(t, database)
+	broker := events.NewBroker()
+	horizon := events.NewHorizon(database.Pool)
+	long := longCommentBody()
+	message := writePost(t, database, broker, kindMessage, long)
+	correctPost(t, database, broker, kindMessage, message.id, "Can the rotation wait for Friday?", false)
+	older := testFiller(database, horizon, io.Discard)
+	older.rules = &rulesVersion1
+
+	for _, fill := range []struct {
+		of     string
+		by     *filler
+		source string
+	}{{"rules version 1", older, bodyFromRow}, {"this build", testFiller(database, horizon, io.Discard), bodyFromHistory}} {
+		if err := fill.by.toHorizon(t.Context()); err != nil {
+			t.Fatalf("a fill of %s: %v", fill.of, err)
+		}
+		var source string
+		var whole bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select v.body_from, v.search = search_vector('', search_text($2)) and `+store.TextVersionWords("v")+` = $2
+			  from search_text_versions v where v.event_id = $1`, message.event, long).Scan(&source, &whole); err != nil {
+			t.Fatalf("read the message's first version: %v", err)
+		}
+		if source != fill.source || whole != (source == bodyFromHistory) {
+			t.Errorf("after a fill of %s the message's first version comes from %q, and has its whole words: %t; want %q and %t",
+				fill.of, source, whole, fill.source, fill.source == bodyFromHistory)
+		}
+	}
+}

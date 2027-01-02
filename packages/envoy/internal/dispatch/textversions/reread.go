@@ -297,8 +297,6 @@ const changedVersionsQuery = `
 	 where t.body_from <> r.body_from or t.search <> ` + ItemVectorSQL + `
 	 order by r.place`
 
-// changedVersions is those of rows, read again, that the keyword table holds with other words or from another source.
-// The table tells its words by their vector alone.
 func changedVersions(ctx context.Context, tx pgx.Tx, rows []version) ([]version, error) {
 	if len(rows) == 0 {
 		return nil, nil
