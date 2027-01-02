@@ -350,7 +350,12 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						filter := ""
 						if untilFilter, filtered := strings.CutSuffix(subject, ".>"); filtered {
 							filter = store.sample
-							subject = untilFilter + "." + filter
+							if _, fixed, narrowed := strings.Cut(untilFilter, "."+consumer+"."); operation == "CONSUMER.CREATE" && narrowed {
+								filter = fixed + ".x"
+								subject = untilFilter + ".x"
+							} else {
+								subject = untilFilter + "." + filter
+							}
 						} else if operation == "CONSUMER.CREATE" {
 							_, afterConsumer, found := strings.Cut(subject, "."+consumer+".")
 							if found {
@@ -536,9 +541,10 @@ func TestTheListenerBesideDispatchAnswersItAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
 	l := h.layout(t, nil)
-	r := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), loginsOfTheLogAtNative(t, l)...))
+	logins := loginsOfTheLogAtNative(t, l)[:4]
+	r := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), logins...))
 	connected := map[string]*rigClient{}
-	for _, login := range loginsOfTheLogAtNative(t, l)[:4] {
+	for _, login := range logins {
 		kind, _, _ := strings.Cut(login.name, "/")
 		connected[kind] = static(t, r.url, login.name, login.seed, natsgo.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(rigDispatch)))
 	}

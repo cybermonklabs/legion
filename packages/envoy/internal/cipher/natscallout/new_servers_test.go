@@ -184,7 +184,7 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 				"_INBOX_envoy.dispatch.*.endpoints.>",
 				"$KV.legion_agents.>", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "notifications.agent.>", "notifications.dispatch.*.*.*",
 				"$JS.API.STREAM.MSG.GET.KV_envoy_presence", "$JS.API.STREAM.INFO.KV_envoy_private_projects", "envoy.roles.v1.send.listener.>",
-			}, handOvers, questions},
+			}, nil, questions},
 		{natsgrant.KindListener, lostByListeners, keptByListeners, handOvers, nil},
 		{natsgrant.KindWebhookListener, lostByListeners,
 			slices.Concat(keptByListeners, []string{"notifications.github.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"}), handOvers, nil},
