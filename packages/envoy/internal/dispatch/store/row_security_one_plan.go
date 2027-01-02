@@ -169,8 +169,6 @@ var firstOnePlanFunctions = []string{
 	"write_suggestions_row_security_stamp()",
 }
 
-var droppedKeyFillTables = []string{"answer_agreements", "comment_thread_follows", "decision_keeps"}
-
 var stampsOfDroppedTables = stampsOf(droppedKeyFillTables)
 
 func stampsOf(tables []string) []string {

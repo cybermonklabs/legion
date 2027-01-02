@@ -1,0 +1,5 @@
+R=$TMPDIR/og/r10; mkdir -p $R; H=$(cat $TMPDIR/og/next.commit); S=//packages/envoy/internal/dispatch/store
+"$LEGION_REMOTE_TEST" --ref $H --bazel //packages/envoy:squawk_migrations --bazel //bazel/casecap:graph_test --out $R/lint.log > $R/lint.out 2>&1 &
+"$LEGION_REMOTE_TEST" --ref $H --bazel $S:store_test --bazel $S:store_reads_rest_on_test --bazel $S:store_table_classes_test --bazel $S:store_one_source_test --bazel $S:store_migration_files_test --out $R/store.log > $R/store.out 2>&1 &
+wait
+for n in lint store; do echo "== $n $(grep -a -o -E '20270102T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' $R/$n.out | head -1)"; sed 's/\x1b\[[0-9;]*m//g' $R/$n.log 2>/dev/null | grep -a -E "^//.* (PASSED|FAILED|TIMEOUT|FAILED TO BUILD|NO STATUS)" | awk '{k=($0 ~ /PASSED/)?"PASSED":"RED"; c[k]++; if(k=="RED"||/squawk|graph_test/) print substr($0,1,150)} END {for(k in c) print k, c[k]}'; sed 's/\x1b\[[0-9;]*m//g' $R/$n.log 2>/dev/null | grep -a -o -E -- "--- FAIL: [^ ]+" | sort -u | head -12; [ -s $R/$n.log ] || tail -3 $R/$n.out | cut -c1-250; done

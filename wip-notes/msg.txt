@@ -1,0 +1,12 @@
+refactor(dispatch)!: the old places of an agreement go (INFRA-10514)
+
+agreements alone says who agreed with an answer or a decision. Three migrations delete the view answer_agreements, the table
+decision_keeps, the triggers between them and agreements, and the links kept_by and values kept_text_sum of the graph. The
+first compares the two places and stops where they differ. The API fields kept, kept_by and kept_text_sum and the event
+decision.kept stay.
+
+A server of this schema may run beside no release before the one that takes decision_keeps out of the key fill, because the
+fill of an earlier one stops here. The rollback floor and the pinned previous release can name that build once it is on main.
+
+Omp-Session: 01a2d44d-2b4f-79fd-bb12-dc47f620970b
+Legion-Role: implementer

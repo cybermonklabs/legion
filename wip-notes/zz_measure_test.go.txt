@@ -1,0 +1,71 @@
+//go:build testhooks
+
+package store
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestZZMeasureOldTuples(t *testing.T) {
+	database := openMigratedTestStore(t, migrationBefore(t, oldPlacesKeptTuplesGone))
+	ctx := testwait.Context(t)
+	run := func(sql string) {
+		t.Helper()
+		start := time.Now()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("MEASURE %v %.60s", time.Since(start).Round(time.Millisecond), sql)
+	}
+	run(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'person', 'zp' || n, 'person', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0 from generate_series(1, 20) n on conflict do nothing`)
+	run(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'block', 'ZZ/zz#d' || n, 'decision', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0 from generate_series(1, 40000) n`)
+	run(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'block', 'ZZ/zz#d' || n, said.kind, said.to_kind, case when said.kind = 'kept_by' then 'zp' || (1 + n % 20) else said.to_id || n end, now(), '{"kind":"user","id":"carol"}', 0, true
+		from generate_series(1, 40000) n cross join (values ('kept_by', 'person', ''), ('kept_text_sum', 'value', 'sum'), ('decided_by', 'value', 'user:'), ('priority', 'value', 'P')) said (kind, to_kind, to_id)`)
+	run(`analyze graph_nodes, graph_tuples`)
+	var longest, writes atomic.Int64
+	stop, ended := make(chan struct{}), make(chan error, 2)
+	writer := func(sql string) {
+		for turn := 0; ; turn++ {
+			select {
+			case <-stop:
+				ended <- nil
+				return
+			default:
+			}
+			start := time.Now()
+			if _, err := database.Pool.Exec(context.WithoutCancel(ctx), sql, 1+turn%40000); err != nil {
+				ended <- err
+				return
+			}
+			took := time.Since(start).Milliseconds()
+			for held := longest.Load(); took > held && !longest.CompareAndSwap(held, took); held = longest.Load() {
+			}
+			writes.Add(1)
+		}
+	}
+	go writer(`update graph_tuples set at = now() where from_kind = 'block' and from_id = 'ZZ/zz#d' || $1::int and kind = 'decided_by'`)
+	go writer(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('block', 'ZZ/zz#d' || $1::int, 'decided_by', 'value', 'other', now(), '{"kind":"user","id":"carol"}', 0, true)`)
+	time.Sleep(3 * time.Second)
+	t.Logf("MEASURE before: %d writes, longest %d ms", writes.Swap(0), longest.Swap(0))
+	start := time.Now()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("MEASURE parts (c) and the attributes took %v; %d writes beside, longest %d ms", time.Since(start).Round(time.Millisecond), writes.Load(), longest.Load())
+	close(stop)
+	for range 2 {
+		if err := <-ended; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("MEASURE left: %s", readText(t, database, storedKeptTuples))
+}

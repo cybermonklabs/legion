@@ -1,0 +1,7 @@
+V=$TMPDIR/og/r11; mkdir -p $V; H=$(cat $TMPDIR/og/rv/revert); B=$(cat $TMPDIR/og/rv/landed); S=//packages/envoy/internal/dispatch/store
+CE=//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test
+"$LEGION_REMOTE_TEST" --ref $H --pr-base wip/INFRA-10514-trial-landed --bazel //packages/envoy:edited_migrations --bazel //packages/envoy:squawk_migrations --out $V/files.log > $V/files.out 2>&1 &
+"$LEGION_REMOTE_TEST" --ref $H --bazel $S:store_test --bazel $S:store_reads_rest_on_test --bazel $S:store_table_classes_test --bazel $S:store_one_source_test --bazel $S:store_migration_files_test --bazel $S:store_down_files_1_test --bazel //packages/envoy/internal/dispatch/pgchannels:pgchannels_test --bazel $CE --bazel //packages/envoy/cmd/dispatch:dispatch_previous_schema_test --out $V/store.log > $V/store.out 2>&1 &
+"$LEGION_REMOTE_TEST" --ref $H --bazel $S:store_generated_sql_test --out $V/gen.log > $V/gen.out 2>&1 &
+wait
+for n in files store gen; do echo "== $n $(grep -a -o -E '20270102T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' $V/$n.out | head -1)"; sed 's/\x1b\[[0-9;]*m//g' $V/$n.log 2>/dev/null | grep -a -E "^//.* (PASSED|FAILED|TIMEOUT|FAILED TO BUILD|NO STATUS)" | awk '{k=($0 ~ /PASSED/)?"PASSED":"RED"; c[k]++; if(k=="RED"||!/store:store_test/) print substr($0,1,150)} END {for(k in c) print k, c[k]}'; sed 's/\x1b\[[0-9;]*m//g' $V/$n.log 2>/dev/null | grep -a -o -E -- "--- FAIL: [^ ]+" | sort -u | head -12; [ -s $V/$n.log ] || tail -4 $V/$n.out | cut -c1-250; done

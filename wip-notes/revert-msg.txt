@@ -1,0 +1,20 @@
+revert(dispatch): the old places of a person's agreement come back into the code (INFRA-10514)
+
+This takes back the program of cybermonklabs/legion#22929, for a fault in that pull request alone. It keeps
+ROLLBACK_FLOOR_COMMIT, PREVIOUS_RELEASE_COMMIT and the other lines of the rollback floor, because other pull requests rest on
+them.
+
+It was made for what production's schema_migrations held. Read it again before the merge, and make the revert anew if the answer
+is another:
+  select version from schema_migrations where version in (@VERSIONS@);
+@RAN@
+
+A file that is empty names the text that landed in a replaces line, so a database that ran it goes on.
+
+Owed after this: a new deletion with new files, which works with and without the old places. The three files here must not be
+merged again. Once this has run, schema_migrations names the text that landed on every database, whichever text ran there, so
+those files would count as applied and delete nothing. Only the objects tell whether the old places are gone:
+  select to_regclass('public.decision_keeps'), to_regclass('public.answer_agreements');
+
+Omp-Session: 01a2d44d-2b4f-79fd-bb12-dc47f620970b
+Legion-Role: implementer
