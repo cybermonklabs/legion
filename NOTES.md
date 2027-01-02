@@ -113,6 +113,8 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 
 ## R4, the next change (branch INFRA-10568/scratch-final, on top of 2945402b0f)
 
+- 7c01ea192d: step-tasks and role-holder-session-set are read at `/runs`. Vet is clean. Its run of all 66 labels is final-all1; compare with last-all3, which has the same base.
+- PUT /issues/{key}/claim in left_session_claims_live_test.go waits: PATCH /issues/{key} has no claim field on main (06:25Z).
 - bb15dbf7be: the mark `X-Dispatch-Test-Call: 1` on 28 request builders in 20 files, each on the request and never on a client. `rig_daemon_test.go` forwards the daemon's own calls in `ServeHTTP` and must stay without it.
 - The literal header stands at each place on purpose: a helper would not exist in the archives of older builds that compile some of these files.
 - Served by main at 06:25Z and able to carry our reads: `GET /issues/{key}/runs` (step-tasks, role-holder-session-set), `GET /schema`. Not served: /answers, /comments, /artifacts and /results as collections, /handoffs, /tokens, POST /asks, `GET /projects/{key}`; `GET /events` and `GET /asks` take no `issue=`; `GET /issues/{key}` has no include for checks or close.
