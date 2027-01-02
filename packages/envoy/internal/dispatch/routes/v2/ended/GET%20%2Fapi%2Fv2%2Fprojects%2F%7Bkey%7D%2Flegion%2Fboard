@@ -1,1 +1,1 @@
-GET /api/v2/issues/{key}?include=legion
+GET /api/v2/issues/{key}/nothing

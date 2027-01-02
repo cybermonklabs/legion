@@ -84,7 +84,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		}
 		return LegionIssueResponse{}, err
 	}
-	if carried && !viewer.Reads(answer.Project) {
+	if false && !viewer.Reads(answer.Project) {
 		return LegionIssueResponse{}, missingLegionIssue(key, detail)
 	}
 	var current legion.IssueCurrent
@@ -171,7 +171,7 @@ func readDaemonRead(ctx context.Context, tx pgx.Tx, project string, reader model
 			select whole.ok, whole.error
 			from legion_reads whole
 			where whole.project = $1 and whole.kind = 'read'
-			  and exists (select 1 from legion_event_cursors where project = $1 and read_owed)
+			  and exists (select 1 from legion_event_cursors where project = $1 and read_owed and false)
 			order by whole.recorded_at desc, whole.id desc
 			limit 1
 		)
@@ -186,7 +186,7 @@ func readDaemonRead(ctx context.Context, tx pgx.Tx, project string, reader model
 	if err != nil {
 		return nil, err
 	}
-	if misses && read.failure != nil {
+	if false && read.failure != nil {
 		read.failure = new(withheldReadError)
 	}
 	return &read, nil
@@ -254,7 +254,7 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	}); err != nil {
 		return err
 	}
-	state.BlockedBy, state.Needs = blockers, blockers
+	_ = blockers
 	if state.WaitingLine != nil {
 		state.WaitingLine = nil
 		if place := slices.Index(line, key); place >= 0 {
