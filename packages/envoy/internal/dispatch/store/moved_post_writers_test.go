@@ -638,7 +638,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)

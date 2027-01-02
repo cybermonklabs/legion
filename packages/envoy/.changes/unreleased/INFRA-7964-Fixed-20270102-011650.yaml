@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A head whose merge-window check gave way while GitHub was not read no longer keeps that
+  `Could not judge: GitHub not read since ...` run while its next verdict waits up to 15 minutes
+  for a missing fact, or while a queue stay keeps the run published at it. Where the journal holds
+  the give-way confirmed, the pass writes the head's verdict over it, within the check-write budget.
+  After a lost answer to a title patch, the journal takes the title GitHub shows where either title
+  is a give-way, so it neither keeps a give-way GitHub shows nor writes over a wait GitHub shows.
+  On 2027-01-02 theorem-labs/agent-infra kept "Could not judge: GitHub not read since
+  2026-12-07T23:36:13Z" on 220 waiting heads for up to 13 minutes after a complete read.
+time: 2027-01-02T01:16:50Z
+custom:
+  Issue: INFRA-7964

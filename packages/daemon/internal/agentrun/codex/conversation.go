@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -122,8 +124,16 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 	return place, err
 }
 
-func (c *Codex) files(id string) ([]string, error) {
-	paths := []string{filepath.Join(c.settings.Home, "sessions")}
+func (c *Codex) files(id string) ([]string, error) { return Files(c.settings.Home, id) }
+
+const sessionsDir = "sessions"
+
+// Files are the files of a conversation in the home of a Codex, the oldest first.
+func Files(home, id string) ([]string, error) {
+	if !claudelaunch.IsSessionID(id) {
+		return nil, fmt.Errorf("%q is no ID of a Codex conversation", id)
+	}
+	paths := []string{filepath.Join(home, sessionsDir)}
 	for range []string{"year", "month", "day", "file"} {
 		var below []string
 		for _, path := range paths {
@@ -140,10 +150,15 @@ func (c *Codex) files(id string) ([]string, error) {
 		}
 		paths = below
 	}
-	return slices.DeleteFunc(paths, func(path string) bool {
-		name := filepath.Base(path)
-		return !strings.HasPrefix(name, "rollout-") || !strings.Contains(name, "-"+id) || !strings.HasSuffix(name, ".jsonl")
-	}), nil
+	return slices.DeleteFunc(paths, func(path string) bool { return !Keeps(home, path, id) }), nil
+}
+
+// Keeps says whether a Codex with this home keeps the conversation in a file of this path.
+func Keeps(home, path, id string) bool {
+	below, inside := strings.CutPrefix(path, filepath.Join(home, sessionsDir)+"/")
+	name := filepath.Base(path)
+	return inside && filepath.Clean(path) == path && strings.Count(below, "/") == 3 &&
+		strings.HasPrefix(name, "rollout-") && strings.Contains(name, "-"+id) && strings.HasSuffix(name, ".jsonl")
 }
 
 func (r row) isMessage() bool {

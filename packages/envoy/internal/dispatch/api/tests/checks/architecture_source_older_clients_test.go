@@ -30,11 +30,12 @@ func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 
 	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
 	testserver.PutSource(t, handler, "CORE", "acme/infra", "release")
+	testserver.SyncSource(t, handler, "CORE", "legion/arch")
 	first := read("CORE")
 	if first.Code != http.StatusOK {
 		t.Fatalf("singular read with two sources: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if got, want := apitest.DecodeStrict[apitest.ArchitectureSourceResponse](t, first).String(), "CORE legion/arch@main enabled=true commit=- error=- components=0"; got != want {
+	if got, want := apitest.DecodeStrict[apitest.ArchitectureSourceResponse](t, first).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
 		t.Fatalf("singular read with two sources = %s, want the first added, %s", got, want)
 	}
 }
