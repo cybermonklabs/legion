@@ -4,7 +4,7 @@ import {
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
+import { type DispatchClient, listMoved } from "../dispatch-http";
 import {
   asObject,
   type CommandContext,
@@ -53,7 +53,7 @@ function settingReader(client: DispatchClient): SettingReader {
           `${path}${query}limit=${limit}&offset=${offset}`
         )) as ListPage<unknown>,
       (row) => String(asObject(row)?.[rowKey]),
-      LIST_KEPT_CHANGING
+      listMoved([path.slice(1)])
     );
   };
 }

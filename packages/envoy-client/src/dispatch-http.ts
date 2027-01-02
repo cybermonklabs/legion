@@ -948,9 +948,6 @@ export interface IssueRead<Part extends IssuePart = never> {
   readonly events: DispatchEvent[];
 }
 
-export const LIST_KEPT_CHANGING =
-  "The list kept changing while it was read. Run the command again.";
-
 type CheckInFields = Pick<
   CheckInView,
   "id" | "thread_id" | "state" | "interval_hours" | "prompt" | "next_due_at"
@@ -2478,13 +2475,7 @@ export class DispatchClient {
   }
 
   async credentialPending(): Promise<CredentialPendingRow[]> {
-    return this.#everyRow(
-      ["api", "v2", "credential-requests"],
-      (row) => row.record_id,
-      {},
-      {},
-      LIST_KEPT_CHANGING
-    );
+    return this.#everyRow(["api", "v2", "credential-requests"], (row) => row.record_id);
   }
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
@@ -2492,16 +2483,13 @@ export class DispatchClient {
   }
 
   async listProjects(): Promise<ProjectV2[]> {
-    return this.#everyRow(["api", "v2", "projects"], (row) => row.key, {}, {}, LIST_KEPT_CHANGING);
+    return this.#everyRow(["api", "v2", "projects"], (row) => row.key);
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
     return this.#everyRow(
       ["api", "v2", "projects", project, "architecture-sources"],
-      (row) => row.repo,
-      {},
-      {},
-      LIST_KEPT_CHANGING
+      (row) => row.repo
     );
   }
 
@@ -3716,9 +3704,7 @@ export class DispatchClient {
     return this.#everyRow(
       ["api", "v2", "projects", project, "plans"],
       (row) => row.issue,
-      window,
-      {},
-      LIST_KEPT_CHANGING
+      window
     );
   }
 
@@ -3925,13 +3911,12 @@ export class DispatchClient {
     path: readonly string[],
     keyOf: (row: T) => string,
     query: object = {},
-    read: AsOfRead = {},
-    keptChanging = listMoved(path)
+    read: AsOfRead = {}
   ): Promise<T[]> {
     return everyRow(
       ({ offset }) => this.#listPage<T>(path, query, offset, read),
       keyOf,
-      keptChanging
+      listMoved(path)
     );
   }
 

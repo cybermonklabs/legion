@@ -2456,17 +2456,32 @@ test.each([
 });
 
 test.each([
-  ["handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
-  ["subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+  ["issues/DSP-1/handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
+  ["issues/DSP-1/subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+  ["projects", (client: DispatchClient) => client.listProjects()],
+  ["projects/DSP/plans", (client: DispatchClient) => client.listFinishedIssues("DSP", {})],
+  [
+    "projects/DSP/architecture-sources",
+    (client: DispatchClient) => client.listArchitectureSources("DSP"),
+  ],
+  ["credential-requests", (client: DispatchClient) => client.credentialPending()],
 ])(
-  "a list of %s that changes during every reading is refused, not answered short",
+  "the list %s that changes during every reading is refused, not answered short",
   async (list, read) => {
     const { asked, client } = servedInPages(
-      Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
+      Array.from({ length: 6 }, (_, index) =>
+        listedRows(202 + index).map((row) => ({
+          ...row,
+          key: row.id,
+          repo: row.id,
+          issue: row.id,
+          record_id: row.id,
+        }))
+      )
     );
 
     await expect(read(client)).rejects.toThrow(
-      `The list /api/v2/issues/DSP-1/${list} changed during each of 3 readings`
+      `The list /api/v2/${list} changed during each of 3 readings`
     );
     expect(asked).toHaveLength(6);
   }
