@@ -1669,7 +1669,7 @@ scenario("ended", () =>
   }),
 )
 
-async function checkResume(home: Home, previous: Thread, startedAt: number, other: string) {
+async function checkResume(home: Home, previous: Thread, startedAt: number, other: string, lateBy = 0) {
   const server = await previous.server()
   const file = sharedCodexRecordFile(home.pluginData, server.parent, previous.id)
   const record = await untilFound(`${previous.id} to write a resume record`, async () => {
@@ -1681,6 +1681,7 @@ async function checkResume(home: Home, previous: Thread, startedAt: number, othe
   expect(record.session_id).toBe(previous.id)
   console.log(`SessionStart resumed ${record.session_id}, source ${record.source}`)
   await listed(previous.id, startedAt)
+  await Bun.sleep(lateBy)
   const [a, b] = await Promise.all([
     delivery(previous.id, "resumed-thread"),
     delivery(other, "other-thread"),
@@ -1731,6 +1732,17 @@ scenario("resumed", () =>
     await absent(a.id, await ended(home, resumed), b.id)
   }),
 )
+
+for (const [name, holds] of [["late-old", false], ["late-new", true]] as const)
+  for (const play of [1, 2, 3])
+    scenario(`${name}-${play}`, () =>
+      viaDaemon(async (home) => {
+        const { a, b } = await endedBesideAnother(home)
+        const at = await resumeFromCli(home, a.id, marker("cli-resume"))
+        if (holds) await connectedTo(home, a.id)
+        await checkResume(home, a, at, b.id, 3_000)
+      }),
+    )
 
 scenario("resumed-cli", () =>
   viaDaemon(async (home) => {
