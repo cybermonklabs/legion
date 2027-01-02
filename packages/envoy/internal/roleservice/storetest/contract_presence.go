@@ -7,15 +7,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 // PresenceRig is an empty store of presences with what happens to it. Seen writes a record that cannot be
-// decoded, and Takes one that names the delivery modes of its process.
+// decoded, and Takes one that names the delivery modes of its process. The writer of the presences has been at
+// work for longer than one live window. Back says that it came back this long ago.
 type PresenceRig struct {
 	Store      roleservice.Presence
 	Seen, Gone func(session, process string)
 	Takes      func(session, process string, modes ...string)
 	Lose       func()
+	Back       func(ago time.Duration)
 }
 
 // TestPresence runs the cases of the store of presences on a rig of its own for each.
@@ -76,6 +79,17 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 				t.Errorf("the store that was lost at %s says %+v (%v)", lost, answer, err)
 			}
 		},
+		"the writer of the presences was away": func(t *testing.T, r PresenceRig) {
+			r.Seen(session, process)
+			for ago, away := range map[time.Duration]bool{0: true, sessiontiming.LiveWindow - time.Minute: true, sessiontiming.LiveWindow + time.Minute: false} {
+				r.Back(ago)
+				for _, id := range []string{process, "another"} {
+					if answer, err := r.Store.Read(t.Context(), session, id); err != nil || answer.WriterAway != away {
+						t.Errorf("its writer is back since %s, and process %q is read as %+v (%v)", ago, id, answer, err)
+					}
+				}
+			}
+		},
 		"each process with a record is known": func(t *testing.T, r PresenceRig) {
 			want := []roleservice.Process{{Session: session, ID: process}, {Session: session}, {Session: "ses_2", ID: "another"}}
 			for _, p := range want {
@@ -99,7 +113,7 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 func (r PresenceRig) read(t *testing.T, session, process string, seen bool) time.Time {
 	t.Helper()
 	answer, err := r.Store.Read(t.Context(), session, process)
-	if err != nil || !answer.Read || answer.Seen.IsZero() == seen || answer.Since.IsZero() || answer.Since.After(time.Now()) {
+	if err != nil || !answer.Read || answer.WriterAway || answer.Seen.IsZero() == seen || answer.Since.IsZero() || answer.Since.After(time.Now()) {
 		t.Fatalf("process %q of %s is read as %+v (%v), want seen %t", process, session, answer, err, seen)
 	}
 	return answer.Seen
