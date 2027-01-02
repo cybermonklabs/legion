@@ -43,11 +43,13 @@ func (e *PodRenewalRefused) Error() string { return e.Err.Error() }
 
 func (e *PodRenewalRefused) Unwrap() error { return e.Err }
 
-// RenewPodLease renews the lease at a third of what is left of it, but never sooner than the
-// first backoff, and after a failure after a backoff, until ctx ends, when it answers nil, or the
-// broker refuses a renewal for good, when it answers a PodRenewalRefused.
+// RenewPodLease renews the lease at a third of what is left of it, and after a failure after a
+// backoff, until ctx ends, when it answers nil, or the broker refuses a renewal for good, when it
+// answers a PodRenewalRefused. After a renewal whose lease leaves less than the first backoff to
+// wait, it waits a backoff of its own, which doubles while renewals leave so little.
 func RenewPodLease(ctx context.Context, cfg PodRenewConfig) error {
 	backoff := cfg.Model.BackoffInitial
+	short := cfg.Model.BackoffInitial
 	for {
 		var token string
 		var tokenErr error
@@ -86,9 +88,15 @@ func RenewPodLease(ctx context.Context, cfg PodRenewConfig) error {
 			cfg.Renewed(expires)
 		}
 		// A lease that has ended, names no end or ends in a moment leaves a third of little or
-		// nothing: the floor keeps a broker that answers so from being asked again several times a
-		// second for as long as it answers so.
-		wait := max(leasetime.RenewAfter(expires.Sub(cfg.Clock.Now())), cfg.Model.BackoffInitial)
+		// nothing: the doubling wait keeps a broker that answers so from being asked again several
+		// times a second, or every first backoff, for as long as it answers so. A failure after
+		// such a renewal still waits the first backoff, as after any renewal that succeeded.
+		wait := leasetime.RenewAfter(expires.Sub(cfg.Clock.Now()))
+		if wait < cfg.Model.BackoffInitial {
+			wait, short = short, cfg.Model.NextBackoff(short)
+		} else {
+			short = cfg.Model.BackoffInitial
+		}
 		if cfg.Clock.Sleep(ctx, wait) != nil {
 			return nil
 		}

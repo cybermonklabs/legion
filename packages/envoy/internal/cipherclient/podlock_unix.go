@@ -39,13 +39,18 @@ const podLockPoll = time.Second
 
 // LockPodFileContext is LockPodFile for a process that must stop when ctx ends: nothing ends a
 // flock that waits, so while another holds the lock it tries again every podLockPoll on clk, and
-// answers ctx's error once ctx ends.
+// answers ctx's error once ctx ends. A ctx that has ended takes no lock, also a free one: the
+// enrolment it would serve does not run, and the lock would only keep another from its own.
 func LockPodFileContext(ctx context.Context, clk clock.Clock, path, named string, held func()) (func(), error) {
 	f, err := openPodLock(path, named)
 	if err != nil {
 		return nil, err
 	}
 	for first := true; ; first = false {
+		if err := ctx.Err(); err != nil {
+			f.Close()
+			return nil, err
+		}
 		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if !errors.Is(err, unix.EWOULDBLOCK) {
 			return podLockTaken(f, named, err)

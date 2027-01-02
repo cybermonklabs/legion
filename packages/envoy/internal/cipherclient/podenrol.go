@@ -473,11 +473,19 @@ func (r *podEnrolment) stop(err error) error {
 }
 
 // refuse reports line, and records it in the directory beside a key, where the commands that
-// sign with that key read why it has no enrollment.
+// sign with that key read why it has no enrollment. An enrolment of a key held in memory records
+// it only beside that key: a key.pem that holds another key is another enrolment's, whose
+// readers would take the refusal for theirs.
 func (r *podEnrolment) refuse(line string) {
 	r.report(line)
-	if !podFileExists(filepath.Join(r.Dir, PodKeyFile)) {
+	path := filepath.Join(r.Dir, PodKeyFile)
+	if !podFileExists(path) {
 		return
+	}
+	if r.Key != nil {
+		if held, err := LoadPEMKey(path, r.keys.keyFile()); err != nil || !held.Equal(r.Key) {
+			return
+		}
 	}
 	if err := WriteFileAtomic(filepath.Join(r.Dir, PodEnrollmentErrorFile), []byte(line+"\n")); err != nil {
 		r.report(r.Words.Line(fmt.Sprintf("record that refusal in %s in %s: %v", PodEnrollmentErrorFile, r.keys.Named, redact.File(err))))

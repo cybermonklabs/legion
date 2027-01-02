@@ -116,7 +116,9 @@ func (d PodKeyDir) Make(now time.Time, projects []string) (key *ecdsa.PrivateKey
 
 // Restore writes key to key.pem where that file is missing or holds another key. An enrolment of
 // a key held in memory names that key's enrollment in the directory, and a reader signs its
-// calls with the key.pem beside it.
+// calls with the key.pem beside it. As Make does, it first removes the enrollment file, which
+// names the enrollment of the key it replaces: a reader then never finds key beside another
+// key's enrollment, also where the enrolment fails to write its own after this.
 func (d PodKeyDir) Restore(key *ecdsa.PrivateKey) error {
 	path := filepath.Join(d.Path, PodKeyFile)
 	if held, err := LoadPEMKey(path, d.keyFile()); err == nil && held.Equal(key) {
@@ -125,6 +127,9 @@ func (d PodKeyDir) Restore(key *ecdsa.PrivateKey) error {
 	pemBytes, err := EncodePEMKey(key)
 	if err != nil {
 		return err
+	}
+	if err := os.Remove(filepath.Join(d.Path, PodEnrollmentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the %s of the key that %s no longer holds: %w", PodEnrollmentFile, d.keyFile(), redact.File(err))
 	}
 	if err := WriteFileAtomic(path, pemBytes); err != nil {
 		return fmt.Errorf("write %s: %w", d.keyFile(), redact.File(err))

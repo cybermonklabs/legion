@@ -137,10 +137,12 @@ func (k *PodKeeper) Wait() error {
 }
 
 func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
-	// One backoff runs across the keeper's enrolments, and only a renewal that succeeds resets
-	// it: a broker that takes each enrolment and then holds the new enrollment not live would
-	// otherwise have the keeper log in and enrol again at once, without end.
+	// One backoff runs across the keeper's enrolments. It resets only after an enrollment that
+	// lasted: one renewed and then held live for at least the backoff's cap. A broker that takes
+	// each enrolment, renews it or lets the keeper take it up, and then soon holds it not live
+	// would otherwise have the keeper log in and enrol again every first backoff, without end.
 	backoff := k.model.BackoffInitial
+	live := k.clock.Now()
 	for {
 		renewed := false
 		err := RenewPodLease(ctx, PodRenewConfig{
@@ -150,7 +152,7 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 				k.log.WarnContext(ctx, "cipherclient: the pod's enrollment was not renewed", "enrollment", enrollment.EnrollmentID, "error", failed.Err, "retry_in", failed.Wait)
 			},
 			Renewed: func(leaseEnds time.Time) {
-				renewed, backoff = true, k.model.BackoffInitial
+				renewed = true
 				k.log.InfoContext(ctx, "cipherclient: the pod's enrollment was renewed", "enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(leaseEnds))
 			},
 		})
@@ -160,7 +162,9 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 			return
 		}
 		var wait time.Duration
-		if !renewed {
+		if renewed && k.clock.Now().Sub(live) >= k.model.BackoffMax {
+			backoff = k.model.BackoffInitial
+		} else {
 			wait, backoff = backoff, k.model.NextBackoff(backoff)
 		}
 		k.log.WarnContext(ctx, "cipherclient: the broker holds the pod's enrollment no longer, so the pod enrols again", "enrollment", enrollment.EnrollmentID, "error", err, "retry_in", wait)
@@ -175,7 +179,7 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 		}
 		k.setEnrollment(next.EnrollmentID)
 		k.log.InfoContext(ctx, "cipherclient: the pod enrolled again", "enrollment", next.EnrollmentID, "ended_enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(next.LeaseEnds))
-		enrollment = next
+		enrollment, live = next, k.clock.Now()
 	}
 }
 
