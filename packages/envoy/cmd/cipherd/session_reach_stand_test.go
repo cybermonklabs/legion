@@ -183,9 +183,7 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged := fanouttest.LogStream(info.Config)
-	if _, err := todays.UpdateStream(&logged, nats.Context(ctx)); err != nil {
-		t.Fatal(err)
-	}
+	testnats.UpdateStream(t, todays, logged)
 	for _, reader := range topology.FanoutReaders() {
 		if _, err := jetStreamOf(t, s.maker(reader.Stream)).AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
 			t.Fatalf("make the reader %s: %v", reader.Consumer.Config.Durable, err)
@@ -341,10 +339,9 @@ func (s *reachStand) comparesLists(t *testing.T) {
 // connection with the same token, and so with the same rights.
 type reachSession struct {
 	pathSession
-	stand     *reachStand
 	authority native.TokenAnswer
 	rights    nativeclient.Rights
-	client    *nativeclient.Session
+	library   *nativeclient.Session
 	conn      *nats.Conn
 	contextID string
 	confirms  bool
@@ -378,20 +375,10 @@ func (p *reachSession) WholeList(_ context.Context, answer func([]nativeclient.T
 func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *reachSession {
 	t.Helper()
 	p := &reachSession{
-		pathSession: s.session(t, name), stand: s, confirms: confirms,
+		pathSession: s.session(t, name), confirms: confirms,
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
-	pod := filepath.Join(t.TempDir(), "pod")
-	if err := os.WriteFile(pod, []byte(p.podToken(t)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	login, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://" + s.brokers[0].Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(pod), Session: name,
-		Paths: []string{"legacy", "native"}, NoLauncherCredential: true, HTTP: brokerHTTP,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	login := p.client(t, s.brokers[0])
 	token, err := login.Token(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("sign in %s: %v", name, err)
@@ -414,7 +401,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 		p.rights.PathChange = new(uint64(*token.PathPlace))
 	}
 	presence := native.Presence{Plugin: "example", PluginVersion: "1", MachineID: "example", Host: "example", Dir: "/", Title: name}
-	p.client, err = nativeclient.Start(nativeclient.Config{
+	p.library, err = nativeclient.Start(nativeclient.Config{
 		Session: name, ClientInstanceID: id.New(), Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
 		Dial: nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{address}, Session: name, Name: name}),
 		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: true},
@@ -422,7 +409,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(p.client.Close)
+	t.Cleanup(p.library.Close)
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
 	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
 	return p
@@ -430,7 +417,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 
 func (p *reachSession) follows(t *testing.T, topic string) {
 	t.Helper()
-	p.client.Change(nativeclient.TopicChange{ID: id.New(), Topic: topic})
+	p.library.Change(nativeclient.TopicChange{ID: id.New(), Topic: topic})
 	for !slices.Contains(testwait.Receive(t, p.name+" to follow "+topic, p.topics), topic) {
 	}
 }

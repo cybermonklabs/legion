@@ -89,7 +89,8 @@
 // the build in its connection's name. The step that releases it reads the stamp of what it built, as
 // release.yaml does for the listener with go version -m, and the image's Dockerfile for the delivery probe.
 // Nobody releases the load driver of the fan-out harness, so no step reads its stamp: it says at its start
-// and in its record which commit it carries, or that it carries none.
+// and in its record which commit it carries, or that it carries none. The auth service stands in the list for a
+// test alone: cmd/cipherd drives sessions with the library there, and its program does not contain it.
 //
 // A program that can take role mail, because it names a role in its Config or calls Claim, enters only once
 // main refuses every source but "agent" or none from a session, a daemon and an operator. The library hands
