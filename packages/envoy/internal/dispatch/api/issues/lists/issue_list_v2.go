@@ -662,11 +662,15 @@ func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2,
 			return err
 		}
 	}
+	s.judgeIssueListV2(items, roster)
+	return nil
+}
+
+func (s *Server) judgeIssueListV2(items []issueListItemV2, roster core.RouteRoster) {
 	now := s.Clock().Now()
 	for i := range items {
 		roster.Judge(&items[i].IssueSummary, now)
 	}
-	return nil
 }
 
 //carry:part issue_list_v2_filtered.go

@@ -61,6 +61,10 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
+func (s *Server) TasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
+	return TasksAtTheCut(ctx, s.Deps.Store.Pool, keys)
+}
+
 func TasksAtTheCut(ctx context.Context, q store.Queryer, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {

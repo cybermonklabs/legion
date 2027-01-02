@@ -228,25 +228,39 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.include, link)
 }
 
-func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
+func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64, restrictAdvances func()) {
 	ctx := r.Context()
 	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	empty := func() bool { return cursor >= horizon || read.filters.Key && len(read.keys) == 0 }
-	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
-		read.filters.ProjectScan = true
-	}
-	examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	noProjectSeen := false
+	empty := func() bool { return cursor >= horizon || noProjectSeen || read.filters.Key && len(read.keys) == 0 }
+	snapshotViewer := func(tx pgx.Tx) (context.Context, error) {
+		snapshotCtx, viewer, err := read.snapshotViewer(r, tx)
+		if err != nil {
+			return snapshotCtx, err
+		}
+		ctx = snapshotCtx
+		if !viewer.Open {
+			restrictAdvances()
+		}
+		if len(read.projects) > 0 && !viewer.All {
+			read.projects = slices.DeleteFunc(slices.Clone(read.projects), func(project string) bool { return !viewer.Reads(project) })
+			read.common[0] = read.projects
+			noProjectSeen = len(read.projects) == 0
+		}
+		read.filters.ProjectScan = !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1
+		return ctx, nil
 	}
 	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
 		if empty() {
 			return horizon, true, nil
+		}
+		examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
+		if err != nil {
+			return 0, false, err
 		}
 		var examined, largest int64
 		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
@@ -261,8 +275,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var through int64
 		var complete bool
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+			if _, err := snapshotViewer(tx); err != nil {
 				return err
 			}
 			if empty() {
@@ -301,11 +314,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	var through int64
 	var complete bool
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) (context.Context, error) {
-			var err error
-			ctx, _, err = read.snapshotViewer(r, tx)
-			return ctx, err
-		},
+		snapshotViewer,
 		func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
 			if empty() {
 				return nil, nil

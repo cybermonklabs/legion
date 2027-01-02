@@ -505,7 +505,13 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	include := apiissues.IssueListIncludesOf(filters.Include)
 	var page laterIssuePage
-	if include.InSnapshot() {
+	routed := filters.RouteStatus != ""
+	var roster core.RouteRoster
+	var rosterErr error
+	if routed {
+		roster, rosterErr = s.ReadRouteRosterOnArrival(ctx)
+	}
+	if include.InSnapshot() || routed {
 		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
@@ -514,12 +520,18 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 				return err
 			}
-			return s.addListedIssueFields(ctx, tx, page.items, include)
+			if err := s.addListedIssueFields(ctx, tx, page.items, include); err != nil {
+				return err
+			}
+			if routed {
+				s.judgeKeptIssueRoutes(ctx, tx, page.items, roster, rosterErr)
+			}
+			return nil
 		})
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
 	}
-	if err == nil {
+	if err == nil && !routed {
 		err = s.enrichIssueListV2(ctx, page.items, nil)
 	}
 	if err != nil {

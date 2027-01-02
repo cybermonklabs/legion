@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -149,6 +150,26 @@ func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
 	}
 }
 
+func TestLaterRouteStatusPageRefusesARevokedProject(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("session-in-open", "reviewer")
+	probe := &listAccessChange{marker: continuation.HeaderStatement}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, roster),
+	})
+	createRoutedIssues(t, handler, "OPEN", 1)
+	createRoutedIssues(t, handler, "VAULT", 1)
+	apitest.SeedSession(t, database, "session-in-open", "OPEN")
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	const path = "/api/v2/issues?continuation=true&route_status=live&limit=1"
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+	apitest.WantStatus(t, path, first, http.StatusOK)
+	next, _ := apitest.NextTargetOf(t, first)
+	response := probe.get(t, handler, next, func() { testserver.MakeMessageProjectPrivate(t, deps) })
+	requireListRefusal(t, next, response, http.StatusGone, apicode.PageTokenExpired)
+}
+
 func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -187,7 +208,7 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 				beforeKeys = []string{seen}
 				afterKeys = append(afterKeys, seen)
 			}
-			if got := changedIssueKeys(decodeChangedAfterPage(t, before)); !slices.Equal(got, beforeKeys) {
+			if got := decodeChangedAfterPage(t, before).Keys(); !slices.Equal(got, beforeKeys) {
 				t.Fatalf("GET %s lists %v before the grant, want %v", target, got, beforeKeys)
 			}
 			response := probe.get(t, handler, target, func() {
@@ -197,19 +218,39 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 				})
 			})
 			apitest.WantStatus(t, target, response, http.StatusOK)
-			if got := changedIssueKeys(decodeChangedAfterPage(t, response)); !slices.Equal(got, afterKeys) {
+			if got := decodeChangedAfterPage(t, response).Keys(); !slices.Equal(got, afterKeys) {
 				t.Fatalf("GET %s lists %v after the grant, want %v: %s", target, got, afterKeys, response.Body.String())
 			}
 		})
 	}
 }
 
-func changedIssueKeys(page v2ChangedAfterTestPage) []string {
-	keys := make([]string, 0, len(page.Items))
-	for _, item := range page.Items {
-		keys = append(keys, item.Key)
+func TestChangedIssueListUsesNewlyVisibleAdvancesBeforeItReturnsACursor(t *testing.T) {
+	t.Parallel()
+	probe := &listAccessChange{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	apitest.CreateTestProject(t, handler, "OPEN")
+	apitest.CreateTestPriority(t, handler, map[string]any{"id": "delivery", "title": "Delivery"}, "alice")
+	keys := make([]string, 0, 2)
+	for _, title := range []string{"First delivery issue", "Second delivery issue"} {
+		issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "OPEN", "title": title, "advances": []string{"delivery"}})
+		keys = append(keys, issue.Key)
 	}
-	return keys
+	testserver.SeedMember(t, database, deps, "bob", "limited", "OPEN")
+	const path = "/api/v2/issues?changed_after=0&advances=any&limit=1"
+	first := probe.get(t, handler, path, func() { testserver.SeedMember(t, database, deps, "bob", "full", "") })
+	apitest.WantStatus(t, path, first, http.StatusOK)
+	page := decodeChangedAfterPage(t, first)
+	if !slices.Equal(page.Keys(), keys[:1]) || page.Items[0].LastEventID == nil ||
+		page.ChangedThrough != *page.Items[0].LastEventID || page.ChangedComplete {
+		t.Fatalf("GET %s must include %s and keep a cursor to %s, got %s", path, keys[0], keys[1], first.Body.String())
+	}
+	next, _ := apitest.NextTargetOf(t, first)
+	second := apitest.DispatchRequest(t, handler, http.MethodGet, next, nil, "bob")
+	apitest.WantStatus(t, next, second, http.StatusOK)
+	if page := decodeChangedAfterPage(t, second); !slices.Equal(page.Keys(), keys[1:]) {
+		t.Fatalf("GET %s must resume at %s, got %s", next, keys[1], second.Body.String())
+	}
 }
 
 func TestProjectIssueListChecksAccessWhenACheckInHasNoKeys(t *testing.T) {

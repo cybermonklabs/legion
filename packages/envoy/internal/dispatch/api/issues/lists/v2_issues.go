@@ -365,7 +365,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
-	if !viewer.Open {
+	if !viewer.Open && filters.ChangedAfter == nil {
 		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own), false, false
 	}
 	routeStatus := filters.RouteStatus
@@ -469,7 +469,11 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	switch {
 	case filterSet.ChangedAfter:
-		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter, func() {
+			const advancesSlot = 10
+			common[advancesSlot] = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+			common[advancesSlot+1], common[advancesSlot+2] = false, false
+		})
 		return
 	case filters.Continuation:
 		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}

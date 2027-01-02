@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
@@ -180,9 +181,14 @@ func (s *Server) readRouteStatusPage(
 		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
-	now := s.Clock().Now()
-	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
-	}
+	s.judgeIssueListV2(items, roster)
 	return items, true
+}
+
+func (s *Server) judgeKeptIssueRoutes(ctx context.Context, tx pgx.Tx, items []issueListItemV2, roster core.RouteRoster, err error) {
+	if err == nil {
+		shown := routesAndClaimsOf(len(items), func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary })
+		roster, err = s.SeeAgentsOfIn(ctx, tx, roster, shown)
+	}
+	s.judgeIssueListV2(items, core.RouteRosterOrUnknown(ctx, roster, err))
 }
