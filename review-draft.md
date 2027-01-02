@@ -1,4 +1,4 @@
-**Approved at `12beca156b6d0536faecaab175ec4ed746991c8f`.** I read the whole change, `git diff 3ebb3a0c...12beca15`. Nothing is left that holds the merge.
+**Approved at `12beca156b6d0536faecaab175ec4ed746991c8f`.** I read the whole change, `git diff 3ebb3a0c...12beca15`. I have no finding that blocks the merge; `ci` is red, as said below.
 
 Since `0d9e3904`, which the audits read, the program code of this change is the same. Two test files now write design gates as the project's daemon, since #21879 asks that, and two texts are corrected. The merges of `main` had conflicts in four test files and in the list `lock_form_migrations.txt`. I read each by its remerge diff, and each is solved right.
 
@@ -25,7 +25,8 @@ Three tests failed in these runs, and none of them through this change:
 - `TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline` failed on `main` since #22056. #22318 repaired it, and this head holds the repair.
 
 - **Check `c-values-kept`:** passes, in tester-11's results `02f40bd2` at `f4ae16b6`, beside v91.0.0 and v102.6.0, whose four controls fail as they should, and `8c1dbf2c`, carried to `06531145`. The architect carries it to this head (`49975d60`). I agree: no line of this change moved since those runs. I searched each new migration of `main` statement by statement. None names the old step, `gated_steps` or `design_gates`, and the one that reads `projects` and `artifacts` changes neither. The rollback floor moved to a build of v102.0.0, which lies between the two releases.
-- **`ci`:** @@CI@@
+- **`ci`:** red in both attempts at this head, each time in one other target of 748, and neither is touched by this change: `open_head_states_test` ran out of time in the first, and `dispatch_settings_readers_test` met a full disk on a build machine in the second. Each passed in the other attempt, so each of the 748 targets has passed here ([the second failure](https://github.com/cybermonklabs/legion/pull/20252#issuecomment-8301873976)). The architect asked me to approve on that, and takes the green `ci` on themselves.
+- **The pull request's body** speaks under "Not proven" of the merge before this head's. The last run in the table is the one after it.
 - **Two audits** (security and correctness, and structure) read `0d9e3904`, and a fresh reader read `5065e48e`. Their findings are fixed, or they are in the list below.
 - **Threads:** none are open. **Departures from the plan:** the daemon's part left, and the architect recorded why on the task.
 
