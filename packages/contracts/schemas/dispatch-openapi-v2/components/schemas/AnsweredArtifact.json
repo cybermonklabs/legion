@@ -3,26 +3,26 @@
   "properties": {
     "carries_version": {
       "type": [
-        "integer",
-        "null"
+        "null",
+        "integer"
       ]
     },
     "content_sha256": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "content_sha256_source": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "event_seq": {
       "type": [
-        "integer",
-        "null"
+        "null",
+        "integer"
       ]
     },
     "id": {
@@ -36,13 +36,22 @@
     },
     "reason": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "reason_tree": {
-      "format": "base64",
-      "type": "string"
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
     },
     "ref": {
       "type": "string"
