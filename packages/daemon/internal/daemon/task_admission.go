@@ -187,7 +187,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		if recorded != nil && !fact.TaskBound {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
-			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) && w.taskIssues != nil {
+			if !recoverClose && recorded.Parent == nil && fact.Parent == "" && recorded.TaskRootNeedsHistory(fact.Seq) && w.taskIssues != nil {
 				snapshot, err := w.taskIssues.workflowSnapshot(ctx, fact.Key)
 				if err == nil && snapshot.Issue == fact.Key && snapshot.Project == recorded.Project &&
 					snapshot.Revision == fact.Seq {
@@ -696,7 +696,7 @@ func (w *workflowRuntime) listedVerifiedClose(ctx context.Context, snapshot disp
 	if people := snapshot.People; people != nil && people.Status.Changed != nil && !recorded.Behind(people.Status.Changed.Sequence) {
 		return closedAt, nil
 	}
-	if snapshot.Parent != nil {
+	if snapshot.Parent != nil || recorded.Parent == nil && listed.Parent == "" {
 		return nil, nil
 	}
 	last, err := intake.ReadLastTaskClose(ctx, w.dispatch.EventsPage, listed.Key, recorded.LastDispatchSeq, listed.Seq)
