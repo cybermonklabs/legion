@@ -12,6 +12,7 @@ go_test(
     name = "uploadtest_test",
     size = "small",  # keep
     srcs = ["uploads_test.go"],
+    data = glob(["testdata/**"]),
     deps = [
         ":uploadtest",
         "//packages/envoy/internal/dispatch/pmdoc",
