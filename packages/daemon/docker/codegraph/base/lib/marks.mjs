@@ -188,15 +188,21 @@ export function knownChains(root) {
   return [...keys].sort();
 }
 
-// A checkout's base receipt (base-receipt.json in its index directory), when it names a ready base.
-export function readReceipt(indexDir) {
+// A receipt that names a ready base, else null.
+const ready = (r) =>
+  r?.state === "ready" && r.generation && r.repo && r.repositoryId && r.engineHash ? r : null;
+
+// The receipts a read checks for the index in indexDir. live is receiptFor(indexDir) (lib/prepare.mjs): the record of
+// base-receipt.json that names the index's database in place. Where no record names it (live is null) but the file
+// holds ready records, each of them counts, so that a withdrawn generation among them still refuses (fail closed).
+// [] when the index came from no base.
+export function readReceipts(indexDir, live) {
+  if (live) return ready(live) ? [live] : [];
   try {
-    const r = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
-    return r?.state === "ready" && r.generation && r.repo && r.repositoryId && r.engineHash
-      ? r
-      : null;
+    const file = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
+    return [file, file?.previous].map(ready).filter(Boolean);
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -225,4 +231,10 @@ export async function receiptWithdrawn(receipt, env) {
     receipt.engineHash,
     receipt.generation
   );
+}
+
+// The first of receipts (readReceipts) whose generation is withdrawn in what the pod has read, or null.
+export async function withdrawnOf(receipts, env) {
+  for (const receipt of receipts) if (await receiptWithdrawn(receipt, env)) return receipt;
+  return null;
 }

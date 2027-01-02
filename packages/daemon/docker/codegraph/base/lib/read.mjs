@@ -16,12 +16,12 @@ import {
   bucketNames,
   knownChains,
   readChains,
-  readReceipt,
-  receiptWithdrawn,
+  readReceipts,
   stale,
+  withdrawnOf,
 } from "./marks.mjs";
 import { storeRoot } from "./podstore.mjs";
-import { stateLine } from "./prepare.mjs";
+import { receiptFor, stateLine } from "./prepare.mjs";
 import { openBackend } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -34,8 +34,24 @@ export function indexDirOf(top, env) {
   return path.join(top, plain ? name : ".codegraph");
 }
 
-// Runs the pod step again for the checkout under the pod build lock, as the launcher runs intercept: true when the
-// index then comes from a generation that is not withdrawn.
+// The receipts a read checks for the checkout (readReceipts over receiptFor), or null when its index came from no base.
+function receiptsOf(top, env) {
+  const dir = indexDirOf(top, env);
+  const receipts = readReceipts(dir, receiptFor(dir));
+  return receipts.length ? receipts : null;
+}
+
+// Whether a generation of receipts is withdrawn: that receipt, else null. An unreadable mark is no withdrawal here.
+async function withdrawnIn(receipts, env) {
+  try {
+    return receipts ? await withdrawnOf(receipts, env) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Runs the pod step again for the checkout under the pod build lock, as the launcher runs intercept: its receipts when
+// the index then comes from a generation that is not withdrawn, else null.
 async function prepareAgain(top, env) {
   const cli = codegraphCli(env);
   const libexec = path.dirname(cli);
@@ -47,8 +63,8 @@ async function prepareAgain(top, env) {
     const { intercept: run } = await import("./intercept.mjs");
     await run(["index", top], env);
   }
-  const receipt = readReceipt(indexDirOf(top, env));
-  return receipt && !(await receiptWithdrawn(receipt, env)) ? receipt : null;
+  const receipts = receiptsOf(top, env);
+  return receipts && !(await withdrawnOf(receipts, env)) ? receipts : null;
 }
 
 function withdrawnLine(receipt) {
@@ -64,18 +80,15 @@ export async function main(args, env = process.env) {
   const top = args[0];
   const cliArgs = args.slice(at + 1);
   const cli = codegraphCli(env);
-  let receipt = readReceipt(indexDirOf(top, env));
+  let receipt = receiptsOf(top, env);
   if (receipt) {
-    let withdrawn = false;
-    try {
-      withdrawn = await receiptWithdrawn(receipt, env);
-    } catch {}
+    const withdrawn = await withdrawnIn(receipt, env);
     if (withdrawn) {
-      process.stderr.write(withdrawnLine(receipt));
+      process.stderr.write(withdrawnLine(withdrawn));
       const again = await prepareAgain(top, env);
       if (!again) {
         // No other usable base: the checkout stays on the withdrawn one and answers nothing (the last line says so).
-        process.stderr.write(withdrawnLine(receipt));
+        process.stderr.write(withdrawnLine(withdrawn));
         return BASE_WITHDRAWN;
       }
       receipt = again;
@@ -93,12 +106,9 @@ export async function main(args, env = process.env) {
   // A test pauses here, between the read and the release of its output (lib/testhooks.mjs).
   await pausePoint("read-before-output", env);
   if (receipt) {
-    let withdrawn = false;
-    try {
-      withdrawn = await receiptWithdrawn(receipt, env);
-    } catch {}
+    const withdrawn = await withdrawnIn(receipt, env);
     if (withdrawn) {
-      process.stderr.write(withdrawnLine(receipt));
+      process.stderr.write(withdrawnLine(withdrawn));
       return BASE_WITHDRAWN;
     }
   }

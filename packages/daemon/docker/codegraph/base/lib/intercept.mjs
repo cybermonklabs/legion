@@ -19,9 +19,17 @@ import { DatabaseSync } from "node:sqlite";
 import { indexReady } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
-import { readReceipt, receiptWithdrawn } from "./marks.mjs";
+import { readReceipts, withdrawnOf } from "./marks.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
-import { EXIT, GITIGNORE, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
+import {
+  EXIT,
+  GITIGNORE,
+  localSources,
+  prepare,
+  receiptFor,
+  refreshSources,
+  stateLine,
+} from "./prepare.mjs";
 import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -221,11 +229,11 @@ function indexVersions(db) {
 }
 
 // Whether the checkout's index came from a generation that the pod has read withdrawn (after a read of the marks when
-// they are older than one hour). An unreadable receipt or mark is no withdrawal here: read refuses at release.
+// they are older than one hour): the receipt of its database in place (receiptFor), or each ready record of a receipt
+// file that names no database in place. An unreadable receipt or mark is no withdrawal here: read refuses at release.
 async function withdrawnReceipt(indexDir, env) {
-  const receipt = readReceipt(indexDir);
   try {
-    return Boolean(receipt) && (await receiptWithdrawn(receipt, env));
+    return Boolean(await withdrawnOf(readReceipts(indexDir, receiptFor(indexDir)), env));
   } catch {
     return false;
   }
