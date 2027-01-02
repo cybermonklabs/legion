@@ -643,7 +643,7 @@ async function documentState(
   deadline: number
 ): Promise<DocumentReading | undefined> {
   try {
-    return await within(page.evaluate(readDocumentState, marks), deadline);
+    return await within(Bun.sleep(450).then(() => page.evaluate(readDocumentState, marks)), deadline);
   } catch (error) {
     if (error instanceof CaptureDeadline) throw error;
     return undefined;
