@@ -351,6 +351,13 @@ _CODEX_POD_SESSION_TESTS = [
 
 _CODEX_DISPATCH_TOOL_TESTS = ["tests/codex-dispatch-tool.test.ts"]
 
+_CODEX_MESSAGE_TESTS = [
+    "tests/codex-prompt-hook.test.ts",
+    "tests/codex-removals.test.ts",
+    "tests/codex-reopen.test.ts",
+    "tests/codex-takes.test.ts",
+]
+
 _CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
 
 _CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s message|a person.s message to|the notice of) "
@@ -434,7 +441,7 @@ _PROGRAM_TESTS = [
 
 _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
-_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_MESSAGE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
@@ -678,6 +685,7 @@ bun_test(
     for name, srcs, bun_args in [
         ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
         ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        ("bun_test_codex_messages", _CODEX_MESSAGE_TESTS, []),
         (
             "bun_test_codex_dispatch_tool_hook",
             _CODEX_DISPATCH_TOOL_TESTS,
