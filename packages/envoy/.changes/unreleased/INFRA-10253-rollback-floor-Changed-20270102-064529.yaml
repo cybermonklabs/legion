@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's rollback floor rises to legion-envoy-v106.0.1 (1fa43df4aac7), the first release that stores each
+  message as a comment with a node in the graph. A server from before it writes a direct message
+  without a node, and the database refuses it. Deploy that release or a later one to every serving
+  Dispatch process before you deploy this version, and do not roll back past it.
+
+  On a database that no such release has served yet, run legion-envoy-v102.0.0 first and then that
+  release, and let it finish its work: step 7 of the upgrade steps under Migrations in Running
+  Dispatch names the query that shows the end of it.
+time: 2027-01-02T06:45:29Z
+custom:
+  Issue: INFRA-10253
