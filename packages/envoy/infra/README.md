@@ -99,6 +99,7 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+With `natsReplicas: 1` the job makes one copy of each store, and needs `maxFileStoreGb` and a `topology.image` whose `envoy-infra topology apply` takes `--copies`.
 List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.

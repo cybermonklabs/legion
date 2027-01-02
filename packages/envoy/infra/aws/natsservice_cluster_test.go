@@ -388,42 +388,58 @@ func TestNatsServiceRefusesAStaticTopologySeedBesideOperatorMadeStreams(t *testi
 	require.NoError(t, withCallout(false, seed).Validate(), "a static seed beside a callout that leaves stream creation to static users")
 }
 
+func topologyJobOf(t *testing.T, args *envoyaws.NatsServiceArgs) map[string]any {
+	t.Helper()
+	m := newMocks()
+	computed := m.Computed
+	m.Computed = func(a pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(a)
+		switch a.TypeToken {
+		case ecsServiceType:
+			id = "arn:aws:ecs:example-region-1:000000000000:service/example/" + a.Name
+		case taskDefinitionType:
+			out["arn"] = resource.NewProperty("arn:aws:ecs:example-region-1:000000000000:task-definition/" + a.Name + ":1")
+		}
+		return id, out
+	}
+	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+		region, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
+		if err != nil {
+			return err
+		}
+		shell, err := command.NewProvider(ctx, "example-command", nil)
+		if err != nil {
+			return err
+		}
+		_, err = envoyaws.NewNatsService(ctx, "example-nats", args, pulumi.Providers(region, shell))
+		return err
+	}))
+	return containerDefinitions(t, childrenOf(t, m), "example-nats-topology-task")[0]
+}
+
 func TestTheTopologyJobAddsTheLanesItIsGiven(t *testing.T) {
 	store, size := boundedTopologyStore(t)
 	with := func(lanes ...string) *envoyaws.NatsServiceArgs {
 		return topologyNatsArgs(store, (2*size)>>30+1, envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn), AddLanes: lanes})
 	}
-	environmentOf := func(args *envoyaws.NatsServiceArgs) any {
-		m := newMocks()
-		computed := m.Computed
-		m.Computed = func(a pulumi.MockResourceArgs) (string, resource.PropertyMap) {
-			id, out := computed(a)
-			switch a.TypeToken {
-			case ecsServiceType:
-				id = "arn:aws:ecs:example-region-1:000000000000:service/example/" + a.Name
-			case taskDefinitionType:
-				out["arn"] = resource.NewProperty("arn:aws:ecs:example-region-1:000000000000:task-definition/" + a.Name + ":1")
-			}
-			return id, out
-		}
-		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-			region, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
-			if err != nil {
-				return err
-			}
-			shell, err := command.NewProvider(ctx, "example-command", nil)
-			if err != nil {
-				return err
-			}
-			_, err = envoyaws.NewNatsService(ctx, "example-nats", args, pulumi.Providers(region, shell))
-			return err
-		}))
-		return containerDefinitions(t, childrenOf(t, m), "example-nats-topology-task")[0]["environment"]
-	}
-	require.Nil(t, environmentOf(with()))
+	require.Nil(t, topologyJobOf(t, with())["environment"])
 	require.Equal(t, []any{map[string]any{"name": "ENVOY_TOPOLOGY_ADD_LANES", "value": "notifications.envoy.list.*,notifications.envoy.notice.>"}},
-		environmentOf(with("notifications.envoy.list.*", "notifications.envoy.notice.>")))
+		topologyJobOf(t, with("notifications.envoy.list.*", "notifications.envoy.notice.>"))["environment"])
 	requireInputError(t, with("notifications.envoy.list.>").Validate(), "topology.addLanes")
+}
+
+func TestTheTopologyJobOfAHubWithOneServerMakesOneCopy(t *testing.T) {
+	store, size := boundedTopologyStore(t)
+	seed := envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn)}
+	three := topologyNatsArgs(store, (2*size)>>30+1, seed)
+	require.NotContains(t, topologyJobOf(t, three)["command"].([]any)[0], "--copies")
+
+	one := topologyNatsArgs(store, (2*size)>>30+1, seed)
+	one.NatsReplicas, one.RoutePasswordSecretArn, one.SyncAlways = pulumi.IntRef(1), nil, true
+	require.NoError(t, one.Validate())
+	require.Contains(t, topologyJobOf(t, one)["command"].([]any)[0], " --copies 1 ")
+	one.MaxFileStoreGb = nil
+	requireInputError(t, one.Validate(), "topology.stores")
 }
 
 func TestNatsServiceRefusesAStaticTopologySeedOnHeldRender(t *testing.T) {
