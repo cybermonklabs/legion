@@ -1129,25 +1129,22 @@ describe("a person's unsubscribe on the native path", () => {
       })()
     );
 
-    test.each([
-      { what: "leaves", unfollows: false, kept: FORMS },
-      { what: "ends, where the agent unsubscribed meanwhile,", unfollows: true, kept: [] },
-    ])("$what one that Envoy's list had lacked since the agent's ask", (row) =>
+    test(
+      "leaves one that Envoy's list had lacked since the agent's ask",
       inRow(async () => {
         const askedAt = Date.now() - MINUTE;
-        const { host, envoy } = await start(`lacked-${row.unfollows}`);
+        const { host, envoy } = await start("lacked");
         await host.follow(TOPIC);
         await lists(envoy, FORMS, 1n);
         await lists(envoy, [], 2n);
         await host.follow(TEAM);
         expect(keptIn(host)).toEqual([]);
-        if (row.unfollows) await host.unfollow(TOPIC);
         await lists(envoy, [...FORMS, TEAM], 3n);
         expect(keptIn(host)).toEqual(FORMS);
         expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
         await settle();
-        expect(keptIn(host)).toEqual(row.kept);
-      })()
+        expect(keptIn(host)).toEqual(FORMS);
+      })
     );
 
     test(
@@ -1300,9 +1297,12 @@ describe("a person's unsubscribe on the native path", () => {
         })()
     );
 
-    test.each(["takes no such line yet", "refuses such a line"])(
-      "leaves the answer to a repeated follow as it is, where the journal %s",
-      async (how) =>
+    test.each([
+      { how: "takes no such line yet", reached: { waiting: 1, refused: 0 } },
+      { how: "refuses such a line", reached: { waiting: 0, refused: 1 } },
+    ])(
+      "leaves the answer to a repeated follow as it is, where the journal $how",
+      async ({ how, reached }) =>
         await inRow(async () => {
           const { host } = await followedTwice("twice-unsaved");
           const usual = await host.follow(TOPIC);
@@ -1311,7 +1311,11 @@ describe("a person's unsubscribe on the native path", () => {
           const isRepeat = (row: unknown) => JSON.stringify(row).includes('"added":{"asked"');
           if (how === "refuses such a line") journal.fail(new Error("the disk is full"), isRepeat);
           else journal.hold(isRepeat);
+          setSystemTime(new Date(Date.now() + MINUTE));
           expect(await host.follow(TOPIC)).toEqual(usual);
+          await settle();
+          const tried = { waiting: journal.waiting().length, refused: journal.refusals() };
+          expect(tried).toEqual(reached);
           journal.fail(undefined);
           journal.release();
         })()
@@ -1479,4 +1483,18 @@ describe("a person's unsubscribe on the native path", () => {
       })
     );
   });
+});
+
+describe("the agent's own unsubscribe on the native path", () => {
+  useNativePath();
+
+  test(
+    "ends the topic that the agent follows in the same moment",
+    inRow(async () => {
+      const { host } = await start("followed-and-left");
+      await Promise.all([host.follow(TOPIC), host.unfollow(TOPIC)]);
+      await settle();
+      expect(followsIn(host.journal().rows)?.topics ?? []).not.toContain(TOPIC);
+    })
+  );
 });

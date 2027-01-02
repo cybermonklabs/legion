@@ -201,6 +201,7 @@ This package has no `AGENTS.md`.
   because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
+  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v1/whoami` for the past time of its token only where it did not trade that token itself or named one.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
@@ -438,10 +439,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A crash of the machine inside that write can leave the first of them alone in the file of Claude Code.
   The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
   A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
-  On the native path an ask for names that the session was asked for before saves one more such line for the call (`saveRepeatedAsk`), and so does one on Oh My Pi's relay (`followAlways`).
+  On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`), and so does one on Oh My Pi's relay (`followAlways`).
   Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
   Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
-  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and the line is written only while the saved list still holds the names and no line has the time of that ask yet.
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name and no line has the time of that ask for it yet.
   No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
   A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
   On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
@@ -456,8 +457,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A saved ask counts only where it is later than the one of this process.
   The line that this process saved has exactly its own time, and the rule for another process's ask would keep a topic that a person asked to end a second later.
   A saved ask that lies ahead of the clock counts as made when this process began, since every new request would be older than it.
+  Once the clock has passed the time of such an ask, it counts with that time again.
   Where Envoy's list leaves a topic out, the time of its ask stays, since nobody here ended the topic, and the list can bring it back.
-  An unfollow of the agent and a person's removal forget it, also while the list lacks the topic.
+  An unfollow of the agent and a person's removal forget it where the saved list holds the topic.
 
 - At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
   Five orders with a wrong clock still end wrongly.
@@ -467,12 +469,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the relay, a request from between two follows ends the topic after a start with a clock that is behind that request.
   Where the clock goes back by more than the time since a follow, a topic that one of two processes leaves comes back through the other one.
 
-- Some orders are still judged wrongly, and each keeps a topic too long or ends it where no time is known.
+- Some orders still end wrongly.
   An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
   A line from an older release can have the time of its writing, so a request from between the ask and that line is passed over.
   After the clock was set back, a saved ask from before counts as the later one where another process made it, or this one before its last start.
   On the native path, a request from between the agent's ask and a later one of its task subagent leaves the topic to both.
   A role that is claimed while Envoy's list already has its topic asks for nothing, so that topic has no time.
+  While Envoy's list lacks a topic, an unsubscribe of the agent or a person's removal saves nothing, so where the list then brings the topic back, a request from before the ask leaves it.
+  After a saved ask that lay ahead of the clock, a request from between the start of the process and that time leaves the topic once the clock has passed it.
+  A removal counts from the person's request, which can be up to `FOLLOW_CLOCK_ALLOWANCE_MS` before the follow that it ends, so the start of that follow can count for the next one of the topic, and mail from between the two is shown after a start.
+  Where two processes of a session run, one can save an older list of Envoy's after the other has saved a newer one, and a topic that was followed in between goes with no word to the agent.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
@@ -805,6 +811,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
+
+- A session whose NATS connection is gone has lines of it in its log (`src/nats-outage.ts`), and these lines are never told to the agent.
+  On the native path the agent hears of a long silence all the same, by `session-outage.ts`.
+  A registration goes over HTTP and is accepted without that connection, so it says nothing of whether messages arrive and ends none of these lines.
+  After 60 s without a connection, and every 10 minutes after that, a line names the session, the number of dials, how long ago the last one began and what the last failed dial said.
+  The age of the last dial tells redials that have stopped from redials that all fail.
+  A dial that fails at the lookup of the server's name counts from that failure, since nats.js reports no beginning for it.
+  When the same connection stands again after such a line, one more says how long it was gone and how many dials that took.
+  Where the host opens a new connection in its place, no line says so.
+  Both paths write these lines.
+  On the native path `session mail waits for` and `session mail moves again` (`src/native/mail-log.ts`) say something else: mail can wait while the connection stands, and can go on waiting once it is back.
 
 - The `dispatch` command writes each answer, refusal and warning through one pair of writers, which show a control character as its escape.
   Two things go past them: the part of an answer that its command names as a stored text, where standard output is no terminal, and a body that is not JSON.

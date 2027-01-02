@@ -498,7 +498,7 @@ export function stepOfNews(
   };
 }
 
-export function stepOfWishes(
+function stepOfWishes(
   view: RecordView,
   wanted: readonly Pick<TopicChange, "topic" | "kind">[],
   newId: () => string

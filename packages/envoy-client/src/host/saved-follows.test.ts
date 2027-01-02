@@ -342,6 +342,28 @@ describe("the save of a repeated ask", () => {
       time: savedFollows(view).lastAskAt.get(NEW),
     }).toEqual({ lines, time });
   });
+
+  test.each([
+    {
+      where: "was left meanwhile",
+      changes: [
+        { added: { topics: [KEPT, NEW], asked: [KEPT, NEW] }, removed: {} },
+        { added: {}, removed: { topics: [KEPT] } },
+      ],
+    },
+    { where: "was never saved", changes: [followed] },
+  ])("saves the ask for each other name of the call where one $where", async ({ changes }) => {
+    const records = deterministicStore(false).open();
+    await records.append(
+      STORED,
+      changes.map((change) =>
+        hostRecord(STORED, "follow-change", { operation: "change", ...change }, T0)
+      )
+    );
+    await saveRepeatedAsk({ binding: STORED, records }, [KEPT, NEW], T0 + 2);
+    const { asked, lastAskAt } = savedFollows(found(await records.read(STORED)));
+    expect([asked, lastAskAt.get(NEW), lastAskAt.get(KEPT)]).toEqual([[NEW], T0 + 2, undefined]);
+  });
 });
 
 describe("the time of the agent's last ask for a topic", () => {

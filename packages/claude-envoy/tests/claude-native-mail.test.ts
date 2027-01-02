@@ -2241,7 +2241,31 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     const repeat = () => tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
     const usual = await repeat()
     first.process.refuses("saves")
-    expect(await repeat()).toEqual(usual)
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true)
+    try {
+      expect(await repeat()).toEqual(usual)
+      await settled()
+      const refused = stderr.mock.calls.filter(([said]) =>
+        String(said).includes("a repeated follow was not saved"),
+      )
+      expect(refused).toHaveLength(1)
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  test("leaves what the agent followed once more after it, where that call named a topic that is not followed too", async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    const askedAt = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    await tool(first, "envoy_subscribe", {
+      topics: [ISSUE_TOPIC, "notifications.envoy.kept.example"],
+    })
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual(topics)
   })
 
   test("finds no time of a repeated follow whose line comes after the agent has left the topic", async () => {
@@ -2368,14 +2392,13 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
         list: { topics, leavesOut: [], at: { ...LISTED_AT, listSeq } },
       })
     }
-    const broughtBack = async (meanwhile?: (run: NativeRun) => Promise<unknown>) => {
+    const broughtBack = async () => {
       const run = await startNative({ heartbeatMs: 1 })
       await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
       const topics = issueTopicsOf(run)
       await list(run, topics, 1n)
       await list(run, [], 2n)
       await until("the topic to leave", () => issueTopicsOf(run).length === 0)
-      await meanwhile?.(run)
       await list(run, topics, 3n)
       await until("the topic to be back", () => issueTopicsOf(run).length === topics.length)
       return { run, topics }
@@ -2396,22 +2419,6 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       },
     )
 
-    test.each([{ isRestarted: false }, { isRestarted: true }])(
-      "ends it where the agent unsubscribed meanwhile, with a restart before it: $isRestarted",
-      async ({ isRestarted }) => {
-        const askedAt = Date.now() - MINUTE
-        const { run } = await broughtBack((run) =>
-          tool(run, "envoy_unsubscribe", { topics: [ISSUE_TOPIC] }),
-        )
-        if (isRestarted) {
-          expect(issueTopicsOf(await restarted(run, "as a message", askedAt))).toEqual([])
-          return
-        }
-        const notice = removalNotice([ISSUE_TOPIC], askedAt)
-        expect(await run.envoy.library.give("m-1", notice)).toBe("handled")
-        expect(issueTopicsOf(run)).toEqual([])
-      },
-    )
   })
 
   test("ends a topic that came with Envoy's list after it", async () => {
