@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -42,7 +43,8 @@ func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 
 func answersDeliveries(route core.ApiRoute) bool {
 	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[model.MessageDelivery](),
-		reflect.TypeFor[conversations.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
+		reflect.TypeFor[conversations.AcceptedDelivery](), reflect.TypeFor[model.Mention](),
+		reflect.TypeFor[displaymodel.AttemptItem](), reflect.TypeFor[displaymodel.MentionItem]())
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {
@@ -254,6 +256,7 @@ func (r *attemptReader) object() error {
 	own := answeredAttempt{span: jsonSpan{start: int(r.decoder.InputOffset()) - 1}}
 	var id string
 	attempt, envelope, mode, inside := false, false, false, len(r.attempts)
+	var grouped struct{ from, to int }
 	for r.decoder.PeekKind() == '"' {
 		name, err := r.decoder.ReadToken()
 		if err != nil {
@@ -270,8 +273,12 @@ func (r *attemptReader) object() error {
 			id, err = r.text()
 		case "message_id":
 			own.message, err = r.text()
-		case "session_id":
+		case "session_id", "agent":
 			own.session, err = r.text()
+		case "attempts":
+			grouped.from = len(r.attempts)
+			err = r.value()
+			grouped.to = len(r.attempts)
 		case "target":
 			own.target, err = r.text()
 		case "error", "resolve_error":
@@ -285,6 +292,11 @@ func (r *attemptReader) object() error {
 	}
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return err
+	}
+	for index := grouped.from; index < grouped.to; index++ {
+		if held := &r.attempts[index]; held.target == "" {
+			held.target, held.message = own.target, ""
+		}
 	}
 	for index := inside; index < len(r.attempts); index++ {
 		if held := &r.attempts[index]; held.untargeted() && held.message == id {
