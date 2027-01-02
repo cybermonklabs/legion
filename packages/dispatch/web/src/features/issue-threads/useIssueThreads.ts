@@ -1,16 +1,11 @@
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import type {
   AskRead,
   CommentRead,
   Handoff,
   HandoffSummary,
   InboxRow,
-  MessageRead,
   MyReplyRow,
 } from "@legion/contracts";
-=======
-import type { AskRead, CommentRead, Handoff, InboxRow, MyReplyRow } from "@legion/contracts";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import {
   hashKey,
   infiniteQueryOptions,
@@ -57,8 +52,7 @@ import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { askQuery, commentQuery, messageQuery, standsFailed } from "../refs/reference-target";
+import { askQuery, commentQuery, standsFailed } from "../refs/reference-target";
 import {
   type HandoffHead,
   type HandoffRow,
@@ -66,10 +60,6 @@ import {
   placeHandoffs,
   type ThreadsRow,
 } from "./handoff-rows";
-=======
-import { askQuery, commentQuery, standsFailed } from "../refs/reference-target";
-import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import {
   askReadRow,
   comparePositions,
@@ -259,11 +249,9 @@ export function useIssueThreads(
     section === "agents" ? { person: "none" } : { author: mine, person: "in" }
   );
   const askRead = issueAskThreadsQuery(key, mine);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const repliesRead = dashboardRepliesQuery(key);
   const rowsOf = useRowAnswers([
     commentRead.queryKey,
-    messageRead.queryKey,
     askRead.queryKey,
     repliesRead.queryKey,
     inboxQuery().queryKey,
@@ -272,15 +260,7 @@ export function useIssueThreads(
     commentRead.queryKey,
     useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" })
   );
-  const messages = rowsOf(
-    messageRead.queryKey,
-    useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" })
-  );
   const asks = rowsOf(askRead.queryKey, useInfiniteQuery({ ...askRead, enabled: posts }));
-=======
-  const comments = useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" });
-  const asks = useInfiniteQuery({ ...askRead, enabled: posts });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const commentsLost = useLostFirstPage(commentRead.queryKey);
   const asksLost = useLostFirstPage(askRead.queryKey);
   const handoffs = useQuery({ ...handoffsQuery(key), enabled: section === "agents" });
@@ -500,7 +480,6 @@ export function useIssueThreads(
   const lost = reads.filter(standsFailed).length + (handoffsLost ? 1 : 0);
   const postKeys = new Map<PostRead, QueryKey>([
     [comments, commentRead.queryKey],
-    [messages, messageRead.queryKey],
     [asks, askRead.queryKey],
   ]);
   const firstPageErrors = new Map<unknown, Error | undefined>([
@@ -553,10 +532,9 @@ export function useIssueThreads(
     section === "waiting" &&
     replies.data !== undefined &&
     (replies.data.rows?.length ?? 0) >= replies.data.total;
-  const [ask, comment, message, handoff, unread, blocked] = useReadStates([
+  const [ask, comment, handoff, unread, blocked] = useReadStates([
     askRead.queryKey,
     commentRead.queryKey,
-    messageRead.queryKey,
     handoffsQuery(key).queryKey,
     repliesRead.queryKey,
     inboxQuery().queryKey,
@@ -564,8 +542,8 @@ export function useIssueThreads(
   const waitingRefused = unread || blocked;
   const refusedKinds = kindsOf(
     section === "waiting"
-      ? { ask: waitingRefused, comment: waitingRefused, message: waitingRefused }
-      : { ask, comment, handoff, message }
+      ? { ask: waitingRefused, comment: waitingRefused }
+      : { ask, comment, handoff }
   );
   const steady = useSteadyEntries(
     merged?.rows,
@@ -895,11 +873,11 @@ function placed(
   return { facts: facts ?? { kind: "thread", thread: opened }, kind: "row", row: opened };
 }
 
-const openingQueries = (issueKey: string, id: string | undefined) =>
-  [askQuery(id), commentQuery(id), messageQuery(issueKey, id), handoffQuery(id ?? "")] as const;
+const openingQueries = (id: string | undefined) =>
+  [askQuery(id), commentQuery(id), handoffQuery(id ?? "")] as const;
 
-export const openingHashes = (issueKey: string, id: string | undefined): readonly string[] =>
-  openingQueries(issueKey, id).map(({ queryKey }) => hashKey(queryKey));
+export const openingHashes = (id: string | undefined): readonly string[] =>
+  openingQueries(id).map(({ queryKey }) => hashKey(queryKey));
 
 export function useIssueThread(
   issue: IssueOfThreads,
@@ -907,19 +885,12 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
-  const [ask, comment, message, handoff] = openingQueries(issue.key, id);
+  const [ask, comment, handoff] = openingQueries(id);
   const reads = useQueries({
     queries: [
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
       { ...ask, enabled: look, retry: false },
       { ...comment, enabled: look, retry: false },
-      { ...message, enabled: look, retry: false },
       { ...handoff, enabled: look, retry: false },
-=======
-      { ...askQuery(id), enabled: look, retry: false },
-      { ...commentQuery(id), enabled: look, retry: false },
-      { ...handoffQuery(id ?? ""), enabled: look, retry: false },
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     ],
   });
   const refused = useReadState(handoff.queryKey).kind === "refused";
@@ -945,12 +916,8 @@ function threadOpening(
   issue: IssueOfThreads,
   id: string | undefined,
   listed: IssueThreadsEntry | undefined,
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  [ask, comment, message, handoff]: ThreadReads,
+  [ask, comment, handoff]: ThreadReads,
   handoffRefused: boolean
-=======
-  [ask, comment, handoff]: ThreadReads
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 ): IssueThreadOpening | undefined {
   if (id === undefined) return undefined;
   if (listed !== undefined) {

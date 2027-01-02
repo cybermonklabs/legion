@@ -3,12 +3,8 @@ import { Button, DisclosureButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { api } from "../../api/client";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { readFailed, usePageReads } from "../../api/page-error";
-import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
-=======
 import { agentCommentsQuery, userAgentStateQuery } from "../../api/queries";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { AgentCommentRow } from "../../api/read-shapes";
@@ -70,7 +66,7 @@ export function AgentMessageList({
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
   const reads = usePageReads(
-    [agentMessagesQuery(agent.session_id).queryKey, userAgentStateQuery().queryKey],
+    [agentCommentsQuery(agent.session_id).queryKey, userAgentStateQuery().queryKey],
     [messages, agentState]
   );
   // A retry's hold through this conversation's read, and why that read has not settled once the

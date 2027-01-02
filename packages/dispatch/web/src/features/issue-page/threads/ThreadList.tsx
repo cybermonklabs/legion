@@ -338,24 +338,15 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
-  const comments = commentThreadsQuery(key);
-  const messages = messageThreadsQuery(key, "in");
+  const comments = commentThreadsQuery(key, "in");
   const asks = askThreadsQuery(key);
-  const mineComments = commentThreadsQuery(key, login);
-  const mineMessages = messageThreadsQuery(key, "in", login);
+  const mineComments = commentThreadsQuery(key, "in", login);
   const mineAsks = askThreadsQuery(key, login);
-  const agentMessages = messageThreadsQuery(key, "none");
+  const agentComments = commentThreadsQuery(key, "none");
   const rowAnswer = useRowAnswers(
-    [
-      comments,
-      messages,
-      asks,
-      mineComments,
-      mineMessages,
-      mineAsks,
-      agentMessages,
-      dashboardRepliesQuery(key),
-    ].map(({ queryKey }) => queryKey)
+    [comments, asks, mineComments, mineAsks, agentComments, dashboardRepliesQuery(key)].map(
+      ({ queryKey }) => queryKey
+    )
   );
   const queryClient = useQueryClient();
   const route = <P extends ThreadPage>(
@@ -371,39 +362,17 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
       retryPages(query, queryClient, queryKey)
     );
   const all = [
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     route("comments", useInfiniteQuery(comments), comments),
-    route("messages", useInfiniteQuery(messages), messages),
     route("asks", useInfiniteQuery(asks), asks),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
   const mine = [
     route("mine-comments", useInfiniteQuery({ ...mineComments, enabled: mineOn }), mineComments),
-    route("mine-messages", useInfiniteQuery({ ...mineMessages, enabled: mineOn }), mineMessages),
     route("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), mineAsks),
   ];
   const agentsOn = opened.has("agents");
   const agents = [
-    route("agents", useInfiniteQuery({ ...agentMessages, enabled: agentsOn }), agentMessages),
-=======
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
-  ];
-  const mineOn = opened.has("mine") && login !== undefined;
-  const mine = [
-    routeRead(
-      "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, "in", login), enabled: mineOn })
-    ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
-  ];
-  const agentsOn = opened.has("agents");
-  const agents = [
-    routeRead(
-      "agents",
-      useInfiniteQuery({ ...commentThreadsQuery(key, "none"), enabled: agentsOn })
-    ),
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+    route("agents", useInfiniteQuery({ ...agentComments, enabled: agentsOn }), agentComments),
   ];
 
   const allView = useMergedChoice({ on: true, routes: all, shown: shown.all });

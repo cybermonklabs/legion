@@ -125,13 +125,6 @@ export const issueCommentsQuery = (key: string) =>
     queryFn: () => api.listComments(key),
   });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-export const issueMessagesQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
-  });
-
 export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
   const { key } = issue;
   return [
@@ -140,7 +133,6 @@ export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
     issueResultsQuery(key),
     issueAsksQuery(key),
     issueCommentsQuery(key),
-    issueMessagesQuery(key),
     ...treeDocumentIds(issue).map(artifactBlocksQuery),
   ].map(({ queryKey }) => queryKey);
 }
@@ -156,9 +148,6 @@ export function useIssueTree(
   issue: IssueDetails,
   rowReads: readonly ReadKey[] = NO_ROW_READS
 ): IssueTreeView {
-=======
-export function useIssueTree(issue: IssueDetails): IssueTreeView {
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const key = issue.key;
   const rowAnswer = useRowAnswers(treeReadKeys(issue));
   const drawn = <T>(
@@ -176,16 +165,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       held: boolean;
       pending: boolean;
     } => {
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
       const coverage = drawn("coverage", issueCoverageQuery(key), answers[0]);
       const decisions = drawn("issue-decisions", issueDecisionsQuery(key, true), answers[1]);
       const results = drawn("results", issueResultsQuery(key), answers[2]);
       const asks = drawn("asks", issueAsksQuery(key), answers[3]);
       const comments = drawn("comments", issueCommentsQuery(key), answers[4]);
-      const messages = drawn("messages", issueMessagesQuery(key), answers[5]);
-=======
-      const [coverage, decisions, results, asks, comments] = answers;
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
       return {
         data: {
           asks: asks.data,
@@ -195,22 +179,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           results: results.data,
         },
         failed: failedLines([
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
           [coverage, SOURCE_LINES.coverage, issueCoverageQuery(key)],
           [decisions, SOURCE_LINES.decisions, issueDecisionsQuery(key, true)],
           [results, SOURCE_LINES.results, issueResultsQuery(key)],
           [asks, SOURCE_LINES.asks, issueAsksQuery(key)],
           [comments, SOURCE_LINES.comments, issueCommentsQuery(key)],
-          [messages, SOURCE_LINES.messages, issueMessagesQuery(key)],
-=======
-          [coverage, SOURCE_LINES.coverage],
-          [decisions, SOURCE_LINES.decisions],
-          [results, SOURCE_LINES.results],
-          [asks, SOURCE_LINES.asks],
-          [comments, SOURCE_LINES.comments],
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
         ]),
-        held: [coverage, decisions, results, asks, comments, messages].every(
+        held: [coverage, decisions, results, asks, comments].every(
           (answer) => answer.data !== undefined
         ),
         pending: answers.some((answer) => answer.isPending),

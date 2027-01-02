@@ -496,27 +496,10 @@ export function useMarginItems(
   );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  const pinnedMessageIds = useMemo(
-    () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
-    [pinnedMarkers]
-  );
-  const pinnedMessageQueries = readsPins
-    ? pinnedMessageIds.map((id) => messageQuery(issueKey, id))
-    : [];
-  const pinnedMessageResults = useQueries({ queries: pinnedMessageQueries });
-  const pinnedMessageReads = useKeptReads(
-    pinnedMessageQueries.map(({ queryKey }) => queryKey),
-    pinnedMessageResults
-  );
-  const pinnedMessageRows = useSameRows(pinnedMessageResults.map(({ data }) => data));
-=======
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const scopedComments = useMemo(
     () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
     [comments.data]
   );
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const pinnedCommentQueries =
     readsPins && !(comments.isPending && comments.isFetching)
       ? pinnedMarkers
@@ -527,29 +510,6 @@ export function useMarginItems(
   const pinnedCommentReads = useKeptReads(
     pinnedCommentQueries.map(({ queryKey }) => queryKey),
     pinnedCommentResults
-=======
-  const pinnedCommentReads = useQueries({
-    queries:
-      issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
-        ? pinnedMarkers
-            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
-            .map(({ id }) => commentQuery(id))
-        : [],
-    combine: (reads) => reads.map(({ data }) => data?.comment),
-  });
-  const readsWords = tab === "pinned" && issueKey !== undefined;
-  const pinnedAsksKey = issueAsksQuery(issueKey ?? "").queryKey;
-  const sourceReads = useReadAfterGap(
-    readsWords
-      ? pinnedMarkers.flatMap<QueryKey>(({ id, kind }) =>
-          kind === "ask"
-            ? [answeredAsks.allReadKey(id) ?? pinnedAsksKey]
-            : kind === "comment"
-              ? [scopedComments.has(id) ? commentsQueryKey : commentQuery(id).queryKey]
-              : []
-        )
-      : []
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   );
   const pinnedCommentRows = useSameRows(pinnedCommentResults.map(({ data }) => data?.comment));
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
@@ -560,33 +520,10 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    const messages = new Map(
-      pinnedMessageRows.flatMap((read) =>
-        read === undefined ? [] : [[read.message.id, read] as const]
-      )
-    );
     return pinnedMarkers.flatMap(({ id, kind }) => {
-      const record =
-        kind === "ask"
-          ? asks.get(id)
-          : kind === "comment"
-            ? (scopedComments.get(id) ?? pinnedComments.get(id))
-            : messages.get(id);
-      if (record === undefined) {
-=======
-    return pinnedMarkers.flatMap<PinnedConversationCard>(({ id, kind }) => {
-      const item = conversationItemId(kind, id);
       const row =
         kind === "ask" ? asks.get(id) : (scopedComments.get(id) ?? pinnedComments.get(id));
-      const read = reads.get(item) ?? "answered";
-      if (read !== "answered") {
-        return row === undefined
-          ? []
-          : [{ id: item, kind, reading: read === "reading", recordId: id, words: undefined }];
-      }
       if (row === undefined) {
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
         return [];
       }
       const post = "question" in row ? undefined : row;
@@ -606,18 +543,7 @@ export function useMarginItems(
         },
       ];
     });
-  }, [
-    answeredAsks.all,
-    issueKey,
-    pinnedCommentRows,
-    pinnedMarkers,
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    pinnedMessageRows,
-=======
-    readsWords,
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
-    scopedComments,
-  ]);
+  }, [answeredAsks.all, issueKey, pinnedCommentRows, pinnedMarkers, scopedComments]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
   const askComments = owner?.kind === "document" ? comments.data : undefined;
@@ -787,7 +713,6 @@ export function useMarginItems(
 
   const pins = (kind: ConversationPinKind) => pinnedMarkers.some((marker) => marker.kind === kind);
   useReadsOfPins([
-    ...pinnedMessageReads,
     ...pinnedCommentReads,
     ...(readsPins && pins("comment") ? [commentsRead] : []),
     ...(readsPins && pins("ask") ? answeredAsks.reads : []),
@@ -818,7 +743,6 @@ export function useMarginItems(
     pinnedConversations: pinnedCards,
     pinnedReads: [
       ...pinnedEventReads,
-      ...pinnedMessageReads,
       ...pinnedCommentReads,
       ...(answeredAsks.pinned === undefined ? [] : [answeredAsks.pinned]),
       ...(readsComments && pins("comment") && commentsOfPins.kind !== "failed"

@@ -101,7 +101,7 @@ export default function DashboardTab({
       ? [
           ...readKeys,
           handoffList.queryKey,
-          ...shownThreads.map((row) => threadQuery(issueKey, row).queryKey),
+          ...shownThreads.map((row) => threadQuery(row).queryKey),
         ]
       : []
   );

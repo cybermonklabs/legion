@@ -1291,7 +1291,7 @@ const errorOf = ({ part, unread }: RowRead) => part ?? `Retry of ${unread}`;
 test.each(ROWS)(
   "$at hands the focus of a row to the error that takes its place when its $method is refused after a save, and moves no focus with none",
   async (row) => {
-    const { at, method, part, queryKey, words } = row;
+    const { at, method, queryKey, words } = row;
     const page = openWithRows(at);
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
@@ -1306,8 +1306,7 @@ test.each(ROWS)(
         await page.readAgain(queryKey);
         await act(afterFrameAndTasks);
         expect(shown()).not.toContain(words);
-        const unsaved = method === "listHandoffs" ? part : "the page body";
-        expect(landedOn()).toBe(saves ? errorOf(row) : unsaved);
+        expect(landedOn()).toBe(saves ? errorOf(row) : "the page body");
 
         answerAgain(method);
         await page.readAgain(queryKey);
