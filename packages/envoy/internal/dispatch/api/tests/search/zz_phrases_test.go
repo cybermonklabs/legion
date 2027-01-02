@@ -161,7 +161,8 @@ const drawnSizes = `select coalesce(json_object_agg(name, bytes), '{}')::text fr
 func (d *drawnRun) check(ctx context.Context) error {
 	line := map[string]any{"step": "check"}
 	var sizes, settings string
-	var items, documents int64
+	var items, documents, others, withoutKeys int64
+	var policies, moved bool
 	if err := d.pool.QueryRow(ctx, drawnSizes).Scan(&sizes); err != nil {
 		return err
 	}
@@ -169,7 +170,8 @@ func (d *drawnRun) check(ctx context.Context) error {
 		('server_version_num', 'shared_buffers', 'effective_cache_size', 'work_mem', 'max_worker_processes', 'max_parallel_workers', 'max_parallel_maintenance_workers', 'effective_io_concurrency', 'io_method')`).Scan(&settings); err != nil {
 		return err
 	}
-	if err := d.pool.QueryRow(ctx, `select count(*), count(*) filter (where kind = 'document') from public.search_items`).Scan(&items, &documents); err != nil {
+	if err := d.pool.QueryRow(ctx, `select count(*), count(*) filter (where kind = 'document'), count(*) filter (where kind <> all(`+drawnKinds+`)), count(*) filter (where subject_project is null),
+			(select coalesce(bool_or(row_security_active(c.oid)), false) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity), (select coalesce(bool_and(done), false) from public.moved_posts_copy) from public.search_items`).Scan(&items, &documents, &others, &withoutKeys, &policies, &moved); err != nil {
 		return err
 	}
 	function, index, err := d.pairsThere(ctx)
@@ -178,9 +180,15 @@ func (d *drawnRun) check(ctx context.Context) error {
 	}
 	line["bytes"], line["settings"], line["items"], line["documents"] = json.RawMessage(sizes), json.RawMessage(settings), items, documents
 	line["pairs_function"], line["pairs_index"] = function, index
+	line["items_of_kinds_no_search_reads"], line["items_without_access_keys"], line["row_security_applies"], line["messages_carried_into_comments"] = others, withoutKeys, policies, moved
 	d.say(line)
+	if policies {
+		return errDrawnPolicies
+	}
 	return nil
 }
+
+var errDrawnPolicies = errors.New("row security applies to this login, which is not the owner of the tables")
 
 func (d *drawnRun) pairsThere(ctx context.Context) (function, index bool, err error) {
 	err = d.pool.QueryRow(ctx, `select to_regprocedure('public.search_word_pairs(tsvector)') is not null, to_regclass('public.search_items_word_pairs') is not null`).Scan(&function, &index)
@@ -272,7 +280,11 @@ func (d *drawnRun) kindsWithoutWorker(ctx context.Context, t testing.TB) ([]stri
 	return without, err
 }
 
-const drawnSample = `create temp table phrase_sample as select s.kind, s.search from public.search_items s tablesample system (%g) repeatable (7302);
+// drawnKinds are the kinds that the server searches. A row of another kind, such as a message that was not
+// carried into a comment, is found by no search, so the program counts none.
+var drawnKinds = "'{" + strings.Join(searchkit.SearchIndexedKinds[:], ",") + "}'::text[]"
+
+const drawnSample = `create temp table phrase_sample as select s.kind, s.search from public.search_items s tablesample system (%g) repeatable (7302) where s.kind = any(%s);
 	create index on phrase_sample using gin (search) with (fastupdate = off); analyze phrase_sample`
 
 // drawnCandidates takes runs of words from random places of random rows. Words that stand apart, by a stop
@@ -358,11 +370,11 @@ func (d *drawnRun) draw(ctx context.Context, targets []drawnTarget) ([]drawnPhra
 			every = append(every, common)
 		}
 	}
-	if err := d.write(ctx, "drop table if exists pg_temp.phrase_candidates, pg_temp.phrase_sample", fmt.Sprintf(drawnSample, d.percent)); err != nil {
+	if err := d.write(ctx, "drop table if exists pg_temp.phrase_candidates, pg_temp.phrase_sample", fmt.Sprintf(drawnSample, d.percent, drawnKinds)); err != nil {
 		return nil, fmt.Errorf("sample: %w", err)
 	}
 	var sampled, items float64
-	if err := d.pool.QueryRow(ctx, `select (select count(*) from phrase_sample)::float8, (select count(*) from public.search_items)::float8`).Scan(&sampled, &items); err != nil {
+	if err := d.pool.QueryRow(ctx, `select (select count(*) from phrase_sample)::float8, (select count(*) from public.search_items where kind = any(`+drawnKinds+`))::float8`).Scan(&sampled, &items); err != nil {
 		return nil, err
 	}
 	part := sampled / max(items, 1)
@@ -469,7 +481,7 @@ func (d *drawnRun) load(ctx context.Context, phrase drawnPhrase, line map[string
 	began := time.Now()
 	err = tx.QueryRow(ctx, `select (count(*) filter (where s.kind = 'document'))::float8, (count(*) filter (where s.kind <> 'document'))::float8,
 			(count(*) filter (where s.kind = 'document' and s.search @@ phraseto_tsquery('english', $1)))::float8, (count(*) filter (where s.kind <> 'document' and s.search @@ phraseto_tsquery('english', $1)))::float8
-		from public.search_items s where s.search @@ plainto_tsquery('english', $1) and ($2 = '' or s.kind = any(string_to_array($2, '+')))`, phrase.Text, phrase.Kinds).
+		from public.search_items s where s.search @@ plainto_tsquery('english', $1) and s.kind = any(`+drawnKinds+`) and ($2 = '' or s.kind = any(string_to_array($2, '+')))`, phrase.Text, phrase.Kinds).
 		Scan(&exact.DocumentRows, &exact.OtherRows, &exact.DocumentHits, &exact.OtherHits)
 	if err != nil {
 		return err
@@ -622,7 +634,7 @@ func (d *drawnRun) drop(ctx context.Context) error {
 func (d *drawnRun) run(t *testing.T) {
 	ctx := t.Context()
 	stop := func(step string, err error) {
-		d.say(map[string]any{"step": step, "STOPPED": drawnCode(err), "index_stood": errors.Is(err, errDrawnIndexStands), "no_worker": errors.Is(err, errDrawnNoWorker)})
+		d.say(map[string]any{"step": step, "STOPPED": drawnCode(err), "index_stood": errors.Is(err, errDrawnIndexStands), "no_worker": errors.Is(err, errDrawnNoWorker), "row_security": errors.Is(err, errDrawnPolicies)})
 		t.Errorf("the step %s stopped: %v", step, err)
 	}
 	var targets []drawnTarget
@@ -734,7 +746,7 @@ var drawnOtherWords = []string{"aurora", "tidewater", "zephyrine", "of"}
 func TestDrawnPhrasesProof(t *testing.T) {
 	draw := rand.New(rand.NewPCG(7302, 50))
 	var rows []keywordRow
-	for kind, count := range map[string]int{"issue": 200, "ask": 150, "message": 300, "comment": 1500, "document": 1200} {
+	for kind, count := range map[string]int{"issue": 200, "ask": 150, "comment": 1800, "document": 1200} {
 		for at := range count {
 			words := make([]string, 12+draw.IntN(60))
 			for i := range words {
@@ -762,7 +774,10 @@ func TestDrawnPhrasesProof(t *testing.T) {
 	}
 	defer before.Close(context.WithoutCancel(ctx))
 	for _, statement := range []string{"drop index if exists public.search_items_word_pairs", "drop function if exists public.search_word_pairs(tsvector)", "alter function public.user_threads_login(text) parallel unsafe",
-		"alter function public.session_clause_visible(text, jsonb, boolean) parallel unsafe", "alter function public.session_content_visible(text, jsonb) parallel unsafe", "alter function public.session_addressed_visible(text, jsonb) parallel unsafe", "vacuum (analyze) public.search_items"} {
+		"alter function public.session_clause_visible(text, jsonb, boolean) parallel unsafe", "alter function public.session_content_visible(text, jsonb) parallel unsafe", "alter function public.session_addressed_visible(text, jsonb) parallel unsafe", "set session_replication_role = replica",
+		"update public.search_items set subject_project = null, owner = null, parties = null, target_project_keys = null, target_owner_required = null, target_parties = null, copied_project_keys = null, copied_owner_required = null, copied_parties = null where written_at < (select percentile_disc(0.7) within group (order by written_at) from public.search_items)",
+		"insert into public.search_items (kind, id, project_key, written_at, node_kind, node_id, text, search) select 'message', 'old' || n, 'HOME', now(), 'message', 'old' || n, 'access account', to_tsvector('english', 'access account change check') from generate_series(1, 40) n",
+		"set session_replication_role = origin", "vacuum (analyze) public.search_items"} {
 		if _, err := before.Exec(ctx, statement); err != nil {
 			t.Fatalf("make a database before both changes: %v", err)
 		}
@@ -813,6 +828,10 @@ func TestDrawnPhrasesProof(t *testing.T) {
 			}
 			n, _ := told["n"].(float64)
 			switch told["step"] {
+			case "check":
+				if told["items_of_kinds_no_search_reads"] != 40.0 || told["items_without_access_keys"] == 0.0 || told["row_security_applies"] != false || told["messages_carried_into_comments"] != true {
+					t.Errorf("the check does not see the 40 rows of messages, the rows without access keys, the owner's login or the carried messages: %s", line)
+				}
 			case "draw":
 				if n > 0 {
 					numbers, _ := told["drawn"].(map[string]any)
