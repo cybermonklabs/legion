@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const testPreloadModule = "/opt/legion/preload/not-dumpable.ts"
+const testPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 
 func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.T) {
 	t.Parallel()

@@ -6,7 +6,7 @@ import (
 )
 
 func TestTheAgentLoadsThePreloadOnlyWhereTheLauncherNamesIt(t *testing.T) {
-	const module = "/opt/legion/preload/not-dumpable.ts"
+	const module = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 	named := AgentPreloadVariable + "=" + module
 	for _, tc := range []struct {
 		name          string

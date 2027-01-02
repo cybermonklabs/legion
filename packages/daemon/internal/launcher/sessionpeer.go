@@ -46,7 +46,7 @@ func requireTraceScope(path string) error {
 
 const PiLegionRoot = "/opt/legion/pi-legion"
 
-const AgentPreloadModule = imageFiles + "preload/not-dumpable.ts"
+const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
 
 func agentPreloadEnv(env []string, preloads bool) []string {
 	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)

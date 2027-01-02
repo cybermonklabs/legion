@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  An agent that the launcher runs over the Agent Client Protocol starts in an image that does not hold the plugins of
-  Legion and Envoy: the launcher leaves out each extension, plugin directory and tool server whose file under
-  `/opt/legion` is not there, and its log names them. The preload module moves out of the plugin, to
-  `/opt/legion/preload`.
-time: 2027-01-02T03:58:21Z
-custom:
-  Issue: INFRA-8609
