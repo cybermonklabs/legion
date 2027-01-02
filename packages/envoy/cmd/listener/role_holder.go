@@ -236,7 +236,7 @@ func notGone(state session.State) bool { return state != session.Gone }
 
 func sessionIsLive(state session.State) bool { return state == session.Live }
 
-const roleHolderReadTimeout = 2 * time.Second
+const roleHolderReadTimeout = time.Second
 
 func roleHolderReadBound() time.Duration {
 	return storeRequestWaitOr(roleHolderReadTimeout)
