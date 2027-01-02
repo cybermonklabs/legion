@@ -170,7 +170,7 @@ func newSeedDispatch(t *testing.T, refuseReview bool) *seedDispatch {
 	}
 	handle("POST /api/v2/projects", "project")
 	handle("POST /api/v2/issues", "issue")
-	handle("POST /api/v2/issues/{issue}/artifacts", "document")
+	handle("POST /api/v2/artifacts", "document")
 	handle("POST /api/v2/issues/{issue}/comments", "thread")
 	handle("PUT /api/v2/comments/{id}/state", "resolve")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

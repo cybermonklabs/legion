@@ -166,11 +166,11 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			mu.Lock()
-			reads = append(reads, r.URL.Path)
+			reads = append(reads, r.URL.RequestURI())
 			mu.Unlock()
 			switch r.URL.Path {
-			case "/api/v2/issues/LGB-1/artifacts":
-				_, _ = io.WriteString(w, `{"items":[{"id":"other","name":"ref-target-1.md"},{"id":"d","name":"ref-target-0.md"}],"total":2}`)
+			case "/api/v2/artifacts":
+				_, _ = io.WriteString(w, `{"items":[{"id":"other","name":"ref-target-0-md"},{"id":"d","name":"ref-target-0.md"}],"total":2,"next":null}`)
 			case "/api/v2/artifacts/d":
 				_, _ = io.WriteString(w, `{"token":"t"}`)
 			default:
@@ -178,6 +178,9 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"no such document","code":"NOT_FOUND"}`)
 			}
 			return
+		}
+		if r.URL.RequestURI() != "/api/v2/artifacts?issue=LGB-1" {
+			t.Errorf("a version was sent to %s, want the one address of uploads and its issue", r.URL.RequestURI())
 		}
 		key := r.Header.Get("Idempotency-Key")
 		mu.Lock()
@@ -200,7 +203,7 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	if want := []string{"refs-t0-v1", "refs-t0-v2", "refs-t0-v3"}; !slices.Equal(writes, want) {
 		t.Errorf("the seed sent %v, want each version once: %v", writes, want)
 	}
-	if want := []string{"/api/v2/issues/LGB-1/artifacts", "/api/v2/artifacts/d", "/api/v2/artifacts/d"}; !slices.Equal(reads, want) {
+	if want := []string{"/api/v2/artifacts?issue=LGB-1&slug=ref-target-0.md", "/api/v2/artifacts/d?include=text", "/api/v2/artifacts/d?include=text"}; !slices.Equal(reads, want) {
 		t.Errorf("the seed read %v, want the issue's documents read back once, then the token of the one named %s before versions 2 and 3: %v",
 			reads, "ref-target-0.md", want)
 	}
