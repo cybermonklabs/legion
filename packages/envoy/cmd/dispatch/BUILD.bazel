@@ -305,7 +305,6 @@ go_library(
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
-        "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
@@ -2178,7 +2177,7 @@ dispatch_build_test(
     name = "dispatch_previous_publisher_recipients_off_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2199,7 +2198,7 @@ dispatch_build_test(
     name = "dispatch_previous_publisher_committed_route_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2220,7 +2219,7 @@ dispatch_build_test(
     name = "dispatch_previous_publisher_committed_follower_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2241,7 +2240,7 @@ dispatch_build_test(
     name = "dispatch_head_publisher_previous_order_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2262,7 +2261,7 @@ dispatch_build_test(
     name = "dispatch_head_successor_previous_order_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(

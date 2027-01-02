@@ -2,7 +2,6 @@ import { expect, spyOn } from "bun:test";
 import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { api } from "../api/client";
 import { stubKnownSessions } from "./known-sessions-stub";
 import { answerRegistry } from "./registry-states";
