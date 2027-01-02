@@ -1,0 +1,67 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "records",
+    srcs = [
+        "decode.go",
+        "records.go",
+        "sessions.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/records",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "records_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "chain_live_test.go",
+        "decode_test.go",
+        "records_live_test.go",
+        "restored_live_test.go",
+        "sessions_live_test.go",
+        "unfinished_live_test.go",
+    ],
+    deadline = 60,  # keep
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":records",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

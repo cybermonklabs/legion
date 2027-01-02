@@ -77,7 +77,7 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 	filtered := "/api/v1/search/results?" + query.Encode()
 	var mu sync.Mutex
 	started := map[core.MeaningFilteredPathForTest]bool{}
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
 		mu.Lock()
 		defer mu.Unlock()
 		if core.MeaningFilteredEventStartedForTest(&event) {
@@ -106,7 +106,7 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 			{name: "filtered by an author", target: filtered, walked: true,
 				paths: []core.MeaningFilteredPathForTest{searchkit.MeaningFilteredPassForTest, searchkit.MeaningFilteredCodeForTest, searchkit.MeaningFilteredKeptForTest}},
 		} {
-			w.served.ForceMeaningVectorWalk = search.walked
+			w.served.Hooks.ForceMeaningVectorWalk = search.walked
 			mu.Lock()
 			clear(started)
 			mu.Unlock()

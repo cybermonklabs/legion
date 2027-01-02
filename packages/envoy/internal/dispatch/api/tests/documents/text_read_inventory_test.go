@@ -415,8 +415,6 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: scopedFixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: scopedAgentConversations()},
-		{route: "/api/v1/broadcasts/{id}", kinds: message,
-			target: func(f *scopedReadFixture) string { return "/api/v1/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: scopedBroadcastCopies()},
 
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: scopedTarget("/api/v1/references", ""), texts: scopedGraphNodes, expect: scopedMentioning()},

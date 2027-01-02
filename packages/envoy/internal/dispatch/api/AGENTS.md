@@ -8,7 +8,7 @@ Paths below start at `packages/envoy/internal/dispatch/` unless they begin with 
 
 ## How the API is built
 
-A kind of thing has one list, and one address for each thing in it.
+Most kinds of thing have one list, and one address for each thing in it.
 
 | To | Use | Example |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ An act is different: with an address of its own it keeps its own callers, refusa
 
 - **It asks something new about things that are there:** add a filter to their list.
   Access and pages are there already, and every other reader of the list gets the filter too.
-  Where the count is a statement of its own, it needs the filter as well.
+  Where a second SQL query does the counting, it needs the filter as well.
 
 - **It tells something new about a thing:** add a field to the thing, in the list and at its own address, and to its `PATCH` if people change it.
   If that part is slow to get, comes from another system or changes much more often than the thing, give it a small read of its own: `GET /agents/states` stands beside `GET /agents`, so a page can ask it every few seconds.
@@ -36,7 +36,7 @@ An act is different: with an address of its own it keeps its own callers, refusa
 - **It is a new kind of thing,** which people create, find or open by itself: give it a list and an address of its own.
   For votes on an issue that is `/votes` and `/votes/{id}`.
   With the issue as a filter, `GET /votes?issue=CORE-1`, the same list can also show a person all of theirs, which `/issues/{key}/votes` could not.
-  A new kind squeezed into another one, such as a vote as a field of the issue, soon limits what people can do with it.
+  With a list of their own, people can filter votes, count them and open each by itself, which a field of the issue would not let them do.
 
 - **It is an act, and more than a new value in a field,** such as stopping an agent or sending a message again: give it an address of its own below the thing that it acts on.
   `PUT /projects/{key}/access` stands beside `PATCH /projects/{key}` for that reason, and `POST /artifacts/{id}/edits` beside `PATCH /artifacts/{id}`.
@@ -48,10 +48,10 @@ An act is different: with an address of its own it keeps its own callers, refusa
 
 - **Only the daemon or another program that we deploy with the server calls it:** give it an address under `/api/internal`, in a file `route_api_internal_<path>+<method>.go`.
 
-Some older routes have another shape, such as `GET /issues/{key}/asks` or `PUT /asks/{id}/state`.
+Some older routes have another shape, such as `GET /issues/{key}/asks`, which is a filter of `GET /asks`, or `PUT /asks/{id}/state`, where the state is one field of the ask.
 They are being replaced, and `routes/v2/going/` has a file for each that says what takes its place.
 A look there shows whether the route that you copy or build on is staying.
-If nothing serves that address yet, your feature is its first use: search Dispatch for who builds it, or build it yourself.
+If the route that takes its place does not exist yet, your feature is its first use: search Dispatch for who builds it, or build it yourself.
 
 ## Add a route, step by step
 
@@ -66,7 +66,8 @@ If nothing serves that address yet, your feature is its first use: search Dispat
 
    - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
 
-   The row says who may call (`Caller`), which rows a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
+   The file declares the route as one `core.RouteRow`, called its row in this page.
+   It says who may call (`Caller`), what a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
    For a page, put `core.PageQuery` into the type of the query and answer `core.NewPage`.
    Callers act on the code of a refusal, so a shared one such as `core.ProjectMissingRefusal` is worth more to them than a new one.
    For a token that may do one thing and nothing else, look at `DeploysScope` in `api/delivery/route_api_v2_deploys+post.go`.
@@ -76,15 +77,21 @@ If nothing serves that address yet, your feature is its first use: search Dispat
 
 3. **Let the tests tell you what is missing.**
    Several tests go over all routes and need an example of yours: a request that works, what each kind of caller gets, what somebody gets who may not see the project.
-   Begin with the request that works, in `api/apitest/testserver/`, since some tests pass over a route that has none.
-   After that most failures name the missing row and its file, or print the command that writes it.
+   The examples of a subject stand in files that carry its name, so for a route in `api/issues/` they are `module_issues.go` and `module_issues_test.go`.
+
+   Begin with the request that works, since many other tests use it.
+   It has two places in `api/apitest/testserver/`: for a read a line of `ReadRowDrives` in `module_issues.go`, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
+   After that the failures name the list that misses your route, or print the command that writes the line; most lists are in `module_issues_test.go` of the package that failed.
+   A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`; `TestEachTextOfAReadHasATreeOrAReason` there says which.
+
    In `packages/envoy`:
 
    ```sh
    go test -tags testhooks -p 1 -timeout 20m ./internal/dispatch/api/tests/{routes,access,rest}/
+   go test -tags testhooks -timeout 20m -run TestEachTextOfAReadHasATreeOrAReason ./internal/dispatch/api/tests/issues/
    ```
 
-   They take some minutes each and need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without it most of them skip, and `go test` still prints `ok`.
+   The first three take some minutes each, and all need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without it most of them skip, and `go test` still prints `ok`.
 
 4. **Test what the route does** in the folder of its subject below `api/tests/`.
 
@@ -105,6 +112,8 @@ People and agents can lack access to a project, and then it stays hidden from th
 
 - `SightOwn`: the caller gets their own things alone, which the handler sees to.
 
+- `SightDeployment`: the answer is about the deployment, and holds nothing of a project.
+
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
   The handler still leaves out the rows of a project that the caller does not see.
 
@@ -114,7 +123,8 @@ A filter that takes several leaves such a thing out, and a person, an agent or a
 
 Where the body of a write names an issue, ask `core.IssuesVisibleTo` in the transaction that writes, with the `caller` that `s.CallerProject(r)` answers.
 It says for each key whether the issue exists, the caller sees it and their token reaches it.
-It learns from the `Sight` of the route who asks: state `SightFiltered` for a `POST` to a list, and keep `SightPath` where the address names a thing, since under `SightOwn` and `SightDeployment` it does not know the caller.
+It learns from the `Sight` of the route who asks.
+Under `SightOwn` and `SightDeployment` it does not know that, and lets every issue through; under each other class it does.
 `s.RequireIssueV2` is for the issue that the address names.
 `Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 
@@ -133,7 +143,7 @@ err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		access.VisibilityArgument(viewer), query.Limit, query.Offset)
 ```
 
-For a filter that takes one issue, this stands between the two, in the same transaction, and the `where` takes the issue too:
+For a filter that takes one issue, this stands between `SnapshotViewerOf` and the query, in the same transaction, and the `where` takes the issue too:
 
 ```go
 	if query.Issue != "" {
@@ -157,11 +167,12 @@ A good first test sends one request for a hidden thing and one for a missing one
 - **A green `ci` has tested only a part.**
   It runs the small tests.
   The larger ones of step 3 run in `Larger package tests / ci`, if at all: when the pull request opens or is marked ready, and after a later push only with the label `full-ci`.
-  No merge waits for that check, so running them yourself first saves you a red `main`.
+  A merge can come before their result, and the command of step 3 shows you beforehand what they would find.
 
 - **Two changes can each be green and fail together,** because the tests look at all routes at once, and Git shows no conflict.
   Git can also bring back a row that you had deleted from a list of examples.
-  Join the newest `main` shortly before you push, write the descriptions again (step 2), and run `bazel test //packages/envoy/internal/dispatch/api/tests/routes:no_database_test`.
+  Join the newest `main` shortly before you push, and write the descriptions again (step 2).
+  `bazel test //packages/envoy/internal/dispatch/api/tests/routes:no_database_test` is then the quick look; an example that is missing shows only in the tests of step 3.
 
 - **A read that takes long ends with `503`.**
   `Deadline` in its row gives it a bound of its own, as in `api/graph/route_api_v2_nodes+get.go`.
@@ -173,6 +184,6 @@ A good first test sends one request for a hidden thing and one for a missing one
 
 ## Change or remove a route
 
-A new field or filter breaks nobody.
+A new field or filter breaks no caller that is there already.
 To rename or remove one, serve the new one beside the old, move the callers, and then take the old one away; that works without a new version of the API.
 When a route goes, its callers get `410` with the address to use instead: `packages/envoy/ARCHITECTURE.md`, "Remove a route only when nothing calls it", says how.
