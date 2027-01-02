@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
@@ -150,6 +151,29 @@ func TestAReadNamesTheItemAChangeMadeOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	for _, reader := range []struct{ login, post, question string }{{"alice", note, rule}, {"bob", "", ""}} {
 		rig.wantMovedFor(reader.login, "after the comment became a comment alice keeps for herself", post, reader.post)
 		rig.wantMovedFor(reader.login, "after the ask became a requirement alice keeps for herself", question, reader.question)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAReadNamesTheItemAChangeMadeInAPrivateProjectOnlyToAReaderWhoSeesThatProject(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	rig := nodeOperationsRig{t: t, handler: handler, database: database,
+		issue: apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n").Key}
+	vault := nodeOperationsRig{t: t, handler: handler, database: database,
+		issue: apitest.CreateInteractionIssue(t, handler, "HIDE", "A conversation bob does not see", "A spec.\n").Key}
+	kept := vault.comment("alice", map[string]any{"body": "Writes keep their order, in the vault."})
+	rule := vault.requirement("alice", vault.source()).Address
+	testserver.MakeProjectPrivate(t, database, deps, "HIDE")
+	post := rig.comment("alice", map[string]any{"body": "Writes keep their order."})
+	question := rig.ask("alice", "Do two writes read back in order?")
+	rig.deleteComment(post)
+	rig.retract(question)
+	rig.changed(post, kept)
+	rig.changed(question, rule)
+	for _, reader := range []struct{ login, post, question string }{{"alice", kept, rule}, {"bob", "", ""}} {
+		rig.wantMovedFor(reader.login, "after the comment became a comment of a project only alice sees", post, reader.post)
+		rig.wantMovedFor(reader.login, "after the ask became a requirement of a project only alice sees", question, reader.question)
 	}
 }
 

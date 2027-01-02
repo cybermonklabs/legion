@@ -295,14 +295,7 @@ func TestTheCensusResolvesAMovedToOutOfAnItemWhereItsChainEndsAtANodeTheStoreHol
 	}
 	counted := func(what string, tuples, unresolved int64) {
 		t.Helper()
-		report := storeCensusOf(t, database)
-		var printed strings.Builder
-		report.Write(&printed)
-		stated := storeOnlyKind(t, report, graphstore.TupleMovedTo)
-		line := "census: store-only kind=moved_to tuples=" + strconv.FormatInt(tuples, 10) + " unresolved=" + strconv.FormatInt(unresolved, 10) + " left_out=0\n"
-		if stated.Tuples != tuples || stated.Unresolved != unresolved || stated.LeftOut != 0 || report.Refused() != (unresolved != 0) || !strings.Contains(printed.String(), line) {
-			t.Fatalf("%s reads %+v and refused=%t, want %q:\n%s", what, stated, report.Refused(), line, printed.String())
-		}
+		requireMovesCounted(t, database, what, tuples, unresolved)
 	}
 
 	moved(graphstore.KindComment, seeded.comment, graphstore.KindAsk, ask)
@@ -329,6 +322,54 @@ func TestTheCensusResolvesAMovedToOutOfAnItemWhereItsChainEndsAtANodeTheStoreHol
 			t.Errorf("item_moved_to of the %s %s answers %v %v, want none: its newest step reaches no node", start[0], start[1], kind, id)
 		}
 	}
+}
+
+func requireMovesCounted(t *testing.T, database *store.Store, what string, tuples, unresolved int64) {
+	t.Helper()
+	report := storeCensusOf(t, database)
+	var printed strings.Builder
+	report.Write(&printed)
+	stated := storeOnlyKind(t, report, graphstore.TupleMovedTo)
+	line := "census: store-only kind=moved_to tuples=" + strconv.FormatInt(tuples, 10) + " unresolved=" + strconv.FormatInt(unresolved, 10) + " left_out=0\n"
+	if stated.Tuples != tuples || stated.Unresolved != unresolved || stated.LeftOut != 0 || report.Refused() != (unresolved != 0) || !strings.Contains(printed.String(), line) {
+		t.Fatalf("%s reads %+v and refused=%t, want %q:\n%s", what, stated, report.Refused(), line, printed.String())
+	}
+}
+
+func TestTheCensusFollowsTheNewestMoveOutOfABlockAsItsReaderDoes(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seeded := seedAgreeingStore(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		update document_block_versions set version = 1 where artifact_id = $1::uuid
+	`, seeded.document.artifactID); err != nil {
+		t.Fatalf("stand the document's block index at version 1: %v", err)
+	}
+	reached := func(address string) string {
+		t.Helper()
+		var kind, id *string
+		if err := database.Pool.QueryRow(ctx, `select kind, id from moved_to_reach($1)`, address).Scan(&kind, &id); err != nil {
+			t.Fatalf("read where %s leads: %v", address, err)
+		}
+		if kind == nil || id == nil {
+			return ""
+		}
+		return *kind + " " + *id
+	}
+	heading, renamed, lost := seeded.document.refKey+"#gone-heading", seeded.document.refKey+"#renamed", seeded.document.refKey+"#lost"
+
+	statedMovedTo(t, database, heading, renamed)
+	statedMovedTo(t, database, renamed, seeded.outer)
+	if got, want := reached(heading), refs.BlockNodeKind+" "+seeded.outer; got != want {
+		t.Fatalf("a heading moved to a block that moved to a block that stands leads its reader to %q, want %q", got, want)
+	}
+	requireMovesCounted(t, database, "a heading moved to a block that moved to a block that stands", 2, 0)
+
+	statedMovedTo(t, database, renamed, lost)
+	if got := reached(heading); got != "" {
+		t.Fatalf("after a newer move of the middle block to a block no document holds, the heading leads its reader to %q, want nowhere, so this test would prove nothing", got)
+	}
+	requireMovesCounted(t, database, "the same, after a newer move of the middle block to a block no document holds", 3, 2)
 }
 
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
