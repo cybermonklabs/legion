@@ -391,12 +391,9 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 		adjust func(*paneUserServer)
 		kind   runtime.ObservationKind
 	}{
-		{name: "the pane has gone", adjust: func(s *paneUserServer) { s.listed = false }, kind: runtime.Gone},
+		{name: "the pane has gone", adjust: func(s *paneUserServer) { s.listed, s.procs = false, map[int]paneProc{} }, kind: runtime.Gone},
 		{name: "another process took the pid", adjust: func(s *paneUserServer) {
 			s.procs[4242] = paneProc{uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks + 9}
-		}, kind: runtime.NotRecordedProcess},
-		{name: "the pane runs no harness", adjust: func(s *paneUserServer) {
-			s.procs[4242] = paneProc{uids: same(daemon), argv: []string{"bash"}, parent: 1, ticks: paneTicks}
 		}, kind: runtime.NotRecordedProcess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,6 +413,22 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the pane has gone and its launcher still runs", func(t *testing.T) {
+		t.Parallel()
+		s := newPaneUserServer(t, true, map[int]paneProc{
+			4242: {uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks},
+		})
+		s.listed = false
+		if err := s.reconcile(t); err == nil || !strings.Contains(err.Error(), "its launcher 4242 still runs") {
+			t.Fatalf("the reconciliation = %v, want it to name the launcher that still runs", err)
+		}
+		if got := s.killed(); got != 0 {
+			t.Errorf("the reconciliation sent %d kill-pane for a pane that is gone, want none", got)
+		}
+		if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Uncertain || got[0].Displaced {
+			t.Errorf("the sweep reported %+v, want one uncertain observation and nothing displaced", got)
+		}
+	})
 	t.Run("tmux cannot list the pane", func(t *testing.T) {
 		t.Parallel()
 		s := newPaneUserServer(t, true, map[int]paneProc{
@@ -466,25 +479,25 @@ func TestPaneUserCutoverDoesNotDisplaceAnUnconfirmedStop(t *testing.T) {
 	}
 }
 
-func TestPaneUserCutoverReportsAReplacementOnlyOnceItsProcessEnded(t *testing.T) {
+func TestPaneUserCutoverHoldsAPaneWhoseLauncherOutlivesItsStop(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
 		4242: {uids: same(os.Getuid()), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 	})
 	s.lingering = true
-	if err := s.reconcile(t); err != nil {
-		t.Fatalf("the reconciliation = %v", err)
+	if err := s.reconcile(t); err == nil || !strings.Contains(err.Error(), "its launcher still runs") {
+		t.Fatalf("the reconciliation over a launcher that outlives its stop = %v, want it to name the launcher that still runs", err)
 	}
 	if obs, err := s.Probe(context.Background(), paneLocator()); err != nil || obs.Kind != runtime.Uncertain || obs.Displaced {
-		t.Fatalf("the probe of a stopped pane whose process still runs = (%+v, %v), want Uncertain", obs, err)
+		t.Fatalf("the probe of a stopped pane whose launcher still runs = (%+v, %v), want Uncertain", obs, err)
 	}
-	if got := s.swept(t); len(got) != 0 {
-		t.Fatalf("the sweep while the stopped pane's process still runs reported %+v, want nothing", got)
+	if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Uncertain || got[0].Displaced {
+		t.Fatalf("the sweep while the launcher of the stopped pane still runs reported %+v, want the pane Uncertain", got)
 	}
 	s.mu.Lock()
 	s.procs = map[int]paneProc{}
 	s.mu.Unlock()
-	if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Gone || !got[0].Displaced {
-		t.Errorf("the sweep once the process ended reported %+v, want it Gone and Displaced", got)
+	if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Gone {
+		t.Errorf("the sweep once the launcher ended reported %+v, want it Gone", got)
 	}
 }

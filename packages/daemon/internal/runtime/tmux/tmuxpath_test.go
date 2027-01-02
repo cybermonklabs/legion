@@ -21,9 +21,9 @@ func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	want := "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + pinned + " set-option "
-	if command := f.paneCommand(t); !strings.HasPrefix(command, want) {
-		t.Errorf("the pane's command = %q, want prefix %q", command, want)
+	generation, marker := "export LEGION_GENERATION="+strconv.FormatUint(spec.Generation, 10)+" && cd ", " && "+pinned+" set-option "
+	if command := f.paneCommand(t); !strings.HasPrefix(command, generation) || !strings.Contains(command, marker) {
+		t.Errorf("the pane's command = %q, want it to begin with %q and to hold %q", command, generation, marker)
 	}
 }
 

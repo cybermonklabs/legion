@@ -39,6 +39,7 @@ func memoryDraw() []runtime.Variant {
 
 func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]string, []string) {
 	t.Helper()
+	f.ended.Store(true) // The pane that an earlier runtime opened over the same state directory has ended.
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}

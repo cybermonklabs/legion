@@ -94,9 +94,9 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's new-window = %q, want a window named %q", opened, controllerWindow)
 	}
 	if !slices.ContainsFunc(opened, func(word string) bool {
-		return strings.Contains(word, " --dir "+dir+" ") || strings.Contains(word, " --dir "+shellprefix.Literal(dir)+" ")
+		return strings.Contains(word, " && cd "+shellprefix.Word(dir)+" && ")
 	}) {
-		t.Errorf("the controller's pane command = %q, want it to start the shim in %s", opened, dir)
+		t.Errorf("the controller's pane command = %q, want it to start the launcher in %s", opened, dir)
 	}
 	pairs := f.pairs(t)
 	for _, name := range []string{"LEGION_TREE=", "LEGION_ISSUE=", "LEGION_ISSUE_TRAILER=", "LEGION_WORKSPACE="} {

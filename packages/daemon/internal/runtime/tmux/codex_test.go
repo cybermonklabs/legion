@@ -25,8 +25,8 @@ func TestCodexTmuxCarriesOnlyTheBrokerCredentialInputs(t *testing.T) {
 	spec := testSpec()
 	spec.Backend = runtime.BackendCodex
 	spec.Env = map[string]string{
-		"AGENT_SECRETS_KEY_DIR": "/untrusted/key-dir", "LEGION_CODEX_PANE_RECEIPT": "/untrusted/receipt",
-		"ENVOY_TOKEN_FILE": "/untrusted/spec-envoy", "NATS_NKEY_SEED": "/untrusted/spec-nats",
+		"AGENT_SECRETS_KEY_DIR": "/untrusted/key-dir",
+		"ENVOY_TOKEN_FILE":      "/untrusted/spec-envoy", "NATS_NKEY_SEED": "/untrusted/spec-nats",
 	}
 	spec.Secrets = map[string]string{
 		"DISPATCH_TOKEN": "fixture-dispatch", "ENVOY_TOKEN": "fixture-envoy", "NATS_NKEY_SEED": "fixture-nats",
@@ -52,7 +52,7 @@ func TestCodexTmuxCarriesOnlyTheBrokerCredentialInputs(t *testing.T) {
 	}
 	broker := []string{
 		"DISPATCH_TOKEN_BROKER=1", "AGENT_SECRETS_MACHINE_IDENTITY=pane", "AGENT_SECRETS_URL=https://broker.example",
-		"AGENT_SECRETS_KEY_DIR=/trusted/key-dir", "LEGION_CODEX_PANE_RECEIPT=/trusted/receipt",
+		"AGENT_SECRETS_KEY_DIR=/trusted/key-dir",
 	}
 	in := PaneInputs{
 		DispatchURL: "https://dispatch.example", DispatchTokenFile: "/untrusted/dispatch",
@@ -88,13 +88,13 @@ func TestCodexTmuxCarriesOnlyTheBrokerCredentialInputs(t *testing.T) {
 		"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE",
 	} {
 		if !slices.Contains(unset, name) {
-			t.Errorf("the shim would inherit %s", name)
+			t.Errorf("the launcher would inherit %s", name)
 		}
 	}
 	for _, pair := range broker {
 		name, _, _ := strings.Cut(pair, "=")
 		if slices.Contains(unset, name) {
-			t.Errorf("the shim would lose the broker's %s", name)
+			t.Errorf("the launcher would lose the broker's %s", name)
 		}
 	}
 }
@@ -103,7 +103,7 @@ func TestCodexTmuxRuntimeNeedsNoSharedDispatchBearerUntilClaudeIsSelected(t *tes
 	opts := paneEnvOptions(t, nil, nil)
 	opts.Environ, _ = brokerEnviron(t, "https://broker.example")
 	opts.DispatchURL, opts.DispatchTokenBroker = "https://dispatch.example", true
-	opts.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/var/run/operator/token")
+	opts.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/var/run/operator/token", "", "")
 	r, err := New(opts)
 	if err != nil || r.dispatchToken != "" || r.paneBroker == nil {
 		t.Fatalf("Codex and Oh My Pi with a broker and no shared bearer: %v", err)

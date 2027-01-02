@@ -139,3 +139,20 @@ func NewPaneKey() (keyPEM []byte, thumb string, err error) {
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), thumb, nil
 }
+
+// PaneKeyThumbprint is the RFC 7638 thumbprint of the public half of a key that NewPaneKey made.
+func PaneKeyThumbprint(keyPEM []byte) (string, error) {
+	block, _ := pem.Decode(keyPEM)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return "", errors.New("the pane's key holds no PRIVATE KEY block")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("the pane's key is no PKCS#8 key: %w", err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		return "", errors.New("the pane's key is no P-256 key")
+	}
+	return thumbprint(&key.PublicKey)
+}

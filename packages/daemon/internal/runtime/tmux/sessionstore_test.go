@@ -3,20 +3,16 @@ package tmux
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -91,133 +87,35 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 	}
 }
 
-func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
+func TestAResumeUnderASessionDatabaseNamesTheRecordedConversation(t *testing.T) {
 	testdb.RequireUnderBazel(t)
-	dsn, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_by_id_test")
+	_, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_by_id_test")
 	ctx := context.Background()
-	var logs strings.Builder
-	f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.NewTextHandler(&logs, nil)), func(o *Options) {
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 		o.Environ = append(o.Environ, "HOME="+filepath.Join(o.StateDir, "home"))
 		o.SessionDSNFile = dsnFile
 	})
-	spec := f.spec(t, claim.RoleTester)
-	spec.ResumeSession = resumeSessionID
-	sessions := paneSessions(f)
-	written := time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC)
-	onHost := filepath.Join(sessions, resumeFolder, "2026-11-20T00-12-27-829Z_"+resumeSessionID+".jsonl")
-	writeSession(t, onHost, written.Add(2*time.Hour))
-
-	_, err := f.Resume(ctx, nil, spec)
-	want := "resume " + string(spec.Claim) + ": the recorded session file is missing: the session table holds no row of OMP session " + resumeSessionID
-	if !errors.Is(err, runtime.ErrSessionFileMissing) || err.Error() != want {
-		t.Errorf("Resume by the id before any Oh My Pi made the table = %v, want runtime.ErrSessionFileMissing: %q", err, want)
-	}
-	if opened(f.argvs) {
-		t.Error("a resume by the id that the table holds no row of opened a pane")
-	}
-
 	conn, err := ompsessions.Connect(ctx, dsnFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	older := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
-	newest := filepath.Join(sessions, "--state-workspaces-acme-widgets-legion-43--", "2026-11-19T23-12-27-829Z_"+resumeSessionID+".jsonl")
-	for path, at := range map[string]time.Time{older: written, newest: written.Add(time.Hour)} {
-		if _, err := ompsessions.Import(ctx, conn, path, []byte(`{"type":"session","version":3,"id":"`+resumeSessionID+`"}`+"\n"), at); err != nil {
-			t.Fatal(err)
-		}
+	current := filepath.Join(paneSessions(f), resumeFolder, "current.jsonl")
+	if _, err := ompsessions.Import(ctx, conn, current, []byte(`{"type":"session","version":3,"id":"`+resumeSessionID+`"}`+"\n"), time.Now()); err != nil {
+		t.Fatal(err)
 	}
+	spec := f.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile = current
+	if _, err := f.Resume(ctx, nil, spec); err == nil || !strings.Contains(err.Error(), "names no conversation") || opened(f.argvs) {
+		t.Errorf("Resume of a file whose name tells no conversation, and whose ID nobody recorded = %v, want a refusal and no pane", err)
+	}
+	spec.ResumeSessionID = resumeSessionID
 	if _, err := f.Resume(ctx, nil, spec); err != nil {
-		t.Fatalf("Resume by the id of a session the table holds: %v", err)
+		t.Fatalf("Resume of the recorded session %s: %v", current, err)
 	}
-	if got := resumedConversation(f); got != conversationOf(newest) {
-		t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, newest)
+	if got := resumedConversation(f); got != resumeSessionID {
+		t.Errorf("the launcher is ordered to resume the conversation %q, want the recorded %s whatever its file is named", got, resumeSessionID)
 	}
-	resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the session table's row found by its id")
-	if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
-		t.Errorf("the resume logged %q, want one line naming the row found by its id, %s; log: %s", resumed, newest, logs.String())
-	}
-
-	admin, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close(ctx)
-	if _, err := admin.Exec(ctx, "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"); err != nil {
-		t.Fatal(err)
-	}
-	resume := func(t *testing.T, name func(*runtime.SpawnSpec)) (command, logged string) {
-		t.Helper()
-		var logs strings.Builder
-		f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.NewTextHandler(&logs, nil)), func(o *Options) {
-			o.Environ = append(o.Environ, "HOME="+filepath.Join(o.StateDir, "home"))
-			o.SessionDSNFile = dsnFile
-		})
-		spec := f.spec(t, claim.RoleTester)
-		name(&spec)
-		if _, err := f.Resume(ctx, nil, spec); err != nil {
-			t.Fatal(err)
-		}
-		return resumedConversation(f), logs.String()
-	}
-	byID := func(spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID }
-
-	t.Run("a session that only its name leads to is resumed with a warning", func(t *testing.T) {
-		command, logged := resume(t, byID)
-		if command != conversationOf(newest) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
-		}
-		warned := logLines(logged, "tmux runtime: the id table leads to no file of the session, which was found by its name")
-		if len(warned) != 1 || !strings.Contains(warned[0], "level=WARN") || !strings.Contains(warned[0], "session="+resumeSessionID+" sessionFile="+newest) {
-			t.Errorf("the resume logged %q, want one warning that names the session and %s; log: %s", warned, newest, logged)
-		}
-	})
-
-	t.Run("the shim is told the session's id whatever its file is named", func(t *testing.T) {
-		current := filepath.Join(sessions, resumeFolder, "current.jsonl")
-		if _, err := ompsessions.Import(ctx, conn, current, []byte(`{"type":"session","version":3,"id":"`+resumeSessionID+`"}`+"\n"), written.Add(3*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-		recorded := func(id string) func(*runtime.SpawnSpec) {
-			return func(spec *runtime.SpawnSpec) { spec.ResumeSessionFile, spec.ResumeSessionID = current, id }
-		}
-		for _, tc := range []struct {
-			launch string
-			name   func(*runtime.SpawnSpec)
-			told   bool
-		}{
-			{"by its id", byID, true},
-			{"by its recorded file and id", recorded(resumeSessionID), true},
-			{"control: by its recorded file alone", recorded(""), false},
-		} {
-			command, _ := resume(t, tc.name)
-			if command != conversationOf(current) {
-				t.Errorf("%s: the pane's command = %q, want it to resume %s and to tell the shim its id: %t", tc.launch, command, current, tc.told)
-			}
-		}
-	})
-
-	t.Run("a session table that cannot be asked", func(t *testing.T) {
-		unanswered := filepath.Join(t.TempDir(), "OMP_SESSION_SQL_DSN")
-		if err := os.WriteFile(unanswered, []byte("postgres://legion@127.0.0.1:1/legion?connect_timeout=5\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
-			o.Environ = append(o.Environ, "HOME="+filepath.Join(o.StateDir, "home"))
-			o.SessionDSNFile = unanswered
-		})
-		spec := f.spec(t, claim.RoleTester)
-		spec.ResumeSession = resumeSessionID
-		_, err := f.Resume(ctx, nil, spec)
-		want := "spawn " + string(spec.Claim) + ": resume session " + resumeSessionID + ": "
-		if err == nil || !strings.HasPrefix(err.Error(), want) || errors.Is(err, runtime.ErrSessionFileMissing) {
-			t.Errorf("Resume by the id against a table that does not answer = %v, want a launch failure beginning %q, not runtime.ErrSessionFileMissing", err, want)
-		}
-		if opened(f.argvs) {
-			t.Error("a resume by the id whose table cannot be asked opened a pane")
-		}
-	})
 }
 
 func TestAResumeWhoseSessionDatabaseDoesNotAnswerFails(t *testing.T) {

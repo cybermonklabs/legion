@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -13,22 +12,22 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
-	paneIdentityKind    = "pane"
-	paneRegistrarVar    = "AGENT_SECRETS_PANE_REGISTRAR"
-	codexPaneReceiptVar = "LEGION_CODEX_PANE_RECEIPT"
+	paneIdentityKind = "pane"
+	paneRegistrarVar = "AGENT_SECRETS_PANE_REGISTRAR"
 )
 
 var paneBrokerNames = []string{
@@ -46,6 +45,9 @@ const paneRegistrationFile = "registration.json"
 type paneBroker struct {
 	client *cipher.Client
 	url    string
+
+	registrarMu sync.Mutex
+	registrar   string
 }
 
 func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
@@ -90,64 +92,6 @@ type paneRegistration struct {
 	Registrar   string `json:"registrar,omitempty"`
 }
 
-type paneIdentity struct {
-	registration paneRegistration
-	key          []byte
-}
-
-func newPaneIdentity(generation uint64, session string) (paneIdentity, error) {
-	if session == "" {
-		return paneIdentity{}, errors.New("the pane's Codex thread has not registered")
-	}
-	key, thumbprint, err := cipher.NewPaneKey()
-	if err != nil {
-		return paneIdentity{}, err
-	}
-	identity := paneIdentity{key: key, registration: paneRegistration{Thumbprint: thumbprint, Generation: int64(generation)}}
-	identity.registration.Session = session
-	return identity, nil
-}
-
-func (r *Runtime) registerPane(ctx context.Context, token claim.Token, identity paneIdentity) (keyDir, registrar string, err error) {
-	reg := identity.registration
-	dir := runtime.AgentSecretsDir(r.stateDir, token)
-	keyDir = dir
-	if reg.Incarnation != "" {
-		keyDir = codexPaneKeyDir(dir, uint64(reg.Generation))
-	}
-	modes := r.pane.Modes()
-	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
-		return "", "", fmt.Errorf("the pane's agent-secrets directory: %w", err)
-	}
-	if keyDir != dir {
-		if err := modes.MakeDir(keyDir, modes.Dir()); err != nil {
-			return "", "", fmt.Errorf("the Codex pane's generation key directory: %w", err)
-		}
-	}
-	if err := modes.WriteFile(filepath.Join(keyDir, cipherclient.RoleKeyFile), modes.File(), string(identity.key)); err != nil {
-		return "", "", fmt.Errorf("write the pane's agent-secrets key: %w", err)
-	}
-	if reg.Incarnation == "" {
-		if err := r.writePaneRecord(dir, reg); err != nil {
-			return "", "", err
-		}
-	}
-	row, err := r.writePaneRegistration(ctx, reg)
-	if err != nil {
-		return "", "", fmt.Errorf("register the pane's session %s at the secrets broker: %w", identity.registration.Session, err)
-	}
-	if reg.Incarnation != "" {
-		reg.Registrar = row.Machine
-		if err := r.writePaneRecord(dir, reg); err != nil {
-			r.releasePane(token, reg)
-			return "", "", err
-		}
-	}
-	r.log.Info("tmux runtime: registered the pane's session at the secrets broker",
-		"claim", token, "session", reg.Session, "generation", reg.Generation, "registrar", row.Machine)
-	return keyDir, row.Machine, nil
-}
-
 func (r *Runtime) writePaneRecord(dir string, reg paneRegistration) error {
 	record, err := json.Marshal(reg)
 	if err != nil {
@@ -160,161 +104,137 @@ func (r *Runtime) writePaneRecord(dir string, reg paneRegistration) error {
 	return nil
 }
 
-func codexPaneKeyDir(dir string, generation uint64) string {
-	return filepath.Join(dir, "codex-"+strconv.FormatUint(generation, 10))
+func (r *Runtime) paneRegistrar(ctx context.Context, token claim.Token) (string, error) {
+	b := r.paneBroker
+	b.registrarMu.Lock()
+	defer b.registrarMu.Unlock()
+	if b.registrar != "" {
+		return b.registrar, nil
+	}
+	_, thumbprint, err := cipher.NewPaneKey()
+	if err != nil {
+		return "", err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", fmt.Errorf("choose a session to learn the registrar of the panes: %w", err)
+	}
+	reg := paneRegistration{Session: id.String(), Thumbprint: thumbprint, Generation: 1}
+	row, err := r.writePaneRegistration(ctx, reg)
+	if err != nil {
+		return "", fmt.Errorf("learn the registrar of this daemon's panes at the secrets broker: %w", err)
+	}
+	r.releasePane(token, reg)
+	b.registrar = row.Machine
+	return row.Machine, nil
 }
 
-func (r *Runtime) codexPaneBrokerPairs(token claim.Token, generation uint64) ([]string, error) {
-	if r.paneBroker == nil || r.paneBroker.url == "" || r.dispatchURL == "" {
-		return nil, errors.New("a Codex tmux pane requires Dispatch with dispatch_token_broker and a configured secrets broker")
-	}
+func launchKeyDir(dir string, generation uint64) string {
+	return filepath.Join(dir, "launch-"+strconv.FormatUint(generation, 10))
+}
+
+func (r *Runtime) writeLaunchKey(token claim.Token, generation uint64) (string, error) {
 	if generation == 0 || generation > math.MaxInt64 {
-		return nil, errors.New("a Codex tmux pane requires a positive broker registration generation")
+		return "", errors.New("a launcher pane under dispatch_token_broker requires a positive broker registration generation")
+	}
+	key, _, err := cipher.NewPaneKey()
+	if err != nil {
+		return "", err
 	}
 	dir := runtime.AgentSecretsDir(r.stateDir, token)
-	return append(r.paneBroker.pairs("", codexPaneKeyDir(dir, generation)), codexPaneReceiptVar+"="+filepath.Join(dir, paneRegistrationFile)), nil
+	modes := r.pane.Modes()
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
+		return "", fmt.Errorf("the pane's agent-secrets directory: %w", err)
+	}
+	earlier, _ := filepath.Glob(filepath.Join(dir, "launch-*"))
+	for _, each := range earlier {
+		if err := os.RemoveAll(each); err != nil {
+			return "", fmt.Errorf("remove the key of an earlier launch: %w", err)
+		}
+	}
+	keyDir := launchKeyDir(dir, generation)
+	if err := modes.MakeDir(keyDir, modes.Dir()); err != nil {
+		return "", fmt.Errorf("the launch's key directory: %w", err)
+	}
+	if err := modes.WriteFile(filepath.Join(keyDir, cipherclient.RoleKeyFile), modes.File(), string(key)); err != nil {
+		return "", fmt.Errorf("write the launch's agent-secrets key: %w", err)
+	}
+	return keyDir, nil
 }
 
-// PrepareSessionAdoption verifies a Codex pane's native thread and returns the broker write for that launch.
-func (r *Runtime) PrepareSessionAdoption(ctx context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+// PrepareSessionAdoption returns the broker write of the conversation that the agent of a pane names, under the key of
+// its launch. A pane without such a key, as where no secrets broker serves the panes, has nothing to write.
+func (r *Runtime) PrepareSessionAdoption(_ context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
 	loc := adoption.Locator
-	if adoption.Backend != runtime.BackendCodex || loc.Runtime != runtime.RuntimeTmux {
+	if loc.Runtime != runtime.RuntimeTmux || loc.Tmux == nil || loc.Tmux.Generation == 0 {
 		return nil, nil
 	}
-	if adoption.PreviousSessionFile != "" && adoption.PreviousSessionFile != adoption.SessionFile {
-		return nil, fmt.Errorf("the registering Codex transcript differs from the adopted transcript: %w", claim.SameAgentRefusal)
+	generation := loc.Tmux.Generation
+	if adoption.Generation != generation || adoption.Session == "" {
+		return nil, fmt.Errorf("the pane's agent registers the conversation %q of generation %d, and the pane runs generation %d",
+			adoption.Session, adoption.Generation, generation)
 	}
-	if _, _, err := r.paneOf(loc); err != nil {
-		return nil, err
-	}
-	if _, err := r.codexPaneBrokerPairs(loc.Claim, adoption.Generation); err != nil {
-		return nil, err
-	}
-	if !r.tracksCodexPane(loc) {
-		return nil, errors.New("the registering Codex pane is no longer tracked")
-	}
-	root, err := codexSessionsDir(r.stateDir, loc.Claim)
-	if err != nil {
-		return nil, err
-	}
-	wanted := paneuser.VerifyCodexThreadRequest{Root: root, Generation: adoption.Generation, Session: adoption.Session, Transcript: adoption.SessionFile}
-	if err := r.verifyCodexThread(ctx, wanted); err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) error {
-		return r.registerCodexPane(ctx, loc, runtime.SpawnSpec{
-			Backend: adoption.Backend, Generation: adoption.Generation, ResumeSessionID: adoption.Session,
-		})
-	}, nil
-}
-
-func (r *Runtime) verifyCodexThread(ctx context.Context, wanted paneuser.VerifyCodexThreadRequest) error {
-	if r.pane == nil {
-		return VerifyCodexThread(wanted)
-	}
-	answer, err := paneuser.HostOne[paneuser.ActLine](ctx, r.pane.Switch(), paneuser.OpVerifyCodexThread, wanted)
-	if err != nil {
-		return err
-	}
-	if answer.Kind != paneuser.LineDone {
-		return errors.New("the pane user did not confirm verification of the native Codex thread")
-	}
-	return nil
-}
-
-// VerifyCodexThread checks the exact native thread marker and rollout under the Codex claim's home.
-func VerifyCodexThread(wanted paneuser.VerifyCodexThreadRequest) error {
-	if wanted.Session == "" || wanted.Transcript == "" {
-		return errors.New("verification requires a native Codex session and transcript")
-	}
-	home, err := runtime.CodexHome(wanted.Root, runtime.SpawnSpec{Generation: wanted.Generation,
-		ResumeSessionID: wanted.Session, ResumeSessionFile: wanted.Transcript})
-	if err != nil {
-		return err
-	}
-	marker, err := readCodexPaneMarker(filepath.Join(home, fmt.Sprintf("thread-%d.json", wanted.Generation)))
-	if err != nil {
-		return err
-	}
-	if marker.ThreadID != wanted.Session || marker.TranscriptPath != wanted.Transcript {
-		return fmt.Errorf("the registering session and transcript differ from the native Codex marker: %w", claim.SameAgentRefusal)
-	}
-	rollout, err := paneuser.OpenRegularNoFollow(wanted.Transcript)
-	if err != nil {
-		return fmt.Errorf("open the exact native Codex transcript: %w", err)
-	}
-	defer rollout.Close()
-	info, err := rollout.Stat()
-	if err != nil {
-		return fmt.Errorf("stat the exact native Codex transcript: %w", err)
-	}
-	if info.Size() == 0 {
-		return errors.New("the native Codex transcript is empty")
-	}
-	return nil
-}
-
-type codexPaneMarker struct {
-	ThreadID       string `json:"threadId"`
-	TranscriptPath string `json:"transcriptPath"`
-}
-
-func readCodexPaneMarker(path string) (marker codexPaneMarker, err error) {
-	f, err := paneuser.OpenRegularNoFollow(path)
-	if err != nil {
-		return marker, fmt.Errorf("open the native Codex thread marker: %w", err)
-	}
-	defer f.Close()
-	const markerLimit = 16 << 10
-	info, err := f.Stat()
-	if err != nil || info.Mode().Perm() != 0o600 || info.Size() > markerLimit {
-		return marker, errors.New("the Codex thread marker must be a bounded mode-0600 regular file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, markerLimit+1))
-	if err != nil {
-		return marker, fmt.Errorf("read the native Codex thread marker: %w", err)
-	}
-	if len(raw) > markerLimit || json.Unmarshal(raw, &marker) != nil {
-		return marker, errors.New("the Codex thread marker must hold bounded native thread metadata")
-	}
-	return marker, nil
-}
-
-func (r *Runtime) tracksCodexPane(loc runtime.Locator) bool {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	p := r.tracked[loc.Incarnation]
-	return p != nil && p.locator.Claim == loc.Claim && p.locator.Tmux != nil && *p.locator.Tmux == *loc.Tmux
-}
-
-func (r *Runtime) registerCodexPane(ctx context.Context, loc runtime.Locator, spec runtime.SpawnSpec) error {
-	r.launchMu.Lock()
-	defer r.launchMu.Unlock()
-	if !r.tracksCodexPane(loc) {
-		return errors.New("the registering Codex pane is no longer tracked")
+	if r.paneBroker == nil {
+		return nil, nil
 	}
 	r.paneMu.Lock()
 	held := r.paneSessions[loc.Claim]
 	r.paneMu.Unlock()
-	if held != nil {
-		if held.incarnation == loc.Incarnation && held.registration.Generation == int64(spec.Generation) &&
-			held.registration.Session == spec.ResumeSessionID {
-			return nil
-		}
-		return errors.New("another pane registration still holds this claim")
+	if held != nil && held.incarnation == loc.Incarnation && held.registration.Session == adoption.Session &&
+		held.registration.Generation == int64(generation) {
+		return nil, nil
 	}
-	identity, err := newPaneIdentity(spec.Generation, spec.ResumeSessionID)
+	raw, err := os.ReadFile(filepath.Join(launchKeyDir(runtime.AgentSecretsDir(r.stateDir, loc.Claim), generation), cipherclient.RoleKeyFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
+		return nil, fmt.Errorf("read the key of the pane's launch: %w", err)
+	}
+	thumbprint, err := cipher.PaneKeyThumbprint(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the key of the pane's launch: %w", err)
+	}
+	reg := paneRegistration{Session: adoption.Session, Thumbprint: thumbprint, Generation: int64(generation), Incarnation: loc.Incarnation}
+	return func(ctx context.Context) error { return r.registerLauncherPane(ctx, loc, reg) }, nil
+}
+
+func (r *Runtime) registerLauncherPane(ctx context.Context, loc runtime.Locator, reg paneRegistration) error {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	if !r.tracksPane(loc) {
+		return errors.New("the registering launcher pane is no longer tracked")
+	}
+	r.paneMu.Lock()
+	held := r.paneSessions[loc.Claim]
+	r.paneMu.Unlock()
+	if held != nil && held.incarnation == loc.Incarnation && held.registration.Session == reg.Session &&
+		held.registration.Generation == reg.Generation && held.registration.Thumbprint == reg.Thumbprint {
+		return nil
+	}
+	r.endPaneSession(loc.Claim, "")
+	row, err := r.writePaneRegistration(ctx, reg)
+	if err != nil {
+		return fmt.Errorf("register the conversation %s of the pane's agent at the secrets broker: %w", reg.Session, err)
+	}
+	reg.Registrar = row.Machine
+	if err := r.writePaneRecord(runtime.AgentSecretsDir(r.stateDir, loc.Claim), reg); err != nil {
+		r.releasePane(loc.Claim, reg)
 		return err
 	}
-	identity.registration.Incarnation = loc.Incarnation
-	if _, _, err := r.registerPane(ctx, loc.Claim, identity); err != nil {
-		return err
+	if !r.keepPaneSession(loc.Claim, loc.Incarnation, reg, false) {
+		return errors.New("the launcher pane stopped during its registration")
 	}
-	if !r.keepPaneSession(loc.Claim, loc.Incarnation, identity.registration, false) {
-		return errors.New("the Codex pane stopped during its registration")
-	}
+	r.log.Info("tmux runtime: registered the conversation of the pane's agent at the secrets broker",
+		"claim", loc.Claim, "session", reg.Session, "generation", reg.Generation, "registrar", row.Machine)
 	return nil
+}
+
+func (r *Runtime) tracksPane(loc runtime.Locator) bool {
+	r.trackedMu.Lock()
+	defer r.trackedMu.Unlock()
+	p := r.tracked[loc.Incarnation]
+	return p != nil && p.locator.Claim == loc.Claim && p.locator.Tmux != nil && *p.locator.Tmux == *loc.Tmux
 }
 
 func (r *Runtime) writePaneRegistration(ctx context.Context, reg paneRegistration) (cipher.PaneSessionRow, error) {
@@ -402,11 +322,7 @@ func (r *Runtime) releasePane(token claim.Token, reg paneRegistration) {
 	r.log.Info("tmux runtime: released the pane's session registration at the secrets broker", "claim", token, "session", reg.Session, "generation", reg.Generation)
 }
 
-func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []runtime.Known) {
-	launches := make(map[claim.Token]runtime.Known, len(known))
-	for _, entry := range known {
-		launches[entry.Claim] = entry
-	}
+func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator) {
 	for _, loc := range located {
 		r.paneMu.Lock()
 		_, kept := r.paneSessions[loc.Claim]
@@ -427,9 +343,8 @@ func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []run
 				"claim", loc.Claim, "error", err)
 			continue
 		}
-		launch := launches[loc.Claim]
-		if launch.Backend != runtime.BackendCodex || reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 ||
-			uint64(reg.Generation) != launch.Generation {
+		if loc.Tmux == nil || loc.Tmux.Generation == 0 || reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 ||
+			uint64(reg.Generation) != loc.Tmux.Generation {
 			continue
 		}
 		r.keepPaneSession(loc.Claim, loc.Incarnation, reg, true)

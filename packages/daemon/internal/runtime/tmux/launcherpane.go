@@ -42,10 +42,6 @@ func launcherShellCommand(c launcherCommand, loc runtime.Locator, role claim.Rol
 
 const processKeyFile = "legion-process-key.pem"
 
-type agentRunner interface {
-	agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error)
-}
-
 type paneRun struct {
 	promptFile, workDir, providerEnvDir, stateHome string
 	sessionDatabase                                bool

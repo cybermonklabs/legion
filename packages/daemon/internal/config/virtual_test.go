@@ -5,7 +5,33 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+// virtualSelected is the last refusal of a file that selects a virtual workspace: its virtual block is well formed.
+const virtualSelected = virtualKey + " selects issues or repositories, and the launcher runs no agent program in a virtual workspace so far: empty the selection"
+
+// selectedVirtual settles the sandbox block of a file whose only fault is that it selects a virtual workspace.
+func selectedVirtual(t *testing.T, body string) SandboxConfig {
+	t.Helper()
+	if _, err := LoadForValidation(writeConfigFile(t, body), noEnv); err == nil || err.Error() != virtualSelected {
+		t.Fatalf("LoadForValidation = %v, want %q alone", err, virtualSelected)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(body), &document); err != nil {
+		t.Fatal(err)
+	}
+	root, err := rootMapping(&document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := readKeys(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file.Kubernetes.Sandbox
+}
 
 const microVMProjectBlock = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm}\n"
 
@@ -46,8 +72,8 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation error = %v, want %q", err, tc.want)
 			}
-			if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.control), noEnv); err != nil {
-				t.Fatalf("the control, the same virtual block for an issue in a microVM: LoadForValidation = %v, want it loaded", err)
+			if selectedVirtual(t, kubernetesFile+tc.control).Virtual == nil {
+				t.Fatal("the control, the same virtual block for an issue in a microVM, settles no virtual block")
 			}
 		})
 	}
@@ -56,11 +82,7 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 func TestVirtualSelectionAlongsideKeptVolumes(t *testing.T) {
 	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %t}\n      virtual: {issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example.test'}\n"
 	for _, keep := range []bool{false, true} {
-		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, keep)), noEnv)
-		if err != nil {
-			t.Fatalf("LoadForValidation with keep_volume %t: %v", keep, err)
-		}
-		sandbox := cfg.Runtime.Kubernetes.Sandbox
+		sandbox := selectedVirtual(t, kubernetesFile+fmt.Sprintf(block, keep))
 		if sandbox.MicroVM.KeepVolume != keep {
 			t.Errorf("KeepVolume = %t, want %t", sandbox.MicroVM.KeepVolume, keep)
 		}
@@ -151,11 +173,14 @@ var gitCacheBases = []struct {
 func TestTheLoaderHoldsGitCacheToTheCharacterRule(t *testing.T) {
 	const key = "runtime.kubernetes.sandbox.virtual.git_cache"
 	for _, tc := range gitCacheBases {
-		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+"      virtual: {issues: [EXAMPLE-9], git_cache: '"+tc.base+"'}\n"), noEnv)
-		switch {
-		case tc.ok && (err != nil || cfg.Runtime.Kubernetes.Sandbox.Virtual == nil || cfg.Runtime.Kubernetes.Sandbox.Virtual.GitCache != tc.base):
-			t.Errorf("git_cache %s: LoadForValidation = %v, want it loaded as written", tc.base, err)
-		case !tc.ok && (err == nil || !strings.Contains(err.Error(), key)):
+		body := kubernetesFile + microVMProjectBlock + "      virtual: {issues: [EXAMPLE-9], git_cache: '" + tc.base + "'}\n"
+		if tc.ok {
+			if got := selectedVirtual(t, body).Virtual; got == nil || got.GitCache != tc.base {
+				t.Errorf("git_cache %s settled as %+v, want it as written", tc.base, got)
+			}
+			continue
+		}
+		if _, err := LoadForValidation(writeConfigFile(t, body), noEnv); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("git_cache %s: LoadForValidation error = %v, want a malformed address refusal naming %s", tc.base, err, key)
 		}
 	}
@@ -207,30 +232,33 @@ func TestVirtualGitCacheRequiredOnlyWhenSelected(t *testing.T) {
 func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string
+		selects     bool
 		want        VirtualConfig
 	}{
-		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole}},
-		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror', warm_pool: {Acme/Widgets: 3}}\n",
+		{"an empty block", "      virtual: {}\n", false, VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole}},
+		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror', warm_pool: {Acme/Widgets: 3}}\n", true,
 			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, GitCache: "https://git-cache.example:8443/mirror",
 				WarmPool: map[string]int{"acme/widgets": 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v", err)
+			var sandbox SandboxConfig
+			if body := kubernetesFile + microVMProjectBlock + tc.block; tc.selects {
+				sandbox = selectedVirtual(t, body)
+			} else {
+				cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+				if err != nil {
+					t.Fatalf("LoadForValidation: %v", err)
+				}
+				sandbox = cfg.Runtime.Kubernetes.Sandbox
 			}
-			if got := cfg.Runtime.Kubernetes.Sandbox.Virtual; got == nil || !reflect.DeepEqual(*got, tc.want) {
+			if got := sandbox.Virtual; got == nil || !reflect.DeepEqual(*got, tc.want) {
 				t.Errorf("runtime.kubernetes.sandbox.virtual = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 	block := "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-3]\n      microvm: {compute_class: example-microvm}\n" +
 		"      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], git_cache: 'https://git-cache.example.test'}\n"
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	sandbox := cfg.Runtime.Kubernetes.Sandbox
+	sandbox := selectedVirtual(t, kubernetesFile+block)
 	for _, tc := range []struct {
 		issue, repo string
 		want        bool

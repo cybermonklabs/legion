@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeMessage = `{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n"
@@ -346,7 +345,9 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 			writeSession(t, file, time.Now())
 			return p.resumeRecorded(t, file, resumeSessionID)
 		},
-		"its id alone": func(t *testing.T, p *paneUserRuntime) error { return p.resume(t, "", resumeSessionID) },
+		"a recorded file that is gone": func(t *testing.T, p *paneUserRuntime) error {
+			return p.resumeRecorded(t, movedSession(t), resumeSessionID)
+		},
 	} {
 		t.Run("under a pane user, "+by, func(t *testing.T) {
 			host := &paneUserSessions{}
@@ -360,10 +361,10 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 		})
 	}
 
-	t.Run("with no pane user, its id alone", func(t *testing.T) {
+	t.Run("with no pane user, a recorded file that is gone", func(t *testing.T) {
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, unresolved)
 		spec := f.spec(t, claim.RoleTester)
-		spec.ResumeSession = resumeSessionID
+		spec.ResumeSessionFile, spec.ResumeSessionID = movedSession(t), resumeSessionID
 
 		_, err := f.Resume(context.Background(), nil, spec)
 
@@ -374,10 +375,6 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 var errNoHome = errors.New("no home to resolve under")
 
 type unresolvedSessions struct{ Launcher }
-
-func (u unresolvedSessions) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error) {
-	return u.Launcher.(agentRunner).agentRun(spec, host, run)
-}
 
 func (unresolvedSessions) SessionsDir(runtime.SpawnSpec, Host, map[string]string, string) (string, error) {
 	return "", errNoHome

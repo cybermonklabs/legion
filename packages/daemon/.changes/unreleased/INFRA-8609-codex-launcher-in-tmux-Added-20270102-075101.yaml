@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    Roles on Codex also run on a machine with tmux: the launcher runs in the agent's pane and starts Codex
+    itself, with `codex-acp`. Each of Legion's roles can run Codex this way, not only the implementer. The
+    daemon's machine needs `codex`, `codex-acp` with Legion's change and `activate-role`, on `PATH` or named
+    by `LEGION_CODEX_PATH`, `LEGION_CODEX_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`, and
+    `LEGION_CODEX_TOKEN_FILE` in `runtime.tmux.pane_env`; it needs no plugin directory for Codex any more.
+    The home of Codex is a directory of the claim, so a role gets the skills of its own role. A conversation
+    that the daemon's earlier bridge to Codex began does not move: the role starts a new one and is told so.
+time: 2027-01-02T07:51:02Z
+custom:
+    Issue: INFRA-8609

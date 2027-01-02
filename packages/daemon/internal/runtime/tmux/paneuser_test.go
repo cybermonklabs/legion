@@ -99,6 +99,9 @@ var paneUserEntries = []struct {
 	{"bin/*", 0o750},
 	{"worker-stream.sock", 0o660},
 	{"agents", fs.ModeSetgid | 0o770},
+	{"agents/*", fs.ModeSetgid | 0o770},
+	{"launchers", 0o700},
+	{"launchers/*", 0o600},
 	{"claude", fs.ModeSetgid | 0o770},
 	{"claude/*/mcp.json", 0o640},
 	{"claude/*", fs.ModeSetgid | 0o770},
@@ -153,6 +156,10 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if !cut || generation != wantGeneration {
 			t.Fatalf("the pane's command begins %q, want %q", generation, wantGeneration)
 		}
+		directory, launch, cut := strings.Cut(launch, " && ")
+		if !cut || !strings.HasPrefix(directory, "cd ") {
+			t.Fatalf("the pane's command begins %q, want it to enter the workspace", command)
+		}
 		marker, after, cut := strings.Cut(launch, " && ")
 		if !cut || !strings.HasPrefix(marker, f.tmuxPath+" set-option -w -t \"$TMUX_PANE\" @legion_owner ") {
 			t.Fatalf("the pane's command begins %q, want the ownership marker run by the daemon's own tmux", command)
@@ -163,9 +170,6 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
 			shellprefix.Word(f.legion) + " pane-host launcher --connect "
-		if directory, rest, cut := strings.Cut(after, " && "); cut && strings.HasPrefix(directory, "cd ") {
-			after = rest
-		}
 		if !strings.HasPrefix(after, want) {
 			t.Errorf("the pane runs\n%s\nwant it to begin\n%s", after, want)
 		}

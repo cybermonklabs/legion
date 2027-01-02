@@ -45,7 +45,7 @@ func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
 		}}
 		p := newPaneUserRuntime(t, host, slog.New(slog.NewJSONHandler(&logs, nil)))
 
-		_ = p.resume(t, "", resumeSessionID)
+		_ = p.resumeRecorded(t, movedSession(t), resumeSessionID)
 
 		warned := recordsNaming(t, logs.String(), paneChoseMark)
 		if len(warned) != 1 {
@@ -129,7 +129,7 @@ func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *t
 				writeSession(t, recorded, time.Now())
 				err = p.resumeRecorded(t, recorded, resumeSessionID)
 			} else {
-				err = p.resume(t, "", resumeSessionID)
+				err = p.resumeRecorded(t, movedSession(t), resumeSessionID)
 			}
 
 			if err == nil {

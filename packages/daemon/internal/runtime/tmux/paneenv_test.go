@@ -388,17 +388,7 @@ func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 	}
 	launch := func(t *testing.T, files map[claim.Role][]string, role claim.Role) ([]string, []string) {
 		t.Helper()
-		f := runtimeOn(t, files)
-		if _, err := f.Spawn(context.Background(), specs[role]); err != nil {
-			t.Fatalf("Spawn %s: %v", role, err)
-		}
-		for _, argv := range f.argvs {
-			if verb(argv) == "new-window" {
-				return argv, f.pairs(t)
-			}
-		}
-		t.Fatal("no new-window")
-		return nil, nil
+		return newWindow(t, runtimeOn(t, files), specs[role])
 	}
 	_, tester := launch(t, own, claim.RoleTester)
 	checkWorkerPaneOverlays(t, tester, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml", "/etc/legion-operator/tester.yml")

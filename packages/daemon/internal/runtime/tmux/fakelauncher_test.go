@@ -39,10 +39,7 @@ type servedLauncher struct {
 
 func (l servedLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error) {
 	l.serve(spec)
-	if runner, ok := l.Launcher.(agentRunner); ok {
-		return runner.agentRun(spec, host, run)
-	}
-	return shimwire.LauncherStart{Generation: spec.Generation, Argv: []string{shimwire.AgentProgramCodex}, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramCodex, Directory: run.workDir}}, nil
+	return l.Launcher.agentRun(spec, host, run)
 }
 
 func serveFakePanes(t *testing.T, r *Runtime) *orderedStarts {

@@ -1268,40 +1268,36 @@ Required named-case inventories remain the tested targets' responsibility; this 
 No pane holds the daemon's own Dispatch credential: the daemon's own Dispatch calls present the
 token it trades at the secrets broker under `dispatch_token_broker`, which a daemon that
 configures `dispatch_url` must set.
-An Oh My Pi pane holds a credential of its own session, and a Claude Code pane the shared bearer
-`dispatch_token_file` names.
-
-An Oh My Pi pane trades at the secrets broker for a Dispatch token of the Oh My Pi session it
-runs, proved with a key of its own (`packages/daemon/internal/runtime/tmux/paneidentity.go`).
+Each pane runs the launcher, which starts the agent program (Oh My Pi, Claude Code or Codex) over the
+Agent Client Protocol, and holds a credential of its agent's own conversation: the agent and its
+launcher trade at the secrets broker for a Dispatch token of that conversation, proved with a key of
+the launch (`packages/daemon/internal/runtime/tmux/paneidentity.go`).
 Before the pane opens, its launch:
 
-- makes the key and writes it as `key.pem` into the pane's own agent-secrets directory,
-  `<state_dir>/secrets/<claim token>-agent_secrets`, beside `registration.json`, the record of
-  the registration below; the directory is 0700 and the files 0600, or 02750 and 0640 in the
-  pane user's group under a pane user;
-- takes the session the pane runs: for a fresh pane a new Oh My Pi session id, which Oh My Pi is
-  started with as `--session-id <id>`, and for a resumed pane the id of the session it resumes,
-  which the claim recorded with its session file;
-- registers that session, the key's RFC 7638 thumbprint and the launch's generation at the
-  broker's `POST /v1/oauth/exchange/pane-sessions`, presenting the box's machine identity
-  (`packages/daemon/internal/cipher/pane.go`). A registration the broker refuses fails the
-  launch: no pane falls back to the shared bearer.
+- learns the registrar, the machine identity under which the broker keeps this daemon's registrations: the first pane after the daemon starts registers a session and a key made for that alone and releases them at once, and the daemon keeps the machine the broker answered until it stops;
+- makes a key of that launch, writes it as `key.pem` into `launch-<generation>` in the pane's own agent-secrets directory, `<state_dir>/secrets/<claim token>-agent_secrets`, and removes the keys of the claim's earlier launches. The directories are 0700 and the files 0600, or 02750 and 0640 in the pane user's group under a pane user.
+
+A registration the broker refuses, and a key that cannot be written, fail the launch: no pane falls back to the shared bearer.
 
 The pane is then told `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=pane`,
-`AGENT_SECRETS_PANE_REGISTRAR` (the machine identity the broker answered at the registration),
-`AGENT_SECRETS_KEY_DIR` (its agent-secrets directory) and `DISPATCH_TOKEN_BROKER=1`, and no
-`DISPATCH_TOKEN_FILE` and nothing of the box's machine identity. Its `dispatch` command and
-plugins trade under the subject token type `urn:envoy:params:oauth:token-type:pane-session`,
-naming that registrar and the session and proving the key (`pane-identity.ts`,
-`packages/cipher-client/src`). The broker admits the trade only under a live registration of that
-machine, session and key, and mints a token of that session which names the person and the
-project of the machine's exchange entry and never `legion-status`, so Dispatch reads each write
-as that role's own session and never as the daemon's
-(`docs/site/src/content/docs/broker/operate.md`, `BROKER_PANE_REGISTRARS`).
+`AGENT_SECRETS_PANE_REGISTRAR` (the registrar), `AGENT_SECRETS_KEY_DIR` (the launch's directory) and
+`DISPATCH_TOKEN_BROKER=1`, and no `DISPATCH_TOKEN_FILE` and nothing of the box's machine identity.
+
+The program chooses the ID of its conversation itself, after the pane opens.
+When the launcher reports it and the daemon records it, the daemon registers that conversation, the key's RFC 7638 thumbprint and the launch's generation at the broker's `POST /v1/oauth/exchange/pane-sessions`, presenting the box's machine identity (`packages/daemon/internal/cipher/pane.go`), and writes `registration.json` with the pane's process and the registrar.
+Until then the broker refuses the agent's trades.
 While the pane runs, the daemon writes the registration again every 6 hours; after a restart it
 takes up the registration of each pane it adopts from `registration.json`; and when the pane
 ends, it releases the registration. One it could not release lapses 24 hours after its last
 write. The claim's prune removes the directory with the claim's other secret files.
+
+The agent's `dispatch` command asks the launcher for its session and trades for it, and the launcher sends the reports and waits that the agent saved with a token of the session that saved each one (`paneDispatch`, `packages/daemon/cmd/legion/launcher.go`).
+The trade's subject token type is `urn:envoy:params:oauth:token-type:pane-session`; it names that registrar and the session and proves the key (`packages/envoy/internal/cipherclient`).
+The broker admits the trade only under a live registration of that
+machine, session and key, and mints a token of that session which names the person and the
+project of the machine's exchange entry and never `legion-status`, so Dispatch reads each write
+as that role's own session and never as the daemon's
+(`docs/site/src/content/docs/broker/operate.md`, `BROKER_PANE_REGISTRARS`).
 
 So under `dispatch_token_broker` the daemon's own environment must name the broker
 (`AGENT_SECRETS_URL`) and the box's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and that
@@ -1309,19 +1305,17 @@ kind's variables): the daemon's own trade needs them, and the boot refuses to st
 either. The broker must list that machine identity in `BROKER_PANE_REGISTRARS`,
 and the identity's exchange entry must name a person and give no job list. List it before you run
 the daemon under tmux with `dispatch_token_broker: true`: until the list names it, the broker
-refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts. The
-panes' Oh My Pi must take `--session-id`. The boot does not check it: a fresh pane whose Oh My Pi
-does not take it fails at its launch with Oh My Pi's own error.
+refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no pane starts.
 
-A Claude Code pane presents the shared bearer. The daemon reads `dispatch_token_file` once at
+A pane that opens without a key, where the daemon has no `dispatch_token_broker`, presents the shared bearer. The daemon reads `dispatch_token_file` once at
 boot (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and writes the value to
 `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
 of the pane user's group under a pane user), with `WriteDispatchTokenFile`
 (`packages/daemon/internal/runtime/secretfiles.go`, called from `prepareTmux` in
-`packages/daemon/internal/daemon/daemon_tmux.go`). It then tells each Claude Code pane
+`packages/daemon/internal/daemon/daemon_tmux.go`). It then tells each such pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
-environment. So every Claude Code pane holds the same bearer, neither the daemon's credential nor
+environment. So every such pane holds the same bearer, neither the daemon's credential nor
 one of its own.
 
 What keeps a pane from the box's machine identity is the Unix user it runs as. Under a pane user
@@ -1339,8 +1333,7 @@ every pane runs as the daemon's own Unix user, can read the machine identity's t
 identity is `metadata`, the metadata server answers every process of the machine, so a pane can
 ask it for the machine's identity token under a pane user too.
 
-The Envoy listener bearer reaches every pane, of either harness, as the shared Dispatch bearer
-reaches a Claude Code pane: as a file. It is a launch secret, `ENVOY_TOKEN`
+The Envoy listener bearer reaches every pane, of each program, as a file. It is a launch secret, `ENVOY_TOKEN`
 (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`), and the tmux runtime writes
 every launch secret to a 0600 file of its own under `<state_dir>/secrets` and tells the pane the
 matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSecretFiles` and
@@ -1355,8 +1348,8 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
 `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no
 project from it. Whatever the bearer, the acting session is the one the request body names
 (`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/server.go`). Dispatch takes any other
-bearer as a service token or a personal token (`OptionalActor`, the same file), and every Claude
-Code pane's session then carries that token's service or owner as well. A personal token acts for its owner,
+bearer as a service token or a personal token (`OptionalActor`, the same file), and the session of
+every pane that presents it then carries that token's service or owner as well. A personal token acts for its owner,
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/core/issue_role_holders.go`): the daemon writes
@@ -1366,7 +1359,7 @@ that now acts for another person: when a secrets-broker token proves a session, 
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
 token names it from any machine. No personal token may name a Legion daemon's session, its owner's included.
 The shared token and a service token name no person, so this rule
-does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
+does not judge them. `dispatch whoami` in such a pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`).
@@ -1614,6 +1607,15 @@ Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gatewa
 Enable `dispatch_token_broker: true` so the worker can trade credentials under the thread it registers. See [What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is).
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 A replacement pane resumes the exact native thread recorded by the daemon.
+The launcher in the role's pane runs Codex itself over the Agent Client Protocol, with `codex-acp`, as the launcher of a pod does.
+Each of Legion's roles can run Codex this way, not only the implementer.
+The daemon's machine then needs `codex`, `codex-acp` and `activate-role`, on `PATH` or named by `LEGION_CODEX_PATH`, `LEGION_CODEX_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
+The worker image of the daemon's release has them: `codex-acp` is `/opt/legion/codex-acp/node_modules/.bin/codex-acp` there, with the change that Legion makes in it, and it needs `node` on the `PATH` of the panes.
+An adapter without that change does not keep the launcher's message IDs, and the launcher then refuses the start.
+Codex reads the key of the model gateway from `LEGION_CODEX_TOKEN_FILE`, and its home is `agents/<claim>/codex` in the daemon's `state_dir`, so each start links the skills of the role into a directory of that claim alone.
+Codex also loads the skills in `.agents/skills` of the home of the panes' user.
+Messages reach such a role only through Envoy's own program beside it, which no pane starts yet.
+A conversation that the daemon's earlier bridge to Codex began does not move: the role starts a new one and is told so.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
 ## A role on Oh My Pi
@@ -1624,7 +1626,7 @@ The model, the provider keys, both extensions and the settings files are those o
 Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
 Oh My Pi keeps the conversation in the session database (`session_store`), so a new pod goes on with it.
 Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user.
-Under tmux, the agent and its launcher present the token of `dispatch_token_file` to Dispatch, so the daemon refuses `dispatch_url` without that file.
+Under tmux, the daemon refuses `dispatch_url` without `dispatch_token_file`, the token of a pane that opened without a key of its own ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)).
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
 Where neither the database nor, under tmux, a file has the conversation, the role does not start, the next starts are refused, and the claim fails.
 The claim keeps the ID of the conversation, and its failure names it.
@@ -1691,12 +1693,12 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
 | `ENVOY_NATIVE_NATS_URL` | sets | The NATS address the pane's Envoy client dials when the Envoy listener puts its session on the native path; told only where the file names `native_nats_urls`. |
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
-| `DISPATCH_TOKEN_FILE` | sets | The file holding the shared Dispatch bearer `dispatch_token_file` names, `<state_dir>/secrets/dispatch-token`, which boot writes once; told only where the file names `dispatch_url`, and never to an Oh My Pi pane under `dispatch_token_broker`, which trades for a token of its own session ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)). |
-| `DISPATCH_TOKEN_BROKER` | sets | `1` on an Oh My Pi pane under `dispatch_token_broker`: the pane's `dispatch` reads no bearer and trades at the secrets broker for a token of its own session. |
-| `AGENT_SECRETS_URL` | sets | On an Oh My Pi pane under `dispatch_token_broker`, the secrets broker the daemon registered the pane at, as the daemon's own environment names it. |
-| `AGENT_SECRETS_MACHINE_IDENTITY` | sets | `pane` on an Oh My Pi pane under `dispatch_token_broker`: the pane trades only the registration its daemon wrote for its session and key, and holds nothing of the box's machine identity. |
-| `AGENT_SECRETS_PANE_REGISTRAR` | sets | On the same pane, the machine identity the broker answered at the pane's registration, which the pane's trade names. |
-| `AGENT_SECRETS_KEY_DIR` | sets | On the same pane, its own agent-secrets directory, `<state_dir>/secrets/<claim token>-agent_secrets`, whose `key.pem` the pane's trades prove. |
+| `DISPATCH_TOKEN_FILE` | sets | The file holding the shared Dispatch bearer `dispatch_token_file` names, `<state_dir>/secrets/dispatch-token`, which boot writes once; told only where the file names `dispatch_url`, and never to an Oh My Pi pane or a launcher pane under `dispatch_token_broker`, which trades for a token of its own session ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)). |
+| `DISPATCH_TOKEN_BROKER` | sets | `1` on an Oh My Pi pane or a launcher pane under `dispatch_token_broker`: the pane's `dispatch` reads no bearer and trades at the secrets broker for a token of its own session. |
+| `AGENT_SECRETS_URL` | sets | On an Oh My Pi pane or a launcher pane under `dispatch_token_broker`, the secrets broker the daemon registers the pane's session at, as the daemon's own environment names it. |
+| `AGENT_SECRETS_MACHINE_IDENTITY` | sets | `pane` on an Oh My Pi pane or a launcher pane under `dispatch_token_broker`: the pane trades only the registration its daemon wrote for its session and key, and holds nothing of the box's machine identity. |
+| `AGENT_SECRETS_PANE_REGISTRAR` | sets | On the same pane, the machine identity under which the broker keeps the daemon's registrations, which the pane's trade names. |
+| `AGENT_SECRETS_KEY_DIR` | sets | On the same pane, the directory whose `key.pem` the pane's trades prove: an Oh My Pi pane's own agent-secrets directory, `<state_dir>/secrets/<claim token>-agent_secrets`, and a launcher pane's `launch-<generation>` in it. |
 | `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
 | `LEGION_GIT_BASE_URL` | sets | The deployment's git base URL, told only where the file names `git_base_url`: the pane's leak guard reads it beside `LEGION_GIT_ORIGIN_CA_FILE` to trust the origin's CA bundle for that base alone. |
 | `LEGION_GIT_ORIGIN_CA_FILE` | sets | The file holding the git origin's CA bundle, written for that launch alone; told only where the file names `git_ca_file`, which the pane's leak guard trusts for `git_base_url` alone. |
@@ -1818,7 +1820,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
-  Under `dispatch_token_broker` the runtime also sets the broker variables on each Oh My Pi pane
+  Under `dispatch_token_broker` the runtime also sets the broker variables on each Oh My Pi pane and launcher pane
   (`AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_PANE_REGISTRAR`,
   `AGENT_SECRETS_KEY_DIR`, `DISPATCH_TOKEN_BROKER`), so `pane_env` may not name them either: the
   boot and `legion config check` refuse them as every other name the runtime sets.

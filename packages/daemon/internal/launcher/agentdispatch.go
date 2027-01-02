@@ -86,11 +86,16 @@ func (d agentDispatch) Send(ctx context.Context, key string, request launcherwir
 
 func (m *manager) sendAs(ctx context.Context, session string, send func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error)) (dispatch.ReportAnswer, error) {
 	if m.cfg.PaneDispatch != nil {
-		to, err := m.cfg.PaneDispatch()
+		to, err := m.cfg.PaneDispatch(session)
 		if err != nil {
 			return dispatch.ReportAnswer{}, fmt.Errorf("log in to Dispatch: %w", err)
 		}
-		return decided(send(to))
+		answer, err := send(to)
+		var refused *cipherclient.RefusedError
+		if errors.As(err, &refused) {
+			return dispatch.ReportAnswer{}, refusedLogin(err)
+		}
+		return decided(answer, err)
 	}
 	login, err := m.dispatchLogin()
 	if err != nil {

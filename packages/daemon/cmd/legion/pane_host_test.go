@@ -737,57 +737,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		}
 	})
 
-	t.Run("verify-codex-thread", func(t *testing.T) {
-		t.Parallel()
-		const thread = "01991617-91b2-7000-8000-000000000007"
-		root := paneDir(t, under, "codex-claim", 0o777)
-		home := filepath.Join(root, "7")
-		marker := filepath.Join(home, "thread-7.json")
-		transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
-		body, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
-		if err != nil {
-			t.Fatal(err)
-		}
-		run := func(script string, args ...string) {
-			t.Helper()
-			out, err := paneuser.HostOne[paneuser.RunAnswer](t.Context(), host, paneuser.OpRun, paneuser.RunRequest{
-				Dir: root, Argv: append([]string{"/bin/sh", "-c", script, "fixture"}, args...),
-			})
-			if err != nil || out.Exit != 0 {
-				t.Fatalf("prepare private Codex files: %v, %+v", err, out)
-			}
-		}
-		run(`set -eu
-umask 077
-mkdir -p -- "$1/sessions"
-printf '%s\n' "$2" > "$1/thread-7.json"
-printf '{}\n' > "$3"`, home, string(body), transcript)
-		if sudo != "" {
-			if _, err := os.ReadFile(marker); !errors.Is(err, os.ErrPermission) {
-				t.Fatalf("daemon read of the pane's marker = %v, want a permission refusal", err)
-			}
-		}
-		want := paneuser.VerifyCodexThreadRequest{Root: root, Generation: 7, Session: thread, Transcript: transcript}
-		verify := func(req paneuser.VerifyCodexThreadRequest) error {
-			_, err := paneuser.HostOne[paneuser.ActLine](t.Context(), host, paneuser.OpVerifyCodexThread, req)
-			return err
-		}
-		bad := want
-		bad.Transcript = filepath.Join(root, "neighbor", filepath.Base(transcript))
-		if err := verify(bad); err == nil {
-			t.Fatal("the helper accepted a transcript outside the claim's home")
-		}
-		if err := verify(want); err != nil {
-			t.Fatalf("the pane user could not verify its exact native thread: %v", err)
-		}
-		run(`set -eu
-mv -- "$1" "$1.old"
-ln -s -- "$1.old" "$1"`, marker)
-		if err := verify(want); err == nil {
-			t.Fatal("the helper followed a symbolic link at the native marker")
-		}
-	})
-
 	t.Run("run", func(t *testing.T) {
 		t.Parallel()
 		where := paneDir(t, under, "run", 0o777)
@@ -1280,12 +1229,9 @@ ln -s -- "$1.old" "$1"`, marker)
 			t.Errorf("the search answered the directories %+v, want %+v", byPath.Searched, want)
 		}
 
-		byID := answer(paneuser.FindSessionRequest{ID: carriedSessionID, Dirs: pane})
-		if byID.Found != carried || byID.Error != "" {
-			t.Errorf("the search for the session %s answered %q, %q; want %s", carriedSessionID, byID.Found, byID.Error, carried)
-		}
-		gone := answer(paneuser.FindSessionRequest{ID: "4f3b0b6c-0000-7000-8000-000000000000", Dirs: pane})
-		if gone.Found != "" || gone.Error != "" || !slices.Equal(gone.Searched, pane) {
+		unheld := filepath.Join(filepath.Dir(recorded), "2026-11-19T22-12-27-829Z_4f3b0b6c-0000-7000-8000-000000000000.jsonl")
+		gone := answer(paneuser.FindSessionRequest{Recorded: unheld, Dirs: pane})
+		if gone.Found != "" || gone.Error != "" || !slices.Equal(gone.Searched, byPath.Searched) {
 			t.Errorf("the search for a session this host holds no file of answered %+v; want nothing found in %s and no error", gone, sessions)
 		}
 	})
@@ -1357,9 +1303,8 @@ ln -s -- "$1.old" "$1"`, marker)
 }
 
 const (
-	carriedSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
-	carriedSession   = "2026-11-19T22-12-27-829Z_" + carriedSessionID + ".jsonl"
-	carriedFolder    = "--legion-workspaces-acme-widgets-legion-43--"
+	carriedSession = "2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
+	carriedFolder  = "--legion-workspaces-acme-widgets-legion-43--"
 )
 
 const theGatesContract = 3

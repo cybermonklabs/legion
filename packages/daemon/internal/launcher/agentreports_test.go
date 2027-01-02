@@ -36,7 +36,7 @@ import (
 const leftReport = `{"v":1,"kind":"report","key":"r1","method":"PUT","path":"/","body":"{}","issue":"LEG-7","attempt":"a1","launch":1,"binding_id":"b","session":"s","saved_at":"2026-12-29T07:00:00Z"}`
 
 // noPaneLogin is the login of a pane whose token file cannot be read. No report is of an earlier login there.
-func noPaneLogin() (*dispatch.HTTPClient, error) {
+func noPaneLogin(string) (*dispatch.HTTPClient, error) {
 	return nil, errors.New("DISPATCH_TOKEN_FILE names a file that could not be read")
 }
 
@@ -433,9 +433,9 @@ func TestTheLauncherOfAPaneSendsWithTheLoginOfItsPaneBeforeTheNextRun(t *testing
 	board := newReportBoard(t)
 	board.login = func(http.ResponseWriter) { t.Error("the launcher of a pane asked for the login of a pod") }
 	away := true
-	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
+	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func(string) (*dispatch.HTTPClient, error) {
 		if away {
-			return noPaneLogin()
+			return noPaneLogin("")
 		}
 		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
@@ -476,7 +476,7 @@ func TestTheNextLauncherOfAPaneSendsTheReportThatALauncherOfV49Kept(t *testing.T
 	t.Parallel()
 	board := newReportBoard(t)
 	board.login = func(http.ResponseWriter) { t.Error("the launcher of a pane asked for the login of a pod") }
-	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
+	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func(string) (*dispatch.HTTPClient, error) {
 		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
 	const key = "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718"
@@ -736,7 +736,12 @@ func TestAPodWithoutAnExchangeTokenTradesItsOwnToken(t *testing.T) {
 func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
-	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
+	var mu sync.Mutex
+	var sessions []string
+	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func(session string) (*dispatch.HTTPClient, error) {
+		mu.Lock()
+		sessions = append(sessions, session)
+		mu.Unlock()
 		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
 	sent := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
@@ -755,7 +760,45 @@ func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T
 	if _, err := os.Stat(filepath.Join(m.stateHome(), agentSavedDir, "w1"+launcherwire.SavedAnswerSuffix)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the wait has an answer on the disk (%v), want none: Dispatch cannot take it yet", err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(sessions, "s") || !slices.Contains(sessions, "ses-1") {
+		t.Errorf("the launcher of a pane logged in for the sessions %q, want each request's own: s of the report, ses-1 of the wait", sessions)
+	}
 }
+
+func TestThePaneOfANewRunStartsWhenTheBrokerRefusesTheLoginOfTheRunBefore(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refused *cipherclient.RefusedError
+		holds   bool
+	}{
+		"a released registration": {refused: &cipherclient.RefusedError{Status: http.StatusBadRequest, Code: "invalid_grant"}},
+		"the broker is down":      {refused: &cipherclient.RefusedError{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}, holds: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			board := newReportBoard(t)
+			m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func(string) (*dispatch.HTTPClient, error) {
+				return dispatch.New(board.URL, refusingTransport{tc.refused}), nil
+			}})
+			ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
+			defer done()
+			why := m.waitForReports(ctx, startMark{})
+			m.takeReports(nil)
+			if held := why != ""; held != tc.holds {
+				t.Errorf("the next start waits: %t (%q), want %t", held, why, tc.holds)
+			}
+			if got := board.reports(); len(got) != 0 {
+				t.Errorf("Dispatch received %q, want nothing: the broker refused the login", got)
+			}
+		})
+	}
+}
+
+type refusingTransport struct{ err error }
+
+func (r refusingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, r.err }
 
 func TestAStartWaitsTwentySecondsForAReportThatNobodyAnswers(t *testing.T) {
 	t.Parallel()

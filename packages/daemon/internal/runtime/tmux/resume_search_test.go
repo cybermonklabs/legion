@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,19 +41,43 @@ func openedCommand(f *fakeServerRuntime) string {
 	return ""
 }
 
-func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
+func TestAResumeByItsIDAloneLeavesTheConversationToTheAgent(t *testing.T) {
+	t.Parallel()
+	for backend, launcher := range map[runtime.Backend]func(t *testing.T) *fakeServerRuntime{runtime.BackendOmp: homed, runtime.BackendClaude: claudeHomed} {
+		t.Run(string(backend), func(t *testing.T) {
+			t.Parallel()
+			f := launcher(t)
+			spec := f.spec(t, claim.RoleTester)
+			spec.Backend, spec.ResumeSession = backend, resumeSessionID
+			if _, err := f.Resume(context.Background(), nil, spec); err != nil {
+				t.Fatalf("Resume of the conversation %s, which the daemon has no file of = %v, want its agent asked for it", resumeSessionID, err)
+			}
+			if got := resumedConversation(f); got != resumeSessionID {
+				t.Errorf("the launcher is ordered to resume the conversation %q, want %s", got, resumeSessionID)
+			}
+		})
+	}
+}
+
+// movedSession is where a claim recorded a session whose file is elsewhere now.
+func movedSession(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "sessions", resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
+}
+
+func TestAResumeOfARecordedSessionThatMovedFindsItsFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	written := time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC)
-	byID := func(t *testing.T, f *fakeServerRuntime) runtime.SpawnSpec {
+	recorded := func(t *testing.T, f *fakeServerRuntime) runtime.SpawnSpec {
 		t.Helper()
 		spec := f.spec(t, claim.RoleTester)
-		spec.ResumeSession = resumeSessionID
+		spec.ResumeSessionFile, spec.ResumeSessionID = movedSession(t), resumeSessionID
 		return spec
 	}
 	missing := func(t *testing.T, f *fakeServerRuntime) {
 		t.Helper()
-		_, err := f.Resume(ctx, nil, byID(t, f))
+		_, err := f.Resume(ctx, nil, recorded(t, f))
 		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), resumeSessionID) || !strings.Contains(err.Error(), paneSessions(f)) {
 			t.Errorf("Resume of session %s = %v, want runtime.ErrSessionFileMissing naming the id and %s", resumeSessionID, err, paneSessions(f))
 		}
@@ -72,26 +95,18 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 		writeSession(t, older, written)
 		writeSession(t, newest, written.Add(time.Hour))
 		later := written.Add(2 * time.Hour)
-		writeSession(t, filepath.Join(sessions, resumeFolder, "2026-11-20T00-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), later)
 		writeSession(t, filepath.Join(strings.TrimSuffix(older, ".jsonl"), "0-scout.jsonl"), later)
 		writeSession(t, filepath.Join(sessions, resumeFolder, "nested", "2026-11-20T00-12-27-829Z_"+resumeSessionID+".jsonl"), later)
-		directory := filepath.Join(sessions, "--newer--", "2026-11-20T00-12-27-829Z_"+resumeSessionID+".jsonl")
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(directory, later, later); err != nil {
-			t.Fatal(err)
-		}
 
-		if _, err := f.Resume(ctx, nil, byID(t, f)); err != nil {
-			t.Fatalf("Resume of session %s by its id: %v", resumeSessionID, err)
+		if _, err := f.Resume(ctx, nil, recorded(t, f)); err != nil {
+			t.Fatalf("Resume of the recorded session %s: %v", resumeSessionID, err)
 		}
-		if got := resumedConversation(f); got != conversationOf(newest) {
-			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, newest)
+		if got := resumedConversation(f); got != resumeSessionID {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want %s", got, resumeSessionID)
 		}
-		resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id")
-		if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
-			t.Errorf("the resume logged %q, want one line naming the file found by its id, %s; log: %s", resumed, newest, logs.String())
+		moved := logLines(logs.String(), "tmux runtime: the recorded session is in another folder; resuming it there")
+		if len(moved) != 1 || !strings.Contains(moved[0], "session="+newest) {
+			t.Errorf("the resume logged %q, want one line naming the newest file, %s; log: %s", moved, newest, logs.String())
 		}
 	})
 
@@ -108,33 +123,18 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 	})
 }
 
-func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T) {
-	t.Parallel()
-	sessions := filepath.Join(t.TempDir(), "home*[legion?", ".omp", "agent", "sessions")
-	file := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
-	writeSession(t, file, time.Now())
-	if got, _, err := sessionFileByID(paneDirs(sessions), resumeSessionID); err != nil || got != file {
-		t.Errorf("sessionFileByID in %s of session %s = %q, %v; want %s", sessions, resumeSessionID, got, err, file)
-	}
-	for _, id := range []string{resumeSessionID[:9] + "*", "*"} {
-		if got, _, err := sessionFileByID(paneDirs(sessions), id); err != nil || got != "" {
-			t.Errorf("sessionFileByID of the id %s, beside the file of session %s = %q, %v; want nothing", id, resumeSessionID, got, err)
-		}
-	}
-}
-
 func legacySessions(f *fakeServerRuntime) string {
 	return filepath.Join(f.stateDir, "home", ".local", "share", "omp", "sessions")
 }
 
-func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
+func TestAResumeFindsARecordedSessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 	t.Parallel()
 	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	resume := func(t *testing.T, f *fakeServerRuntime) error {
 		t.Helper()
 		spec := f.spec(t, claim.RoleTester)
-		spec.ResumeSession = resumeSessionID
+		spec.ResumeSessionFile, spec.ResumeSessionID = movedSession(t), resumeSessionID
 		_, err := f.Resume(context.Background(), nil, spec)
 		return err
 	}
@@ -176,6 +176,9 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 		if lines := warned(t, logs.String()); len(lines) != 0 {
 			t.Errorf("the launch warned %q of a session in the pane's own directory, want no such line", lines)
 		}
+		if moved := logLines(logs.String(), "session="+own); len(moved) != 1 {
+			t.Errorf("the launch named the session in %s %d times, want once; log: %s", own, len(moved), logs.String())
+		}
 	})
 
 	t.Run("a session in neither", func(t *testing.T) {
@@ -193,14 +196,14 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 	})
 }
 
-func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t *testing.T) {
+func TestAResumeThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t *testing.T) {
 	t.Parallel()
 	f := homed(t)
 	sessions := paneSessions(f)
 	writeSession(t, filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl"), time.Now())
 	unreadable(t, sessions)
 	spec := f.spec(t, claim.RoleTester)
-	spec.ResumeSession = resumeSessionID
+	spec.ResumeSessionFile, spec.ResumeSessionID = movedSession(t), resumeSessionID
 
 	_, err := f.Resume(context.Background(), nil, spec)
 
@@ -215,49 +218,42 @@ func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t 
 func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.T) {
 	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
-	for by, set := range map[string]func(t *testing.T, spec *runtime.SpawnSpec){
-		"by its id": func(_ *testing.T, spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID },
-		"by a recorded file that is gone": func(t *testing.T, spec *runtime.SpawnSpec) {
-			spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
-		},
-	} {
-		for where, elsewhere := range map[string]bool{"the session in another folder": true, "the session nowhere else": false} {
-			t.Run(by+", "+where, func(t *testing.T) {
-				var logs strings.Builder
-				f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-				shut := filepath.Join(paneSessions(f), resumeFolder)
-				writeSession(t, filepath.Join(shut, name), time.Now())
-				readable := filepath.Join(paneSessions(f), "--state-workspaces-acme-widgets-legion-43--", name)
-				if elsewhere {
-					writeSession(t, readable, time.Now().Add(-time.Hour))
-				}
-				unreadable(t, shut)
-				spec := f.spec(t, claim.RoleTester)
-				set(t, &spec)
+	for where, elsewhere := range map[string]bool{"the session in another folder": true, "the session nowhere else": false} {
+		t.Run(where, func(t *testing.T) {
+			var logs strings.Builder
+			f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			shut := filepath.Join(paneSessions(f), resumeFolder)
+			writeSession(t, filepath.Join(shut, name), time.Now())
+			readable := filepath.Join(paneSessions(f), "--state-workspaces-acme-widgets-legion-43--", name)
+			if elsewhere {
+				writeSession(t, readable, time.Now().Add(-time.Hour))
+			}
+			unreadable(t, shut)
+			spec := f.spec(t, claim.RoleTester)
+			spec.ResumeSessionFile = movedSession(t)
 
-				_, err := f.Resume(context.Background(), nil, spec)
+			_, err := f.Resume(context.Background(), nil, spec)
 
-				if elsewhere {
-					if err != nil {
-						t.Fatalf("Resume beside the unreadable %s = %v, want it to resume %s", shut, err, readable)
-					}
-					if got := resumedConversation(f); got != conversationOf(readable) {
-						t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, readable)
-					}
-				} else {
-					if !errors.Is(err, runtime.ErrSessionFileMissing) {
-						t.Errorf("Resume with the session only in the unreadable %s = %v, want runtime.ErrSessionFileMissing", shut, err)
-					}
-					if opened(f.argvs) {
-						t.Error("a resume of a session found nowhere opened a pane")
-					}
+			if elsewhere {
+				if err != nil {
+					t.Fatalf("Resume beside the unreadable %s = %v, want it to resume %s", shut, err, readable)
 				}
-				warned := logLines(logs.String(), "tmux runtime: the session search skipped what it could not read")
-				if len(warned) != 1 || !strings.Contains(warned[0], "claim="+string(spec.Claim)) || !strings.Contains(warned[0], denied(shut)) {
-					t.Errorf("the launch warned %q, want one line naming claim %s and %q; log: %s", warned, spec.Claim, denied(shut), logs.String())
+				if got := resumedConversation(f); got != conversationOf(readable) {
+					t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, readable)
 				}
-			})
-		}
+			} else {
+				if !errors.Is(err, runtime.ErrSessionFileMissing) {
+					t.Errorf("Resume with the session only in the unreadable %s = %v, want runtime.ErrSessionFileMissing", shut, err)
+				}
+				if opened(f.argvs) {
+					t.Error("a resume of a session found nowhere opened a pane")
+				}
+			}
+			warned := logLines(logs.String(), "tmux runtime: the session search skipped what it could not read")
+			if len(warned) != 1 || !strings.Contains(warned[0], "claim="+string(spec.Claim)) || !strings.Contains(warned[0], denied(shut)) {
+				t.Errorf("the launch warned %q, want one line naming claim %s and %q; log: %s", warned, spec.Claim, denied(shut), logs.String())
+			}
+		})
 	}
 }
 
@@ -350,10 +346,10 @@ func claudeHomed(t *testing.T) *fakeServerRuntime {
 	})
 }
 
-func claudeByID(t *testing.T, f *fakeServerRuntime) (runtime.SpawnSpec, string) {
+func claudeRecorded(t *testing.T, f *fakeServerRuntime) (runtime.SpawnSpec, string) {
 	t.Helper()
 	spec := f.spec(t, claim.RoleTester)
-	spec.Backend, spec.ResumeSession = runtime.BackendClaude, resumeSessionID
+	spec.Backend = runtime.BackendClaude
 	located, err := workspace.Location(f.stateDir, spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
@@ -362,19 +358,21 @@ func claudeByID(t *testing.T, f *fakeServerRuntime) (runtime.SpawnSpec, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return spec, claudelaunch.TranscriptPath(ClaudeConfigDir(f.stateDir, spec.Claim), real, resumeSessionID)
+	spec.ResumeSessionFile = claudelaunch.TranscriptPath(ClaudeConfigDir(f.stateDir, spec.Claim), real, resumeSessionID)
+	spec.ResumeSessionID = resumeSessionID
+	return spec, spec.ResumeSessionFile
 }
 
-func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T) {
+func TestAClaudeCodeResumeNeedsARecordedTranscriptWithAConversation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	t.Run("the transcript of the workspace", func(t *testing.T) {
 		t.Parallel()
 		f := claudeHomed(t)
-		spec, transcript := claudeByID(t, f)
+		spec, transcript := claudeRecorded(t, f)
 		writeTranscript(t, transcript, claudeMessage, time.Now())
 		if _, err := f.Resume(ctx, nil, spec); err != nil {
-			t.Fatalf("Resume of Claude Code session %s by its id, with its transcript at %s = %v", resumeSessionID, transcript, err)
+			t.Fatalf("Resume of Claude Code session %s, with its transcript at %s = %v", resumeSessionID, transcript, err)
 		}
 		if got := resumedConversation(f); got != resumeSessionID {
 			t.Errorf("the launcher is ordered to resume the conversation %q, want %s", got, resumeSessionID)
@@ -383,7 +381,7 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 	t.Run("no transcript of the session", func(t *testing.T) {
 		t.Parallel()
 		f := claudeHomed(t)
-		spec, transcript := claudeByID(t, f)
+		spec, transcript := claudeRecorded(t, f)
 		writeSession(t, filepath.Join(filepath.Dir(transcript), resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
 		_, err := f.Resume(ctx, nil, spec)
 		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), resumeSessionID) || !strings.Contains(err.Error(), transcript) {
@@ -393,50 +391,30 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 			t.Error("a resume of a Claude Code session found nowhere opened a pane")
 		}
 	})
-	t.Run("a folder the search cannot read", func(t *testing.T) {
-		t.Parallel()
-		f := claudeHomed(t)
-		spec, transcript := claudeByID(t, f)
-		writeTranscript(t, transcript, claudeMessage, time.Now())
-		unreadable(t, filepath.Dir(transcript))
-		_, err := f.Resume(ctx, nil, spec)
-		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) {
-			t.Errorf("Resume of Claude Code session %s whose folder %s cannot be read = %v, want an error that is not runtime.ErrSessionFileMissing", resumeSessionID, filepath.Dir(transcript), err)
-		}
-		if opened(f.argvs) {
-			t.Error("a resume whose folder cannot be read opened a pane")
-		}
-	})
 	for name, lines := range map[string]string{
 		"an empty transcript":                    "",
 		"a transcript without a conversation":    `{"type":"queue-operation","operation":"enqueue"}` + "\n",
 		"a transcript that ends in its one line": claudeMessage[:30],
 	} {
-		for form, recorded := range map[string]bool{"by its id": false, "by its recorded file": true} {
-			t.Run(name+", "+form, func(t *testing.T) {
-				t.Parallel()
-				f := claudeHomed(t)
-				spec, transcript := claudeByID(t, f)
-				writeTranscript(t, transcript, lines, time.Now())
-				if recorded {
-					spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = "", transcript, resumeSessionID
-				}
-				_, err := f.Resume(ctx, nil, spec)
-				if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), transcript) {
-					t.Errorf("Resume of Claude Code session %s with %s = %v, want runtime.ErrSessionFileMissing naming %s", resumeSessionID, name, err, transcript)
-				}
-				if opened(f.argvs) {
-					t.Error("a resume of a transcript that Claude Code does not resume opened a pane")
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := claudeHomed(t)
+			spec, transcript := claudeRecorded(t, f)
+			writeTranscript(t, transcript, lines, time.Now())
+			_, err := f.Resume(ctx, nil, spec)
+			if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), transcript) {
+				t.Errorf("Resume of Claude Code session %s with %s = %v, want runtime.ErrSessionFileMissing naming %s", resumeSessionID, name, err, transcript)
+			}
+			if opened(f.argvs) {
+				t.Error("a resume of a transcript that Claude Code does not resume opened a pane")
+			}
+		})
 	}
-	t.Run("a transcript of a message that joined a turn, by its recorded file", func(t *testing.T) {
+	t.Run("a transcript of a message that joined a turn", func(t *testing.T) {
 		t.Parallel()
 		f := claudeHomed(t)
-		spec, transcript := claudeByID(t, f)
+		spec, transcript := claudeRecorded(t, f)
 		writeTranscript(t, transcript, `{"type":"attachment","attachment":{"type":"queued_command","prompt":"a message"}}`+"\n", time.Now())
-		spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = "", transcript, resumeSessionID
 		if _, err := f.Resume(ctx, nil, spec); err != nil {
 			t.Errorf("Resume of Claude Code session %s whose transcript %s holds one queued message = %v", resumeSessionID, transcript, err)
 		}
@@ -444,7 +422,7 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 	t.Run("a transcript that cannot be read", func(t *testing.T) {
 		t.Parallel()
 		f := claudeHomed(t)
-		spec, transcript := claudeByID(t, f)
+		spec, transcript := claudeRecorded(t, f)
 		writeTranscript(t, transcript, claudeMessage, time.Now())
 		unreadable(t, transcript)
 		_, err := f.Resume(ctx, nil, spec)

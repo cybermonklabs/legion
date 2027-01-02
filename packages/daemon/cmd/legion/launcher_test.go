@@ -4,16 +4,26 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -407,13 +417,14 @@ func TestTheLauncherOfAPaneSendsAReportWithTheTokenFileOfItsPane(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "dispatch-token")
 	t.Setenv("DISPATCH_URL", board.URL)
 	t.Setenv("DISPATCH_TOKEN_FILE", file)
-	if _, err := paneDispatch(); err == nil {
+	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")
+	if _, err := paneDispatch("s"); err == nil {
 		t.Error("a pane whose token file is not there has a login")
 	}
 	if err := os.WriteFile(file, []byte("synthetic-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	to, err := paneDispatch()
+	to, err := paneDispatch("s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +434,89 @@ func TestTheLauncherOfAPaneSendsAReportWithTheTokenFileOfItsPane(t *testing.T) {
 	if login != "Bearer synthetic-token" {
 		t.Errorf("the report came with the login %q, want the token of the pane's file", login)
 	}
+}
+
+func TestTheLauncherOfAPaneSendsAReportWithALoginOfTheSessionThatSavedIt(t *testing.T) {
+	const session, registrar = "01a2c573-907b-73c1-982f-1973c7ba6c22", "account:legion-daemon"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var trade url.Values
+	var proved, login string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/oauth/token" || r.ParseForm() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		trade, proved = r.PostForm, proofThumbprint(t, r.Header.Get("DPoP"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "pane-session-token-not-a-secret", "token_type": "DPoP", "expires_in": 600})
+	}))
+	t.Cleanup(broker.Close)
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		login = r.Header.Get("Authorization")
+		mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+	}))
+	t.Cleanup(board.Close)
+	for name, value := range map[string]string{
+		"DISPATCH_URL": board.URL, "DISPATCH_TOKEN_FILE": filepath.Join(t.TempDir(), "no-shared-token"), "AGENT_SECRETS_URL": broker.URL,
+		"AGENT_SECRETS_MACHINE_IDENTITY": "pane", "AGENT_SECRETS_PANE_REGISTRAR": registrar, "AGENT_SECRETS_KEY_DIR": keyDir, "AGENT_SECRETS_PROJECTS": "",
+	} {
+		t.Setenv(name, value)
+	}
+	to, err := paneDispatch(session)
+	if err != nil {
+		t.Fatalf("paneDispatch of a pane the daemon registered: %v", err)
+	}
+	if answer, err := to.SubmitRunReportBody(t.Context(), "LEG-7", "a1", "r1", []byte("{}")); err != nil || answer.Status != http.StatusConflict {
+		t.Fatalf("Dispatch answered %+v (%v)", answer, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for field, want := range map[string]string{
+		"subject_token": registrar, "subject_token_type": "urn:envoy:params:oauth:token-type:pane-session", "session": session,
+	} {
+		if got := trade.Get(field); got != want {
+			t.Errorf("the trade names %s %q, want %q", field, got, want)
+		}
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	sum := sha256.Sum256([]byte(`{"crv":"P-256","kty":"EC","x":"` + b64(key.X.FillBytes(make([]byte, 32))) + `","y":"` + b64(key.Y.FillBytes(make([]byte, 32))) + `"}`))
+	if want := b64(sum[:]); proved != want {
+		t.Errorf("the trade proved the key of thumbprint %q, want %q, the pane's key.pem that the daemon registered", proved, want)
+	}
+	if login != "DPoP pane-session-token-not-a-secret" {
+		t.Errorf("the report came with the login %q, want the token traded for the session that saved it", login)
+	}
+}
+
+func proofThumbprint(t *testing.T, proof string) string {
+	t.Helper()
+	header, _, _ := strings.Cut(proof, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(header)
+	var decoded struct {
+		JWK struct{ Crv, Kty, X, Y string } `json:"jwk"`
+	}
+	if err != nil || json.Unmarshal(raw, &decoded) != nil {
+		t.Errorf("the trade's DPoP proof has no readable header: %q", proof)
+		return ""
+	}
+	sum := sha256.Sum256([]byte(`{"crv":"` + decoded.JWK.Crv + `","kty":"` + decoded.JWK.Kty + `","x":"` + decoded.JWK.X + `","y":"` + decoded.JWK.Y + `"}`))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {

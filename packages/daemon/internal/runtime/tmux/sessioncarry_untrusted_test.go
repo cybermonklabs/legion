@@ -31,7 +31,7 @@ func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testi
 		t.Fatal(err)
 	}
 
-	_ = p.resume(t, key, "")
+	_ = p.resumeRecorded(t, key, "")
 
 	if slices.Contains(host.ops, paneuser.OpCarrySession) {
 		t.Errorf("the launch carried %s, a file the pane registered as its session, into the pane user's sessions directory (%+v): the pane reads the daemon's database URL", key, host.carries)

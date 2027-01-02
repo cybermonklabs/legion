@@ -99,7 +99,7 @@ go_test(
         "promptfile_test.go",
         "refresh_relaunch_test.go",
         "release_test.go",
-        "resume_by_id_test.go",
+        "resume_search_test.go",
         "resume_nopaneuser_test.go",
         "resume_omp_test.go",
         "rolesession_omp_test.go",

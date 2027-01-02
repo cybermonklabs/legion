@@ -80,21 +80,6 @@ func sessionFileID(name string) string {
 	return id
 }
 
-func sessionFileByID(sessions []paneuser.SearchedDir, id string) (found string, skipped []string, err error) {
-	if id == "" {
-		return "", nil, nil
-	}
-	for _, dir := range sessions {
-		var unread []string
-		found, unread, err = newestOneFolderDown(dir.Dir, endingIn("_"+id+".jsonl"))
-		skipped = append(skipped, unread...)
-		if err != nil || found != "" {
-			return found, skipped, err
-		}
-	}
-	return "", skipped, nil
-}
-
 type wantedName struct {
 	name   string
 	suffix bool
@@ -232,20 +217,6 @@ func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, la
 			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	if spec.ResumeSessionFile != "" {
-		return r.resumeByRecordedFile(ctx, spec, launcher, workDir)
-	}
-	dirs, err := r.resumeDirsOf(spec, launcher, workDir)
-	if err != nil {
-		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	if runtime.Of(spec.Backend) == runtime.BackendClaude {
-		return r.resumeClaudeByID(ctx, spec, dirs, workDir)
-	}
-	return r.resumeByID(ctx, spec, dirs)
-}
-
-func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
 	backend := runtime.Of(spec.Backend)
 	harness := runtime.Backends[backend].Name
 	recorded := spec.ResumeSessionFile
@@ -291,54 +262,6 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 	return resumed(found)
 }
 
-func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs) (string, error) {
-	backend := runtime.Of(spec.Backend)
-	harness := runtime.Backends[backend].Name
-	id := spec.ResumeSession
-	left, skipped, err := sessionFileByID(dirs.daemons, id)
-	found := ""
-	if err == nil && left != "" {
-		found, err = r.carrySession(ctx, spec, left, id, dirs)
-	}
-	var searched []paneuser.SearchedDir
-	if err == nil && found == "" {
-		var passed []string
-		found, searched, passed, err = r.searchForSession(ctx, paneuser.FindSessionRequest{ID: id, Dirs: dirs.searched})
-		skipped = append(skipped, passed...)
-	}
-	r.warnSkipped(spec, skipped)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	case found == "":
-		return "", fmt.Errorf("resume %s: %w: no folder %s holds a file of the %s session %s",
-			spec.Claim, runtime.ErrSessionFileMissing, searchedIn(searched), harness, id)
-	}
-	r.warnOlder(spec, dirs, found)
-	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
-		append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
-	return found, nil
-}
-
-func (r *Runtime) resumeClaudeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs, workDir string) (string, error) {
-	id := spec.ResumeSession
-	fixed := claudelaunch.TranscriptPath(ClaudeConfigDir(r.stateDir, spec.Claim), claudelaunch.Resolved(workDir), id)
-	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: fixed, Dirs: dirs.searched, WithConversation: true})
-	r.warnSkipped(spec, skipped)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	case found == "" && len(skipped) > 0:
-		return "", fmt.Errorf("resume %s: no Claude Code session %s at %s, and the search %s could not read %d of its entries, so it cannot tell that the session is gone",
-			spec.Claim, id, fixed, searchedIn(searched), len(skipped))
-	case found == "":
-		return "", fmt.Errorf("resume %s: %w: no Claude Code session %s with a conversation at %s%s", spec.Claim, runtime.ErrSessionFileMissing, id, fixed, norIn(searched))
-	}
-	r.log.Info("tmux runtime: resuming a Claude Code session the claim recorded no file of, from its transcript",
-		append([]any{"claim", spec.Claim, "backend", runtime.BackendClaude}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
-	return found, nil
-}
-
 func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
 	if len(skipped) == 0 {
 		return
@@ -357,12 +280,7 @@ func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found strin
 }
 
 func findSession(wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
-	if wanted.Recorded != "" {
-		found, searched, skipped, err = sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
-	} else {
-		found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
-		searched = wanted.Dirs
-	}
+	found, searched, skipped, err = sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
 	if err != nil || found == "" || !wanted.WithConversation {
 		return found, searched, skipped, err
 	}

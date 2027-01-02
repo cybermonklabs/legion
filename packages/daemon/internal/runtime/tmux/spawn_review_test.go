@@ -72,10 +72,8 @@ func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 
 	want := operator
 	command := f.paneCommand(t)
-	for _, part := range []string{"export PATH=" + want + " && ", " --path " + want + " "} {
-		if !strings.Contains(command, part) {
-			t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
-		}
+	if part := "export PATH=" + want + " && exec "; !strings.Contains(command, part) {
+		t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
 	}
 	if err := CheckLauncherFirst(want, stateDir); err != nil {
 		t.Errorf("the reviewer pane's PATH %s: %v", want, err)
@@ -98,10 +96,8 @@ func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
 
 	want := panePath
 	command := f.paneCommand(t)
-	for _, part := range []string{"export PATH=" + want + " && ", " --path " + want + " "} {
-		if !strings.Contains(command, part) {
-			t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
-		}
+	if part := "export PATH=" + want + " && exec "; !strings.Contains(command, part) {
+		t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
 	}
 	if strings.Contains(command, "/process/only/bin") {
 		t.Errorf("the reviewer pane's command = %q, which names a directory of the process's own PATH", command)

@@ -227,8 +227,6 @@ func defaultsFor(port int) Config {
 		WaitCallLimit:                           4 * time.Hour,
 		ModelCallLimit:                          2 * time.Hour,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
@@ -326,8 +324,6 @@ slow_command_timeout_seconds: 301
 probe_interval_seconds: 15
 controller_wake_interval_seconds: 900
 launch_failure_limit: 5
-prompt_failure_limit: 6
-prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
 operator_token_file: tokens/OPERATOR_TOKEN
@@ -367,8 +363,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.ProbeInterval = 15 * time.Second
 	want.ControllerWakeInterval = 15 * time.Minute
 	want.LaunchFailureLimit = 5
-	want.PromptFailureLimit = 6
-	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
@@ -512,7 +506,7 @@ func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer that the agent of each pane presents to Dispatch; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_url needs dispatch_token_file under runtime tmux: the file holds the token that each agent and its launcher present to Dispatch"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1742,16 +1736,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "launch_failure_limit must be a positive integer",
 		},
 		{
-			name: "prompt_failure_limit not an integer",
-			body: minimalFile + "prompt_failure_limit: three\n",
-			want: "prompt_failure_limit must be an integer",
-		},
-		{
-			name: "prompt_retire_limit negative",
-			body: minimalFile + "prompt_retire_limit: -2\n",
-			want: "prompt_retire_limit must be a positive integer",
-		},
-		{
 			name: "operator_token_file blank",
 			body: minimalFile + "operator_token_file: \" \"\n",
 			want: "operator_token_file must not be empty",
@@ -2399,6 +2383,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
 		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
+		{
+			key: "prompt_failure_limit", line: "prompt_failure_limit: three", class: warned,
+			want: "setting prompt_failure_limit changes nothing: the daemon sends no task to a worker, so it counts no sends that failed; remove prompt_failure_limit from legion.yaml",
+		},
+		{
+			key: "prompt_retire_limit", line: "prompt_retire_limit: -2", class: warned,
+			want: "setting prompt_retire_limit changes nothing: the daemon retires no worker over a task that it sent; remove prompt_retire_limit from legion.yaml",
+		},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",

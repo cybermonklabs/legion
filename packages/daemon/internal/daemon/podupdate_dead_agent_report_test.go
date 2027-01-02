@@ -338,7 +338,7 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 		StopGrace: time.Second, RolesDir: testtmp.Dir(t, filepath.Join("implementer", "private", "launcher.sock")),
 		Roles: slices.Sorted(maps.Keys(pod.keys))}
 	if dispatchURL != "" {
-		cfg.PaneDispatch = func() (*dispatch.HTTPClient, error) {
+		cfg.PaneDispatch = func(string) (*dispatch.HTTPClient, error) {
 			return dispatch.New(dispatchURL, dispatch.BearerTransport("report-test", nil)), nil
 		}
 	}

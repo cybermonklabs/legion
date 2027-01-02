@@ -115,7 +115,6 @@ type SearchedDir struct {
 
 type FindSessionRequest struct {
 	Recorded string        `json:"recorded,omitempty"`
-	ID       string        `json:"id,omitempty"`
 	Dirs     []SearchedDir `json:"dirs,omitempty"`
 	DirsOnly bool          `json:"dirsOnly,omitempty"`
 	// WithConversation takes only a transcript that Claude Code resumes.
@@ -127,13 +126,6 @@ type FindSessionAnswer struct {
 	Searched []SearchedDir `json:"searched,omitempty"`
 	Skipped  []string      `json:"skipped,omitempty"`
 	Error    string        `json:"error,omitempty"`
-}
-
-type VerifyCodexThreadRequest struct {
-	Root       string `json:"root"`
-	Generation uint64 `json:"generation"`
-	Session    string `json:"session"`
-	Transcript string `json:"transcript"`
 }
 
 type CarrySessionRequest struct {

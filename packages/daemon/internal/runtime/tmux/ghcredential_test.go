@@ -82,6 +82,8 @@ type fakeServerRuntime struct {
 	*Runtime
 	argvs  [][]string
 	orders *orderedStarts
+	// ended says that the process of the last pane has ended, as it does when its pane is killed.
+	ended atomic.Bool
 }
 
 func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *slog.Logger) *fakeServerRuntime {
@@ -130,15 +132,18 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 		case "has-session":
 			return result{exitCode: 1, stderr: "no server running on /tmp/tmux/legion-omp"}, nil
 		case "new-window":
+			f.ended.Store(false)
 			return result{stdout: "@1 %1 4242\n"}, nil
+		case "kill-pane":
+			f.ended.Store(true)
 		}
 		return result{}, nil
 	}
 	rt.readProc = func(path string) ([]byte, error) {
-		switch path {
-		case "/proc/4242/stat":
+		switch {
+		case path == "/proc/4242/stat" && !f.ended.Load():
 			return []byte("4242 (sh) " + statTail), nil
-		case "/proc/1/stat":
+		case path == "/proc/1/stat":
 			return []byte("1 (tmux: server) " + statTail), nil
 		}
 		return nil, os.ErrNotExist
@@ -151,6 +156,20 @@ func acmeWidgets(context.Context, claim.Token) (ghrepo.Repository, error) {
 }
 
 const fakeGH = "/usr/bin/gh"
+
+// listsItsPane makes the fake server list the pane it opened until that pane is killed, so a stop finds the pane.
+func (f *fakeServerRuntime) listsItsPane() {
+	run := f.run
+	f.run = func(ctx context.Context, argv []string) (result, error) {
+		if verb(argv) == "list-panes" && slices.Contains(argv, "-t") {
+			if f.ended.Load() {
+				return result{exitCode: 1, stderr: "can't find pane: %1"}, nil
+			}
+			return result{stdout: "%1 4242\n"}, nil
+		}
+		return run(ctx, argv)
+	}
+}
 
 func (f *fakeServerRuntime) spec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()

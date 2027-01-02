@@ -323,12 +323,16 @@ func TestTheSandboxBlockSettlesEachAcceptedShape(t *testing.T) {
 		},
 		{
 			name:  "an inert microvm block with metadata beside a broker audience that is its pool",
-			block: poolAudienceLines("audience") + "    sandbox:\n      microvm:\n" + metadataLines(testWorkloadPool, testIdentityProvider),
+			block: poolAudienceLines("audience") + "      exchange_audience: legion-broker-exchange\n    sandbox:\n      microvm:\n" + metadataLines(testWorkloadPool, testIdentityProvider),
 			want:  SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2", Metadata: metadata}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
+			file := kubernetesFile
+			if strings.Contains(tc.block, "agent_secrets:") {
+				file = withoutSecrets(file)
+			}
+			cfg, err := LoadForValidation(writeConfigFile(t, file+tc.block), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}

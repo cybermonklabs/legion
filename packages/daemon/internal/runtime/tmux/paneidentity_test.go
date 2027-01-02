@@ -182,43 +182,48 @@ func TestAPanesBrokerIsRefusedAtASpellingOfLocalhostThatGoSendsToAProxy(t *testi
 	}
 }
 
-func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
+// paneConversation is the conversation that the agent of a pane names.
+const paneConversation = "01a2c573-907b-73c1-982f-1973c7ba6c22"
+
+// registeredPane opens a pane and registers the conversation that its agent names, as the daemon does when the launcher
+// reports it. The broker then has two registrations. By the first the daemon learned its registrar, and that one is
+// released already.
+func registeredPane(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) runtime.Locator {
+	t.Helper()
+	ctx := context.Background()
+	loc, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	activate, err := f.PrepareSessionAdoption(ctx, adoptionOf(loc, spec))
+	if err != nil || activate == nil {
+		t.Fatalf("PrepareSessionAdoption of the agent's conversation = %v (write: %t), want its broker write", err, activate != nil)
+	}
+	if err := activate(ctx); err != nil {
+		t.Fatalf("the broker write of the agent's conversation: %v", err)
+	}
+	return loc
+}
+
+func adoptionOf(loc runtime.Locator, spec runtime.SpawnSpec) runtime.SessionAdoption {
+	return runtime.SessionAdoption{Locator: loc, Backend: runtime.Of(spec.Backend), Generation: spec.Generation, Session: paneConversation}
+}
+
+func codexForPanes() Launcher {
+	return NewCodexLauncher(runtime.CodexInstall{Binary: "/bin/true"}, "https://models.example/v1", "codex-example", "/state/gateway-token", "/bin/true", "/bin/true")
+}
+
+func TestAPaneGetsAKeyOfItsOwnAndNothingOfTheMachinesIdentity(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
 	f, tokenFile := brokerPaneRuntime(t, b, url, nil)
 	spec := f.spec(t, claim.RoleTester)
-	spec.Generation = 7
+	registeredPane(t, f, spec)
 
-	if _, err := f.Spawn(context.Background(), spec); err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-
-	registrations := b.received("register")
-	if len(registrations) != 1 {
-		t.Fatalf("the broker received %d registrations, want the pane's one", len(registrations))
-	}
-	order := b.order()
-	registered, opened := slices.Index(order, "register"), slices.Index(order, "tmux new-window")
-	if registered < 0 || opened < 0 || registered > opened {
-		t.Errorf("the broker and the tmux server were asked %q, want the registration before the pane's new-window", order)
-	}
 	pairs := f.pairs(t)
-	for name, want := range map[string]string{
-		"DISPATCH_URL": "https://dispatch.example", "DISPATCH_TOKEN_BROKER": "1", "AGENT_SECRETS_URL": url,
-		"AGENT_SECRETS_MACHINE_IDENTITY": "pane", "AGENT_SECRETS_PANE_REGISTRAR": "system:serviceaccount:legion:box",
-	} {
-		if got, ok := pairValue(pairs, name); !ok || got != want {
-			t.Errorf("the pane is told %s=%q (told: %v), want %q", name, got, ok, want)
-		}
-	}
-	for _, name := range []string{"DISPATCH_TOKEN_FILE", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"} {
+	for _, name := range []string{"AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"} {
 		if got, ok := pairValue(pairs, name); ok {
-			t.Errorf("the pane is told %s=%s, want no machine identity and no shared bearer under the broker", name, got)
-		}
-	}
-	for _, pair := range pairs {
-		if strings.Contains(pair, tokenFile) || strings.Contains(pair, paneMachineToken) {
-			t.Errorf("the pane is told %s, which names the box's machine token", pair)
+			t.Errorf("the pane is told %s=%s, want no machine identity under the broker", name, got)
 		}
 	}
 	_ = filepath.WalkDir(f.stateDir, func(path string, entry os.DirEntry, err error) error {
@@ -230,21 +235,11 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 		}
 		return nil
 	})
-	keyDir, ok := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
-	if want := filepath.Join(f.stateDir, "secrets", string(spec.Claim)+"-agent_secrets"); !ok || keyDir != want {
-		t.Fatalf("the pane is told AGENT_SECRETS_KEY_DIR=%q (told: %v), want %s, the claim's directory the daemon prunes with its other secret files", keyDir, ok, want)
-	}
+	keyDir, _ := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
 	for _, path := range []string{keyDir, filepath.Join(keyDir, "key.pem")} {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 {
 			t.Errorf("the pane's %s = %v, %v; want it the daemon's user's alone with no pane user", path, info, err)
 		}
-	}
-	registration := registrations[0]
-	if want := paneKeyThumbprint(&readPaneKey(t, keyDir).PublicKey); registration.body["thumbprint"] != want {
-		t.Errorf("the registration names the thumbprint %v, want %s, the pane's own key's", registration.body["thumbprint"], want)
-	}
-	if registration.body["generation"] != float64(7) {
-		t.Errorf("the registration names the generation %v, want the launch's 7", registration.body["generation"])
 	}
 	identity, err := cipherclient.MachineIdentity(func(name string) string {
 		value, _ := pairValue([]string{"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile}, name)
@@ -257,184 +252,195 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if registration.authorization != "Bearer "+paneMachineToken || registration.tokenType != tokenType {
-		t.Errorf("the registration presented Authorization %q and X-Subject-Token-Type %q, want the box's machine token and its type %q",
-			registration.authorization, registration.tokenType, tokenType)
-	}
-	session, _ := registration.body["session"].(string)
-	if resumed := f.lastOrder(t).Agent.Conversation; session == "" || resumed != "" {
-		t.Errorf("the pane is registered with the session %q, and its launcher is ordered to resume %q; want a session, and nothing resumed", session, resumed)
+	for _, registration := range b.received("register") {
+		if registration.authorization != "Bearer "+paneMachineToken || registration.tokenType != tokenType {
+			t.Errorf("the registration presented Authorization %q and X-Subject-Token-Type %q, want the box's machine token and its type %q",
+				registration.authorization, registration.tokenType, tokenType)
+		}
 	}
 }
 
-func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
-	t.Parallel()
-	const thread = "01991617-91b2-7000-8000-000000000007"
-	const foreign = "01991617-91b2-7000-8000-000000000008"
-	ctx := context.Background()
-	b, url := newPaneBrokerLog(t)
-	clk := clocktest.New(time.Now())
-	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
-		o.Clock = clk
-		o.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
-	})
-	spec := f.spec(t, claim.RoleImplementer)
-	spec.Backend, spec.AgentProgram, spec.Generation = runtime.BackendCodex, shimwire.AgentProgramCodex, 7
-	loc, err := f.Spawn(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := b.received("register"); len(got) != 0 {
-		t.Fatalf("before native registration the broker received %v", got)
-	}
-	pairs := f.pairs(t)
-	for _, name := range []string{"DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_PANE_REGISTRAR"} {
-		if value, ok := pairValue(pairs, name); ok {
-			t.Errorf("the Codex launch passed %s=%q", name, value)
-		}
-	}
-	receipt, hasReceipt := pairValue(pairs, "LEGION_CODEX_PANE_RECEIPT")
-	keyDir, hasKeyDir := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
-	if !hasReceipt || !hasKeyDir || !filepath.IsAbs(receipt) || !filepath.IsAbs(keyDir) {
-		t.Fatalf("the Codex launch named receipt %q and key directory %q, want absolute paths for both", receipt, keyDir)
-	}
-	if _, err := os.Stat(receipt); !os.IsNotExist(err) {
-		t.Fatalf("the receipt exists before native registration: %v", err)
-	}
-	home, _ := pairValue(pairs, "CODEX_HOME")
-	marker, _ := pairValue(pairs, "LEGION_CODEX_THREAD_FILE")
-	transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
-	foreignTranscript := filepath.Join(home, "sessions", "rollout-"+foreign+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{transcript, foreignTranscript} {
-		if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	body, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(marker, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, other := range []runtime.SessionAdoption{
-		{Locator: loc, Backend: runtime.BackendOmp},
-		{Locator: loc, Backend: runtime.BackendClaude},
-		{Locator: runtime.Locator{Runtime: runtime.RuntimeSandbox}, Backend: runtime.BackendCodex},
-	} {
-		if activate, err := f.PrepareSessionAdoption(ctx, other); activate != nil || err != nil {
-			t.Fatalf("the tmux runtime tried to adopt a session outside its Codex launch: %+v, error %v", other, err)
-		}
-	}
-	other := loc
-	other.Claim = "legion-omp-legion-44-implementer"
-	for _, bad := range []struct {
-		name       string
-		loc        runtime.Locator
-		generation uint64
-		thread     string
-		file       string
-	}{
-		{"foreign claim", other, 7, thread, transcript},
-		{"foreign thread", loc, 7, foreign, foreignTranscript},
-		{"stale generation", loc, 6, thread, transcript},
-	} {
-		t.Run(bad.name, func(t *testing.T) {
-			if _, err := f.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
-				Locator: bad.loc, Backend: runtime.BackendCodex, Generation: bad.generation, Session: bad.thread, SessionFile: bad.file,
-			}); err == nil {
-				t.Fatal("the runtime accepted a registration for another native launch")
-			}
-		})
-	}
-	if got := b.received("register"); len(got) != 0 {
-		t.Fatalf("refused bindings reached the broker: %+v", got)
-	}
-	adoption := runtime.SessionAdoption{Locator: loc, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript}
-	changedFile := adoption
-	changedFile.PreviousSessionFile = foreignTranscript
-	if _, err := f.PrepareSessionAdoption(ctx, changedFile); !errors.Is(err, claim.SameAgentRefusal) {
-		t.Fatalf("adopting a different transcript for an already registered thread: %v", err)
-	}
-	activate, err := f.PrepareSessionAdoption(ctx, adoption)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := activate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := activate(ctx); err != nil {
-		t.Fatalf("retry after accepting registration: %v", err)
-	}
-	want := map[string]any{
-		"session": thread, "generation": float64(7),
-		"thumbprint": paneKeyThumbprint(&readPaneKey(t, keyDir).PublicKey),
-	}
-	readRegistration := func(count int) {
-		t.Helper()
-		calls := b.received("register")
-		if len(calls) != count {
-			t.Fatalf("broker registrations = %v, want %d", calls, count)
-		}
-		for _, call := range calls {
-			for field, value := range want {
-				if call.body[field] != value {
-					t.Errorf("registration's %s = %v, want %v", field, call.body[field], value)
-				}
-			}
-		}
-	}
-	readRegistration(1)
-	raw, err := os.ReadFile(receipt)
-	var proof struct {
-		Session    string `json:"session"`
-		Generation int    `json:"generation"`
-		Registrar  string `json:"registrar"`
-	}
-	if err != nil || json.Unmarshal(raw, &proof) != nil || proof.Session != thread || proof.Generation != 7 ||
-		proof.Registrar != "system:serviceaccount:legion:box" {
-		t.Fatalf("receipt = %s (%v), want the broker registrar for the exact native launch", raw, err)
-	}
-	clk.AwaitArmed(t, "the Codex pane registration's renewal", 1)
-	clk.Advance(cipher.RegistrationRenewal)
-	testwait.Eventually(t, "the Codex pane registration renewed", func() bool { return len(b.received("register")) == 2 })
-	readRegistration(2)
-	if err := f.Release(ctx, runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
-		t.Fatal(err)
-	}
-	releases := b.received("release")
-	if len(releases) != 1 || releases[0].body["session"] != thread || releases[0].body["generation"] != float64(7) {
-		t.Fatalf("releases = %+v, want the exact native thread at generation 7", releases)
-	}
-	clk.Advance(2 * cipher.RegistrationRenewal)
-	readRegistration(2)
-	if err := activate(ctx); err == nil {
-		t.Fatal("a retired pane reactivated its registration")
-	}
-}
-
-func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing.T) {
+func TestAReopenedPaneDoesNotTakeUpTheRegistrationOfItsPredecessor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	b, url := newPaneBrokerLog(t)
-	codex := NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
-	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Launchers[runtime.BackendCodex] = codex })
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Launchers[runtime.BackendCodex] = codexForPanes() })
+	f.listsItsPane()
 	spec := f.spec(t, claim.RoleImplementer)
 	spec.Generation = 6
-	old, err := f.Spawn(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	old := registeredPane(t, f, spec)
 	if err := f.Stop(ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	record := filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), "registration.json")
 	if _, err := os.Stat(record); err != nil {
-		t.Fatalf("the OMP predecessor left no registration file for the control: %v", err)
+		t.Fatalf("the predecessor left no registration file for the control: %v", err)
 	}
+	readProc := f.readProc
+	f.readProc = func(path string) ([]byte, error) {
+		raw, err := readProc(path)
+		return []byte(strings.Replace(string(raw), "1234567", "1234568", 1)), err
+	}
+	spec.Generation, spec.Backend, spec.AgentProgram = 7, runtime.BackendCodex, shimwire.AgentProgramCodex
+	next, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Incarnation == old.Incarnation {
+		t.Fatal("the two panes of the fixture must have distinct incarnations")
+	}
+	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
+		o.StateDir, o.Launchers[runtime.BackendCodex] = f.stateDir, codexForPanes()
+	})
+	restarted.readProc = f.readProc
+	known := runtime.Known{Claim: spec.Claim, Locator: &next, Backend: spec.Backend, Generation: spec.Generation}
+	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { restarted.endPaneSession(spec.Claim, next.Incarnation) })
+
+	activate, err := restarted.PrepareSessionAdoption(ctx, adoptionOf(next, spec))
+	if err != nil || activate == nil {
+		t.Fatalf("PrepareSessionAdoption of the adopted pane = %v (write: %t)", err, activate != nil)
+	}
+	if err := activate(ctx); err != nil {
+		t.Fatalf("the adopted pane could not register its own conversation: %v", err)
+	}
+	calls := b.received("register")
+	if len(calls) != 3 || calls[1].body["generation"] != float64(6) || calls[2].body["generation"] != float64(7) ||
+		calls[2].body["session"] != paneConversation || calls[1].body["thumbprint"] == calls[2].body["thumbprint"] {
+		t.Fatalf("the broker got the registrations %+v, want each launch's once after the one that learned the registrar", calls)
+	}
+}
+
+func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t *testing.T) {
+	t.Parallel()
+	const conversation = "01a2c573-907b-73c1-982f-1973c7ba6c22"
+	codexAgent := codexForPanes
+	for _, program := range []string{shimwire.AgentProgramOhMyPi, shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			b, url := newPaneBrokerLog(t)
+			clk := clocktest.New(time.Now())
+			f, tokenFile := brokerPaneRuntime(t, b, url, func(o *Options) {
+				o.Clock = clk
+				o.Launchers[runtime.BackendClaude], o.Launchers[runtime.BackendCodex] = NewClaudeLauncher(testClaude), codexAgent()
+			})
+			spec := f.spec(t, claim.RoleTester)
+			spec.AgentProgram, spec.Generation = program, 3
+			switch program {
+			case shimwire.AgentProgramClaudeCode:
+				spec.Backend = runtime.BackendClaude
+			case shimwire.AgentProgramCodex:
+				spec.Backend = runtime.BackendCodex
+			}
+			var start shimwire.LauncherStart
+			loc, err := f.launchPane(ctx, spec, &start)
+			if err != nil || start.Agent == nil {
+				t.Fatalf("launchPane = %v, order %+v; want a launcher pane with the order of its agent", err, start.Agent)
+			}
+			pairs := f.pairs(t)
+			for name, want := range map[string]string{
+				"DISPATCH_URL": "https://dispatch.example", "DISPATCH_TOKEN_BROKER": "1", "AGENT_SECRETS_URL": url,
+				"AGENT_SECRETS_MACHINE_IDENTITY": "pane", "AGENT_SECRETS_PANE_REGISTRAR": "system:serviceaccount:legion:box",
+				"AGENT_SECRETS_KEY_DIR": filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), "launch-3"),
+			} {
+				if got, ok := pairValue(pairs, name); !ok || got != want {
+					t.Fatalf("the launcher pane is told %s=%q (told: %v), want %q", name, got, ok, want)
+				}
+			}
+			for _, pair := range pairs {
+				if strings.HasPrefix(pair, "DISPATCH_TOKEN_FILE=") || strings.Contains(pair, tokenFile) || strings.Contains(pair, paneMachineToken) {
+					t.Errorf("the launcher pane is told %s, want neither the shared Dispatch token nor the box's machine token", pair)
+				}
+			}
+			keyDir, _ := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
+			thumbprint := paneKeyThumbprint(&readPaneKey(t, keyDir).PublicKey)
+			learned, released := b.received("register"), b.received("release")
+			if len(learned) != 1 || len(released) != 1 || released[0].body["session"] != learned[0].body["session"] ||
+				learned[0].body["session"] == conversation || learned[0].body["thumbprint"] == thumbprint {
+				t.Fatalf("before its agent ran, the broker got the registrations %+v and the releases %+v; want one registration of a session and key of its own, released at once, by which the daemon learns its registrar", learned, released)
+			}
+			if order := b.order(); slices.Index(order, "release") > slices.Index(order, "tmux new-window") {
+				t.Errorf("the broker and the tmux server were asked %q, want the registrar learned before the pane opened", order)
+			}
+
+			adoption := runtime.SessionAdoption{Locator: loc, Backend: spec.Backend, Generation: 3, Session: conversation}
+			activate, err := f.PrepareSessionAdoption(ctx, adoption)
+			if err != nil || activate == nil {
+				t.Fatalf("PrepareSessionAdoption of the agent's conversation = %v (write: %t), want the broker write of that conversation", err, activate != nil)
+			}
+			if err := activate(ctx); err != nil {
+				t.Fatalf("the broker write of the agent's conversation: %v", err)
+			}
+			registered := b.received("register")
+			if len(registered) != 2 {
+				t.Fatalf("the broker got %d registrations, want the agent's conversation after the one that learned the registrar", len(registered))
+			}
+			for field, want := range map[string]any{"session": conversation, "thumbprint": thumbprint, "generation": float64(3)} {
+				if registered[1].body[field] != want {
+					t.Errorf("the registration of the agent's conversation names %s %v, want %v", field, registered[1].body[field], want)
+				}
+			}
+			if registered[1].authorization != "Bearer "+paneMachineToken {
+				t.Errorf("the registration presented %q, want the box's machine token", registered[1].authorization)
+			}
+			raw, err := os.ReadFile(filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), "registration.json"))
+			var record struct {
+				Session, Thumbprint, Incarnation, Registrar string
+				Generation                                  int64
+			}
+			if err != nil || json.Unmarshal(raw, &record) != nil || record.Session != conversation || record.Thumbprint != thumbprint ||
+				record.Generation != 3 || record.Incarnation != loc.Incarnation || record.Registrar != "system:serviceaccount:legion:box" {
+				t.Errorf("the record of the registration = %s (%v), want the conversation, the launch's key and generation, the pane and the registrar", raw, err)
+			}
+			if again, err := f.PrepareSessionAdoption(ctx, adoption); err != nil || again != nil {
+				t.Errorf("the agent's conversation registered again = %v (write: %t), want nothing more to write", err, again != nil)
+			}
+			stale := adoption
+			stale.Generation = 2
+			if _, err := f.PrepareSessionAdoption(ctx, stale); err == nil {
+				t.Error("the pane's agent registered a conversation of another generation, want a refusal")
+			}
+			clk.AwaitArmed(t, "the renewal of the conversation's registration", 1)
+			clk.Advance(cipher.RegistrationRenewal)
+			testwait.Eventually(t, "the conversation's registration renewed", func() bool { return len(b.received("register")) == 3 })
+
+			restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
+				o.StateDir, o.Launchers[runtime.BackendClaude], o.Launchers[runtime.BackendCodex] = f.stateDir, NewClaudeLauncher(testClaude), codexAgent()
+			})
+			known := runtime.Known{Claim: spec.Claim, Locator: &loc, Backend: spec.Backend, Generation: 3}
+			if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 4 })
+			if adopted := b.received("register")[3]; adopted.body["session"] != conversation || adopted.body["thumbprint"] != thumbprint {
+				t.Errorf("after a restart the daemon wrote %+v, want the conversation under the launch's key", adopted.body)
+			}
+			restarted.adoptExactly(nil)
+			if releases := b.received("release"); len(releases) != 2 || releases[1].body["session"] != conversation || releases[1].body["generation"] != float64(3) {
+				t.Errorf("the broker got the releases %+v, want the conversation at generation 3 released with its pane", releases)
+			}
+		})
+	}
+}
+
+func TestEachLaunchOfALauncherPaneHasAKeyOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	spec.AgentProgram, spec.Generation = shimwire.AgentProgramOhMyPi, 3
+	var start shimwire.LauncherStart
+	first, err := f.launchPane(ctx, spec, &start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := runtime.AgentSecretsDir(f.stateDir, spec.Claim)
+	earlier := paneKeyThumbprint(&readPaneKey(t, filepath.Join(dir, "launch-3")).PublicKey)
+	f.untrackClaim(spec.Claim)
 	readProc := f.readProc
 	f.readProc = func(path string) ([]byte, error) {
 		if path == "/proc/4242/stat" {
@@ -442,56 +448,40 @@ func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing
 		}
 		return readProc(path)
 	}
-	spec.Generation, spec.Backend = 7, runtime.BackendCodex
-	next, err := f.Spawn(ctx, spec)
+	f.argvs = nil
+	spec.Generation = 4
+	next, err := f.launchPane(ctx, spec, &start)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Incarnation == old.Incarnation {
-		t.Fatal("the OMP and Codex fixtures must have distinct pane incarnations")
+	if keyDir, _ := pairValue(f.pairs(t), "AGENT_SECRETS_KEY_DIR"); keyDir != filepath.Join(dir, "launch-4") {
+		t.Fatalf("the next launch is told AGENT_SECRETS_KEY_DIR=%q, want %s", keyDir, filepath.Join(dir, "launch-4"))
 	}
-	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
-		o.StateDir, o.Launchers[runtime.BackendCodex] = f.stateDir, codex
-	})
-	known := runtime.Known{Claim: spec.Claim, Locator: &next, Backend: spec.Backend, Generation: spec.Generation}
-	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(dir, "launch-3")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the key of the earlier launch is still there (%v), want it removed with its launch", err)
 	}
-	t.Cleanup(func() { restarted.endPaneSession(spec.Claim, next.Incarnation) })
-
-	const thread = "01991617-91b2-7000-8000-000000000007"
-	root, err := codexSessionsDir(f.stateDir, spec.Claim)
-	if err != nil {
-		t.Fatal(err)
+	later := paneKeyThumbprint(&readPaneKey(t, filepath.Join(dir, "launch-4")).PublicKey)
+	if later == earlier {
+		t.Fatal("the next launch has the key of the earlier one, want a key of its own")
 	}
-	home := filepath.Join(root, "7")
-	transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
-		t.Fatal(err)
+	if got := len(b.received("register")); got != 1 {
+		t.Errorf("the broker got %d registrations over two launches, want the registrar learned once", got)
 	}
-	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if _, err := f.PrepareSessionAdoption(ctx, runtime.SessionAdoption{Locator: next, Backend: runtime.BackendOmp, Generation: 3, Session: "01a2c573-907b-73c1-982f-1973c7ba6c23"}); err == nil {
+		t.Error("the next pane's agent registered a conversation of the earlier launch, want a refusal")
 	}
-	marker, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "thread-7.json"), marker, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	activate, err := restarted.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
-		Locator: next, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript,
-	})
-	if err != nil {
-		t.Fatal(err)
+	activate, err := f.PrepareSessionAdoption(ctx, runtime.SessionAdoption{Locator: next, Backend: runtime.BackendOmp, Generation: 4, Session: "01a2c573-907b-73c1-982f-1973c7ba6c24"})
+	if err != nil || activate == nil {
+		t.Fatalf("PrepareSessionAdoption of the next launch = %v (write: %t)", err, activate != nil)
 	}
 	if err := activate(ctx); err != nil {
-		t.Fatalf("the adopted Codex pane could not register its own thread: %v", err)
+		t.Fatal(err)
 	}
-	calls := b.received("register")
-	if len(calls) != 2 || calls[0].body["generation"] != float64(6) ||
-		calls[1].body["generation"] != float64(7) || calls[1].body["session"] != thread {
-		t.Fatalf("broker registrations = %+v, want the OMP launch once followed by the Codex launch", calls)
+	if got := b.received("register"); len(got) != 2 || got[1].body["thumbprint"] != later || got[1].body["generation"] != float64(4) {
+		t.Errorf("the broker got %+v, want the next launch's conversation under its own key at generation 4", got)
+	}
+	if first.Incarnation == next.Incarnation {
+		t.Fatal("the fixture's two launches must have distinct pane incarnations")
 	}
 }
 
@@ -512,33 +502,49 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	}
 }
 
-func TestBrokerPaneFileSetupFailureStartsNoProcess(t *testing.T) {
+func TestAPaneWhoseKeyCannotBeWrittenStartsNoProcess(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, filename, operation string
-	}{
-		{name: "agent key", filename: cipherclient.RoleKeyFile, operation: "write the pane's agent-secrets key"},
-		{name: "registration record", filename: paneRegistrationFile, operation: "write the record of the pane's registration"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b, url := newPaneBrokerLog(t)
-			f, _ := brokerPaneRuntime(t, b, url, nil)
-			spec := f.spec(t, claim.RoleTester)
-			if err := os.MkdirAll(filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), tc.filename), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			_, err := f.Spawn(t.Context(), spec)
-			if err == nil || !strings.Contains(err.Error(), tc.operation) {
-				t.Fatalf("Spawn error = %v, want a failure during %s", err, tc.operation)
-			}
-			if len(b.received("register")) != 0 || opened(f.argvs) ||
-				slices.Contains(b.order(), "tmux new-session") {
-				t.Fatalf("setup sent a registration or made a pane: %q", b.order())
-			}
-			if !errors.Is(err, runtime.ErrNoProcessStarted) {
-				t.Errorf("Spawn error = %v, want it to match ErrNoProcessStarted", err)
-			}
-		})
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	dir := runtime.AgentSecretsDir(f.stateDir, spec.Claim)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.Spawn(t.Context(), spec)
+	if err == nil || !strings.Contains(err.Error(), "the pane's agent-secrets directory") || !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("Spawn = %v, want a launch that names the pane's agent-secrets directory and started no process", err)
+	}
+	if opened(f.argvs) || slices.Contains(b.order(), "tmux new-session") {
+		t.Fatalf("a launch without its key made a pane: %q", b.order())
+	}
+}
+
+func TestARegistrationWhoseRecordCannotBeWrittenIsReleased(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	if err := os.MkdirAll(filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), paneRegistrationFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate, err := f.PrepareSessionAdoption(ctx, adoptionOf(loc, spec))
+	if err != nil || activate == nil {
+		t.Fatalf("PrepareSessionAdoption = %v (write: %t)", err, activate != nil)
+	}
+	if err := activate(ctx); err == nil || !strings.Contains(err.Error(), "write the record of the pane's registration") {
+		t.Fatalf("the registration whose record cannot be written = %v, want a failure that names the record", err)
+	}
+	if releases := b.received("release"); len(releases) != 2 || releases[1].body["session"] != paneConversation {
+		t.Errorf("the broker got the releases %+v, want the conversation released: no later daemon could take it up", releases)
 	}
 }
 
@@ -547,92 +553,43 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	for _, end := range []string{"Release", "Stop"} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
+			ctx := context.Background()
 			b, url := newPaneBrokerLog(t)
-			f, _ := brokerPaneRuntime(t, b, url, nil)
+			clk := clocktest.New(time.Now())
+			f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
+			f.listsItsPane()
 			spec := f.spec(t, claim.RoleTester)
 			spec.Generation = 4
-			loc, err := f.Spawn(context.Background(), spec)
-			if err != nil {
-				t.Fatalf("Spawn: %v", err)
-			}
-			registered := b.received("register")
-			if len(registered) != 1 {
-				t.Fatalf("the broker received %d registrations, want one", len(registered))
-			}
-			if len(b.received("release")) != 0 {
-				t.Fatal("the broker received a release while the pane runs")
+			loc := registeredPane(t, f, spec)
+			if got := b.received("release"); len(got) != 1 || got[0].body["session"] == paneConversation {
+				t.Fatalf("while the pane runs the broker got the releases %+v, want only the one of the registrar", got)
 			}
 
+			var err error
 			if end == "Release" {
-				err = f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc})
+				err = f.Release(ctx, runtime.Known{Claim: spec.Claim, Locator: &loc})
 			} else {
-				err = f.Stop(context.Background(), loc)
+				err = f.Stop(ctx, loc)
 			}
 			if err != nil {
 				t.Fatalf("%s: %v", end, err)
 			}
 
 			releases := b.received("release")
-			if len(releases) != 1 {
-				t.Fatalf("the broker received %d releases after the pane's %s, want one", len(releases), end)
+			if len(releases) != 2 {
+				t.Fatalf("the broker received %d releases after the pane's %s, want the registrar's and the conversation's", len(releases), end)
 			}
-			if got := releases[0]; got.body["session"] != registered[0].body["session"] || got.body["generation"] != float64(4) || got.authorization != "Bearer "+paneMachineToken {
-				t.Errorf("the release = %+v, want the registered session %v at generation 4 under the box's machine token", got, registered[0].body["session"])
+			if got := releases[1]; got.body["session"] != paneConversation || got.body["generation"] != float64(4) || got.authorization != "Bearer "+paneMachineToken {
+				t.Errorf("the release = %+v, want the conversation %s at generation 4 under the box's machine token", got, paneConversation)
+			}
+			clk.Advance(2 * cipher.RegistrationRenewal)
+			if n := len(b.received("register")); n != 2 {
+				t.Errorf("the broker received %d registrations after the pane ended, want the two written while it ran", n)
+			}
+			if activate, err := f.PrepareSessionAdoption(ctx, adoptionOf(loc, spec)); err != nil || activate == nil || activate(ctx) == nil {
+				t.Errorf("a retired pane registered its conversation again (%v, write: %t), want a refusal", err, activate != nil)
 			}
 		})
-	}
-}
-
-func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
-	t.Parallel()
-	const recorded = "01a1f5de-4835-7667-b005-e99e3e17ee00"
-	b, url := newPaneBrokerLog(t)
-	f, _ := brokerPaneRuntime(t, b, url, nil)
-	spec := f.spec(t, claim.RoleTester)
-	spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
-	spec.ResumeSessionID = recorded
-	writeSession(t, spec.ResumeSessionFile, time.Now())
-
-	if _, err := f.Resume(context.Background(), nil, spec); err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
-
-	registrations := b.received("register")
-	if len(registrations) != 1 || registrations[0].body["session"] != recorded {
-		t.Fatalf("the broker received %+v, want one registration of the session %s", registrations, recorded)
-	}
-	if got := resumedConversation(f); got != conversationOf(spec.ResumeSessionFile) {
-		t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, spec.ResumeSessionFile)
-	}
-}
-
-func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
-	t.Parallel()
-	b, url := newPaneBrokerLog(t)
-	clk := clocktest.New(time.Now())
-	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
-	spec := f.spec(t, claim.RoleTester)
-	loc, err := f.Spawn(context.Background(), spec)
-	if err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	clk.AwaitArmed(t, "the registration's renewal", 1)
-
-	clk.Advance(cipher.RegistrationRenewal)
-
-	testwait.Eventually(t, "the registration written again", func() bool { return len(b.received("register")) == 2 })
-	registrations := b.received("register")
-	for _, field := range []string{"session", "thumbprint", "generation"} {
-		if registrations[1].body[field] != registrations[0].body[field] {
-			t.Errorf("the renewal names %s %v, want the registration's %v", field, registrations[1].body[field], registrations[0].body[field])
-		}
-	}
-	if err := f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
-	clk.Advance(2 * cipher.RegistrationRenewal)
-	if n := len(b.received("register")); n != 2 {
-		t.Errorf("the broker received %d registrations after the pane ended, want the two written while it ran", n)
 	}
 }
 
@@ -641,9 +598,7 @@ func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *tes
 	b, url := newPaneBrokerLog(t)
 	clk := clocktest.New(time.Now())
 	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
-	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
+	registeredPane(t, f, f.spec(t, claim.RoleTester))
 	clk.AwaitArmed(t, "the registration's renewal", 1)
 	b.mu.Lock()
 	b.refusal, b.refusalCode = http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED"
@@ -651,13 +606,13 @@ func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *tes
 
 	clk.Advance(cipher.RegistrationRenewal)
 
-	testwait.Eventually(t, "the renewal refused for the expired token", func() bool { return len(b.received("register")) == 2 })
+	testwait.Eventually(t, "the renewal refused for the expired token", func() bool { return len(b.received("register")) == 3 })
 	clk.AwaitArmed(t, "the renewal's retry after the expired machine token", 1)
 	b.mu.Lock()
 	b.refusal = 0
 	b.mu.Unlock()
 	clk.Advance(paneRetryMax)
-	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 3 })
+	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 4 })
 }
 
 func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
@@ -666,24 +621,18 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	first, _ := brokerPaneRuntime(t, b, url, nil)
 	spec := first.spec(t, claim.RoleTester)
 	spec.Generation = 9
-	loc, err := first.Spawn(context.Background(), spec)
-	if err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	registered := b.received("register")
-	if len(registered) != 1 {
-		t.Fatalf("the broker received %d registrations at the launch, want one", len(registered))
-	}
-	launched := registered[0]
+	loc := registeredPane(t, first, spec)
+	launched := b.received("register")[1]
 	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
+	restarted.listsItsPane()
 	known := runtime.Known{Claim: spec.Claim, Locator: &loc}
 
 	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{known}, 0); err != nil {
 		t.Fatalf("ReconcileOrphans: %v", err)
 	}
 
-	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 2 })
-	adopted := b.received("register")[1]
+	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 3 })
+	adopted := b.received("register")[2]
 	for _, field := range []string{"session", "thumbprint", "generation"} {
 		if adopted.body[field] != launched.body[field] {
 			t.Errorf("the adoption's write names %s %v, want the launch's %v", field, adopted.body[field], launched.body[field])
@@ -693,31 +642,8 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 	releases := b.received("release")
-	if len(releases) != 1 || releases[0].body["session"] != launched.body["session"] || releases[0].body["generation"] != float64(9) {
-		t.Errorf("the broker received the releases %+v, want one of the launch's session at generation 9", releases)
-	}
-}
-
-func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
-	t.Parallel()
-	b, url := newPaneBrokerLog(t)
-	first, _ := brokerPaneRuntime(t, b, url, nil)
-	spec := first.spec(t, claim.RoleTester)
-	loc, err := first.Spawn(context.Background(), spec)
-	if err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
-	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
-		t.Fatalf("ReconcileOrphans: %v", err)
-	}
-	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 2 })
-
-	restarted.adoptExactly(nil)
-
-	releases := b.received("release")
-	if len(releases) != 1 || releases[0].body["session"] != b.received("register")[0].body["session"] {
-		t.Errorf("the broker received the releases %+v after the adopted pane was let go, want one of its session", releases)
+	if len(releases) != 2 || releases[1].body["session"] != launched.body["session"] || releases[1].body["generation"] != float64(9) {
+		t.Errorf("the broker received the releases %+v, want the launch's conversation at generation 9 after the registrar's", releases)
 	}
 }
 

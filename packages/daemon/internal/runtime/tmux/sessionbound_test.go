@@ -22,7 +22,7 @@ func TestTheSessionSearchAndCarryEndAtTheirBound(t *testing.T) {
 		{"the search for the session a launch resumes", paneuser.OpFindSession, nil, func(t *testing.T, pane *paneuser.Deployment) error {
 			r := &Runtime{pane: pane}
 			_, _, _, err := r.searchForSession(context.Background(), paneuser.FindSessionRequest{
-				ID: "0b7f6a1e-5d3c-4e2b-9a8f-1c2d3e4f5a6b", Dirs: []paneuser.SearchedDir{{Dir: t.TempDir()}},
+				Recorded: "/recorded/sessions/folder/2026-12-03T00-00-00-000Z_0b7f6a1e.jsonl", Dirs: []paneuser.SearchedDir{{Dir: t.TempDir()}},
 			})
 			return err
 		}},

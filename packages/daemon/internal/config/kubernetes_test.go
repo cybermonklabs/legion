@@ -194,6 +194,10 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 		}},
 		MemoryGuard: DefaultMemoryGuard(),
 		VolumeTrim:  DefaultVolumeTrim(),
+		AgentSecrets: &AgentSecretsConfig{
+			URL: "https://secrets.internal.example", TokenFile: "/var/run/legion/agent-secrets-token/token", Audience: "cipher", TokenExpirySeconds: 3600,
+			LauncherService: "legion-daemon", ExchangeAudience: "legion-broker-exchange",
+		},
 	}}
 	if cfg.Runtime.Name != want.Name || cfg.Runtime.Kubernetes == nil {
 		t.Fatalf("Runtime = %+v, want %q with its block", cfg.Runtime, want.Name)
@@ -240,12 +244,8 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 	}
 
 	valid := microVM + work + ", worker_image: " + workerImage + issue + "}\n      virtual: {issues: [LEGSMOKE-8]" + gitCache
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+valid), noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := &BlockWorkConfig{Image: helper, WorkerImage: workerImage, Issues: []string{"LEGSMOKE-9"}}
-	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, want) {
+	if got := selectedVirtual(t, kubernetesFile+valid).MicroVM.BlockWork; !reflect.DeepEqual(got, want) {
 		t.Errorf("block work = %+v, want %+v", got, want)
 	}
 
@@ -1108,7 +1108,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "a toleration with an unknown member",
 			body: kubernetesFile + "    scheduling: {tolerations: [{key: spot, operator: Exists, effect: NoSchedule, tolerationSeconds: 5}]}\n",
-			want: "unknown key at line 24 under runtime.kubernetes.scheduling.tolerations[0], whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)",
+			want: "unknown key at line 28 under runtime.kubernetes.scheduling.tolerations[0], whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)",
 		},
 		{
 			name: "a toleration with no key",
@@ -1452,37 +1452,37 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "bind on loopback",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: 127.0.0.1"),
-			want: "bind 127.0.0.1 is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://127.0.0.1:13371; bind the daemon host's own address when runtime is kubernetes",
+			want: "bind 127.0.0.1 is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://127.0.0.1:13371; bind the daemon host's own address when runtime is kubernetes",
 		},
 		{
 			name: "bind on localhost with the root's trailing dot",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: localhost."),
-			want: "bind localhost. is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://localhost.:13371; bind the daemon host's own address when runtime is kubernetes",
+			want: "bind localhost. is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://localhost.:13371; bind the daemon host's own address when runtime is kubernetes",
 		},
 		{
 			name: "bind unspecified",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: 0.0.0.0"),
-			want: "bind 0.0.0.0 is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://0.0.0.0:13371; bind the daemon host's own address when runtime is kubernetes",
+			want: "bind 0.0.0.0 is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://0.0.0.0:13371; bind the daemon host's own address when runtime is kubernetes",
 		},
 		{
 			name: "bind IPv6 unspecified",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: \"::\""),
-			want: "bind :: is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://[::]:13371; bind the daemon host's own address when runtime is kubernetes",
+			want: "bind :: is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://[::]:13371; bind the daemon host's own address when runtime is kubernetes",
 		},
 		{
 			name: "advertise_host on loopback, bind unspecified",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: 0.0.0.0\nadvertise_host: 127.0.0.1"),
-			want: "advertise_host 127.0.0.1 is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://127.0.0.1:13371; name the host pods reach it at when runtime is kubernetes",
+			want: "advertise_host 127.0.0.1 is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://127.0.0.1:13371; name the host pods reach it at when runtime is kubernetes",
 		},
 		{
 			name: "advertise_host unspecified, bind unspecified",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: 0.0.0.0\nadvertise_host: 0.0.0.0"),
-			want: "advertise_host 0.0.0.0 is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://0.0.0.0:13371; name the host pods reach it at when runtime is kubernetes",
+			want: "advertise_host 0.0.0.0 is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://0.0.0.0:13371; name the host pods reach it at when runtime is kubernetes",
 		},
 		{
 			name: "advertise_host on localhost, bind unspecified",
 			body: kubernetesWith("bind: 10.0.0.5", "bind: 0.0.0.0\nadvertise_host: localhost"),
-			want: "advertise_host localhost is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://localhost:13371; name the host pods reach it at when runtime is kubernetes",
+			want: "advertise_host localhost is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://localhost:13371; name the host pods reach it at when runtime is kubernetes",
 		},
 		{
 			name: "bind on loopback, advertise_host set",
@@ -1511,7 +1511,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		},
 		{
 			name: "envoy_token_file absent",
-			body: kubernetesWith("envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", ""),
+			body: withoutSecrets(kubernetesWith("envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", "")),
 			want: "envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer unless runtime.kubernetes.agent_secrets.exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own",
 		},
 		{
@@ -1550,7 +1550,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "worker_stop_timeout_seconds under the stop the pod's lease release needs",
 			body: "worker_stop_timeout_seconds: 15\n" + kubernetesFile,
-			want: "worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: a role's stop gives its agent 12s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (12s + 1s + 3s = 16s)",
+			want: "worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: a role's stop gives its agent this time to exit, to hand over its output and to release the lease of its CodeGraph warm-up",
 		},
 		{
 			name: "the pod block is not a mapping",
@@ -2039,7 +2039,7 @@ runtime:
     session_dsn_secret: SESSION_DSN
     kubeconfig: /home/ubuntu/.kube/legion-daemon-production
     context: legion-daemon@example
-    pod:
+`+exchangeAudienceBlock+`    pod:
 `+operatorRoutePod(t, operatorRouteAudience, operatorRouteAccount))
 
 	cfg, err := LoadForValidation(path, noEnv)
@@ -2281,7 +2281,7 @@ func TestBrokerMayBePlainHTTPOnlyWhereNoProxyTakesTheRequest(t *testing.T) {
 			if err != nil || (proxy == nil) != direct {
 				t.Fatalf("HTTP_PROXY takes %s: %v, %v; want %t", url, proxy, err, !direct)
 			}
-			_, err = LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile), noEnv)
+			_, err = LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile+"      exchange_audience: legion-broker-exchange\n"), noEnv)
 			switch {
 			case direct && err != nil:
 				t.Fatal(err)

@@ -73,18 +73,18 @@ type supervision struct {
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
 
-	cancel         context.CancelFunc
-	draining       context.Context
-	endDrain       context.CancelFunc
-	decided        *api.RouteDecisions
-	stopping       context.Context
-	beginStop      context.CancelFunc
-	stopBy         time.Time
-	drainBy        time.Time
-	haltOnce       sync.Once
-	wg             sync.WaitGroup
-	stopOnce       sync.Once
-	sessionStops   *sessionStopsInFlight
+	cancel       context.CancelFunc
+	draining     context.Context
+	endDrain     context.CancelFunc
+	decided      *api.RouteDecisions
+	stopping     context.Context
+	beginStop    context.CancelFunc
+	stopBy       time.Time
+	drainBy      time.Time
+	haltOnce     sync.Once
+	wg           sync.WaitGroup
+	stopOnce     sync.Once
+	sessionStops *sessionStopsInFlight
 }
 
 func shimAddress(bound, advertiseHost string) (string, error) {

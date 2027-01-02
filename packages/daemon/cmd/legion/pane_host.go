@@ -41,7 +41,6 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 	paneuser.OpGate:                (*hostSession).gate,
 	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
 	paneuser.OpFindSession:         (*hostSession).findSession,
-	paneuser.OpVerifyCodexThread:   (*hostSession).verifyCodexThread,
 	paneuser.OpCarrySession:        (*hostSession).carrySession,
 	paneuser.OpEnd:                 (*hostSession).end,
 }
@@ -479,21 +478,10 @@ func (s *hostSession) findSession(_ context.Context, asked paneuser.Request) err
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
 		return fmt.Errorf("read the find-session request: %w", err)
 	}
-	switch {
-	case wanted.Recorded == "" && wanted.ID == "":
-		return errors.New("the find-session request names neither a recorded session file nor a session id, and a search is for one session")
-	case wanted.Recorded != "" && wanted.ID != "":
-		return fmt.Errorf("the find-session request names both the session file %s and a session id, and a resume continues one session", wanted.Recorded)
+	if wanted.Recorded == "" {
+		return errors.New("the find-session request names no recorded session file, and a search is for one")
 	}
 	return s.say(tmux.FindSession(wanted))
-}
-
-func (s *hostSession) verifyCodexThread(_ context.Context, asked paneuser.Request) error {
-	var wanted paneuser.VerifyCodexThreadRequest
-	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
-		return fmt.Errorf("read the verify-codex-thread request: %w", err)
-	}
-	return s.finish(paneuser.ActLine{Kind: paneuser.LineDone}, nil, tmux.VerifyCodexThread(wanted))
 }
 
 func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) error {

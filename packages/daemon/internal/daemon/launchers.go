@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -113,7 +112,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 const codexGatewayTokenSetting = "runtime.tmux.pane_env." + runtime.CodexTokenFileVariable
 
 func codexGatewayTokenFile(cfg config.Config) string {
-	if cfg.Runtime.Tmux == nil || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+	if cfg.Runtime.Tmux == nil || !slices.Contains(cfg.Backends(), runtime.BackendCodex) {
 		return ""
 	}
 	return cfg.Runtime.Tmux.PaneEnv[runtime.CodexTokenFileVariable]
@@ -123,14 +122,21 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 	if err := cfg.CheckCodex(); err != nil {
 		return launchReads{}, err
 	}
-	binary, err := resolveTool(lookupEnv, cfg.StateDir, "codex")
-	if err != nil {
-		return launchReads{}, err
+	var install runtime.CodexInstall
+	var adapter, skillInstaller string
+	for _, tool := range []struct {
+		name string
+		dest *string
+	}{{"codex", &install.Binary}, {"codex-acp", &adapter}, {"activate-role", &skillInstaller}} {
+		found, err := resolveTool(lookupEnv, cfg.StateDir, tool.name)
+		if err != nil {
+			return launchReads{}, err
+		}
+		if found == "" {
+			return launchReads{}, fmt.Errorf("worker_backends runs a role on codex: set %s to an absolute executable path or install %s on PATH", toolEnv(tool.name), tool.name)
+		}
+		*tool.dest = found
 	}
-	if binary == "" {
-		return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s to an absolute executable path or install codex on PATH", toolEnv("codex"))
-	}
-	install := runtime.CodexInstall{Binary: binary}
 	env := cfg.Runtime.Tmux.PaneEnv
 	tokenFile := codexGatewayTokenFile(cfg)
 	if cfg.Runtime.Tmux.PaneUser == "" {
@@ -146,9 +152,10 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 		}
 	}
 	return launchReads{
-		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile),
+		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile, adapter, skillInstaller),
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved Codex for the implementer", "codex", install.Binary)
+			log.Info("legion daemon resolved Codex for the roles worker_backends puts on codex", "codex", install.Binary, "adapter", adapter,
+				"skill_installer", skillInstaller)
 		},
 	}, nil
 }

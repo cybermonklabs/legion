@@ -36,6 +36,21 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
+func TestEachRoleRunsOnCodexUnderTmux(t *testing.T) {
+	const gateway = "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n" +
+		"      LEGION_CODEX_MODEL: codex-example\n      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n"
+	const backends = "controller: daemon\nworker_backends: {architect: codex, planner: codex, implementer: codex, tester: codex, reviewer: codex, merger: codex, controller: codex}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+gateway+backends), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range claim.LegionRoles {
+		if got := cfg.BackendFor(role); got != runtime.BackendCodex {
+			t.Errorf("BackendFor(%s) = %q, want codex", role, got)
+		}
+	}
+}
+
 func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 	const selected = "worker_backends: {implementer: codex}\n"
 	for name, fixture := range map[string]struct{ config, projection, missing string }{
@@ -95,7 +110,7 @@ func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
 		{"false broker setting with shared bearer", kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n"),
 			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
 		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
-			"rotating service account token projected"},
+			"project a rotating service account token at /var/run/operator/token"},
 		{"Claude Code with shared bearer", kubernetesFile, "worker_backends: {implementer: claude}\n", ""},
 		{"Oh My Pi with shared bearer", kubernetesFile, "", ""},
 	} {

@@ -219,12 +219,7 @@ var codexPaneSharedCredentials = []string{
 }
 
 func codexPaneCredential(name string) bool {
-	switch name {
-	case shimwire.DispatchTokenBrokerVariable, codexPaneReceiptVar:
-		return true
-	default:
-		return strings.HasPrefix(name, "AGENT_SECRETS_") || slices.Contains(codexPaneSharedCredentials, name)
-	}
+	return name == shimwire.DispatchTokenBrokerVariable || strings.HasPrefix(name, "AGENT_SECRETS_") || slices.Contains(codexPaneSharedCredentials, name)
 }
 
 func (r *Runtime) codexPaneUnsets(broker []string) []string {
@@ -491,15 +486,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
 		}
 	}
-	if backend == runtime.BackendCodex {
-		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
-		if err != nil {
-			return runtime.Locator{}, err
-		}
-		if _, err := runtime.CodexHome(root, spec); err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
-	} else if spec.ResumeSessionFile != "" {
+	if backend != runtime.BackendCodex && spec.ResumeSessionFile != "" {
 		if backend == runtime.BackendClaude {
 			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
 		}
@@ -514,6 +501,13 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
+	signsIn := r.paneBroker != nil && r.dispatchURL != ""
+	var registrar string
+	if signsIn {
+		if registrar, err = r.paneRegistrar(ctx, spec.Claim); err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+	}
 	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -524,11 +518,8 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		return runtime.Locator{}, runtime.NoProcessStarted(mintErr)
 	}
 	var broker []string
-	if backend == runtime.BackendCodex {
-		broker, err = r.codexPaneBrokerPairs(spec.Claim, spec.Generation)
-		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
+	if backend == runtime.BackendCodex && !signsIn && r.dispatchToken != "" {
+		broker = append(broker, "DISPATCH_TOKEN_FILE="+r.dispatchToken)
 	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
@@ -546,13 +537,16 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	if err != nil {
 		return runtime.Locator{}, runtime.NoProcessStarted(err)
 	}
-	host := Host{StateDir: r.stateDir, Modes: r.pane.Modes()}
-	if runner, ok := launcher.(agentRunner); ok {
-		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
-			stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
-	} else {
-		err = fmt.Errorf("spawn %s: its launcher runs no agent program on %s", spec.Claim, backend)
+	if signsIn {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, err := r.writeLaunchKey(spec.Claim, spec.Generation)
+		if err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+		broker = r.paneBroker.pairs(registrar, keyDir)
 	}
+	*start, err = launcher.agentRun(spec, Host{StateDir: r.stateDir, Modes: r.pane.Modes()}, paneRun{promptFile: promptFile, workDir: workDir,
+		providerEnvDir: r.providerEnvDir, stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
 	if err != nil {
 		return runtime.Locator{}, err
 	}
