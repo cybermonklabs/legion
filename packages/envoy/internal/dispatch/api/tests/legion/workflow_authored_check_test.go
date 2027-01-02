@@ -89,6 +89,7 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 		name, role, afterLaunch, substitute     string
 		amended, fail, earlyClose               bool
 		rewrite, withdraw, ownAgent, beforeTake bool
+		supersession                            string
 	}{
 		{name: "initial", role: "verify"},
 		{name: "amendment", role: "verify", amended: true},
@@ -105,8 +106,14 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 		{name: "rewritten_check_keeps_the_taken_assignment", role: "verify", earlyClose: true, rewrite: true},
 		{name: "contributing_agent_cannot_confirm_in_a_fresh_session", role: "verify", earlyClose: true, ownAgent: true},
 		{name: "check_blocks_close_before_take_with_another_pending_need", role: "verify", beforeTake: true},
+		{name: "superseded_pass_before_initial_settlement", role: "verify", earlyClose: true, supersession: "before_settlement"},
+		{name: "superseded_settled_pass_refuses_verified_close", role: "verify", earlyClose: true, supersession: "verified"},
+		{name: "superseded_settled_pass_refuses_dashboard_close", role: "verify", earlyClose: true, supersession: "dashboard"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			if row.supersession != "" {
+				t.Parallel()
+			}
 			f, architect, custody := authoredCheckFixture(t)
 			plan := uuid.NewString()
 			check := "protected"
@@ -196,6 +203,9 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				})
 				body := apitest.ResultBody(check, verdict, commit, map[string]any{"negative_control": "Remove the production marker and observe a failed check."})
 				delete(body, "role")
+				if row.supersession != "" {
+					body["run_branch"] = "main"
+				}
 				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed ordinary result", f.Call(t, http.MethodPost, "/results", writer, body), http.StatusCreated))
 				if result.Result.Session != writer.Token || result.Result.CommitSHA != commit {
 					t.Fatalf("result did not retain the signed actor and tested commit: %+v", result.Result)
@@ -328,6 +338,56 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			f.PublishAt(t, protected, nil)
 			settleAuthoredCheckFixture(t, f)
 			want(report.TaskWaiting)
+			if row.supersession != "" {
+				f.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": protected}})
+				})
+				recordOnly(architect, "other", protected, "", "pass")
+				assigned := recordOnly(verifier, "protected", protected, "", "pass").Result
+				close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+				if row.supersession != "before_settlement" {
+					settleAuthoredCheckFixture(t, f)
+					want(report.TaskPass)
+					if state := close.CloseState(t, f.Daemon); len(state.Blockers) != 0 {
+						t.Fatalf("the unsuperseded assigned pass must permit verified Close: %+v", state.Blockers)
+					}
+				}
+				replacement := recordOnly(architect, "protected", protected, "", "pass").Result
+				request := apitest.SupersessionBody(assigned.ID, "The second measurement repeated the check in the repaired environment.")
+				annotated := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/results/"+replacement.ID+"/supersession", request, "bob")
+				apitest.WantStatus(t, "an independent reviewer supersedes the assigned pass", annotated, http.StatusOK)
+				stands := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, f.Issue.Key), "protected").PassStands
+				if stands.Answer != model.PassStandsYes || !slices.Contains(stands.Results, replacement.ID) || slices.Contains(stands.Results, assigned.ID) {
+					t.Fatalf("ordinary check must stand from %s after it supersedes %s at %s: %+v", replacement.ID, assigned.ID, protected, stands)
+				}
+				if row.supersession == "before_settlement" {
+					settleAuthoredCheckFixture(t, f)
+					current := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+					if current.Decision != report.TaskWaiting || current.PassStands || current.Report == nil || current.Report.ID != receipt.ID {
+						t.Errorf("initial settlement must leave receipt %s waiting after assigned pass %s was superseded: %+v", receipt.ID, assigned.ID, current)
+					}
+				}
+				tryClose := func() *httptest.ResponseRecorder {
+					t.Helper()
+					if row.supersession == "dashboard" {
+						return apitest.DispatchRequest(t, f.Handler, http.MethodPut, apitest.IssueStatePath(f.Issue.Key), map[string]any{"state": "done"}, "alice")
+					}
+					return close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t))
+				}
+				response := tryClose()
+				if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "protected") {
+					t.Fatalf("%s Close must refuse the superseded assigned pass at %s: HTTP %d %s", row.supersession, protected, response.Code, response.Body)
+				}
+				requireCode := "CLOSE_CHECK_PENDING"
+				if row.supersession == "dashboard" {
+					requireCode = "ISSUE_CHECKS_NOT_PASSING"
+				}
+				apitest.RequireRefused(t, response, http.StatusConflict, requireCode)
+				recordAt(verifier, "protected", protected, "", "pass")
+				want(report.TaskPass)
+				apitest.WantStatus(t, "Close accepts a fresh pass by the assigned checker", tryClose(), http.StatusOK)
+				return
+			}
 			if row.earlyClose {
 				close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 				recordAt(architect, "other", protected, "", "pass")

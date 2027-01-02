@@ -3,6 +3,7 @@ package checkkit
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -65,29 +66,20 @@ func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session s
 	if err != nil {
 		return "", err
 	}
-	var exact []displaymodel.CheckResult
-	subject := displaymodel.CheckDeliverySubject{Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision}
+	snapshot := displaymodel.CheckBlock{Repo: core.Deref(ownRepo)}
 	for _, result := range results[check.Block] {
-		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
-			result.IssueKey != issue || result.CheckIssueKey != check.Issue || !ResultNamesDelivery(result, subject) ||
-			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
-			continue
-		}
 		if _, withdrawn := retractions[result.ID]; withdrawn {
-			continue
-		}
-		repo := result.CommitRepo
-		if repo == nil {
-			repo = ownRepo
-		}
-		if repo == nil || !strings.EqualFold(*repo, delivery.Repository) {
 			continue
 		}
 		result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
 		result.CheckWordsMoved = new(false)
-		exact = append(exact, result)
+		snapshot.Results = append(snapshot.Results, result)
 	}
-	stands := newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{})
+	branch, err := ProtectedFinalizationBranch(ctx, q, delivery)
+	if err != nil {
+		return "", err
+	}
+	stands := AssignedCheckPassStands(snapshot, check, delivery, branch, issue, session)
 	switch {
 	case stands.Answer == model.PassStandsYes:
 		return report.TaskPass, nil
@@ -96,6 +88,43 @@ func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session s
 	default:
 		return report.TaskWaiting, nil
 	}
+}
+
+func ProtectedFinalizationBranch(ctx context.Context, q core.Queryer, delivery report.TaskDependencyResult) (string, error) {
+	id, err := strconv.ParseInt(delivery.Evidence, 10, 64)
+	if err != nil || id <= 0 {
+		return "", nil
+	}
+	var branch string
+	err = q.QueryRow(ctx, `select coalesce((
+		select payload->>'base' from events where id = $1 and type = 'pull_request.finalized'
+		  and payload->>'merge' = $2 and lower(payload->>'repository') = lower($3)
+		  and payload @> jsonb_build_object('number', $4::int, 'protected', true)
+	), '')`, id, delivery.Revision, delivery.Repository, delivery.PullRequest).Scan(&branch)
+	return branch, err
+}
+
+func AssignedCheckPassStands(check displaymodel.CheckBlock, assigned report.PlanCheck, delivery report.TaskDependencyResult,
+	branch, issue, recorder string,
+) displaymodel.CheckPassStands {
+	if branch == "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	}
+	subject := displaymodel.CheckDeliverySubject{Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision}
+	var exact []displaymodel.CheckResult
+	for _, result := range check.Results {
+		if result.CIAbsent || StandingCommit(result) == "" || result.CommitSHA != delivery.Revision ||
+			result.CheckIssueKey != assigned.Issue || result.CheckVersion != assigned.BlockVersion && result.CheckSHA256 != assigned.Words ||
+			!strings.EqualFold(closeResultRepository(check, result), delivery.Repository) {
+			continue
+		}
+		result.CommitStands = new(core.AtRecordedBase(delivery.Repository, branch, delivery.Revision))
+		exact = append(exact, result)
+	}
+	check.Results = slices.DeleteFunc(standingBranchResults(exact), func(result displaymodel.CheckResult) bool {
+		return result.Session != recorder || result.IssueKey != issue || !ResultNamesDelivery(result, subject)
+	})
+	return newestResultStands(check, comparison{})
 }
 
 func StandingCommit(result displaymodel.CheckResult) string {

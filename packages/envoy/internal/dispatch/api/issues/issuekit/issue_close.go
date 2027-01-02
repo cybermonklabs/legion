@@ -758,7 +758,14 @@ func addPendingAuthoredCloseChecks(ctx context.Context, q core.Queryer, workflow
 		if err != nil {
 			return err
 		}
-		if delivery == nil || authoredClosePassStands(workflow, checks[i], attempt, *delivery) {
+		if delivery == nil {
+			continue
+		}
+		passes, err := authoredClosePassStands(ctx, q, workflow, checks[i], attempt, *delivery)
+		if err != nil {
+			return err
+		}
+		if passes {
 			continue
 		}
 		pending.add(checks[i], displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "the assigned task has no standing pass"},
@@ -767,28 +774,25 @@ func addPendingAuthoredCloseChecks(ctx context.Context, q core.Queryer, workflow
 	return nil
 }
 
-func authoredClosePassStands(workflow *workflowstore.TaskWorkflow, check displaymodel.CheckBlock,
+func authoredClosePassStands(ctx context.Context, q core.Queryer, workflow *workflowstore.TaskWorkflow, check displaymodel.CheckBlock,
 	attempt *workflowstore.TaskAttempt, delivery report.TaskDependencyResult,
-) bool {
+) (bool, error) {
 	if attempt == nil || !attempt.PassStands || attempt.Report == nil || attempt.Report.Commit != delivery.Revision {
-		return false
+		return false, nil
 	}
 	bound := report.CheckDelivery(attempt.Definition.DependencyInputs)
 	if bound == nil || *bound != delivery {
-		return false
+		return false, nil
 	}
 	recorder := workflow.AuthoredCheckRecorder(attempt)
 	if recorder == "" {
-		return false
+		return false, nil
 	}
-	assigned := attempt.Definition.Check
-	check.Results = slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool {
-		return result.Session != recorder || result.CIAbsent || result.IssueKey != workflow.Issue ||
-			result.CheckIssueKey != assigned.Issue || result.CommitSHA != delivery.Revision ||
-			result.CheckVersion != assigned.BlockVersion && result.CheckSHA256 != assigned.Words
-	})
-	subject := displaymodel.CheckDeliverySubject{Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision}
-	return checkkit.ClosePassAtDelivery(check, subject, "", nil, nil).Answer == model.PassStandsYes
+	branch, err := checkkit.ProtectedFinalizationBranch(ctx, q, delivery)
+	if err != nil {
+		return false, err
+	}
+	return checkkit.AssignedCheckPassStands(check, *attempt.Definition.Check, delivery, branch, workflow.Issue, recorder).Answer == model.PassStandsYes, nil
 }
 
 func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow) (failed, pending closeCheckList) {

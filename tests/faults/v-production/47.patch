@@ -1,0 +1,15 @@
+Fault: Remove other writers before deciding which assigned check results stand.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/superseded_pass_before_initial_settlement settles using the superseded pass. The superseded_settled_pass_refuses_verified_close case wrongly closes.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -121,7 +121,7 @@
+ 		result.CommitStands = new(core.AtRecordedBase(delivery.Repository, branch, delivery.Revision))
+ 		exact = append(exact, result)
+ 	}
+-	check.Results = slices.DeleteFunc(standingBranchResults(exact), func(result displaymodel.CheckResult) bool {
++	check.Results = slices.DeleteFunc(exact, func(result displaymodel.CheckResult) bool {
+ 		return result.Session != recorder || result.IssueKey != issue || !ResultNamesDelivery(result, subject)
+ 	})
+ 	return newestResultStands(check, comparison{})
