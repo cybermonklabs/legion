@@ -62,12 +62,12 @@ type RouteRow struct {
 	Delegation              routing.DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	Judge                   *routing.JudgeAdmission
 	PublisherReads          bool
 	ResultsScope            bool
 	DeploysScope            bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             routing.OutsideTeam
 
 	CLI        []routing.CLIBinding
@@ -77,6 +77,7 @@ type RouteRow struct {
 	BodyLimit              routing.BodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
+	SessionOwnsKey         bool
 	RequiresRequestKey     bool
 	SharedKeysOf           string
 	NoWriteRecipients      bool

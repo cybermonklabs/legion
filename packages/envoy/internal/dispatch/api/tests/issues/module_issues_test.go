@@ -60,12 +60,17 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
 		issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "waiting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
 		issueKeyAnswered("POST /api/v2/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
-		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
-			holders, _ := body["holders"].([]any)
-			if len(holders) > 0 {
-				holder, _ := holders[0].(map[string]any)
-				holder["claim"] = testserver.ClaimTokenOf(unborn, "implementer")
-			}
-		}},
+		issueKeyHolderClaim("PUT /api/v2/issues/{key}/role-holder-session-set"),
+		issueKeyHolderClaim("PUT /api/internal/issues/{key}/role-holders"),
 	},
 })
+
+func issueKeyHolderClaim(route string) issueKeyRow {
+	return issueKeyRow{route: route, field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
+		holders, _ := body["holders"].([]any)
+		if len(holders) > 0 {
+			holder, _ := holders[0].(map[string]any)
+			holder["claim"] = testserver.ClaimTokenOf(unborn, "implementer")
+		}
+	}}
+}

@@ -23,17 +23,21 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 
 var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]issueKeyPathAnswer{
 	"POST /api/v2/issues/{key}/notice-comments": {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
+	"POST /api/internal/issues/{key}/notices":   {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
 })
+
+func noticeOnAnUnbornIssue(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
+	request := testserver.OutageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
+		"body": "A notice on an issue not yet created.\n\n<!-- legion-outbox:7 -->", "actor": issueKeyDaemon(unborn),
+	})
+	request.Path = issueKeyPath(unborn)
+	return request
+}
 
 var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]issueKeyRow{
 	"posts": {
-		issueKeyPathRow("POST /api/v2/issues/{key}/notice-comments", http.StatusForbidden, "PROJECT_SCOPE", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			request := testserver.OutageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
-				"body": "A notice on an issue not yet created.\n\n<!-- legion-outbox:7 -->", "actor": issueKeyDaemon(unborn),
-			})
-			request.Path = issueKeyPath(unborn)
-			return request
-		}),
+		issueKeyPathRow("POST /api/v2/issues/{key}/notice-comments", http.StatusForbidden, "PROJECT_SCOPE", noticeOnAnUnbornIssue),
+		issueKeyPathRow("POST /api/internal/issues/{key}/notices", http.StatusForbidden, "PROJECT_SCOPE", noticeOnAnUnbornIssue),
 	},
 })
 

@@ -66,7 +66,7 @@ var AttestPullRequest = routing.Declare(Operations, routing.Operation[AttestPull
 func attestPolicy(resource, key string) routing.Policy {
 	return routing.Policy{
 		Versions:        routing.OnlyInternal,
-		Internal:        routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}},
+		Programs:        []routing.Program{routing.LegionDaemon},
 		Caller:          routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record"},
 		Sight:           routing.SightPath,
 		FullMembersOnly: true,

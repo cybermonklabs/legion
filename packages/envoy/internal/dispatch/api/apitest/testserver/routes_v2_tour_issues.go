@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -382,16 +382,13 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				project := tour.ProjectOf(t, issue)
-				request := OutageByItsDaemon(t, tour, project, map[string]any{
-					"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": apitest.DaemonSessionOf(project),
-				})
-				request.Path = map[string]string{"key": issue.Key}
-				return request
-			},
+			Setup: noticeOfItsDaemon,
 		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notices", Internal: true, Status: http.StatusCreated,
+			Setup: noticeOfItsDaemon,
+		},
+
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
 			Setup: onIssueCitingADocument, Missing: issueMissing,
@@ -559,7 +556,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
 	}
-	decisions := apitest.DecodeBody[issues.IssueDecisionsForTest](t, read).Decisions
+	decisions := apitest.DecodeBody[nodes.IssueDecisionsForTest](t, read).Decisions
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}
@@ -591,4 +588,14 @@ func (tour *RouteTour) subscriber(t *testing.T, project, topic string) string {
 	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{topic}}})
 	apitest.SeedExec(t, tour.Database, "record "+session+" in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 	return session
+}
+
+func noticeOfItsDaemon(t *testing.T, tour *RouteTour) TourRequest {
+	issue := tour.Issue(t)
+	project := tour.ProjectOf(t, issue)
+	request := OutageByItsDaemon(t, tour, project, map[string]any{
+		"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": apitest.DaemonSessionOf(project),
+	})
+	request.Path = map[string]string{"key": issue.Key}
+	return request
 }

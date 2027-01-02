@@ -38,7 +38,7 @@ var PostNotice = routing.Declare(Operations, routing.Operation[NoticeRequest, No
 	},
 	Policy: routing.Policy{
 		Versions:         routing.OnlyInternal,
-		Internal:         routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}},
+		Programs:         []routing.Program{routing.LegionDaemon},
 		Caller:           routing.Caller{Kind: routing.CallerNoticeDaemon},
 		Sight:            routing.SightPath,
 		FullMembersOnly:  true,

@@ -52,7 +52,7 @@ var RecordRoleFailure = routing.Declare(Operations, routing.Operation[RoleFailur
 	},
 	Policy: routing.Policy{
 		Versions:        routing.OnlyInternal,
-		Internal:        routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}},
+		Programs:        []routing.Program{routing.LegionDaemon},
 		Caller:          routing.Caller{Kind: routing.CallerLegionDaemon, Record: "the agent failures"},
 		Sight:           routing.SightPath,
 		FullMembersOnly: true,

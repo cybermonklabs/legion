@@ -121,6 +121,18 @@ func (p *turnProcess) awaitCounts(what string, want turnCounts) {
 	})
 }
 
+func (p *turnProcess) awaitAtLock(what string, database *Store) {
+	p.t.Helper()
+	testwait.Eventually(p.t, what+" to wait for a lock in PostgreSQL", func() bool {
+		var stands bool
+		if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock')`, p.name).Scan(&stands); err != nil {
+			p.t.Fatalf("read where %s stands: %v", p.name, err)
+		}
+		return stands
+	})
+}
+
 func (p *turnProcess) connections() int32 { return p.pool.Stat().AcquiredConns() }
 
 func (p *turnProcess) requireNobodyLeft() {

@@ -38,7 +38,9 @@ const REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
 const COMMENT_READS = /\/api\/v1\/comments\//;
 
-const SENT = /\/(?:comments|messages)$/;
+const AGENT_LIST_READS = /\/api\/v2\/agents\/[^/]+\/comments/;
+
+const SENT = /\/comments$/;
 
 const SEND_WAITS = "Send waits until the thread loads.";
 
@@ -720,7 +722,7 @@ const KINDS: readonly Kind[] = [
     failure: "Could not load this thread.",
     inboxOnly: false,
     name: "a message thread",
-    reads: /\/api\/v1\/issues\/[^/]+\/messages\//,
+    reads: COMMENT_READS,
     seed: async (key) => {
       const words = "Kinds: where is the nightly build?";
       const id = await seedMessageThread(key, words, "On the mirror.");
@@ -731,7 +733,7 @@ const KINDS: readonly Kind[] = [
     failure: "Could not load this conversation.",
     inboxOnly: true,
     name: "an agent conversation",
-    reads: /\/api\/v1\/agents\/[^/]+\/messages/,
+    reads: AGENT_LIST_READS,
     seed: async () => {
       const words = "Kinds: what is the rollout status?";
       const id = await seedAgentThread({ body: words, replies: ["Green and steady."] });
@@ -872,8 +874,6 @@ for (const surface of SURFACES) {
   }
 }
 
-const AGENT_LIST_READS = /\/api\/v1\/agents\/[^/]+\/messages/;
-
 type ListAnswer = "whole" | "without" | 403 | 500;
 
 interface HeldList {
@@ -882,8 +882,7 @@ interface HeldList {
 }
 
 function leaveOut(body: unknown, id: string): unknown {
-  const keep = (entry: unknown) =>
-    (entry as { readonly message?: { readonly id?: string } }).message?.id !== id;
+  const keep = (entry: unknown) => (entry as { readonly id?: string }).id !== id;
   if (Array.isArray(body)) return body.filter(keep);
   if (typeof body !== "object" || body === null) return body;
   return Object.fromEntries(

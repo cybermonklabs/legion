@@ -168,7 +168,7 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.
 // refusesAnyBody is the route that refuses a request for having a body, before it reads one.
 const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
 
-const heldGroups = 4
+const heldGroups = 8
 
 // A route that takes no body reads one only for the key of its request, so it waits only under a key.
 func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {

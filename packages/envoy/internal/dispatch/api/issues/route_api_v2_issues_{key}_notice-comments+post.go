@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery:    core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createNoticeCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource:    "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: noticeCommentInput{}}, BodyLimit: legionops.PostNotice.Policy.BodyLimit,
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:daemon notices",
 		Refusals: conversationkit.UnanchoredCommentRefusals(

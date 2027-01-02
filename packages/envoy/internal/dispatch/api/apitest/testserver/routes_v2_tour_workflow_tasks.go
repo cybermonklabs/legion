@@ -43,17 +43,21 @@ func taskWorkflowTourSteps() []TourStep {
 			SeedAgentTask(t, tour, issue, session)
 			return TourRequest{Path: map[string]string{"session_id": session}, As: TaskWorkflowRig{RouteTour: tour, Issue: issue}.Worker(t, session)}
 		}})
-	for _, operation := range []struct{ method, path string }{
-		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
-		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
-		{http.MethodPut, launch + "/execution"},
+	for _, operation := range []struct {
+		method, path string
+		internal     bool
+	}{
+		{http.MethodPost, task + "/take", false}, {http.MethodPost, task + "/release/close", false},
+		{http.MethodPost, task + "/release/open", false}, {http.MethodGet, launch, false},
+		{http.MethodPut, launch + "/execution", false},
+		{http.MethodPost, task + "/take", true},
 	} {
 		missing := TourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
 		onLaunch := strings.HasPrefix(operation.path, launch)
 		if onLaunch {
 			missing = TourMissing{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}
 		}
-		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
+		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Internal: operation.internal, Status: http.StatusOK,
 			Missing: []TourMissing{missing}, Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}

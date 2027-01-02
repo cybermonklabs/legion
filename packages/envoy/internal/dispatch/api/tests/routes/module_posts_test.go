@@ -22,6 +22,8 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	// own token.
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/messages/{id}/replies",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 })
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{
@@ -31,6 +33,14 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 	"GET /api/v2/issues/{key}/comment-threads": true,
 })
 
+var noticeOfTheLockedProject = createCall{
+	postCall: postCall{succeeds: true, body: map[string]any{
+		"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
+		"actor": map[string]string{"kind": "session", "id": "legion-daemon:LOCK"},
+	}},
+	daemon: true,
+}
+
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/comments":        {postCall: v1PostCall("POST /api/v1/issues/{key}/comments")},
 	"POST /api/v2/artifacts/{id}/comments":      {postCall: v1PostCall("POST /api/v1/artifacts/{id}/comments")},
@@ -39,13 +49,14 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
 	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
-	"POST /api/v2/issues/{key}/notice-comments": {
-		postCall: postCall{succeeds: true, body: map[string]any{
-			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
-			"actor": map[string]string{"kind": "session", "id": "legion-daemon:LOCK"},
-		}},
-		daemon: true,
+	"POST /api/v2/agents/{session_id}/comments": {postCall: postCall{succeeds: true, body: map[string]any{"body": "A direct post.", "delivery": "btw"}}},
+	"POST /api/v2/comments/{id}/direct-replies": {
+		postCall: postCall{succeeds: true, session: true, body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Answered directly."}},
+		id: func(f everyKindFixture) string { return f.message },
 	},
+	"POST /api/v2/issues/{key}/notice-comments": noticeOfTheLockedProject,
+	"POST /api/internal/issues/{key}/notices":   noticeOfTheLockedProject,
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },

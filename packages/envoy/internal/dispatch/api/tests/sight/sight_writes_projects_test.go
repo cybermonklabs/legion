@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var sightMachineWrites = regexp.MustCompile(`/runs/|/steps/\{id\}/(rating|experiment)|attestations/|/role-holder|/notice-comments|/tasks/|/workflow/|/legion/fence|/legion-outages|/privacy-state/` +
+var sightMachineWrites = regexp.MustCompile(`/runs/|/steps/\{id\}/(rating|experiment)|attestations/|/role-holder|/notice-comments|/issues/\{key\}/notices|/tasks/|/workflow/|/legion/fence|/legion-outages|/privacy-state/` +
 	`|/session-moves/(assign|consume)|/projects/\{key\}/(spec-check-)?results|/credential-|/machine-login-lookups|/members/|/projects/\{key\}/access|/deliveries/\{attempt\}|/settings/delivery`)
 
 func (w *sightWalk) machines(writer sightCaller) {
