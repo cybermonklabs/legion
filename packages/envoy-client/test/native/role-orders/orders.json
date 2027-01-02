@@ -3631,6 +3631,62 @@
         "hidden session holds",
         "ask"
       ]
+    },
+    {
+      "name": "a role that the host has given up is not looked for when its question has had its time, and no silence is told",
+      "events": [
+        "ask",
+        "read served",
+        "take blind",
+        "read lost",
+        "ask",
+        "connection breaks",
+        "release",
+        "time"
+      ]
+    },
+    {
+      "name": "the host's question gets a read on a new connection before a claim with an epoch goes again",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "take",
+        "connection breaks",
+        "time",
+        "ask",
+        "connection",
+        "time"
+      ]
+    },
+    {
+      "name": "the epoch of a holder in doubt answers the host's question, and the next look is a slow one",
+      "events": [
+        "want",
+        "claim answer lost",
+        "other takes",
+        "time",
+        "claim served",
+        "a quarter of an hour",
+        "ask",
+        "read told to wait for a holder in doubt",
+        "other takes"
+      ]
+    },
+    {
+      "name": "a second question of the host gets a read at once, also while the library waits after a lost one",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "leases are lost",
+        "take blind",
+        "time",
+        "ask",
+        "read lost",
+        "time",
+        "ask"
+      ]
     }
   ],
   "endings": [

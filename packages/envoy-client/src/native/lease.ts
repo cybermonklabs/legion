@@ -36,7 +36,7 @@ export const END_MARGIN_MS = 10_000;
 
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
-export type ReadPutOff = Extract<RoleLeaseRead, { readonly result: "unavailable" }>;
+type ReadPutOff = Extract<RoleLeaseRead, { readonly result: "unavailable" }>;
 
 export type RoleHolder = Definite<RoleLeaseRead> | Required<ReadPutOff> | "not-known";
 
@@ -403,8 +403,14 @@ export function giveUp(lease: Lease, now: number, mode: RoleReleaseMode): Lease 
   };
 }
 
-export function asked(lease: Lease, after: number): Lease {
-  return { ...lease, looks: { ...lease.looks, question: after } };
+export function asked(lease: Lease, after: number, now: number): Lease {
+  const { read } = lease.waits;
+  const waits = { ...lease.waits, read: read && { ...read, until: Math.min(read.until, now) } };
+  return { ...lease, looks: { ...lease.looks, question: after }, waits };
+}
+
+export function unasked(lease: Lease): Lease {
+  return { ...lease, looks: { ...lease.looks, question: undefined } };
 }
 
 function spoken(lease: Lease, kind: Word["kind"], now: number, seen?: bigint): Lease {
@@ -496,7 +502,8 @@ function duesOf(lease: Lease, now: number, beside: Beside): readonly Due[] {
   const isRepeat = (lease.waits.read?.tries ?? 0) > 0;
   const { word, lastRead } = lease;
   const isNext = word.isForced && isJustAnswered(lease, lastRead.call);
-  const isWished = !word.isAnswered && (isMereLook || word.kind === "take" || isNext);
+  const isFirst = word.kind === "take" && !(question !== undefined && hasClaimOfWord(lease));
+  const isWished = !word.isAnswered && (isMereLook || isFirst || isNext);
   const order = isWished || isRepeat ? [release, claim, read] : [release, read, claim];
   return order.filter((due) => due !== undefined);
 }
@@ -711,7 +718,7 @@ export function putOff(
   const { word } = lease;
   const isOfWish = !word.isAnswered && call > word.after;
   const isOlder = epoch < lease.newest;
-  if (!isOfWish || (isOlder && read.then.newest !== lease.newest)) return lease;
+  if (!isOfWish || (isOlder && !isBackAt(lease, read, epoch))) return lease;
   const wish = { ...lease, word: { ...word, isByForce: false, isForced: false } };
   if (word.isLeftToKnown || !isBlind(lease)) return wish;
   const own = epochOf(lease);
@@ -738,8 +745,13 @@ function isOver({ known, newest }: Knowledge, epoch: bigint): boolean {
   return epoch <= newest && !(known.kind === "ours" && known.epoch === epoch);
 }
 
+function isBackAt(lease: Lease, { call, then }: Sent, epoch: bigint): boolean {
+  const { newest, toldBy, refusedBy } = lease;
+  return epoch < newest && then.newest === newest && call > Math.max(toldBy, refusedBy);
+}
+
 function judged(lease: Lease, { call, then }: Sent, answer: Answer): Judgement {
-  const { newest, named, toldBy, refusedBy, lastClaim, lastCall } = lease;
+  const { newest, named, toldBy, lastClaim, lastCall } = lease;
   const { known, epoch = then.newest, isClaim } = answer;
   const own = epochOf(lease);
   const isRefusal = isClaim && known.kind !== "ours";
@@ -751,8 +763,7 @@ function judged(lease: Lease, { call, then }: Sent, answer: Answer): Judgement {
   const isSameHolder = isSame(then.known, known);
   const hasLetGo = lease.known.kind === "nobody" && named === then.named;
   if (isRefusal && isSameHolder && hasLetGo) return { says: "nothing" };
-  const isLast = call > Math.max(toldBy, refusedBy);
-  const isOlder = !isClaim && epoch < newest && then.newest === newest && isLast;
+  const isOlder = !isClaim && isBackAt(lease, { call, then }, epoch);
   if (isOlder && own !== undefined) return { says: "in-doubt" };
   if (known.kind === "ours") {
     if (!isOver(lease, epoch)) return { says: "holder", known, epoch, by: call };
