@@ -989,13 +989,20 @@ The six share one module, which pins their dependency versions, and one image; t
   Each names the columns that it carries, so the key fill, which writes only keys, does not run it.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
+- Each write of a conversation's marks takes the lock of the person alone, and then locks the first posts.
+  A reply locks its first post too, so a write reads either none of it or the whole of it.
+  A build that does not know these rows takes the lock of the person shared and then a row of `user_agent_comment_thread_dismissed`, so the two builds never wait for each other in a circle.
+  For such a build, triggers keep that table equal to `user_threads` in both directions, and put each reply up to `read_through` into `user_agent_reply_read`.
+  No program of this release names that table, so it can go once production cannot return to such a build.
+  `user_agent_reply_read` stays: no program writes it, and each read of what is unread asks it.
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
-  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_comment_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
@@ -2561,7 +2568,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
 - A row of `user_threads` without `read_through` holds a person's snooze of a question alone, which the constraint `user_threads_snooze_alone` asks for, and gives the person no part in the thread.
-  A row without `project_key` is a conversation with an agent: the column is `not null`, so the schema refuses such a row, and the rules below let a later schema permit it.
+  A row without `project_key` is a conversation with an agent, which `agent_session_id` names: a constraint permits exactly one of the two columns in a row.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
@@ -2569,6 +2576,16 @@ The six share one module, which pins their dependency versions, and one image; t
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
   A mention that an edit adds gives no part, and neither does one in an agent's reply to a delivered comment or message.
   The end of a snooze deletes a row that gives no part, and leaves in any other what the person read and dismissed, and its `version`.
+
+- A conversation with an agent has a row in `user_threads` only from the first mark of its person on.
+  So each list of conversations starts from their first posts, and reads the marks as one set (`inboxsql.ConversationMarks`).
+  The row holds the dismissal, and in `read_through` the time up to which the person read the replies.
+  A reply is unread while it is later than that time and than the person's time on the agent, and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  A read moves the time forward, to the last reply that the person saw before the first one that they missed (`inboxsql.ConversationReads`).
+  They missed an unread reply of the conversation's own agent that the request did not show, and a reply of any agent that they may read and the credential of the request may not.
+  So a credential that sees less than its person marks no reply as read that it hid.
+  A reply that is stored with an earlier time moves the time back to just before it, by a trigger, and is unread.
+  Each later reply that the person had read stays read, because `user_agent_reply_read` names it.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
