@@ -61,7 +61,7 @@ func (h *harness) wantsCutTurn(when string, want bool) {
 	if spec.CutTurn != want {
 		h.t.Errorf("%s the start says that a turn was cut off: %t, want %t; the ended work is %+v", when, spec.CutTurn, want, h.claim().EndedWork)
 	}
-	if stored := h.store.load(h.token).SessionRun.OwesTurn; stored != want {
+	if stored := h.store.load(h.token).SessionRun.OwesTurn(); stored != want {
 		h.t.Errorf("%s the store says that the agent owes a turn: %t, want %t", when, stored, want)
 	}
 }
@@ -259,6 +259,35 @@ func TestARestartOfAReadyTaskProcessKeepsTheTurnThatTheAgentOwes(t *testing.T) {
 			h.wantsCutTurn("after the stop of the ready process", true)
 		})
 	}
+}
+
+func TestTheOwedTurnStaysOfTheProcessThatAskedTheModelAndEndsWithItsTask(t *testing.T) {
+	t.Parallel()
+	h := owesTurnHarness(t)
+	asked := h.generation()
+	h.must(StreamTurnStart{Claim: testToken})
+	h.loses("after the end of the process during the turn")
+	h.must(StreamTurnStart{Claim: testToken, NoWork: true})
+	later := h.generation()
+	if got := h.claim().SessionRun.OwedTurnGeneration; got != asked || later == asked {
+		t.Fatalf("in process %d, which has not asked the model, the owed turn is of process %d, want %d", later, got, asked)
+	}
+	drop := func(generation uint64) {
+		t.Helper()
+		if err := h.m.DropEndedTurn(h.ctx, generation); err != nil {
+			t.Fatalf("end the owed turn of process %d: %v", generation, err)
+		}
+	}
+	drop(asked)
+	h.wantsCutTurn("while a process runs", true)
+	h.holdsATask()
+	h.clock.Advance(time.Minute)
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	drop(later)
+	h.wantsCutTurn("after the end of the owed turn of another process", true)
+	drop(asked)
+	h.wantsCutTurn("after the end of the owed turn of that process", false)
 }
 
 func TestARecordOfAnEndedTurnFromBeforeTheStoredDebtOwesNoTurn(t *testing.T) {

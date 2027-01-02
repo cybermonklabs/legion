@@ -46,9 +46,13 @@ type SessionRun struct {
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 
-	OwesTurn bool   `json:"owesTurn,omitempty"`
-	LastTurn string `json:"lastTurn,omitempty"`
+	OwedTurnGeneration uint64 `json:"owedTurnGeneration,omitempty"`
+	LastTurn           string `json:"lastTurn,omitempty"`
 }
+
+// OwesTurn says whether the agent owes a turn. OwedTurnGeneration is the generation of the process that asked
+// the model in it.
+func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration != 0 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
@@ -57,22 +61,39 @@ func (s *SessionRun) resetCodexHome(generation uint64) {
 
 func (m *Machine) noteTurn(start StreamTurnStart) bool {
 	run := &m.claim.SessionRun
-	owes, turn := run.OwesTurn, cmp.Or(start.Turn, run.LastTurn)
+	owed, turn := run.OwedTurnGeneration, cmp.Or(start.Turn, run.LastTurn)
 	switch {
 	case start.Stopped:
-		owes = false
+		owed = 0
 	case !start.NoWork && m.agentRun():
-		owes = true
+		owed = m.claim.Generation
 	}
-	changed := owes != run.OwesTurn || turn != run.LastTurn
-	run.OwesTurn, run.LastTurn = owes, turn
+	changed := owed != run.OwedTurnGeneration || turn != run.LastTurn
+	run.OwedTurnGeneration, run.LastTurn = owed, turn
 	return changed
 }
 
 func (m *Machine) dropTurn() bool {
-	owed := m.claim.SessionRun.OwesTurn
-	m.claim.SessionRun.OwesTurn = false
+	owed := m.claim.SessionRun.OwesTurn()
+	m.claim.SessionRun.OwedTurnGeneration = 0
 	return owed
+}
+
+// DropEndedTurn ends the turn that the agent owes from the process of generation, if the claim runs nothing.
+func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	drops := m.claim.RunsNothing() && m.claim.SessionRun.OwedTurnGeneration == generation && m.dropTurn()
+	if !drops && m.owedWrite == nil {
+		return nil
+	}
+	return m.persist(ctx)
 }
 
 func (m *Machine) savedEndSettles(end StreamTurnEnd) bool {
