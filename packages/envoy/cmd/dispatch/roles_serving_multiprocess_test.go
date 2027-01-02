@@ -65,11 +65,11 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		}
 		routes = append(routes, roleRoute{method, row.Pattern})
 	}
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
-	if len(faults) != 0 {
-		t.Fatalf("compose the routes with the test hooks on: %v", faults)
+	composition := app.Build(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	if len(composition.Faults) != 0 {
+		t.Fatalf("compose the routes with the test hooks on: %v", composition.Faults)
 	}
-	for _, route := range composed {
+	for _, route := range composition.Routes {
 		if route.Route.Route.TestHook {
 			routes = append(routes, roleRoute{route.Method(), route.Pattern()})
 		}
