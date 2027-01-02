@@ -1136,14 +1136,11 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			indexes[[2]string{toSchema, toName}] = owner
 		}
 		for _, index := range on(schema, name) {
-			owner, at := indexes[index], index[0]
-			if toSchema != schema {
-				at = toSchema
-			}
+			owner := indexes[index]
 			delete(indexes, index)
 			remove(index[0], index[1])
-			indexes[[2]string{at, index[1]}] = indexOwner{toSchema, toName, owner.constraint}
-			add(at, index[1])
+			indexes[[2]string{toSchema, index[1]}] = indexOwner{toSchema, toName, owner.constraint}
+			add(toSchema, index[1])
 		}
 	}
 	// drop removes the relation schema.name and each index on it.
@@ -1163,10 +1160,11 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			add(schema, name)
 		}
 	}
-	owned := func(rel *pgquery.RangeVar, schema string) {
+	owned := func(rel *pgquery.RangeVar) {
 		for _, created := range createdRelations(stmt, temporary) {
 			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
-				own(made(created.schema, created.temporary), created.name, indexOwner{schema, rel.GetRelname(), strings.HasPrefix(created.object, "index ")})
+				schema := made(created.schema, created.temporary)
+				own(schema, created.name, indexOwner{schema, rel.GetRelname(), strings.HasPrefix(created.object, "index ")})
 			}
 		}
 	}
@@ -1184,7 +1182,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	case *pgquery.Node_CreateStmt:
 		rel := typed.CreateStmt.GetRelation()
 		relation(rel)
-		owned(rel, made(rel.GetSchemaname(), rel.GetRelpersistence() == "t"))
+		owned(rel)
 	case *pgquery.Node_CreateForeignTableStmt:
 		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
 	case *pgquery.Node_CreateTableAsStmt:
@@ -1206,7 +1204,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 				drop(schema, cmd.GetName())
 			}
 		}
-		owned(table, schema)
+		owned(table)
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())
 	case *pgquery.Node_CreateEnumStmt:
