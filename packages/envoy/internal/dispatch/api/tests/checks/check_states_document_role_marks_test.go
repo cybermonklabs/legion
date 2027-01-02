@@ -15,17 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// The settler reads an issue's checks from its Verification document: the row whose role is
-// verification, or, where a rolling deploy left the row no role, the issue's verification.md that no
-// retirement holds (inboxsql.DocumentRolePredicate). So a write of a document's role, a retirement
-// and a removal change which checks and which Verification version the settler gives the issue's
-// heads, though none writes a version or a block. Each is an input of the pull requests' scope, as a
-// new Verification version is, so each marks the check scope, which marks the check states as well.
-
 const documentRoleNotes = "# Notes\n\n" + "A note on the change.\n"
 
-// requireDocumentRoleSet fails unless the set of checks published at the issue's head names the
-// document artifact ("" for none) and the checks want, in order.
 func requireDocumentRoleSet(t *testing.T, rig *testserver.CheckStatesRig, step, artifact string, want ...string) {
 	t.Helper()
 	var held string
@@ -40,7 +31,6 @@ func requireDocumentRoleSet(t *testing.T, rig *testserver.CheckStatesRig, step, 
 	}
 }
 
-// documentRoleScopeMarks counts the check scope marks of the rig's issue and of every issue.
 func documentRoleScopeMarks(t *testing.T, rig *testserver.CheckStatesRig) (int, int) {
 	t.Helper()
 	var issue, every int
@@ -51,8 +41,6 @@ func documentRoleScopeMarks(t *testing.T, rig *testserver.CheckStatesRig) (int, 
 	return issue, every
 }
 
-// requireDocumentRoleMarks runs write alone and fails unless it marked the check scope and the
-// check states of the rig's issue and no other (owed), or of no issue at all.
 func requireDocumentRoleMarks(t *testing.T, rig *testserver.CheckStatesRig, what string, owed bool, write func()) {
 	t.Helper()
 	testserver.AwaitSettledDocuments(t, rig.Database)
@@ -76,7 +64,6 @@ func requireDocumentRoleMarks(t *testing.T, rig *testserver.CheckStatesRig, what
 	}
 }
 
-// documentRoleWrite is a write of one row alone, so a control whose write matches no row fails.
 func documentRoleWrite(t *testing.T, rig *testserver.CheckStatesRig, sql string, args ...any) func() {
 	return func() {
 		t.Helper()
@@ -139,7 +126,6 @@ func TestARetirementMarksTheIssueWhoseVerificationDocumentItChanges(t *testing.T
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "before the role is cleared", rig.Verification, "k1", "k2")
-	// A rolling deploy left such a row with no role: its slug keeps it the Verification document.
 	rig.Exec(t, `update artifacts set role = null where id = $1`, rig.Verification)
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "with the role cleared", rig.Verification, "k1", "k2")
@@ -181,6 +167,7 @@ func TestARemovalOfAVerificationDocumentWithNoRoleMarksItsIssue(t *testing.T) {
 	rig.Exec(t, `update artifacts set slug = 'verification-md', role = null where id = $1`, document)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
+	requireDocumentRoleSet(t, rig, "while the empty verification.md is the Verification document", document)
 
 	requireDocumentRoleMarks(t, rig, "the removal of the empty verification.md", true, func() {
 		t.Helper()
