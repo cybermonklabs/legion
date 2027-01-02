@@ -226,7 +226,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   ): Placed<PersonEnd> => {
     const { delivery, identity, lines } = message;
     const { id, body } = delivery;
-    return place<PersonEnd>(
+    const placed = place<PersonEnd>(
       async (work) => {
         const claim = lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail);
         const { content, pictures } = await host.prepareTurn(delivery);
@@ -263,6 +263,10 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       async (forStop) => unwritten.takeBackTagged(id, forStop)
     );
+    return {
+      ...placed,
+      takeUnrun: async () => unwritten.takeBackTagged(id, true) === "taken",
+    };
   };
 
   const accepted = async (
