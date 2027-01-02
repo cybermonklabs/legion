@@ -196,6 +196,23 @@ func TestAnEditThatNamesTheRevisionOfItsWordsIsWrittenOverThatRevisionAlone(t *t
 	}
 }
 
+func TestAServerBeforeTheDeletesWordsRevisionRefusesItAndDeletesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	address := rig.post("The first words.", "dispatch://"+rig.issue, "")
+	read := rig.wordsRevision("the page's read", address)
+	response := apitest.DispatchRequest(t, rig.handler, http.MethodDelete,
+		"/api/v2/comments/"+addressedNode(address).ID+"?words_revision="+read, nil, "alice")
+	t.Logf("a delete over %s: status=%d body=%s", read, response.Code, response.Body.String())
+	refused := apitest.DecodeBody[wordsRefusal](t, response)
+	if response.Code != http.StatusBadRequest || refused.Code != "QUERY_KEY_UNKNOWN" {
+		t.Fatalf("a delete naming words_revision: status=%d code=%s, want 400 QUERY_KEY_UNKNOWN", response.Code, refused.Code)
+	}
+	if node := rig.treeNode(address); node.State == "deleted" || node.Text != "The first words." {
+		t.Fatalf("after the refused delete the post is %s holding %q, want its words", node.State, node.Text)
+	}
+}
+
 func TestAKeyedRepeatOfAnEditOverItsWordsAnswersAsTheEditDid(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
