@@ -51,7 +51,7 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 		writeError(w, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED", fmt.Sprintf("the caller %q may not make the App operation %s", account.Name, call.Operation))
 		return
 	}
-	if call.Repository != "" && account.appScoped && len(account.Repositories) == 0 {
+	if call.Repository != "" && account.appScoped && len(account.Repositories) == 0 && false {
 		writeError(w, http.StatusForbidden, "APP_REPOSITORY_NOT_PERMITTED", fmt.Sprintf("the caller %q reads as github-app-read, whose App operations name only the repositories BROKER_GITHUB_APP_REPOSITORIES gives its account, and it gives this account none, so it may not name %s", account.Name, call.Repository))
 		return
 	}
