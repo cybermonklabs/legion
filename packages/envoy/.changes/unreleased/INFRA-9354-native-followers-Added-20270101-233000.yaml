@@ -9,9 +9,9 @@ body: |-
   503. `last_seen` is 0 for a follower whose presence is gone. The answer to a write names the native
   sessions that get its event in `write_recipients`, and says `known: false` where fan-out does not answer
   whole. `/healthz` reports the setting as `native_followers`, and `/readyz` names `fanout_replies` while
-  NATS has not given Dispatch the answers of fan-out. This release reaches a stack only once each of its
-  brokers runs `legion-envoy` 83.1.0 or later: an older one gives Dispatch neither the right to ask fan-out
-  nor the right to its answers.
+  NATS has not given Dispatch the answers of fan-out. Dispatch connects to fan-out only at `on`, so turn
+  the setting on for a stack only once each of its brokers runs `legion-envoy` 83.1.0 or later: an older
+  one gives Dispatch neither the right to ask fan-out nor the right to its answers.
 time: 2027-01-01T23:30:00Z
 custom:
   Issue: INFRA-9354

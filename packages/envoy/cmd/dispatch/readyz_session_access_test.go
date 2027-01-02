@@ -102,17 +102,19 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 	})
 	t.Run("no answers of fan-out", func(t *testing.T) {
 		t.Parallel()
-		dispatchSlots.reserve(t, 2)
+		dispatchSlots.reserve(t, 3)
 		hub := startRightHub(t, rightDenial{subscribe: []string{natsgrant.FanoutDispatchAnswers + ".>"}})
 		hub.makePresenceBucket(t)
-		start := func(roles string) *dispatchProcess {
-			return hub.startDispatch(t, roles, sessionDeliverySetting, sessionDeliveryEnvoy, nativeFollowersSetting, "on")
+		start := func(role, setting string) *dispatchProcess {
+			return hub.startDispatch(t, role, sessionDeliverySetting, sessionDeliveryEnvoy, nativeFollowersSetting, setting)
 		}
-		waitReadyz(t, start("worker"))
-		if count := hub.connections(t, fanoutConnection); count != 0 {
-			t.Errorf("a process that serves no list of followers has %d connections for fan-out's answers, want none", count)
+		for _, unasking := range []struct{ role, setting string }{{"worker", "on"}, {"api", "off"}} {
+			waitReadyz(t, start(unasking.role, unasking.setting))
+			if count := hub.connections(t, fanoutConnection); count != 0 {
+				t.Errorf("a process of the role %s at %s has %d connections for fan-out's answers, want none", unasking.role, unasking.setting, count)
+			}
 		}
-		web := start("api")
+		web := start("api", "on")
 		waitReadyz(t, web, fanoutReplies)
 		web.awaitLoggedLine(t, lineOf(fanoutReplies))
 		if !web.sessionHealth(t).NativeFollowers {
