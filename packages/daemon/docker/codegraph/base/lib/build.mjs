@@ -169,10 +169,16 @@ async function measured(command, args, options) {
     peak = Math.max(peak, total);
   };
   const timer = setInterval(sample, 250);
-  const status = await new Promise((resolve) =>
-    child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)))
-  );
-  clearInterval(timer);
+  let status;
+  try {
+    status = await new Promise((resolve, reject) => {
+      // A command that cannot start (a missing file, no execute bit) emits error and no exit status.
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)));
+    });
+  } finally {
+    clearInterval(timer);
+  }
   return { status, wallMs: Date.now() - start, peakRssBytes: peak, stderrLines };
 }
 

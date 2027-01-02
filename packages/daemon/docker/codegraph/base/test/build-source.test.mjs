@@ -348,6 +348,19 @@ test("a failed fetch or checkout prints its exit status and line counts, never G
   }
 });
 
+test("a CodeGraph CLI that cannot start fails the build with a reason, not a crash", () => {
+  const marker = "PRIVATE-PATH-MARKER";
+  const source = repo(HISTORY);
+  git(source.dir, "update-ref", "refs/heads/main", source.commits[1]);
+  const e = env({ CODEGRAPH_BASE_CLI: path.join(tmpdir("cgb-nocli."), marker, "codegraph") });
+  const result = run(buildArgs(e, { source: `file://${source.dir}` }), e);
+  assert.equal(result.code, 1, `${result.stdout}${result.stderr}`);
+  assert.equal(result.json?.state, "failed", result.stdout);
+  assert.equal(result.json.reason, "ENOENT", "the spawn error's code");
+  assert.ok(!/^\s+at /m.test(result.stderr), `no stack trace: ${result.stderr}`);
+  assert.ok(!`${result.stdout}${result.stderr}`.includes(marker), "the output names no path");
+});
+
 test("the fetch reads the listed source's URL: Git configuration the caller's environment carries cannot rewrite it (review finding 8)", () => {
   const { dir: source, commits } = repo(HISTORY);
   git(source, "update-ref", "refs/heads/main", commits[1]);
