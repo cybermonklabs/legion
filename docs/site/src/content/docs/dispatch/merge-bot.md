@@ -756,8 +756,9 @@ that bot's last pass on the staging failed, it waits two step intervals longer t
 interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
 the build, and that reaches the repository in each of its steps, claims the step first and keeps
 stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
-failing one. The longer wait ends with the staging, and with a loss at the test limit below: after
-the loss, the bot claims the step for the next push at the staging interval. The stamp and the end have one order: a stamp
+failing one. The longer wait ends with the staging, and with a loss at the test limit below: the
+loss clears it, so the bot claims the next step at the staging interval, unless a later pass in the
+same step, on the push that runs again, fails too. The stamp and the end have one order: a stamp
 takes the staging's row until its write commits, and the end holds the row while it compares the
 stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
 ended the staging stamps nothing. The end refuses a push whose build
@@ -774,7 +775,9 @@ which the bot checks only after a pass in which its own read
 of the test failed: the read of the bound GitHub run, its build tester's read of the build, or any
 pass of a bot with no build tester. A pass whose reads answer ends no test, and neither does a pass
 that failed on another read or write, such as the read of the run's jobs or of the queue, or the
-write of the run's completion. A GitHub run bound to its push that no bot has observed complete
+write of the run's completion. So a staging whose passes fail that way on every bot, at every pass,
+stays in flight, as before this limit; so does a build whose journal holds a pass or a failure
+while no bot has a build tester to act on it. A GitHub run bound to its push that no bot has observed complete
 has a limit of **6 hours 30 minutes** from its push's stored send time, 30 minutes to bind and then
 the 6 hours after which GitHub stops a job on its own runners, or 30 minutes after the last good
 read of the run by any bot, whichever is later. Each pass whose read of the bound run gives no error
@@ -1231,7 +1234,8 @@ A version in which the Job is complete or failed stays against a later version o
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
 `GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
-It also shows as `lost` a Job that the bot deleted before it completed, with `lost_reason` `the bot deleted the Job`, and each Job that has not completed in a run whose result is none, with that result's reason (`the run had no result` where the result has none).
+It also shows as `lost` each Job whose completion the journal does not hold in a run whose result is none, with that result's reason (`the run had no result` where the result has none), and otherwise a Job that the bot deleted before the journal held its completion, with `lost_reason` `the bot deleted the Job` unless the journal holds a more specific loss of it.
+A Job whose completion the journal holds shows as complete, with no loss reason.
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.

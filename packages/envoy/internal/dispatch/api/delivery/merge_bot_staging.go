@@ -382,7 +382,7 @@ func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
 
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
-	jobs := map[string]int{}
+	jobs, deleted := map[string]int{}, map[string]bool{}
 	resultAt := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
 	var cause *mergebot.Cause
 	var sawMainIntent bool
@@ -433,19 +433,19 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 				j.End, j.LostReason = "lost", e.Reason
 			}
 		case mergebot.BuildJobDeleted:
-			if j.End == "running" {
-				j.End, j.LostReason = "lost", "the bot deleted the Job"
-			}
+			deleted[e.Job] = true
 		case mergebot.BuildEvidence:
-			j.End, j.ManifestDigest, j.GroupExit, j.Objects = "complete", e.Digest, e.GroupExit, e.Objects
+			j.End, j.LostReason, j.ManifestDigest, j.GroupExit, j.Objects = "complete", "", e.Digest, e.GroupExit, e.Objects
 		}
 	}
-	if run.Result != nil && run.Result.Outcome == "none" {
-		reason := cmp.Or(run.Result.Reason, "the run had no result")
-		for i := range run.Jobs {
-			if run.Jobs[i].End == "running" {
-				run.Jobs[i].End, run.Jobs[i].LostReason = "lost", reason
-			}
+	for i := range run.Jobs {
+		j := &run.Jobs[i]
+		switch {
+		case j.End != "running":
+		case run.Result != nil && run.Result.Outcome == "none":
+			j.End, j.LostReason = "lost", cmp.Or(run.Result.Reason, "the run had no result")
+		case deleted[j.Run]:
+			j.End, j.LostReason = "lost", "the bot deleted the Job"
 		}
 	}
 	projectMergeBotWorkerPods(run.Jobs, jobs, events)

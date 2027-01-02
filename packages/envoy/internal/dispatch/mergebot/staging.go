@@ -584,7 +584,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if noResult {
 				return lost(jobs)
 			}
-			return false, err
+			return false, errors.Join(completionErr, err)
 		}
 		failedJobs = failures.Jobs
 	}
