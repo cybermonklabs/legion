@@ -110,6 +110,21 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{"ISSUE_CHANGED"},
 		routes:      []string{"PATCH /api/v2/issues/{key}"},
 	},
+	"IssueStepEnds": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssueStepEnds(ctx, callIssue))
+		},
+		answer: map[string]any{"issue": callIssue},
+		routes: []string{"GET /api/v2/issues/{key}/runs"},
+	},
+	"PutDesignGates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PutDesignGates(ctx, callIssue, []dispatch.DesignGateDocument{{Step: "spec", ArtifactID: callUUID, Holds: new(true)}}, new(true))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound},
+		routes:      []string{"PATCH /api/v2/issues/{key}"},
+	},
 	"PutGatedSteps": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.PutGatedSteps(ctx, callProject, []string{"criteria", "spec"})
@@ -930,6 +945,7 @@ var ownStructs = map[string][]string{
 		"dispatch.artifactResponse",
 		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
+		"dispatch.designGatesWrite",
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
@@ -950,6 +966,7 @@ var ownStructs = map[string][]string{
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
+		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
@@ -968,6 +985,7 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
