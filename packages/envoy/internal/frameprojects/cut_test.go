@@ -396,3 +396,38 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 		}
 	}
 }
+
+func TestARefusalOfARoleByAHiddenSessionReadsAsKept(t *testing.T) {
+	t.Parallel()
+	const (
+		refusal = `"session ses_v (Builds PRIV-2) does not advertise steer"`
+		role    = `"target":"role:reviewer","attempt":1,"delivery":"steer",`
+		refused = `{"comment_id":"c1",` + role + `"session_id":null,"envelope_id":null,"state":"failed","error":` + refusal + `,"resolve_error":` + refusal + `}`
+		kept    = `{"comment_id":"c1",` + role + `"session_id":null,"envelope_id":null,"state":"queued","error":null,"resolve_error":null}`
+
+		receipt       = `{"comment_id":"c1","ask_id":null,` + role + `"session_id":null,"state":"failed","error":` + refusal + `,"reply_id":null}`
+		keptReceipt   = `{"comment_id":"c1","ask_id":null,` + role + `"session_id":null,"state":"queued","reply_id":null}`
+		ofMessage     = `{"message_id":"m1",` + role + `"session_id":"","title":"Builds PRIV-2","state":"failed","error":` + refusal + `}`
+		keptOfMessage = `{"message_id":"m1",` + role + `"session_id":"","title":"","state":"queued"}`
+	)
+	for _, row := range []struct{ name, kind, payload, want string }{
+		{"a comment with its attempt", "comment.created", `{"deliveries":[` + refused + `]}`, `{"deliveries":[` + kept + `]}`},
+		{"the receipt of a comment", "comment.delivery", receipt, keptReceipt},
+		{"the receipt of a message", "message.delivery", ofMessage, keptOfMessage},
+	} {
+		for hidden, want := range map[bool]string{true: row.want, false: row.payload} {
+			if !hidden && row.kind == "message.delivery" {
+				want = strings.Replace(row.payload, `"title":"Builds PRIV-2"`, `"title":""`, 1)
+			}
+			var payload, wanted map[string]json.RawMessage
+			if err := errors.Join(json.Unmarshal([]byte(row.payload), &payload), json.Unmarshal([]byte(want), &wanted)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return !hidden }, func(string, string) bool { return true })
+			got, _ := json.Marshal(payload)
+			if expected, _ := json.Marshal(wanted); err != nil || !bytes.Equal(got, expected) {
+				t.Errorf("%s, hidden %t: %v\n%s\nwant\n%s", row.name, hidden, err, got, expected)
+			}
+		}
+	}
+}

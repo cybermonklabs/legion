@@ -358,6 +358,9 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			if attempt.SessionID != nil {
 				agents = append(agents, agent(*attempt.SessionID))
 			}
+			if attempt.RefusedBy != "" {
+				agents = append(agents, agent(attempt.RefusedBy))
+			}
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
@@ -393,7 +396,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) {
+			if untold(attempt.SessionID) || attempt.RefusedBy != "" && hides(agent(attempt.RefusedBy)) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {
@@ -436,17 +439,21 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, post.Attempt}
 		}
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery, coalesce(error, '') from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			attempt := model.WriteRecipientAttempt{ItemID: commentID}
-			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
+			var reason string
+			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery, &reason); err != nil {
 				rows.Close()
 				return err
 			}
 			attempt.Kept = attempt.State == "queued"
+			if attempt.SessionID == nil && strings.HasPrefix(attempt.Target, "role:") {
+				attempt.RefusedBy = contracts.ModeRefuser(reason)
+			}
 			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}
 			if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
 				recipient.Kind, recipient.ID, recipient.SessionID = "role", role, attempt.SessionID

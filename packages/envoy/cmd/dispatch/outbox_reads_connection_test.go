@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -54,12 +55,15 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
-	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200, rolesOf(t, pair.envoy))
+	withBackground := func(process *startupState) {
+		process.background = registeredBackground(t, process.database, process.broker)
+	}
+	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200, rolesOf(t, pair.envoy), withBackground)
 	awaitPublishing(t, "the first process taking the publisher hold", pair.first)
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
 	awaitReplyPath(t, standby, "the second process's reply path confirmed", confirmedAndOpen)
-	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200, rolesOf(t, pair.envoy))
+	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200, rolesOf(t, pair.envoy), withBackground)
 	return pair
 }
 
@@ -74,7 +78,7 @@ func awaitPublishing(t *testing.T, what string, process *startupState) {
 func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 	t.Helper()
 	written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: label}}}}
 	appendEvents(t, p.database, p.broker, written)
 	return written[0]
 }

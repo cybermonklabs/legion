@@ -286,11 +286,10 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 	}
 }
 
-func TestAWriteThatAnAgentRefusesDoesNotNameTheAgent(t *testing.T) {
+func TestAWriteThatAnAgentRefusesDoesNotTellThatTheAgentIsThere(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
 	asTwin := strings.NewReplacer(agentOfHidden, agentOfNobody, roleOfHidden, roleOfNoProject, roleHeld, roleUnheld)
-	const kept, failed = `"state":"queued","kept":true`, `"state":"failed","kept":false`
 	comment := func(target string) map[string]model.WriteRecipients {
 		return w.commentedTwice(t, "", target, func() {})
 	}
@@ -309,17 +308,45 @@ func TestAWriteThatAnAgentRefusesDoesNotNameTheAgent(t *testing.T) {
 		twins := row.send(row.twin)
 		for what, named := range row.send(row.target) {
 			got, want := asJSON(t, named), asJSON(t, twins[what])
-			if row.target == "role:"+roleHeld && what == "again" {
-				if !strings.Contains(want, kept) {
-					t.Errorf("%s: one to nobody reads %s, want it kept for the role's next holder", row.name, want)
-				}
-				want = strings.Replace(want, kept, failed, 1)
-			}
 			if !strings.Contains(got, `"target":"`+row.target+`"`) || asTwin.Replace(got) != want {
-				t.Errorf("%s, %s: an outsider reads %s, want %s", row.name, what, got, want)
+				t.Errorf("%s, %s: an outsider reads %s, want what one to nobody reads: %s", row.name, what, got, want)
 			}
 			if strings.Contains(got, `"session_id":"`+agentOfHidden) {
 				t.Errorf("%s, %s: an outsider reads %s, want no session_id of the private project's agent", row.name, what, got)
+			}
+		}
+	}
+}
+
+func TestARefusalByAnAgentOutOfSightNamesItNowhere(t *testing.T) {
+	t.Parallel()
+	w := newRecipientWorld(t)
+	post := func(answer *httptest.ResponseRecorder) string {
+		t.Helper()
+		apitest.WantStatus(t, "the outsider's post to the role", answer, http.StatusCreated)
+		id := apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, answer).ID
+		testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, id)
+		return id
+	}
+	issue := "/api/v1/issues/" + w.Seen.Issue
+	comment := post(w.commented(t, apitest.SightOutsider, "", uuid.NewString(), "role:"+roleHeld))
+	message := post(apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, issue+"/messages",
+		map[string]any{"body": "A word to one alone.", "target": "role:" + roleHeld, "delivery": "steer"}, apitest.SightOutsider, uuid.NewString()))
+	refusal := contracts.ModeRefusal(agentOfHidden, "The title of "+agentOfHidden, "steer")
+	for _, path := range []string{
+		issue + "/comments", "/api/v1/comments/" + comment, "/api/v1/messages/" + message, issue + "/messages",
+		issue + "/events", "/api/v2/issues/" + w.Seen.Issue + "/events",
+	} {
+		for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
+			read := apitest.KeyedRequest(t, w.Rig.Handler, http.MethodGet, path, nil, login, "")
+			apitest.WantStatus(t, "GET "+path+" as "+login, read, http.StatusOK)
+			if told := strings.Contains(read.Body.String(), refusal); told != sees {
+				t.Errorf("GET %s as %s tells the refusal: %t, want %t: %s", path, login, told, sees, read.Body)
+			}
+			if !sees && strings.Contains(read.Body.String(), contracts.HiddenDeliveryCause) {
+				t.Errorf("GET %s as %s says that a delivery failed: %s", path, login, read.Body)
 			}
 		}
 	}
@@ -339,8 +366,8 @@ func TestARepeatedWriteNamesItsRecipientsByWhatItsCallerSeesNow(t *testing.T) {
 		{"an agent in sight to the private project's", agentOfSeen, agentOfHidden},
 	} {
 		sent := func(role, before, after string) map[string]model.WriteRecipients {
-			w.roles.Hold(role, before)
-			return w.commentedTwice(t, "role:"+role, "role:"+role, func() { w.roles.Hold(role, after) })
+			w.hold(role, before)
+			return w.commentedTwice(t, "role:"+role, "role:"+role, func() { w.hold(role, after) })
 		}
 		answers, twins := sent(roleHeld, row.before, row.after), sent(roleUnheld, shown(row.before), shown(row.after))
 		for what, got := range answers {

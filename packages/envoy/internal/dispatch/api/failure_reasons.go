@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -96,7 +97,7 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 	kept := 0
 	for _, attempt := range attempts {
 		switch {
-		case waits(attempt):
+		case waits(attempt), attempt.refuser != "" && attempt.session == "" && hidesReasons(attempt):
 			waiting, err := keptForRole(body[attempt.span.start:attempt.span.end])
 			if err != nil {
 				return nil, err
@@ -152,11 +153,11 @@ func (s *server) hiddenReasons(ctx context.Context, readers []model.Viewer, atte
 const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 // answeredAttempt is one delivery that an answer holds, or one mention of a role that names the session which held it. message is the id
-// of its message as long as its target is not read.
+// of its message as long as its target is not read. refuser is the session that a reason names as the one that refused the delivery.
 type answeredAttempt struct {
-	session, target, message string
-	span                     jsonSpan
-	reasons                  []jsonSpan
+	session, target, message, refuser string
+	span                              jsonSpan
+	reasons                           []jsonSpan
 }
 
 type jsonSpan struct{ start, end int }
@@ -172,7 +173,7 @@ func (attempt answeredAttempt) agent() string {
 	if session, direct := strings.CutPrefix(attempt.target, "session:"); direct {
 		return session
 	}
-	return ""
+	return attempt.refuser
 }
 
 func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Viewer, attempts []answeredAttempt) error {
@@ -280,7 +281,7 @@ func (r *attemptReader) object() error {
 			held.target, held.message = own.target, ""
 		}
 	}
-	mention := mode && !attempt && own.session != "" && strings.HasPrefix(own.target, "role:")
+	mention := mode && !attempt && (own.session != "" || own.refuser != "") && strings.HasPrefix(own.target, "role:")
 	if attempt && envelope || mention {
 		own.span.end = int(r.decoder.InputOffset())
 		r.attempts = append(r.attempts, own)
@@ -310,6 +311,11 @@ func (r *attemptReader) reason(of *answeredAttempt) error {
 	if len(text) > len(`""`) && string(text) != hiddenReasonJSON {
 		end := int(r.decoder.InputOffset())
 		of.reasons = append(of.reasons, jsonSpan{start: end - len(text), end: end})
+		var reason string
+		if err := json.Unmarshal(text, &reason); err != nil {
+			return err
+		}
+		of.refuser = cmp.Or(of.refuser, contracts.ModeRefuser(reason))
 	}
 	return nil
 }

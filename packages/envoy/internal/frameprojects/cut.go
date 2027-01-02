@@ -2,6 +2,7 @@ package frameprojects
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,7 +50,7 @@ func (r Reader) knowsSession(id string) bool {
 // event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
 // those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone. One
 // to a role that names no session loses its title, which can be that of any session that holds the role. One that readsDelivery
-// (access.ReadsDelivery) refuses reads as KeptForRole. The authors of the event are not its to judge.
+// (access.ReadsDelivery) refuses reads as KeptForRole, and so does one to a role that a hidden session refused. The authors of the event are not its to judge.
 func HideSessions(
 	kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool, readsDelivery func(target, session string) bool,
 ) (bool, error) {
@@ -452,7 +453,16 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if kind == "comment.delivery" {
 			none = `null`
 		}
-		return r.hideDelivery(payload, target, none), nil
+		refused := r.refusedUnseen(payload, target)
+		if refused {
+			for member, kept := range waitingForRole(none) {
+				if _, held := payload[member]; held {
+					payload[member] = json.RawMessage(kept)
+				}
+			}
+			delete(payload, "error")
+		}
+		return r.hideDelivery(payload, target, none) || refused, nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
@@ -480,7 +490,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		none = `""`
 	}
 	hide := func(delivery map[string]json.RawMessage, target, none string) bool {
-		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"])) {
+		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"])) || r.refusedUnseen(delivery, target) {
 			return KeptForRole(delivery, none)
 		}
 		return r.hideDelivery(delivery, target, none)
@@ -553,13 +563,7 @@ var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt"
 // `""` for a delivery of a message, and `null` for one of a comment, which has no accepted_at and no accepted_as until a session takes
 // it. A member that it doesn't know is left out. It reports whether that changed delivery.
 func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
-	waiting := map[string]string{
-		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
-		"reply_id": `null`,
-	}
-	if none != `null` {
-		waiting["accepted_at"], waiting["accepted_as"] = `null`, `null`
-	}
+	waiting := waitingForRole(none)
 	changed := false
 	for member, raw := range delivery {
 		kept, stays := waiting[member]
@@ -574,6 +578,25 @@ func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
 		changed = true
 	}
 	return changed
+}
+
+func waitingForRole(none string) map[string]string {
+	waiting := map[string]string{
+		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
+		"reply_id": `null`,
+	}
+	if none != `null` {
+		waiting["accepted_at"], waiting["accepted_as"] = `null`, `null`
+	}
+	return waiting
+}
+
+func (r Reader) refusedUnseen(delivery map[string]json.RawMessage, target string) bool {
+	if r.seesListed == nil || roleframe.JSONText(delivery["session_id"]) != "" || !strings.HasPrefix(target, "role:") {
+		return false
+	}
+	refuser := contracts.ModeRefuser(cmp.Or(roleframe.JSONText(delivery["error"]), roleframe.JSONText(delivery["resolve_error"])))
+	return refuser != "" && !r.knowsSession(refuser)
 }
 
 func (r Reader) seesDelivery(session, target string) bool {
