@@ -34,6 +34,7 @@ Compilers, linters, type checkers and code generators read directive comments su
 
    | The change touches | The small case |
    | --- | --- |
+   | A Lean file | `lake build` of its own module first, then the modules that import it in one `lake build A B C`. |
    | A function, a module or a parser | Its unit test, or a new one, run by name. |
    | A command or an API | One call to the command or API on a local build or with a stubbed backend. |
    | A CI job or a workflow | That job alone on a small fixture, in the pod or a build Job. |

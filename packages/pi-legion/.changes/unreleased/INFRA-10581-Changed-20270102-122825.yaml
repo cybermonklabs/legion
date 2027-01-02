@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion-fast-feedback` skill names the small case for a Lean file: `lake build` of its own module first, then the modules that import it in one `lake build A B C`.
+time: 2027-01-02T12:28:25Z
+custom:
+  Issue: INFRA-10581
