@@ -12,6 +12,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
@@ -159,12 +160,15 @@ func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
 // A list of the background tasks names all that run, so it takes the place of the one before. Each task in it
 // counts for Busy and for Background unless it says that it is ambient; a list with no array of tasks changes nothing
 // there, so that a broken one can only hold the actor, never free it. The end of a task that is not ambient, and that
-// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
+// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy). What Claude Code says of
+// that end goes to the clients when a list named the task, which no list does for a task that a tool call waited for,
+// and when the task is not one of a subagent.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
 	}
 	var raw struct {
+		Session acp.SessionId   `json:"sessionId"`
 		Message json.RawMessage `json:"message"`
 	}
 	type listed struct {
@@ -236,8 +240,9 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			return agentrun.Signal{}
 		}
 		before := c.jobs
-		c.jobs, c.subagents = nil, false
+		c.jobs, c.subagents, c.nested = nil, false, map[string]bool{}
 		for _, task := range named.Tasks {
+			c.nested[task.ID] = task.Parent != ""
 			c.subagents = c.subagents || task.Type == "local_agent"
 			if task.Ambient == true || slices.ContainsFunc(named.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
@@ -266,6 +271,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		reason, _ := ended.Reason.(string)
 		if err != nil || ended.Ambient != true && reason == "" {
 			c.taskEnded = true
+			return agentrun.Signal{Update: c.taskEnd(raw.Session, raw.Message)}
 		}
 	case message.Type == "result":
 		var ended result
@@ -280,6 +286,27 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
+}
+
+func (c *Claude) taskEnd(session acp.SessionId, message json.RawMessage) json.RawMessage {
+	var ended struct {
+		Task    string `json:"task_id"`
+		Call    string `json:"tool_use_id"`
+		Summary string `json:"summary"`
+	}
+	err := json.Unmarshal(message, &ended)
+	nested, listed := c.nested[ended.Task]
+	if err != nil || !listed || nested || ended.Call == "" || ended.Summary == "" {
+		return nil
+	}
+	update, err := json.Marshal(map[string]any{"sessionId": session, "update": map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": ended.Call,
+		"_meta": map[string]any{legionacp.KeyTaskEnded: ended.Summary},
+	}})
+	if err != nil {
+		return nil
+	}
+	return update
 }
 
 // Ending reads how a turn ended. The adapter answers end_turn also when Claude Code died, so a turn

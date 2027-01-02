@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -151,6 +152,7 @@ func told(t *testing.T, params json.RawMessage) string {
 	var line struct {
 		Update struct {
 			Kind    string          `json:"sessionUpdate"`
+			Call    string          `json:"toolCallId"`
 			Turn    string          `json:"turn"`
 			Message string          `json:"messageId"`
 			Stop    string          `json:"stopReason"`
@@ -167,11 +169,15 @@ func told(t *testing.T, params json.RawMessage) string {
 				Turn  string `json:"dev.theorem.legion/turn"`
 				Actor string `json:"dev.theorem.legion/actingFor"`
 				From  int64  `json:"dev.theorem.legion/from"`
+				Ended string `json:"dev.theorem.legion/taskEnded"`
 			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
 		t.Errorf("the line %s: %v", params, err)
+	}
+	if ended := line.Update.Meta.Ended; ended != "" {
+		return fmt.Sprintf("the task of %s ended: %s", line.Update.Call, ended)
 	}
 	var content struct {
 		Text string `json:"text"`
@@ -315,6 +321,31 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 				`begins `+failed.Turn+` for "m-2"`, "in: Fail.", "ends "+failed.Turn+" with _failed",
 			)
 		}
+	})
+}
+
+func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		v := r.view("watch")
+		r.agent.Raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "uuid": "u", "tasks": []map[string]any{
+			{"task_id": "b1", "task_type": "local_bash", "description": "Add"},
+			{"task_id": "b2", "task_type": "local_bash", "description": "Of a subagent", "parent_task_id": "a1"},
+			{"task_id": "b3", "task_type": "local_bash", "description": "From before the start"},
+			{"task_id": "m1", "task_type": "monitor_mcp", "description": "Watch", "ambient": true},
+		}})
+		for _, ended := range []map[string]any{
+			{"task_id": "b1", "tool_use_id": "toolu_1", "summary": `Background command "Add" completed (exit code 0)`},
+			{"task_id": "b2", "tool_use_id": "toolu_2", "summary": "A command of a subagent ended"},
+			{"task_id": "b3", "tool_use_id": "toolu_3", "summary": "A command was lost", "reason": "worker_restart"},
+			{"task_id": "m1", "tool_use_id": "toolu_4", "summary": "A watcher ended", "ambient": true},
+			{"task_id": "f1", "tool_use_id": "toolu_5", "summary": "A command that the agent waited for ended"},
+		} {
+			message := map[string]any{"type": "system", "subtype": "task_notification", "status": "completed", "output_file": "/tmp/o", "uuid": "u"}
+			maps.Copy(message, ended)
+			r.agent.Raw(message)
+		}
+		v.wants(`the task of toolu_1 ended: Background command "Add" completed (exit code 0)`)
 	})
 }
 

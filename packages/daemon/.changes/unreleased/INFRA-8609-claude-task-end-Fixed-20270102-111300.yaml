@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The launcher of a Claude Code agent passes on what Claude Code says when a background task ends, such as `Background command \"Add\" completed (exit code 0)`. It adds this to the agent's log as an update of the tool call that started the task. Before, the launcher read those words for itself and dropped them, so no client could show that the task ended well or not."
+time: 2027-01-02T11:13:00Z
+custom:
+  Issue: INFRA-8609

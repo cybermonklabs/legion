@@ -75,6 +75,9 @@ const (
 	KeyStep = Namespace + "/step"
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
+	// KeyTaskEnded is on a tool_call_update that the launcher of Claude Code adds when a background task ends.
+	// It holds what Claude Code says of the end, and the update names the tool call that started the task.
+	KeyTaskEnded = Namespace + "/taskEnded"
 )
 
 // ReplayFromCheckpoint is KeyReplay's value: session/load replays the newest checkpoint's window

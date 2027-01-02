@@ -1,0 +1,5 @@
+kind: Fixed
+body: "In the live view of a Claude Code agent that Legion's launcher runs, a background command that ended shows what it wrote. Before, its card lost its text and said only \"the start of this output is not shown\". The end of a background task is also a row of its own with Claude Code's words about it, as for an agent in a terminal, when the launcher sends them."
+time: 2027-01-02T11:13:00Z
+custom:
+  Issue: INFRA-8609

@@ -67,9 +67,13 @@ type updateMeta struct {
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`
-	Output *struct {
+	TaskEnded string `json:"dev.theorem.legion/taskEnded"`
+	Output    *struct {
 		Data string `json:"data"`
 	} `json:"terminal_output_delta"`
+	Whole *struct {
+		Data string `json:"data"`
+	} `json:"terminal_output"`
 	Terminal struct {
 		Cwd string `json:"cwd"`
 	} `json:"terminal_info"`

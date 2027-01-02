@@ -77,6 +77,7 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	nested   map[string]bool
 	mode     string
 	model    string
 	jobs     []agentrun.Job

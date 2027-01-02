@@ -495,7 +495,11 @@ func (r *runner) own(update acpclient.Update) bool {
 func (h handler) Extension(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
-	h.heard(h.program.Extension(method, params))
+	signal := h.program.Extension(method, params)
+	if signal.Update != nil {
+		h.hub.Update(signal.Update)
+	}
+	h.heard(signal)
 	return nil, acp.NewMethodNotFound(method)
 }
 

@@ -500,6 +500,10 @@ func (f *fold) learnModel(model string) {
 
 func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
+	if u.Meta.TaskEnded != "" {
+		f.event(l, "", "notice", taskEndHeading, u.Meta.TaskEnded)
+		return
+	}
 	c := f.calls[u.ToolCallID]
 	if c == nil {
 		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && l.came != 0}
@@ -583,6 +587,10 @@ func (c *call) take(l line, ended bool) toolOutput {
 	u := l.update
 	if u.Meta.Output != nil {
 		c.streamed.add(u.Meta.Output.Data, contracts.AgentStreamToolChars)
+	}
+	if u.Meta.Whole != nil {
+		c.streamed, c.output, c.cut = capped{}, "", false
+		c.streamed.add(u.Meta.Whole.Data, contracts.AgentStreamToolChars)
 	}
 	output, words := readToolOutput(u, ended)
 	if words != "" {

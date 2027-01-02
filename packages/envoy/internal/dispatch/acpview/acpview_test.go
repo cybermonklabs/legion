@@ -692,6 +692,41 @@ func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
 	}
 }
 
+func TestTheEndOfAClaudeCodeTaskIsANoticeAndItsCallShowsTheOutput(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	updated := func(call, meta string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"_meta":{%s}}`, call, meta)
+	}
+	l.say(programSession,
+		turnStarted("t1"), person("d1", "Start it."), asked("toolu_1"),
+		`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","rawOutput":"Command running in background with ID: b1","_meta":{"terminal_output_delta":{"data":"Command running in background with ID: b1","terminal_id":"toolu_1"}}}`,
+		said("m1", "It runs."), turnEnded("t1", "end_turn"),
+		updated("toolu_1", `"dev.theorem.legion/taskEnded":"Background command \"Add\" completed (exit code 0)"`),
+		updated("toolu_1", `"terminal_output":{"data":"1523\n","terminal_id":"toolu_1"}`),
+		updated("toolu_1", `"terminal_exit":{"exit_code":null,"signal":null,"terminal_id":"toolu_1"}`),
+		turnStarted("t2"), said("m2", "It is 1523."), turnEnded("t2", "end_turn"),
+	)
+	partsGiveTheWhole(t, l, 300)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for _, want := range []string{
+		`user (event notice)
+  text: Claude Code task notification:
+  text: Background command "Add" completed (exit code 0)
+assistant
+  text: It is 1523.
+`,
+		"result toolu_1 ok: 1523⏎\n",
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+	if strings.Contains(page.text(), "is not shown") {
+		t.Errorf("the page says that the start of the output is not shown:\n%s", page.text())
+	}
+}
+
 func TestPictures(t *testing.T) {
 	t.Parallel()
 	picture := strings.Repeat("picture!", 70_000)

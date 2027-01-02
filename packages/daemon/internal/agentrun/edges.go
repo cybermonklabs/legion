@@ -337,6 +337,9 @@ type ToolCall struct {
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
 // the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
+//
+// Update holds the params of a session/update that the clients get beside those of the program: what the
+// program says in a message of its own that its adapter does not make an update of.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -346,6 +349,7 @@ type Signal struct {
 	Ended   []Job
 	Died    bool
 	Lost    []Job
+	Update  json.RawMessage
 }
 
 func (s Signal) says() bool {

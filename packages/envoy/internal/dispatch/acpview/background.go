@@ -16,8 +16,9 @@ import (
 var jobEndLine = regexp.MustCompile(`^Background job (\S+) (finished|failed(?: \(exit code -?\d+\))?|was cancelled)(?: after (\d[0-9.dhms]*))?(?:: (.*))?$`)
 
 const (
-	jobEndHeading = "Oh My Pi background result:"
-	jobEventID    = eventPrefix + "omp:"
+	jobEndHeading  = "Oh My Pi background result:"
+	jobEventID     = eventPrefix + "omp:"
+	taskEndHeading = "Claude Code task notification:"
 )
 
 type shownJob struct {
