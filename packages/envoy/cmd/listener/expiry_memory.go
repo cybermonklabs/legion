@@ -113,9 +113,6 @@ func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []se
 	defer m.framesMu.Unlock()
 	var reported []session.ExpiryKey
 	for record := range m.records {
-		if record.sessionID != sessionID {
-			continue
-		}
 		for _, front := range record.expiry.reported {
 			if front.at > heard {
 				reported = append(reported, front.key)

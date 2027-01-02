@@ -242,7 +242,7 @@ func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, dut
 		target.repeat = repeat
 	}
 	if target.repeat != nil {
-		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+		return sendDecision{}, nil
 	}
 	if !target.recorded && target.away.path == pathNotKnown {
 		return sendDecision{}, target.away.err

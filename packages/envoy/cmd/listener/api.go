@@ -725,7 +725,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return stampWhileProbing(ctx, d, recipientSession, stampSession, &item, readers...)
 		}
 		var entryRead legionEntryRead
-		if !target.namesProjects() {
+		if !target.hasEntry {
 			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen}); answered {
 				return
 			}
@@ -806,9 +806,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if !probed {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
-		}
-		if target.onNewPath() {
-			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 		}
 		epoch, streamID := enrolment()
 		state, lastSeen := target.judged.state(), target.entry.UpdatedAt
