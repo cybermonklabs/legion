@@ -432,12 +432,17 @@ func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchP
 
 func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	return b.executable.start(t, dsn, b.currentOptions(t, env))
+}
+
+func (b *twoBuilds) currentOptions(t *testing.T, env map[string]string) dispatchOptions {
+	t.Helper()
 	values := map[string]string{}
 	maps.Copy(values, env)
 	values["DISPATCH_MIGRATE_STEP"] = "on"
 	options := b.options(values)
 	options.WebDist = lanePage(t)
-	return b.executable.start(t, dsn, options)
+	return options
 }
 
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
