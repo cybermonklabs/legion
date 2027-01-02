@@ -10,21 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type RemarksQuery struct {
-	AsOf string `query:"as_of"`
-}
-
 type RemarkCount struct {
 	Project string `json:"project"`
 	Remarks int    `json:"remarks"`
 }
 
-type ReadRemarksInput = routing.In[RemarksQuery, struct{}]
-
-type ReadRemarksOutput struct {
-	Status int
-	Body   RemarkCount
+type ReadRemarksInput struct {
+	Project string `path:"key"`
+	routing.PastTime
 }
+
+type ReadRemarksOutput struct{ Body RemarkCount }
 
 var ReadRemarks = routing.Declare(Operations, routing.Operation[ReadRemarksInput, ReadRemarksOutput]{
 	Huma: huma.Operation{Method: http.MethodGet, Path: "/projects/{key}/scratch-remarks", Description: "Count a project's remarks, now or at a past time."},
@@ -35,6 +31,4 @@ var ReadRemarks = routing.Declare(Operations, routing.Operation[ReadRemarksInput
 		AbsentFields: []absent.Field{},
 		Refusals:     []apicode.Refusal{undeclaredKey, projectMissing},
 	},
-	Query:   RemarksQuery{},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: RemarkCount{}},
 })

@@ -20,20 +20,22 @@ type Remark struct {
 	By    string `json:"by"`
 }
 
-type AddRemarkInput = routing.In[struct{}, NewRemark]
-
-type AddRemarkOutput struct {
-	Status int
-	Body   Remark
+type AddRemarkInput struct {
+	routing.Chain
+	Issue string `path:"key"`
+	Body  NewRemark
 }
 
+type AddRemarkOutput struct{ Body Remark }
+
 var AddRemark = routing.Declare(Operations, routing.Operation[AddRemarkInput, AddRemarkOutput]{
-	Huma: huma.Operation{Method: http.MethodPost, Path: "/issues/{key}/scratch-remarks", Description: "Add a remark to an issue."},
+	Huma: huma.Operation{
+		Method: http.MethodPost, Path: "/issues/{key}/scratch-remarks", Description: "Add a remark to an issue.",
+		DefaultStatus: http.StatusCreated,
+	},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{undeclaredKey, issueMissing},
 	},
-	Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: NewRemark{}},
-	Answers: routing.AnswerSet{Status: http.StatusCreated, Response: Remark{}},
 })

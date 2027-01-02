@@ -31,13 +31,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -113,32 +112,36 @@ func openAPIDocumentPathOf(version core.ApiVersion) string {
 }
 
 type openAPIEmitter struct {
-	version       core.ApiVersion
-	reflector     *openapi31.Reflector
-	schemas       map[reflect.Type]map[string]any
-	declared      map[string]bool
-	declaredAs    map[reflect.Type]string
-	schemaOwners  map[string]reflect.Type
-	rawFragments  map[rawFieldKeyOf]map[string]any
-	rawFieldsSeen map[rawFieldKeyOf]bool
-	requestBodies map[reflect.Type]bool
-	leftOutAtACut map[routing.SchemaMember]bool
-	failures      []string
+	version        core.ApiVersion
+	reflector      *openapi31.Reflector
+	schemas        map[reflect.Type]map[string]any
+	declared       map[string]bool
+	declaredAs     map[reflect.Type]string
+	schemaOwners   map[string]reflect.Type
+	steppedMembers map[string]string
+	rawFragments   map[rawFieldKeyOf]map[string]any
+	rawFieldsSeen  map[rawFieldKeyOf]bool
+	requestBodies  map[reflect.Type]bool
+	leftOutAtACut  map[rawFieldKeyOf]bool
+	writeAnswers   map[string]bool
+	failures       []string
 }
 
 func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
 	bodies, bothDirections := openAPIRequestBodyTypes(routes)
 	emitter := &openAPIEmitter{
-		version:       version,
-		reflector:     openapi31.NewReflector(),
-		schemaOwners:  map[string]reflect.Type{},
-		rawFragments:  map[rawFieldKeyOf]map[string]any{},
-		rawFieldsSeen: map[rawFieldKeyOf]bool{},
-		requestBodies: bodies,
-		leftOutAtACut: membersLeftOutAtACut(routes),
-		schemas:       map[reflect.Type]map[string]any{},
-		declared:      map[string]bool{},
-		declaredAs:    map[reflect.Type]string{},
+		version:        version,
+		reflector:      openapi31.NewReflector(),
+		schemaOwners:   map[string]reflect.Type{},
+		steppedMembers: map[string]string{},
+		rawFragments:   map[rawFieldKeyOf]map[string]any{},
+		rawFieldsSeen:  map[rawFieldKeyOf]bool{},
+		requestBodies:  bodies,
+		leftOutAtACut:  membersLeftOutAtACut(routes),
+		schemas:        map[reflect.Type]map[string]any{},
+		declared:       map[string]bool{},
+		declaredAs:     map[reflect.Type]string{},
+		writeAnswers:   map[string]bool{},
 	}
 	emitter.reflector.InlineDefinition(model.EditAttributes{})
 	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
@@ -154,8 +157,8 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 	return emitter, bothDirections
 }
 
-func membersLeftOutAtACut(routes []core.ApiRoute) map[routing.SchemaMember]bool {
-	members := map[routing.SchemaMember]bool{}
+func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
+	members := map[rawFieldKeyOf]bool{}
 	for route := range core.AnsweringRoutes(routes) {
 		if !route.Decoded() || route.Read.AsOf != routing.AsOfAnswers {
 			continue
@@ -172,7 +175,7 @@ func membersLeftOutAtACut(routes []core.ApiRoute) map[routing.SchemaMember]bool 
 				}
 			}
 			if holder = openAPIStructOf(holder); holder != nil {
-				members[routing.SchemaMember{Owner: holder, Name: segments[len(segments)-1]}] = true
+				members[rawFieldKeyOf{Owner: holder, Field: segments[len(segments)-1]}] = true
 			}
 		}
 	}
@@ -211,9 +214,6 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
 }
 
 func documentSchemaName(t reflect.Type) string {
-	if name, named := routing.NameMethod(t); named {
-		return name
-	}
 	if name, overridden := schemaNames[t]; overridden {
 		return name
 	}
@@ -395,16 +395,13 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if err := e.listClosedSet(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
-	if err := openAPIEnumAsNumbers(p.PropertySchema, p.Field); err != nil {
-		return err
-	}
 	if err := openAPIEnumOntoItems(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
 		parent := openAPIStructOf(p.ParentSchema.ReflectType)
 		throughPointer := openAPIThroughPointer(parent, p.Field)
-		leftOut := e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}]
+		leftOut := e.leftOutAtACut[rawFieldKeyOf{Owner: parent, Field: p.Name}]
 		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
@@ -416,7 +413,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return nil
 	}
 	if p.PropertySchema != nil {
-		if p.Field.Tag.Get("nullable") == "true" || p.Field.Tag.Get("ornull") == "true" {
+		if p.Field.Tag.Get("nullable") == "true" {
 			if p.PropertySchema.Ref == nil {
 				p.PropertySchema.AddType(jsonschema.Null)
 			}
@@ -513,33 +510,6 @@ func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.
 		schema.Enum[index] = value
 	}
 	return nil
-}
-
-// openAPIEnumAsNumbers states the values of a number's enum tag as numbers: the library keeps a list
-// with commas as text. It refuses a list in JSON, which the library reads and Huma does not, since
-// Huma splits each enum tag at its commas.
-func openAPIEnumAsNumbers(schema *jsonschema.Schema, field reflect.StructField) error {
-	tag := field.Tag.Get("enum")
-	if schema == nil || tag == "" || !openAPIIsNumber(field.Type) {
-		return nil
-	}
-	values := strings.Split(tag, ",")
-	schema.Enum = make([]any, len(values))
-	for index, value := range values {
-		number, err := strconv.ParseFloat(value, 64)
-		if err != nil {
-			return fmt.Errorf("the enum tag of the field %s is %q, and the one of a number lists numbers with a comma between them, as 1,2,4", field.Name, tag)
-		}
-		schema.Enum[index] = number
-	}
-	return nil
-}
-
-func openAPIIsNumber(t reflect.Type) bool {
-	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
-		t = t.Elem()
-	}
-	return reflect.Int <= t.Kind() && t.Kind() <= reflect.Float64 && t.Kind() != reflect.Uintptr
 }
 
 func openAPIEnumOntoItems(schema *jsonschema.Schema, field reflect.StructField) error {
@@ -653,6 +623,9 @@ func (e *openAPIEmitter) resolveRawFields(routes []core.ApiRoute) error {
 			if row.Nullable {
 				schema = routing.NullableSchema(schema)
 			}
+			if row.MapValues {
+				schema = map[string]any{"type": "object", "additionalProperties": schema}
+			}
 			e.rawFragments[key] = schema
 		}
 	}
@@ -746,11 +719,8 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 	if schema.ReflectType != nil {
 		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
 	}
-	switch name {
-	case documentSchemaName(reflect.TypeFor[model.WriteRecipients]()):
+	if name == documentSchemaName(reflect.TypeFor[model.WriteRecipients]()) {
 		simple["description"] = routing.WriteRecipientAnswerDescription
-	case documentSchemaName(reflect.TypeFor[report.TaskChild]()):
-		simple["type"] = []any{"object", "null"}
 	}
 	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
 }
@@ -1113,62 +1083,95 @@ func (e *openAPIEmitter) parameters(
 	route core.ApiRoute,
 	shape core.RouteShape,
 ) ([]openapi31.ParameterOrReference, error) {
-	stated := routing.PathParameters(route.Pattern)
-	if route.Decoded() {
-		query, err := core.CompileV2Query(route.Query)
-		if err != nil {
-			return nil, err
+	var parameters []openapi31.ParameterOrReference
+	for _, name := range openAPIPathParameters(route.Pattern) {
+		parameter := openapi31.Parameter{
+			Name:   name,
+			In:     openapi31.ParameterInPath,
+			Schema: map[string]any{"type": "string"},
 		}
-		stated = append(stated, routing.QueryParameters(query, route.List)...)
+		parameter.WithRequired(true)
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
 	}
-	parameters, err := openAPIParameters(stated)
+	var query []openapi31.ParameterOrReference
+	var err error
+	switch {
+	case route.Decoded():
+		query, err = v2QueryParameters(route)
+	case shape.Params != nil:
+		query, err = e.queryParameters(shape.Params)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if !route.Decoded() && shape.Params != nil {
-		query, err := e.queryParameters(shape.Params)
-		if err != nil {
-			return nil, err
-		}
-		parameters = append(parameters, query...)
-	}
+	parameters = append(parameters, query...)
 	if route.Version == core.ApiV2 && usecases.KeyedMethod(route) {
-		keyed, err := openAPIParameters(routing.KeyedWriteParameters(route.RequiresRequestKey))
-		if err != nil {
-			return nil, err
+		keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.IdempotencyKeyPattern, "^"), "$")
+		keyUse := "Required with invocation headers; otherwise optional."
+		if route.RequiresRequestKey {
+			keyUse = "This route refuses a write without it."
 		}
-		parameters = append(parameters, keyed...)
+		for _, header := range []struct {
+			name, description string
+			schema            map[string]any
+		}{
+			{
+				name: contracts.IdempotencyKeyHeader,
+				description: "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name " +
+					"the same logical key; replies echo this request's spelling. With invocation headers " +
+					"it is a step key, separate from plain keys. " + keyUse,
+				schema: map[string]any{
+					"type":    "string",
+					"pattern": `^[ \t]*(?:` + keyPattern + `|"` + keyPattern + `")[ \t]*$`,
+				},
+			},
+			{
+				name: contracts.DispatchInvocationIDHeader,
+				description: "Opaque, case-sensitive invocation id in the key alphabet. Send once together with " +
+					contracts.DispatchInvocationDigestHeader + " and a valid " + contracts.IdempotencyKeyHeader +
+					". Omit both invocation headers for a plain keyed write.",
+				schema: map[string]any{
+					"type": "string", "minLength": 1, "maxLength": contracts.IdempotencyKeyMax,
+					"pattern": contracts.IdempotencyKeyPattern,
+				},
+			},
+			{
+				name: contracts.DispatchInvocationDigestHeader,
+				description: "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, " +
+					"compared byte-for-byte including case. Send once together with " + contracts.DispatchInvocationIDHeader +
+					" and a valid " + contracts.IdempotencyKeyHeader +
+					". A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+				schema: map[string]any{"type": "string", "pattern": "^[0-9A-Fa-f]{64}$", "maxLength": 64},
+			},
+		} {
+			parameter := openapi31.Parameter{Name: header.name, In: openapi31.ParameterInHeader, Schema: header.schema}
+			parameter.WithDescription(header.description)
+			if route.RequiresRequestKey && header.name == contracts.IdempotencyKeyHeader {
+				parameter.WithRequired(true)
+			}
+			parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
+		}
 	}
 	if route.NoSession {
 		return parameters, nil
 	}
-	session, err := openAPIParameters([]*huma.Param{routing.SessionParameter()})
-	return append(parameters, session...), err
+	session := openapi31.Parameter{
+		Name:   "session",
+		In:     openapi31.ParameterInQuery,
+		Schema: map[string]any{"type": "string"},
+	}
+	session.WithDescription(routing.SessionParameterDescription)
+	return append(parameters, openapi31.ParameterOrReference{Parameter: &session}), nil
 }
 
-func openAPIParameters(stated []*huma.Param) ([]openapi31.ParameterOrReference, error) {
-	parameters := make([]openapi31.ParameterOrReference, 0, len(stated))
-	for _, param := range stated {
-		encoded, err := json.Marshal(param.Schema)
-		if err != nil {
-			return nil, fmt.Errorf("render the schema of the parameter %s: %w", param.Name, err)
+func openAPIPathParameters(pattern string) []string {
+	var names []string
+	for _, segment := range strings.Split(pattern, "/") {
+		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
+			names = append(names, segment[1:len(segment)-1])
 		}
-		parameter := &openapi31.Parameter{Name: param.Name, In: openapi31.ParameterIn(param.In)}
-		if err := json.Unmarshal(encoded, &parameter.Schema); err != nil {
-			return nil, fmt.Errorf("read the schema of the parameter %s: %w", param.Name, err)
-		}
-		if param.Description != "" {
-			parameter.WithDescription(param.Description)
-		}
-		if param.Required {
-			parameter.WithRequired(true)
-		}
-		for name, value := range param.Extensions {
-			parameter.WithMapOfAnythingItem(name, value)
-		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
-	return parameters, nil
+	return names
 }
 
 func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrReference, error) {
@@ -1227,6 +1230,95 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
+}
+
+func v2QueryParameters(route core.ApiRoute) ([]openapi31.ParameterOrReference, error) {
+	query, err := core.CompileV2Query(route.Query)
+	if err != nil {
+		return nil, err
+	}
+	fields := slices.Clone(query.Fields)
+	slices.SortFunc(fields, func(left, right routing.QueryField) int { return slices.Compare(left.Index, right.Index) })
+	parameters := make([]openapi31.ParameterOrReference, 0, len(fields))
+	for _, field := range fields {
+		parameter := &openapi31.Parameter{
+			Name:   field.Key,
+			In:     openapi31.ParameterInQuery,
+			Schema: openAPIQueryFieldSchema(field, route.List),
+		}
+		if field.Required {
+			parameter.WithRequired(true)
+		}
+		if field.Comma {
+			parameter.WithMapOfAnythingItem("x-comma-list", true)
+		}
+		if field.Kind == routing.QueryLimit && query.Rendering != nil {
+			parameter.WithDescription(routing.IncludedPageText(route.List, query.Rendering.Renders) +
+				routing.RendersEachRowText(query.Rendering.Renders) + ".")
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
+	}
+	return parameters, nil
+}
+
+func openAPIQueryFieldSchema(field routing.QueryField, bounds routing.ListBounds) map[string]any {
+	switch field.Kind {
+	case routing.QueryLimit:
+		least, fallback, most := bounds.Limits()
+		schema := map[string]any{"type": "integer", "minimum": least}
+		if !bounds.Whole {
+			schema["maximum"], schema["default"] = most, fallback
+		}
+		return schema
+	case routing.QueryOffset:
+		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
+	case routing.QuerySortValue:
+		values := make([]string, 0, 2*len(field.Enum))
+		for _, sortable := range field.Enum {
+			values = append(values, sortable, "-"+sortable)
+		}
+		order := field.Fallback.Interface().(routing.QuerySort)
+		fallback := order.Field
+		if order.Descending {
+			fallback = "-" + fallback
+		}
+		return map[string]any{"type": "string", "enum": values, "default": fallback}
+	}
+	scalar := openAPIQueryScalarSchema(field)
+	switch field.Kind {
+	case routing.QueryList:
+		return map[string]any{"type": "array", "items": scalar}
+	case routing.QueryFilterValue:
+		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": routing.QueryNone}}}
+	case routing.QueryOne:
+		if field.HasFallback {
+			scalar["default"] = field.Fallback.Interface()
+		}
+	}
+	return scalar
+}
+
+func openAPIQueryScalarSchema(field routing.QueryField) map[string]any {
+	switch {
+	case field.Scalar == routing.TimeType():
+		return map[string]any{"type": "string", "format": "date-time"}
+	case field.Scalar.Kind() == reflect.String:
+		schema := map[string]any{"type": "string"}
+		if len(field.Enum) > 0 {
+			schema["enum"] = slices.Clone(field.Enum)
+		}
+		return schema
+	case field.Scalar.Kind() == reflect.Bool:
+		return map[string]any{"type": "boolean"}
+	}
+	schema := map[string]any{"type": "integer"}
+	if field.Min != nil {
+		schema["minimum"] = *field.Min
+	}
+	if field.Max != nil {
+		schema["maximum"] = *field.Max
+	}
+	return schema
 }
 
 func (e *openAPIEmitter) requestBody(shape core.RouteShape, name string, writesContent bool) (*openapi31.RequestBody, error) {
@@ -1370,64 +1462,79 @@ func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntr
 	return sorted
 }
 
-func documentAnswers(shape core.RouteShape, facts RouteFacts) (answers []routing.ResponseEntry, kept map[int][]any) {
-	set := answerSetOf(shape)
-	if !facts.Problem {
-		return ResponseSet(set, facts), nil
-	}
-	set.Refusals, kept = nil, map[int][]any{}
-	for _, refusal := range shape.Refusals {
-		if refusal.Status >= http.StatusBadRequest {
-			set.Refusals = append(set.Refusals, refusal)
-		} else {
-			kept[refusal.Status] = append(kept[refusal.Status], refusal.Body)
-		}
-	}
-	return ResponseSet(set, facts), kept
-}
-
 func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, facts RouteFacts) (*openapi31.Responses, error) {
 	if shape.Opaque != "" && len(shape.OpaqueContentTypes) == 0 {
 		return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
 			"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
 	}
-	refusals := routing.RefusalSchemas{Components: e, Form: route.RefusalFormForAPI()}
 	var plainBody refusalform.ErrorBody
-	var err error
-	if refusals.Plain, err = e.schema(plainBody); err != nil {
+	plain, err := e.schema(plainBody)
+	if err != nil {
 		return nil, err
 	}
+
+	set := answerSetOf(shape)
+	keptRefusals := map[int][]map[string]any{}
+	if facts.Problem {
+		set.Refusals = nil
+		for _, refusal := range shape.Refusals {
+			if refusal.Status >= http.StatusBadRequest {
+				set.Refusals = append(set.Refusals, refusal)
+				continue
+			}
+			schema, err := e.schema(refusal.Body)
+			if err != nil {
+				return nil, err
+			}
+			keptRefusals[refusal.Status] = append(keptRefusals[refusal.Status], schema)
+		}
+	}
+	var problem map[string]any
 	if e.version == core.ApiV2 {
 		var problemBody dispatchwire.Problem
-		if refusals.Problem, err = e.schema(problemBody); err != nil {
+		if problem, err = e.schema(problemBody); err != nil {
 			return nil, err
 		}
 	}
-	if facts.V2 && facts.Keyed {
-		if refusals.Step, err = e.schema(invocations.Step{}); err != nil {
+	form, mediaType, refusal := refusalform.V2, "application/json", plain
+	if facts.Problem {
+		form, mediaType, refusal = refusalform.V2Problem, refusalform.ProblemContentType, problem
+	}
+	stepped := facts.V2 && facts.Keyed
+	if stepped {
+		if refusal, err = e.invocationSteppedRefusal(refusal, form); err != nil {
 			return nil, err
 		}
 	}
-	entries, kept := documentAnswers(shape, facts)
-	objects, err := refusals.Answers(entries, kept, e.schema, e.bodies)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
-	}
-	responses := &openapi31.Responses{}
-	for status, object := range objects {
-		response := openapi31.ResponseOrReference{Response: openAPIResponse(object)}
-		if status == routing.DefaultAnswer {
-			responses.WithDefault(response)
-		} else {
-			responses.WithMapOfResponseOrReferenceValuesItem(status, response)
-		}
-	}
-	return responses, nil
-}
 
-func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
-	header := (&openapi31.Header{}).WithDescription(routing.CallerHeaderDescription).WithSchema(map[string]any{"type": "string"})
-	return map[string]openapi31.HeaderOrReference{routing.CallerHeader: {Header: header}}
+	responses := &openapi31.Responses{}
+	for _, entry := range ResponseSet(set, facts) {
+		switch {
+		case facts.Problem && entry.Status >= http.StatusBadRequest:
+			entry.MediaType = refusalform.ProblemContentType
+		case facts.Problem && entry.Status/100 == 2 && entry.Status != http.StatusNoContent && facts.Keyed:
+			if entry.Problem, err = e.keptRefusalProblem(keptRefusals[entry.Status], problem); err != nil {
+				return nil, fmt.Errorf("%s %s's %d: %w", route.Method, route.Pattern, entry.Status, err)
+			}
+			delete(keptRefusals, entry.Status)
+		}
+		response, err := e.response(entry, refusal, problem, form, stepped)
+		if err != nil {
+			return nil, err
+		}
+		responses.WithMapOfResponseOrReferenceValuesItem(
+			fmt.Sprintf("%d", entry.Status), openapi31.ResponseOrReference{Response: response})
+	}
+	if len(keptRefusals) > 0 {
+		return nil, fmt.Errorf("%s %s declares a refusal at %d, a status below 400 at which only the ANSWER_NOT_KEPT of a keyed write in the problem form is a refusal",
+			route.Method, route.Pattern, slices.Sorted(maps.Keys(keptRefusals))[0])
+	}
+	description := routing.DefaultRefusalDescription
+	if facts.Problem {
+		description = problemRefusalDescription
+	}
+	responses.WithDefault(refusalResponse(mediaType, refusal, description))
+	return responses, nil
 }
 
 const problemRefusalDescription = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
@@ -1440,7 +1547,7 @@ func refusalResponse(mediaType string, refusal map[string]any, description strin
 	}).WithDescription(description)}
 }
 
-func (e *openAPIEmitter) bodies(entry routing.ResponseEntry) ([]map[string]any, error) {
+func (e *openAPIEmitter) response(entry routing.ResponseEntry, refusal, problem map[string]any, form refusalform.Form, stepped bool) (*openapi31.Response, error) {
 	bodies := make([]map[string]any, 0, len(entry.Bodies))
 	for index, body := range entry.Bodies {
 		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
@@ -1455,21 +1562,46 @@ func (e *openAPIEmitter) bodies(entry routing.ResponseEntry) ([]map[string]any, 
 				return nil, err
 			}
 		}
+		if entry.MediaType == refusalform.ProblemContentType {
+			if schema, err = e.problemSchema(schema, problem); err != nil {
+				return nil, err
+			}
+		}
+		if stepped && entry.Status >= http.StatusBadRequest {
+			if schema, err = e.invocationSteppedRefusal(schema, form); err != nil {
+				return nil, err
+			}
+		}
 		bodies = append(bodies, schema)
 	}
-	return bodies, nil
+	object, err := routing.StatusResponse(entry, bodies, refusal)
+	if err != nil {
+		return nil, err
+	}
+	response, err := openAPIResponse(object)
+	if err != nil {
+		return nil, err
+	}
+	headers := openAPIAnswerHeaders()
+	maps.Copy(headers, response.Headers)
+	response.Headers = headers
+	return response, nil
 }
 
-func openAPIResponse(object map[string]any) *openapi31.Response {
-	description, _ := object["description"].(string)
-	response := &openapi31.Response{Description: description, Headers: map[string]openapi31.HeaderOrReference{}}
-	headers, _ := object["headers"].(map[string]any)
-	for name, stated := range headers {
-		header, _ := stated.(map[string]any)
-		text, _ := header["description"].(string)
-		schema, _ := header["schema"].(map[string]any)
-		response.Headers[name] = openapi31.HeaderOrReference{Header: (&openapi31.Header{}).WithDescription(text).WithSchema(schema)}
+func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
+	if _, headed := object["headers"]; headed {
+		encoded, err := json.Marshal(object)
+		if err != nil {
+			return nil, err
+		}
+		response := &openapi31.Response{}
+		if err := json.Unmarshal(encoded, response); err != nil {
+			return nil, err
+		}
+		return response, nil
 	}
+	description, _ := object["description"].(string)
+	response := &openapi31.Response{Description: description}
 	if content, ok := object["content"].(map[string]any); ok {
 		response.Content = make(map[string]openapi31.MediaType, len(content))
 		for contentType, media := range content {
@@ -1477,7 +1609,7 @@ func openAPIResponse(object map[string]any) *openapi31.Response {
 			response.Content[contentType] = openapi31.MediaType{Schema: schema}
 		}
 	}
-	return response
+	return response, nil
 }
 
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {
@@ -1497,6 +1629,14 @@ func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map
 		return e.advisedSchema(body, schema, advices, routing.AdviceSchema(advices))
 	}
 	return routing.AdvisedV1(schema, routing.AdviceSchema(advices)), nil
+}
+
+const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
+
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{requestkit.CallerHeader: {Header: header}}
 }
 
 func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any, advices []map[string]any, adviceSchema map[string]any) (map[string]any, error) {
@@ -1529,32 +1669,77 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 	return map[string]any{"$ref": routing.SchemaPrefix + name}, nil
 }
 
-// Component answers a copy, since the reflector's own schema is one that the document states.
-func (e *openAPIEmitter) Component(name string) (map[string]any, error) {
-	encoded, err := json.Marshal(e.reflector.SpecEns().ComponentsEns().Schemas[name])
+func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any, form refusalform.Form) (map[string]any, error) {
+	step, err := e.schema(invocations.Step{})
 	if err != nil {
-		return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+		return nil, err
 	}
-	var copied map[string]any
-	if err := json.Unmarshal(encoded, &copied); err != nil {
-		return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+	return e.steppedSchema(schema, refusalform.InvocationStepsMember(form), map[string]any{"type": "array", "items": step})
+}
+
+func (e *openAPIEmitter) steppedSchema(schema map[string]any, member string, steps map[string]any) (map[string]any, error) {
+	if reference, named := schema["$ref"].(string); named {
+		return e.steppedComponent(strings.TrimPrefix(reference, routing.SchemaPrefix), member, steps)
 	}
+	for _, union := range []string{"anyOf", "oneOf"} {
+		choices, held := schema[union].([]any)
+		if !held {
+			continue
+		}
+		extended := make([]any, 0, len(choices))
+		for _, choice := range choices {
+			branch, isSchema := choice.(map[string]any)
+			if !isSchema {
+				return nil, fmt.Errorf("a refusal's %s has a branch that is no schema", union)
+			}
+			stepped, err := e.steppedSchema(branch, member, steps)
+			if err != nil {
+				return nil, err
+			}
+			extended = append(extended, stepped)
+		}
+		copied := maps.Clone(schema)
+		copied[union] = extended
+		return copied, nil
+	}
+	own, isObject := schema["properties"].(map[string]any)
+	if !isObject {
+		return nil, fmt.Errorf("a refusal of a keyed /api/v2 write is no object with room for its invocation steps: %v", schema)
+	}
+	if _, clash := own[member]; clash {
+		return schema, nil
+	}
+	copied := maps.Clone(schema)
+	properties := maps.Clone(own)
+	properties[member] = steps
+	copied["properties"] = properties
 	return copied, nil
 }
 
-// Declare gives name to the schema that derive makes, where the document states none under it yet.
-func (e *openAPIEmitter) Declare(name string, derive func() (map[string]any, error)) error {
-	if owner, taken := e.schemaOwners[name]; taken {
-		return fmt.Errorf("the schema %s is a name %s already takes", name, routing.GoTypeName(owner))
+func (e *openAPIEmitter) steppedComponent(name, member string, steps map[string]any) (map[string]any, error) {
+	stepped := name + "WithInvocationSteps"
+	if owner, taken := e.schemaOwners[stepped]; taken {
+		return nil, fmt.Errorf("the refusal schema %s is a name %s already takes", stepped, routing.GoTypeName(owner))
 	}
 	components := e.reflector.SpecEns().ComponentsEns()
-	if _, declared := components.Schemas[name]; declared {
-		return nil
+	switch steppedBy, declared := e.steppedMembers[stepped]; {
+	case declared && steppedBy != member:
+		return nil, fmt.Errorf("the refusal schema %s holds the invocation's steps under %s, not under %s", stepped, steppedBy, member)
+	case !declared:
+		e.steppedMembers[stepped] = member
+		encoded, err := json.Marshal(components.Schemas[name])
+		if err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+		}
+		var copied map[string]any
+		if err := json.Unmarshal(encoded, &copied); err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+		}
+		widened, err := e.steppedSchema(copied, member, steps)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		components.WithSchemasItem(stepped, widened)
 	}
-	schema, err := derive()
-	if err != nil {
-		return err
-	}
-	components.WithSchemasItem(name, schema)
-	return nil
+	return map[string]any{"$ref": routing.SchemaPrefix + stepped}, nil
 }

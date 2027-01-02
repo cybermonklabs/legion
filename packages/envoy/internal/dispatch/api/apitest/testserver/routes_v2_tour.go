@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,6 +45,7 @@ type TourStep struct {
 	Missing           []TourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
+	NeverKept         bool
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
 	Unowned           bool
@@ -87,9 +87,9 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiR
 	return request
 }
 
-func JudgesItsWriterByBody(kind routing.CallerKind) bool {
+func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
 	switch kind {
-	case routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerStepWriter, routing.CallerIssuePlan:
+	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
 		return true
 	}
 	return false
@@ -127,7 +127,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range routing.PatternWildcards(route.Pattern) {
+	for _, name := range core.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
@@ -263,27 +263,8 @@ func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContra
 	return contract
 }
 
-// NewTourContractOver takes its document, since the committed one states no route of a module that a
-// test composes.
-func NewTourContractOver(t *testing.T, document []byte) *TourContract {
-	t.Helper()
-	contract, err := tourContractOver(api.OpenAPIV2DocumentPath, document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return contract
-}
-
 func loadTourContract(path string) (*TourContract, error) {
-	document, err := committedOpenAPI[path]()
-	if err != nil {
-		return nil, fmt.Errorf("read the committed %s: %w", path, err)
-	}
-	return tourContractOver(path, document)
-}
-
-func tourContractOver(path string, document []byte) (*TourContract, error) {
-	contract, err := tourContractAt(path, document)
+	contract, err := loadTourContractAt(path)
 	if err != nil || path != api.OpenAPIV2DocumentPath {
 		return contract, err
 	}
@@ -292,17 +273,13 @@ func tourContractOver(path string, document []byte) (*TourContract, error) {
 }
 
 func loadTourContractAt(path string) (*TourContract, error) {
-	document, err := committedOpenAPI[path]()
-	if err != nil {
-		return nil, fmt.Errorf("read the committed %s: %w", path, err)
-	}
-	return tourContractAt(path, document)
-}
-
-func tourContractAt(path string, document []byte) (*TourContract, error) {
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		return nil, err
+	}
+	document, err := committedOpenAPI[path]()
+	if err != nil {
+		return nil, fmt.Errorf("read the committed %s: %w", path, err)
 	}
 	return TourContractOf(location, document)
 }

@@ -54,17 +54,17 @@ func (w countingWriter) Write(b []byte) (int, error) {
 func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 	set := NewSet("scratch", Policy{})
 	typed := Declare(set, boundOperation("/typed"))
-	refused := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}, Query: boundQuery{}})
+	refused := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}})
 	generated := Declare(set, Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	reached := map[string]bool{}
 	bindings := []Binding{
-		Bind(typed, func(ctx context.Context, in *boundInput) (*boundOutput, error) {
+		Bind(typed, func(ctx context.Context, in *BoundInput) (*boundOutput, error) {
 			reached["typed"] = true
 			mark, _ := ctx.Value(layerMark{}).(string)
-			return &boundOutput{Status: http.StatusOK, Body: boundAnswer{Title: mark + " & " + in.Body().Title}}, nil
+			return &boundOutput{Status: http.StatusOK, Body: boundAnswer{Title: mark + " & " + in.Body.Title}}, nil
 		}, Hooks{}),
 
-		Bind(refused, func(context.Context, *boundInput) (*boundOutput, error) {
+		Bind(refused, func(context.Context, *BoundInput) (*boundOutput, error) {
 			reached["refused"] = true
 			return &boundOutput{}, nil
 		}, Hooks{}),
@@ -111,14 +111,14 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 
 func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) {
 	set := NewSet("scratch", Policy{})
-	generated := Declare(set, Generated(Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
+	generated := Declare(set, Generated(Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})
-	scoped := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped/{key}"}, Query: boundQuery{}})
+	scoped := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped"}})
 	fit := Declare(set, boundOperation("/fit"))
-	handler := func(context.Context, *boundInput) (*boundOutput, error) { return nil, nil }
+	handler := func(context.Context, *BoundInput) (*boundOutput, error) { return nil, nil }
 	lookup := func(context.Context, PathValues) (string, bool, error) { return "", false, nil }
 	every := func(OperationFacts) HookNeeds { return HookNeeds{Project: true, DocumentOwner: true, ID: true} }
-	all := Hooks{Project: lookup, DocumentOwner: lookup, ID: func(context.Context, PathValues, string, string) (string, error) { return "", nil }}
+	all := Hooks{Project: lookup, DocumentOwner: lookup, ID: func(context.Context, any, PathValues, string, string) (string, error) { return "", nil }}
 	cases := []struct {
 		name    string
 		binding Binding
@@ -137,7 +137,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, c.needs)
 			mux := http.NewServeMux()
-			err := Compose(humago.New(mux, config), layer, []Binding{Bind(fit, handler, all), c.binding})
+			err := Compose(humago.New(mux, config), layer, served([]Binding{Bind(fit, handler, all), c.binding}))
 			if err == nil || !strings.Contains(err.Error(), c.names) || !strings.Contains(err.Error(), c.binding.Facts().Ref.Path) ||
 				!strings.Contains(err.Error(), "scratch") {
 				t.Errorf("the composition answered %v, want a refusal naming %s, the route and its module", err, c.names)
@@ -151,7 +151,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		config := huma.DefaultConfig("routing test", "1")
 		config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 		layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, every)
-		if err := Compose(humago.New(http.NewServeMux(), config), layer, []Binding{Bind(scoped, handler, all)}); err != nil {
+		if err := Compose(humago.New(http.NewServeMux(), config), layer, served([]Binding{Bind(scoped, handler, all)})); err != nil {
 			t.Error(err)
 		}
 	})

@@ -10,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// EveryRouteDeps are the dependencies of a server that serves every route this build has, its test
-// hooks among them.
-func EveryRouteDeps() core.Deps { return core.Deps{TestHooks: core.TestHooks{Enabled: true}} }
+func everyRouteDeps() core.Deps { return core.Deps{TestHooks: core.TestHooks{Enabled: true}} }
 
 // A test process's hold or rollback of every delivery write (TestHooks.BeforeDeliveryCommit) is
 // the server's own seam, with the write's transaction dropped: the setting that sets it names

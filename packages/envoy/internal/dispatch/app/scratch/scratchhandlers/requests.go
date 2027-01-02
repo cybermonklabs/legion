@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
@@ -16,26 +17,26 @@ import (
 )
 
 func applyCoat(_ context.Context, in *scratchops.ApplyCoatInput) (*scratchops.CoatOutput, error) {
-	coat, err := apply(in.Body(), in.Query(), in.Version(), in.Callers())
+	coat, err := apply(in)
 	if err != nil {
 		return nil, err
 	}
-	return &scratchops.CoatOutput{Status: http.StatusCreated, Body: coat}, nil
+	return &scratchops.CoatOutput{Body: coat}, nil
 }
 
 func applyCoatRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	coat, err := apply(request.Body, request.Query.(scratchops.CoatQuery), request.Version, request.Callers)
+	coat, err := apply(scratchops.ApplyCoat.Input(request))
 	write(w, r, http.StatusCreated, coat, err)
 }
 
-func apply(body any, query scratchops.CoatQuery, version int, callers routing.Callers) (scratchops.Coat, error) {
-	caller, _, err := callers.Admitted()
+func apply(in *scratchops.ApplyCoatInput) (scratchops.Coat, error) {
+	caller, _, err := in.Callers().Admitted()
 	if err != nil {
 		return scratchops.Coat{}, err
 	}
-	coat := scratchops.Coat{Tags: query.Tags, Version: version, By: caller.(model.Actor).ID}
-	switch arm := body.(type) {
+	coat := scratchops.Coat{Tags: in.Tags, Version: in.Version(), By: caller.(model.Actor).ID}
+	switch arm := in.Body.(type) {
 	case scratchops.WetCoat:
 		coat.State, coat.Name, coat.Finish = arm.State, arm.Name, arm.Finish
 	case scratchops.DryCoat:
@@ -44,79 +45,75 @@ func apply(body any, query scratchops.CoatQuery, version int, callers routing.Ca
 		}
 		coat.State, coat.Hours = arm.State, arm.Hours
 	default:
-		return scratchops.Coat{}, fmt.Errorf("a coat's body is a %T", body)
+		return scratchops.Coat{}, fmt.Errorf("a coat's body is a %T", in.Body)
 	}
 	return coat, nil
 }
 
 func listPaints(_ context.Context, in *scratchops.ListPaintsInput) (*scratchops.PaintPageOutput, error) {
-	return &scratchops.PaintPageOutput{Status: http.StatusOK, Body: pageOf(in.Path("key"), in.Query())}, nil
+	return &scratchops.PaintPageOutput{Body: pageOf(in)}, nil
 }
 
 func listPaintsRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	routing.WriteJSON(w, http.StatusOK, pageOf(request.PathValue("key"), request.Query.(scratchops.ListPaintsQuery)))
+	routing.WriteJSON(w, http.StatusOK, pageOf(scratchops.ListPaints.Input(request)))
 }
 
-func pageOf(project string, query scratchops.ListPaintsQuery) scratchops.PaintPage {
+func pageOf(in *scratchops.ListPaintsInput) scratchops.PaintPage {
 	matching := []scratchops.ListedPaint{}
 	for _, paint := range []scratchops.ListedPaint{
-		{Name: project + " blue", Shade: "light", Issue: project + "-2"},
-		{Name: project + " green", Shade: "dark"},
-		{Name: project + " red", Issue: project + "-1"},
+		{Name: in.Project + " blue", Shade: "light", Issue: in.Project + "-2"},
+		{Name: in.Project + " green", Shade: "dark"},
+		{Name: in.Project + " red", Issue: in.Project + "-1"},
 	} {
 		switch {
-		case query.Issue != nil && *query.Issue != paint.Issue:
-		case query.Shade.None && paint.Shade != "":
-		case query.Shade.Set && !query.Shade.None && query.Shade.Value != paint.Shade:
-		case len(query.Name) > 0 && !slices.Contains(query.Name, paint.Name):
+		case in.Issue.Set && in.Issue.Value != paint.Issue:
+		case in.Shade != "" && in.Shade != cmp.Or(paint.Shade, routing.QueryNone):
+		case len(in.Names) > 0 && !slices.Contains(in.Names, paint.Name):
 		default:
 			matching = append(matching, paint)
 		}
 	}
+	sortedBy, descending := strings.CutPrefix(in.Sort, "-")
 	slices.SortStableFunc(matching, func(left, right scratchops.ListedPaint) int {
 		order := cmp.Compare(left.Name, right.Name)
-		if query.Sort.Field == "issue" {
+		if sortedBy == "issue" {
 			order = cmp.Compare(left.Issue, right.Issue)
 		}
-		if query.Sort.Descending {
+		if descending {
 			return -order
 		}
 		return order
 	})
-	page := scratchops.PaintPage{Items: []scratchops.ListedPaint{}, Total: len(matching), Limit: query.Limit, Offset: query.Offset}
-	if query.Offset < len(matching) {
-		page.Items = matching[query.Offset:min(query.Offset+query.Limit, len(matching))]
+	page := scratchops.PaintPage{Items: []scratchops.ListedPaint{}, Total: len(matching), Limit: in.Limit, Offset: in.Offset}
+	if in.Offset < len(matching) {
+		page.Items = matching[in.Offset:min(in.Offset+in.Limit, len(matching))]
 	}
 	return page
 }
 
 func addSwatch(_ context.Context, in *scratchops.AddSwatchInput) (*scratchops.SwatchOutput, error) {
-	swatch, err := swatchOf(in.Body(), in.File(), in.Callers())
+	swatch, err := swatchOf(in)
 	if err != nil {
 		return nil, err
 	}
-	return &scratchops.SwatchOutput{Status: http.StatusCreated, Body: swatch}, nil
+	return &scratchops.SwatchOutput{Body: swatch}, nil
 }
 
 func addSwatchRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	var file routing.UploadFile
-	if request.File != nil {
-		file = *request.File
-	}
-	swatch, err := swatchOf(request.Body.(scratchops.NewSwatch), file, request.Callers)
+	swatch, err := swatchOf(scratchops.AddSwatch.Input(request))
 	write(w, r, http.StatusCreated, swatch, err)
 }
 
-func swatchOf(body scratchops.NewSwatch, file routing.UploadFile, callers routing.Callers) (scratchops.Swatch, error) {
-	by, err := sender(callers)
+func swatchOf(in *scratchops.AddSwatchInput) (scratchops.Swatch, error) {
+	by, err := sender(in.Callers())
 	if err != nil {
 		return scratchops.Swatch{}, err
 	}
-	swatch := scratchops.Swatch{Name: body.Name, FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: by}
-	if body.Content != nil {
-		swatch.Content = []byte(*body.Content)
+	swatch := scratchops.Swatch{Name: in.Body.Name, FileName: in.File.Name, ContentType: in.File.ContentType, Content: in.File.Content, By: by}
+	if in.Body.Content != nil {
+		swatch.Content = []byte(*in.Body.Content)
 	}
 	if len(swatch.Content) == 0 {
 		return scratchops.Swatch{}, apicode.Refuse(apicode.InvalidBody, "a swatch has content or a file")
@@ -129,7 +126,7 @@ func readDrying(_ context.Context, in *scratchops.ReadDryingInput) (*scratchops.
 	if err != nil {
 		return nil, err
 	}
-	return &scratchops.DryingOutput{Status: http.StatusOK, Body: scratchops.Drying(window.(scratchops.DryingWindow))}, nil
+	return &scratchops.DryingOutput{Body: scratchops.Drying(window.(scratchops.DryingWindow))}, nil
 }
 
 func readDryingRow(w http.ResponseWriter, r *http.Request) {

@@ -24,7 +24,6 @@ depends_on:
   dispatch-hnsw-freeze: build
   dispatch-identity: build
   dispatch-inbox: build
-  dispatch-invocations: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
@@ -58,6 +57,7 @@ paths:
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check
+  - packages/envoy/cmd/outbox-oldest-sampler
   - packages/envoy/going/eval
   - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/routes

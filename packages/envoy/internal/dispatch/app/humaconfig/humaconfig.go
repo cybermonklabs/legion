@@ -1,7 +1,6 @@
 // Package humaconfig builds the one Huma configuration that the server's API and the document's
-// Huma part share. Dispatch's decoder reads each request and the server's refusal writer writes
-// each refusal, so the configuration mounts no route of Huma's own, adds nothing to an answer and
-// writes JSON exactly as the refusal writer and WriteJSON write it.
+// Huma part share. It mounts no route of Huma's own, adds nothing to an answer, reads a body by
+// routing.ReadJSON and writes JSON exactly as the server's refusal writer and WriteJSON write it.
 package humaconfig
 
 import (
@@ -11,6 +10,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // ErrorConstructor makes the refusal Huma answers an error with. ctx is nil outside a request, as
@@ -19,14 +20,16 @@ type ErrorConstructor = func(ctx huma.Context, status int, message string, errs 
 
 var constructor ErrorConstructor
 
-// SetErrors sets Huma's error constructors, two variables of the whole process that every API
-// reads, so a process sets them once, as its package loads. It panics on a second call, which
-// would change the refusals of an API that is already built.
+// SetErrors sets Huma's error constructors, and that Huma matches a body's member in its own case
+// alone, as ReadJSON does. They are variables of the whole process that every API reads, so a process
+// sets them once, as its package loads. It panics on a second call, which would change the refusals of
+// an API that is already built.
 func SetErrors(newError ErrorConstructor) {
 	if constructor != nil {
 		panic("humaconfig.SetErrors: Huma's error constructor is set for this process, and a second one would answer for every API of it")
 	}
 	constructor = newError
+	huma.ValidateStrictCasing = true
 	huma.NewErrorWithContext = newError
 	huma.NewError = func(status int, message string, errs ...error) huma.StatusError {
 		return newError(nil, status, message, errs...)
@@ -39,15 +42,18 @@ func SetErrors(newError ErrorConstructor) {
 //
 // Its one format marshals as WriteJSON does, with Go's default HTML escaping, under
 // application/json alone, so each answer states application/json whatever the request accepts, and
-// each refusal the type of its own form (routing.Problem). It holds no Unmarshal: no served operation states a request body, so Huma reads
-// none. Huma refuses no unknown query key, since it knows none: the decoder refuses one first.
+// each refusal the type of its own form (routing.Problem). A body's member is required only where its
+// tag says so, and a member that the type does not declare is passed over, as the server's decoder
+// does both. Huma refuses no unknown query key: routing refuses one before Huma reads.
 func New(registry huma.Registry) huma.Config {
 	if constructor == nil {
 		panic("humaconfig.New: no error constructor is set, and Huma would answer with refusals of its own: call SetErrors as the process's package loads")
 	}
 	var config huma.Config
 	config.OpenAPI = &huma.OpenAPI{Components: &huma.Components{Schemas: registry}}
-	config.Formats = map[string]huma.Format{"application/json": {Marshal: encodeJSON}}
+	config.Formats = map[string]huma.Format{"application/json": {Marshal: encodeJSON, Unmarshal: routing.ReadJSON}}
+	config.FieldsOptionalByDefault = true
+	config.AllowAdditionalPropertiesByDefault = true
 	return config
 }
 
@@ -55,7 +61,8 @@ func encodeJSON(w io.Writer, v any) error { return json.NewEncoder(w).Encode(v) 
 
 // API is the API of config on mux. Huma looks for the format of application/problem+json under the name
 // "json", and would state that name as the type of an answer to a request that accepts it. So the one
-// format encodes each answer here, whatever its type.
+// format encodes each answer here, whatever its type, and reads each body, whose type the chain before
+// Huma has judged.
 //
 // Huma sends an answer's status before it encodes the body, and panics where the encoding or the
 // write fails. API logs that failure in place of the panic, as routing.WriteJSON does.
@@ -69,6 +76,8 @@ type oneFormat struct {
 }
 
 func (api oneFormat) Config() huma.Config { return api.config }
+
+func (oneFormat) Unmarshal(_ string, data []byte, v any) error { return routing.ReadJSON(data, v) }
 
 func (oneFormat) Marshal(w io.Writer, _ string, v any) error {
 	if err := encodeJSON(w, v); err != nil {

@@ -269,6 +269,25 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 	}
 }
 
+// listClosedSets gives each member with a closedset tag of a component of r the values of its set, for
+// Huma's check of a request: Huma knows nothing of the tag.
+func listClosedSets(r huma.Registry) {
+	for name, schema := range r.Map() {
+		built := r.TypeFromRef(SchemaPrefix + name)
+		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
+			continue
+		}
+		for _, field := range reflect.VisibleFields(built) {
+			values, listed := listedSet(field, 2)
+			member, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if stated := schema.Properties[cmp.Or(member, field.Name)]; listed && stated != nil {
+				schema.Properties[cmp.Or(member, field.Name)] = listing(stated, values)
+			}
+		}
+		schema.PrecomputeMessages()
+	}
+}
+
 func listedSet(field reflect.StructField, version int) (values []string, listed bool) {
 	tag, tagged := field.Tag.Lookup("closedset")
 	name, option, _ := strings.Cut(tag, ",")

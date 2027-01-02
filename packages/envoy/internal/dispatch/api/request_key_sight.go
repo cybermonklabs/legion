@@ -5,13 +5,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated {
+		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == usecases.KeptUnstated {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -27,7 +26,7 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 			continue
 		}
 		switch usecases.KeptAnswerOf(route) {
-		case routing.KeptIssue, routing.KeptProject, routing.KeptQuestion, routing.KeptCheck, routing.KeptRun:
+		case usecases.KeptIssue, usecases.KeptProject, usecases.KeptQuestion, usecases.KeptCheck, usecases.KeptRun:
 			if route.Recovery.Keyed.Replay != nil || route.Resumes || route.KeyedFor != nil {
 				refused = append(refused, route.Method+" "+route.Pattern)
 			}

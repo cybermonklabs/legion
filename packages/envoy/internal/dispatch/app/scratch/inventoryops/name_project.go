@@ -18,12 +18,12 @@ type ScratchName struct {
 	Name    string `json:"name"`
 }
 
-type NameProjectInput = routing.In[struct{}, NewScratchName]
-
-type NameProjectOutput struct {
-	Status int
-	Body   ScratchName
+type NameProjectInput struct {
+	Project string `path:"key"`
+	Body    NewScratchName
 }
+
+type NameProjectOutput struct{ Body ScratchName }
 
 var NameProject = routing.Declare(Operations, routing.Operation[NameProjectInput, NameProjectOutput]{
 	Huma: huma.Operation{Method: http.MethodPut, Path: "/projects/{key}/scratch-name", Description: "Name a project."},
@@ -32,6 +32,4 @@ var NameProject = routing.Declare(Operations, routing.Operation[NameProjectInput
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{undeclaredKey, projectMissing},
 	},
-	Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: NewScratchName{}},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: ScratchName{}},
 })

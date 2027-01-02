@@ -14,31 +14,29 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-type versionQuery struct {
-	Format string `query:"format"`
-}
-
 type versionJSON struct {
 	Number int    `json:"number"`
 	Text   string `json:"text"`
 }
 
-type versionInput = In[versionQuery, struct{}]
+type versionInput struct {
+	Number string `path:"number"`
+	Format string `query:"format"`
+}
 
 func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T) {
-	op := Operation[versionInput, RawOrJSON]{
-		Huma:    huma.Operation{Method: http.MethodGet, Path: "/versions/{number}"},
-		Query:   versionQuery{},
-		Answers: AnswerSet{Response: versionJSON{}},
+	op := Operation[versionInput, RawOrJSON[versionJSON]]{Huma: huma.Operation{Method: http.MethodGet, Path: "/versions/{number}"}}
+	if stated := op.Facts().Answers; stated.Response != (versionJSON{}) || stated.Status != http.StatusOK {
+		t.Errorf("the operation states the answer %+v, want 200 with the output's JSON type", stated)
 	}
-	binding := Bind(op, func(_ context.Context, in *versionInput) (*RawOrJSON, error) {
-		if in.Query().Format == "raw" {
-			return &RawOrJSON{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", Body: []byte("v" + in.Path("number") + " & text\n")}, nil
+	binding := Bind(op, func(_ context.Context, in *versionInput) (*RawOrJSON[versionJSON], error) {
+		if in.Format == "raw" {
+			return &RawOrJSON[versionJSON]{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", Body: []byte("v" + in.Number + " & text\n")}, nil
 		}
-		return &RawOrJSON{Status: http.StatusOK, ContentType: "application/json", Body: versionJSON{Number: 3, Text: "v3 & text"}}, nil
+		return &RawOrJSON[versionJSON]{Status: http.StatusOK, ContentType: "application/json", Body: versionJSON{Number: 3, Text: "v3 & text"}}, nil
 	}, Hooks{})
 	server := serve(t, nil, func(r *http.Request) *Request {
-		return &Request{Query: versionQuery{Format: r.URL.Query().Get("format")}, PathValue: r.PathValue, Version: 2}
+		return &Request{Query: decodedQuery(t, op.Facts(), r), PathValue: r.PathValue, Version: 2}
 	}, binding)
 
 	status, header, body := send(t, http.MethodGet, server.URL+"/api/v2/versions/3?format=raw", nil)
@@ -54,11 +52,11 @@ func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T)
 		t.Errorf("the JSON answer is %d %q: %s (%v), want 200 application/json holding the handler's value alone", status, header.Get("Content-Type"), body, err)
 	}
 
-	raw, err := op.Call(context.Background(), server.Client(), server.URL, []string{"3"}, versionQuery{Format: "raw"}, nil)
+	raw, err := op.Call(context.Background(), server.Client(), server.URL, versionInput{Number: "3", Format: "raw"})
 	if got, _ := raw.Output.Body.([]byte); err != nil || string(got) != "v3 & text\n" || raw.Output.ContentType != "text/plain; charset=utf-8" {
 		t.Errorf("the called bytes answer is %+v, %v, want its bytes and content type", raw.Output, err)
 	}
-	asJSON, err := op.Call(context.Background(), server.Client(), server.URL, []string{"3"}, versionQuery{Format: "json"}, nil)
+	asJSON, err := op.Call(context.Background(), server.Client(), server.URL, versionInput{Number: "3", Format: "json"})
 	if err != nil || asJSON.Output.Body != (versionJSON{Number: 3, Text: "v3 & text"}) || asJSON.Output.ContentType != "application/json" {
 		t.Errorf("the called JSON answer is %+v, %v, want the operation's JSON type decoded", asJSON.Output, err)
 	}
@@ -75,7 +73,7 @@ func TestAStreamDecodesIntoItsFrames(t *testing.T) {
 		io.WriteString(w, strings.Join(frames, ""))
 	}))
 	t.Cleanup(server.Close)
-	answer, err := op.Call(t.Context(), server.Client(), server.URL, nil, nil, nil)
+	answer, err := op.Call(t.Context(), server.Client(), server.URL, rawOperationInput{})
 	if want := fmt.Sprintf("%q", frames); err != nil || fmt.Sprintf("%q", answer.Frames) != want {
 		t.Errorf("the called stream's frames are %q, %v, want %s", answer.Frames, err, want)
 	}

@@ -32,14 +32,13 @@ type RouteRow struct {
 	Position     routing.PositionField
 	CrossProject bool
 
-	Query       any
-	Body        routing.RequestBody
-	Shape       RouteShape
-	Refusals    []apicode.Refusal
-	RefusalForm routing.RefusalForm
-	List        routing.ListBounds
-	Orders      []keyset.Order
-	OwnPage     routing.OwnPage
+	Query    any
+	Body     routing.RequestBody
+	Shape    RouteShape
+	Refusals []apicode.Refusal
+	List     routing.ListBounds
+	Orders   []keyset.Order
+	OwnPage  routing.OwnPage
 
 	Authorities             []routing.AuthorityRule
 	CreatesCredential       bool
@@ -52,6 +51,7 @@ type RouteRow struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
+	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
@@ -79,7 +79,6 @@ type RouteRow struct {
 	NoRequestKey           bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
-	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
@@ -117,8 +116,6 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
-// ApiRoute is one route of the server at one version of the API. Hooks are the lookups that the binding
-// of a module's operation gives its layers; a row has none.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
@@ -126,13 +123,13 @@ type ApiRoute struct {
 	TestHook  TestHookMark
 	Entries   []CaseEntry `json:"-" dispatch:"private"`
 
-	StoresNothing bool          `json:"-" dispatch:"private"`
-	Columns       bool          `json:"-" dispatch:"private"`
-	OfRow         RowAddress    `json:"-" dispatch:"private"`
-	Called        RowAddress    `json:"-" dispatch:"private"`
-	SwitchReads   string        `json:"-" dispatch:"private"`
-	Ref           RouteRef      `json:"-" dispatch:"private"`
-	Hooks         routing.Hooks `json:"-" dispatch:"private"`
+	StoresNothing bool       `json:"-" dispatch:"private"`
+	Columns       bool       `json:"-" dispatch:"private"`
+	OfRow         RowAddress `json:"-" dispatch:"private"`
+	Called        RowAddress `json:"-" dispatch:"private"`
+	SwitchReads   string     `json:"-" dispatch:"private"`
+	Ref           RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

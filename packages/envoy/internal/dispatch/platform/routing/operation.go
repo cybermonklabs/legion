@@ -1,9 +1,12 @@
 package routing
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,22 +16,58 @@ import (
 )
 
 // Operation is one route of a module in Huma's form: the Huma operation, with its unversioned
-// path, and the facts that a route row holds beside it, which the policy layer, the decoder and
-// both documents read. A declared operation is not changed again: each registration takes its own
-// copy (Registration), since huma.Register writes into the operation it is given.
+// path, its input and output types, and the facts that a route row holds beside it, which the policy
+// layer, the decoder and both documents read. A declared operation is not changed again: each
+// registration takes its own copy (Registration), since huma.Register writes into the operation it is
+// given.
 //
-// Policy is the declared policy; Declare fills what it leaves out from its module's defaults. Query
-// is a zero value of the operation's query type.
+// I is an ordinary input of Huma's: a field with a path, query or header tag is a parameter, and Body
+// the JSON body, which the request can leave out where it is a pointer. A field of type UploadFile is the
+// file of an upload. An embedded struct gives its fields, and an embedded Chain what the policy layer
+// knows of the request. A query key given with no value is refused where Huma reads, unless its tag says
+// allowEmptyValue:"true", and taken where the server's decoder reads, unless its tag says "false".
+//
+// O is an ordinary output of Huma's: a field with a header tag, Status and Body. Huma.DefaultStatus is
+// the status of its success: where it is 0, 200 with a Body and 204 without. An output whose Status is 0
+// answers it.
+//
+// Policy is the declared policy; Declare fills what it leaves out from its module's defaults. Body and
+// Answers state what the two types cannot.
 type Operation[I, O any] struct {
 	Huma    huma.Operation
 	Policy  Policy
-	Query   any
-	Body    RequestBody
-	Answers AnswerSet
+	Body    BodyForm
+	Answers AnswerForm
 
 	module    string
 	defaults  Policy
 	generated bool
+	shape     *inputShape
+}
+
+// BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union with
+// the kind of their choice and whether the request can leave it out, where the input's Body is an any;
+// and, of each body, that the handler checks its text, that no log may hold it, and that an upload's
+// bytes go into a document.
+type BodyForm struct {
+	Kind          BodyKind
+	Arms          map[string]reflect.Type
+	Optional      bool
+	TextChecked   bool
+	Sensitive     bool
+	WritesContent bool
+}
+
+// AnswerForm is what the output's type does not state of the answers (AnswerSet).
+type AnswerForm struct {
+	Headers            map[string]string
+	Nullable           bool
+	Advice             any
+	OtherAdvice        []any
+	Also, Refusals     []StatusBody
+	Opaque             string
+	OpaqueContentTypes []string
+	NoETag, TaggedAtV1 string
 }
 
 // Generated marks op as an operation whose handler code is generated; only it sets the mark.
@@ -52,9 +91,13 @@ func (op Operation[I, O]) Ref() OperationRef {
 // every operation of a set alike.
 //
 // Defaults are its module's defaults, which Policy already holds where the operation states none of
-// its own; they are zero for an operation no set stores. Register registers the operation, as
-// registered states it, on an API that serves nothing, for the document: its handler answers
-// nothing.
+// its own; they are zero for an operation no set stores. Query, Body and Answers are what the
+// operation's types and its forms state together, as the server's decoder and a route row read them:
+// Query is a zero value of the decoder's own query type, which is made from the input's. ServedBefore
+// says that the server served the operation's address before the operation took it over
+// (Binding.AtServedAddress), and Reader is who reads the request at the version that At placed the
+// operation at. Register registers the operation
+// of facts on an API that serves nothing, for the document: its handler answers nothing.
 type OperationFacts struct {
 	Ref      OperationRef
 	Module   string
@@ -65,25 +108,120 @@ type OperationFacts struct {
 	Body     RequestBody
 	Answers  AnswerSet
 
-	Generated bool
+	Generated    bool
+	ServedBefore bool
+	Reader       Reader
 
-	Register func(api huma.API, registered huma.Operation)
+	Register func(api huma.API, facts OperationFacts)
 }
+
+// Reader is who reads the parameters and the body of an operation's requests at one version.
+type Reader int
+
+const (
+	// ReadByHuma is an address that was not served before the operation: Huma reads and checks the input.
+	ReadByHuma Reader = iota + 1
+	// ReadByDecoder is an address that was: the server's decoder reads it, and answers as it did.
+	ReadByDecoder
+	// ReadByModule is a request that the binding's input reader reads (WithInputReader), when the handler
+	// asks for it (Chain.ReadInput).
+	ReadByModule
+)
 
 func (op Operation[I, O]) Facts() OperationFacts {
-	return OperationFacts{
-		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Query: op.Query, Body: op.Body,
-		Answers: op.Answers, Generated: op.generated,
-		Register: func(api huma.API, registered huma.Operation) {
-			huma.Register(api, registered, func(context.Context, *I) (*O, error) { return nil, nil })
+	shape := op.input()
+	facts := OperationFacts{
+		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Generated: op.generated,
+		Register: func(api huma.API, facts OperationFacts) {
+			register(api, facts, shape, func(context.Context, *I) (*O, error) { return nil, nil }, func(context.Context) (*O, error) { return nil, nil })
 		},
 	}
+	if shape.query != nil {
+		facts.Query = reflect.Zero(shape.query).Interface()
+	}
+	var err error
+	if facts.Body, err = shape.requestBody(op.Body); err == nil {
+		facts.Answers, err = op.answers()
+	}
+	if err != nil {
+		op.refuse(err)
+	}
+	facts.Huma.DefaultStatus = facts.Answers.Status
+	return facts
 }
 
-// Decoded reports whether the server's decoder reads the operation's request; where it does not
-// (Policy.Undecoded, Policy.TestHook), a typed binding reads it with its module's input reader.
-func (facts OperationFacts) Decoded() bool {
-	return !facts.Policy.Undecoded && !facts.Policy.TestHook
+func (op Operation[I, O]) answers() (AnswerSet, error) {
+	form := op.Answers
+	answers := AnswerSet{
+		Headers: form.Headers, Nullable: form.Nullable, Advice: form.Advice, OtherAdvice: form.OtherAdvice, Also: form.Also, Refusals: form.Refusals,
+		Opaque: form.Opaque, OpaqueContentTypes: form.OpaqueContentTypes, NoETag: form.NoETag, TaggedAtV1: form.TaggedAtV1,
+	}
+	typ, err := answerType(reflect.TypeFor[O]())
+	if err != nil {
+		return answers, err
+	}
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ != nil {
+		answers.Response = reflect.Zero(typ).Interface()
+	}
+	_, answersBody := reflect.TypeFor[O]().FieldByName("Body")
+	answers.Status = cmp.Or(op.Huma.DefaultStatus, map[bool]int{true: http.StatusOK, false: http.StatusNoContent}[answersBody])
+	return answers, nil
+}
+
+func (op Operation[I, O]) input() inputShape {
+	if op.shape != nil {
+		return *op.shape
+	}
+	shape, err := shapeOf(reflect.TypeFor[I](), op.Policy.Undecoded || op.Policy.TestHook)
+	if err == nil {
+		err = shape.fits(op.Huma.Path)
+	}
+	if err != nil {
+		op.refuse(err)
+	}
+	return shape
+}
+
+func (op Operation[I, O]) refuse(err error) {
+	panic(fmt.Sprintf("module %s: %s %s: %v", op.module, op.Huma.Method, op.Huma.Path, err))
+}
+
+// Input is op's input as the server's decoder read it into request, for a handler that takes the
+// request itself.
+func (op Operation[I, O]) Input(request *Request) *I {
+	input := new(I)
+	_ = op.input().fill(reflect.ValueOf(input).Elem(), request)
+	return input
+}
+
+// At is the operation as it is served at version, with its registration as Huma's operation and its
+// Reader, and false where it is not served there.
+func (facts OperationFacts) At(version int) (OperationFacts, bool) {
+	registered, served := facts.Registration(version)
+	if !served {
+		return facts, false
+	}
+	facts.Huma = registered
+	switch {
+	case facts.readByModule():
+		facts.Reader = ReadByModule
+	case facts.ServedBefore:
+		facts.Reader = ReadByDecoder
+	default:
+		facts.Reader = ReadByHuma
+	}
+	return facts, true
+}
+
+// Decoded reports whether the server's decoder reads the operation's request at the version that At
+// placed it at.
+func (facts OperationFacts) Decoded() bool { return facts.Reader == ReadByDecoder }
+
+func (facts OperationFacts) readByModule() bool {
+	return facts.Policy.Undecoded || facts.Policy.TestHook
 }
 
 func (facts OperationFacts) needsReader() bool {
@@ -163,10 +301,13 @@ func NewSet(module string, defaults Policy) *Set {
 }
 
 // Declare stores op in set with the set's defaults filling what its policy leaves out, and
-// returns the stored operation.
+// returns the stored operation. It panics where no reader could read op's input or the document could
+// not state its types.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
 	op.module, op.defaults = set.module, set.defaults
+	shape := op.input()
+	op.shape = &shape
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if set.sealed {

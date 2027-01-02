@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// CoatQuery is the query of the union write: tags is a comma list.
-type CoatQuery struct {
-	Tags []string `query:"tags,comma"`
-}
-
 type WetCoat struct {
 	State  string `json:"state"`
 	Name   string `json:"name"`
@@ -35,35 +30,43 @@ type Coat struct {
 	By      string   `json:"by"`
 }
 
-// ApplyCoatInput holds a WetCoat or a DryCoat as its body.
-type ApplyCoatInput = routing.In[CoatQuery, any]
-
-type CoatOutput struct {
-	Status int
-	Body   Coat
+// ApplyCoatInput holds a WetCoat or a DryCoat as its body. Tags is a comma list.
+type ApplyCoatInput struct {
+	routing.Chain
+	Project string   `path:"key"`
+	Tags    []string `query:"tags"`
+	Body    any
 }
+
+type CoatOutput struct{ Body Coat }
 
 // ApplyCoat is a typed write whose body is one of two types, by its state.
 var ApplyCoat = routing.Declare(Operations, routing.Operation[ApplyCoatInput, CoatOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-coats", Description: "Apply a coat, wet or dry.",
+		DefaultStatus: http.StatusCreated,
 		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
 			"application/json": {Schema: coatRequestSchema()},
 		}},
 	},
-	Policy:  projectWrite,
-	Query:   CoatQuery{},
-	Body:    routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[WetCoat](), "dry": reflect.TypeFor[DryCoat]()}},
-	Answers: routing.AnswerSet{Status: http.StatusCreated, Response: Coat{}},
+	Policy: projectWrite,
+	Body:   routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[WetCoat](), "dry": reflect.TypeFor[DryCoat]()}},
 })
 
-type ListPaintsQuery struct {
-	Limit  int                         `query:"limit"`
-	Offset int                         `query:"offset"`
-	Issue  *string                     `query:"issue"`
-	Shade  routing.QueryFilter[string] `query:"shade"`
-	Name   []string                    `query:"name"`
-	Sort   routing.QuerySort           `query:"sort" enum:"name,issue" default:"name"`
+// Filters are what a list of paints is narrowed by. Shade none names the paints that have none.
+type Filters struct {
+	Issue routing.Optional[string] `query:"issue" allowEmptyValue:"true"`
+	Shade string                   `query:"shade"`
+	Names []string                 `query:"name,explode"`
+}
+
+// ListPaintsInput is an input that either reader reads.
+type ListPaintsInput struct {
+	Project string `path:"key"`
+	Limit   int    `query:"limit" minimum:"0" maximum:"10" default:"2"`
+	Offset  int    `query:"offset" minimum:"0"`
+	Filters
+	Sort string `query:"sort" enum:"name,-name,issue,-issue" default:"name"`
 }
 
 type ListedPaint struct {
@@ -79,12 +82,7 @@ type PaintPage struct {
 	Offset int           `json:"offset"`
 }
 
-type ListPaintsInput = routing.In[ListPaintsQuery, struct{}]
-
-type PaintPageOutput struct {
-	Status int
-	Body   PaintPage
-}
+type PaintPageOutput struct{ Body PaintPage }
 
 // ListPaints is a typed list read under a project.
 var ListPaints = routing.Declare(Operations, routing.Operation[ListPaintsInput, PaintPageOutput]{
@@ -94,8 +92,6 @@ var ListPaints = routing.Declare(Operations, routing.Operation[ListPaintsInput, 
 		Kind: routing.KindCollection, Key: "{name}", List: routing.ListBounds{Default: 2, Max: 10, Counts: true},
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
-	Query:   ListPaintsQuery{},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: PaintPage{}},
 })
 
 // NewSwatch is the upload's body as JSON, and the fields beside the file of a multipart one.
@@ -113,17 +109,20 @@ type Swatch struct {
 	By          string `json:"by"`
 }
 
-type AddSwatchInput = routing.In[struct{}, NewSwatch]
-
-type SwatchOutput struct {
-	Status int
-	Body   Swatch
+type AddSwatchInput struct {
+	routing.Chain
+	Project string `path:"key"`
+	Body    NewSwatch
+	File    routing.UploadFile
 }
+
+type SwatchOutput struct{ Body Swatch }
 
 // AddSwatch is a typed upload, whose body is JSON or a multipart form with content or a file.
 var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, SwatchOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-swatches", Description: "Add a swatch, as text or as a file.",
+		DefaultStatus: http.StatusCreated,
 		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
 			"multipart/form-data": {Schema: &huma.Schema{
 				Type: huma.TypeObject,
@@ -136,17 +135,8 @@ var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, Sw
 			}},
 		}},
 	},
-	Policy:  projectWrite,
-	Body:    routing.RequestBody{Kind: routing.BodyUpload, Type: NewSwatch{}},
-	Answers: routing.AnswerSet{Status: http.StatusCreated, Response: Swatch{}},
+	Policy: projectWrite,
 })
-
-// DryingQuery is the query that the read with its own reader states, for its document and its
-// client; the module's reader takes more than it states.
-type DryingQuery struct {
-	Hours string  `query:"hours" required:"true"`
-	Issue *string `query:"issue"`
-}
 
 // DryingWindow is what the module's own reader reads of the read's query.
 type DryingWindow struct {
@@ -160,13 +150,16 @@ type Drying struct {
 	Issue *string `json:"issue" nullable:"true"`
 }
 
-// ReadDryingInput is the input of the read with its own reader, which reads a DryingWindow.
-type ReadDryingInput = routing.In[DryingQuery, struct{}]
-
-type DryingOutput struct {
-	Status int
-	Body   Drying
+// ReadDryingInput states the query of the read with its own reader, for its document and its client:
+// the module's reader reads a DryingWindow, and takes more than this states.
+type ReadDryingInput struct {
+	routing.Chain
+	Project string  `path:"key"`
+	Hours   string  `query:"hours" required:"true"`
+	Issue   *string `query:"issue"`
 }
+
+type DryingOutput struct{ Body Drying }
 
 // ReadDrying is a typed read whose request its module reads, and not the server's decoder.
 var ReadDrying = routing.Declare(Operations, routing.Operation[ReadDryingInput, DryingOutput]{
@@ -176,6 +169,20 @@ var ReadDrying = routing.Declare(Operations, routing.Operation[ReadDryingInput, 
 		Kind: routing.KindReport, Undecoded: true,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
-	Query:   DryingQuery{},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: Drying{}},
 })
+
+func requestSchemaWithFinish(body any) *huma.Schema {
+	registry := routing.NewRegistry(nil)
+	types := []reflect.Type{reflect.TypeOf(body), reflect.TypeFor[Finish]()}
+	schema := registry.Schema(types[0], false, "")
+	routing.FinishSchemas(registry, 2, routing.SchemaSets{Requests: types})
+	schema.Properties["finish"] = registry.Schema(types[1], false, "")
+	return schema
+}
+
+func coatRequestSchema() *huma.Schema {
+	return &huma.Schema{Extensions: map[string]any{"oneOf": routing.KeyedMembers([]routing.UnionArm{
+		{Ref: map[string]any{"$ref": routing.SchemaPrefix + "DryCoat"}, Picks: []string{"dry"}},
+		{Ref: map[string]any{"allOf": []any{requestSchemaWithFinish(WetCoat{})}}, Picks: []string{"wet"}},
+	}, "state")}}
+}

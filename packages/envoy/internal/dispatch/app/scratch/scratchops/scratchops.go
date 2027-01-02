@@ -5,7 +5,6 @@ package scratchops
 
 import (
 	"net/http"
-	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -14,11 +13,6 @@ import (
 
 // Operations is the scratch module's set.
 var Operations = routing.NewSet("scratch", routing.Policy{Resource: "scratch-paints"})
-
-// PaintQuery is the query of the read.
-type PaintQuery struct {
-	Shade string `query:"shade"`
-}
 
 // Paint is what a paint's operations answer. Version is the version of the API the request was
 // sent to, and By who sent it, so that an answer shows both.
@@ -40,16 +34,33 @@ type NewPaint struct {
 	Finish Finish `json:"finish"`
 }
 
-type (
-	ReadPaintInput   = routing.In[PaintQuery, struct{}]
-	CreatePaintInput = routing.In[struct{}, NewPaint]
-	StripPaintsInput = routing.In[struct{}, struct{}]
-)
-
-type PaintOutput struct {
-	Status int
-	Body   Paint
+type ReadPaintInput struct {
+	routing.Chain
+	Name  string `path:"name"`
+	Shade string `query:"shade"`
 }
+
+type CreatePaintInput struct {
+	routing.Chain
+	Project string `path:"key"`
+	Body    NewPaint
+}
+
+// NewTint is a body that its type alone describes: Huma holds a request to it.
+type NewTint struct {
+	Name   string `json:"name" required:"true" minLength:"1" maxLength:"20"`
+	Finish Finish `json:"finish"`
+}
+
+type CreateTintInput struct {
+	routing.Chain
+	Project string `path:"key"`
+	Body    NewTint
+}
+
+type StripPaintsInput struct{ routing.Chain }
+
+type PaintOutput struct{ Body Paint }
 
 // ReadPaint is a typed read.
 var ReadPaint = routing.Declare(Operations, routing.Operation[ReadPaintInput, PaintOutput]{
@@ -58,21 +69,24 @@ var ReadPaint = routing.Declare(Operations, routing.Operation[ReadPaintInput, Pa
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindItem, Key: "{name}",
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
-	Query:   PaintQuery{},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: Paint{}},
 })
 
 // CreatePaint is a typed write to the project its path names.
 var CreatePaint = routing.Declare(Operations, routing.Operation[CreatePaintInput, PaintOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-paints", Description: "Add a paint to a project.",
-		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
-			"application/json": {Schema: requestSchemaWithFinish(NewPaint{})},
-		}},
+		DefaultStatus: http.StatusCreated,
 	},
-	Policy:  projectWrite,
-	Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: NewPaint{}},
-	Answers: routing.AnswerSet{Status: http.StatusCreated, Response: Paint{}},
+	Policy: projectWrite,
+})
+
+// CreateTint is a typed write at an address that nothing served before, so Huma reads its request.
+var CreateTint = routing.Declare(Operations, routing.Operation[CreateTintInput, PaintOutput]{
+	Huma: huma.Operation{
+		Method: http.MethodPost, Path: "/projects/{key}/scratch-tints", Description: "Add a tint to a project.",
+		DefaultStatus: http.StatusCreated,
+	},
+	Policy: newProjectWrite,
 })
 
 // CreateVarnish is the same write as a generated operation, whose handler takes the request and
@@ -80,13 +94,9 @@ var CreatePaint = routing.Declare(Operations, routing.Operation[CreatePaintInput
 var CreateVarnish = routing.Declare(Operations, routing.Generated(routing.Operation[CreatePaintInput, PaintOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-varnishes", Description: "Add a varnish to a project.",
-		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
-			"application/json": {Schema: requestSchemaWithFinish(NewPaint{})},
-		}},
+		DefaultStatus: http.StatusCreated,
 	},
-	Policy:  projectWrite,
-	Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: NewPaint{}},
-	Answers: routing.AnswerSet{Status: http.StatusCreated, Response: Paint{}},
+	Policy: projectWrite,
 }))
 
 // StripPaints is a test hook, which a server serves only with its test-hooks flag.
@@ -95,26 +105,16 @@ var StripPaints = routing.Declare(Operations, routing.Operation[StripPaintsInput
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Scope: routing.ScopeNoWrite, TestHook: true,
 	},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: Paint{}},
 })
+
+// newProjectWrite is projectWrite at an address that nothing served before, which /api/v2 alone has.
+var newProjectWrite = func() routing.Policy {
+	policy := projectWrite
+	policy.Versions = routing.OnlyV2
+	return policy
+}()
 
 var projectWrite = routing.Policy{
 	Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
 	Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-}
-
-func requestSchemaWithFinish(body any) *huma.Schema {
-	registry := routing.NewRegistry(nil)
-	types := []reflect.Type{reflect.TypeOf(body), reflect.TypeFor[Finish]()}
-	schema := registry.Schema(types[0], false, "")
-	routing.FinishSchemas(registry, 2, routing.SchemaSets{Requests: types})
-	schema.Properties["finish"] = registry.Schema(types[1], false, "")
-	return schema
-}
-
-func coatRequestSchema() *huma.Schema {
-	return &huma.Schema{Extensions: map[string]any{"oneOf": routing.KeyedMembers([]routing.UnionArm{
-		{Ref: map[string]any{"$ref": routing.SchemaPrefix + "DryCoat"}, Picks: []string{"dry"}},
-		{Ref: map[string]any{"allOf": []any{requestSchemaWithFinish(WetCoat{})}}, Picks: []string{"wet"}},
-	}, "state")}}
 }

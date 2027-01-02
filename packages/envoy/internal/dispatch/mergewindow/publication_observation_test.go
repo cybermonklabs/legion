@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -974,9 +975,7 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	}
 	go func() { defer close(done); h.Evaluator.Pass(t.Context()) }()
 	testwait.Eventually(t, "P's reservation waiting on the installation's lock", func() bool {
-		var waiting bool
-		err := h.Store.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
-			and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
+		waiting, err := installationLockWaits(t, h.Store)
 		return err == nil && waiting
 	})
 	h.Clock.Advance(mergewindow.PostSendBy / 2)
@@ -991,5 +990,57 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	var unresolved int
 	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and creates_run and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 1 {
 		t.Fatalf("P's unresolved creates = %d (%v), want the create GitHub still holds", unresolved, err)
+	}
+}
+
+// installationLockWaits is whether a session waits for the lock of installation 1, which publicationJournal.reserveCheckWrite
+// takes. It reads the locks of its own database alone: pg_locks holds those of every database on the server, and each
+// database takes that lock under the same key.
+func installationLockWaits(t *testing.T, database *store.Store) (bool, error) {
+	t.Helper()
+	var waiting bool
+	err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
+		and database=(select oid from pg_database where datname=current_database())
+		and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
+	return waiting, err
+}
+
+// TestTheInstallationLockWaitIsReadInItsOwnDatabase: every database takes the lock of installation 1 under the same key,
+// so a wait for it in another database is no wait in this one. The control reads the same wait in the database where it is.
+func TestTheInstallationLockWaitIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	waits, quiet := storetest.Open(t), storetest.Open(t)
+	held, err := waits.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(context.Background())
+	const take = `select pg_advisory_xact_lock($1,hashtext($2))`
+	if _, err := held.Exec(t.Context(), take, int32(0x4d575254), "installation:1"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		waiter, err := waits.Pool.Begin(t.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		defer waiter.Rollback(context.Background())
+		_, err = waiter.Exec(t.Context(), take, int32(0x4d575254), "installation:1")
+		done <- err
+	}()
+	testwait.Eventually(t, "a second session of the first database to wait for the installation's lock", func() bool {
+		waiting, err := installationLockWaits(t, waits)
+		return err == nil && waiting
+	})
+	if waiting, err := installationLockWaits(t, quiet); err != nil || waiting {
+		t.Errorf("in the database where nobody waits, a session waits for the installation's lock: %t (%v); want none", waiting, err)
+	}
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the waiting session's lock", done); err != nil {
+		t.Fatalf("the waiting session: %v", err)
 	}
 }

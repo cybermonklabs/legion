@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"io"
 	"net"
 	"net/http"
@@ -79,10 +78,10 @@ func (w *callerWriter) name(status int) {
 	}
 	value, resolved := callerHeaderOf(w.request, &w.held)
 	if !resolved {
-		delete(header, routing.CallerHeader)
+		delete(header, requestkit.CallerHeader)
 		return
 	}
-	header[routing.CallerHeader] = []string{value}
+	header[requestkit.CallerHeader] = []string{value}
 	for _, line := range header.Values("Cache-Control") {
 		for directive := range strings.SplitSeq(line, ",") {
 			name, _, _ := strings.Cut(directive, "=")
@@ -146,7 +145,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !resolved {
 		return conn, buffered, nil
 	}
-	return docs.UpgradeLineConn(conn, []byte(routing.CallerHeader+": "+value+"\r\n")), buffered, nil
+	return docs.UpgradeLineConn(conn, []byte(requestkit.CallerHeader+": "+value+"\r\n")), buffered, nil
 }
 
 // Unwrap gives http.ResponseController the writer beneath, so a handler that moves its

@@ -4,7 +4,6 @@ package inventoryhandlers
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -33,7 +32,7 @@ func Bindings(records Records, hooks routing.Hooks) []routing.Binding {
 }
 
 func (h handlers) readRemarks(ctx context.Context, in *inventoryops.ReadRemarksInput) (*inventoryops.ReadRemarksOutput, error) {
-	project := in.Path("key")
+	project := in.Project
 	var until *time.Time
 	if cut, past := asof.CutFrom(ctx); past {
 		at := cut.Time()
@@ -46,7 +45,7 @@ func (h handlers) readRemarks(ctx context.Context, in *inventoryops.ReadRemarksI
 	if !found {
 		return nil, apicode.Refuse(apicode.ProjectNotFound, "no project has the key %s", project)
 	}
-	return &inventoryops.ReadRemarksOutput{Status: http.StatusOK, Body: inventoryops.RemarkCount{Project: project, Remarks: count}}, nil
+	return &inventoryops.ReadRemarksOutput{Body: inventoryops.RemarkCount{Project: project, Remarks: count}}, nil
 }
 
 func (h handlers) addRemark(ctx context.Context, in *inventoryops.AddRemarkInput) (*inventoryops.AddRemarkOutput, error) {
@@ -54,7 +53,7 @@ func (h handlers) addRemark(ctx context.Context, in *inventoryops.AddRemarkInput
 	if err != nil {
 		return nil, err
 	}
-	issue, body, author := in.Path("key"), in.Body().Body, person.(model.Actor)
+	issue, body, author := in.Issue, in.Body.Body, person.(model.Actor)
 	id, found, err := h.records.AddRemark(ctx, issue, body, author)
 	if err != nil {
 		return nil, err
@@ -62,11 +61,11 @@ func (h handlers) addRemark(ctx context.Context, in *inventoryops.AddRemarkInput
 	if !found {
 		return nil, apicode.Refuse(apicode.IssueNotFound, "no issue has the key %s", issue)
 	}
-	return &inventoryops.AddRemarkOutput{Status: http.StatusCreated, Body: inventoryops.Remark{ID: id, Issue: issue, Body: body, By: author.ID}}, nil
+	return &inventoryops.AddRemarkOutput{Body: inventoryops.Remark{ID: id, Issue: issue, Body: body, By: author.ID}}, nil
 }
 
 func (h handlers) nameProject(ctx context.Context, in *inventoryops.NameProjectInput) (*inventoryops.NameProjectOutput, error) {
-	project, name := in.Path("key"), in.Body().Name
+	project, name := in.Project, in.Body.Name
 	found, err := h.records.NameProject(ctx, project, name)
 	if err != nil {
 		return nil, err
@@ -74,5 +73,5 @@ func (h handlers) nameProject(ctx context.Context, in *inventoryops.NameProjectI
 	if !found {
 		return nil, apicode.Refuse(apicode.ProjectNotFound, "no project has the key %s", project)
 	}
-	return &inventoryops.NameProjectOutput{Status: http.StatusOK, Body: inventoryops.ScratchName{Project: project, Name: name}}, nil
+	return &inventoryops.NameProjectOutput{Body: inventoryops.ScratchName{Project: project, Name: name}}, nil
 }

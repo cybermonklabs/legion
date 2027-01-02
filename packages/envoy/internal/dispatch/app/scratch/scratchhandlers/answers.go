@@ -17,12 +17,13 @@ import (
 const Missing = "missing"
 
 func readPalette(_ context.Context, in *scratchops.ReadPaletteInput) (*routing.Raw, error) {
-	return paletteOf(in.Path("name"), in.Query().Download)
+	return paletteOf(in.Name, in.Download)
 }
 
 func readPaletteRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	palette, err := paletteOf(request.PathValue("name"), request.Query.(scratchops.PaletteQuery).Download)
+	in := scratchops.ReadPalette.Input(request)
+	palette, err := paletteOf(in.Name, in.Download)
 	if err != nil {
 		routing.WriteError(w, r, err)
 		return
@@ -53,7 +54,7 @@ func paletteOf(name string, download bool) (*routing.Raw, error) {
 }
 
 func watchCoats(_ context.Context, in *scratchops.WatchCoatsInput) (*routing.Stream, error) {
-	coats, err := coatsAfter(in.Path("name"), in.Header("Last-Event-ID"))
+	coats, err := coatsAfter(in.Name, in.LastEventID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,8 @@ func watchCoats(_ context.Context, in *scratchops.WatchCoatsInput) (*routing.Str
 
 func watchCoatsRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	coats, err := coatsAfter(request.PathValue("name"), request.Headers.Get("Last-Event-ID"))
+	in := scratchops.WatchCoats.Input(request)
+	coats, err := coatsAfter(in.Name, in.LastEventID)
 	if err != nil {
 		routing.WriteError(w, r, err)
 		return
