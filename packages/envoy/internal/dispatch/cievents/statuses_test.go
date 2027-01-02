@@ -1530,3 +1530,223 @@ func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
 		}
 	}
 }
+
+// deliverySettlement applies status receipts and repair answers of one head through the intake, and
+// reads which receipt rows are unread (ci_receipt_uncovered) and which are marked settled
+// (delivery_settled_at), each as delivery@incarnation, the incarnation counted from testEpoch.
+type deliverySettlement struct {
+	t        *testing.T
+	pool     *store.Pool
+	seq      sequence
+	sha      string
+	registry *Registry
+}
+
+func newDeliverySettlement(t *testing.T, pool *store.Pool, sha string) *deliverySettlement {
+	t.Helper()
+	insertPullRequest(t, pool, 1, sha, "open")
+	return &deliverySettlement{t: t, pool: pool, sha: sha, registry: NewRegistry(StatusHandler())}
+}
+
+func (p *deliverySettlement) apply(raw Raw) {
+	p.t.Helper()
+	if r := applyCommitted(p.t, p.pool, p.registry, raw)[0]; r.Refused != "" || r.Parked != "" {
+		p.t.Fatalf("apply the message at %d: %+v", raw.StreamSeq, r)
+	}
+}
+
+// receipt applies a copy-accepted status receipt; a zero created names no status version.
+func (p *deliverySettlement) receipt(delivery, context string, epoch int64, rawSeq uint64, created time.Time, id int64) {
+	p.t.Helper()
+	version := ""
+	if !created.IsZero() {
+		version = fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, created.UTC().Format(time.RFC3339), id)
+	}
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true,"copy_accepted":true%s}`,
+		p.sha, context, cievidence.CopiesStream, epoch, rawSeq, version)
+	raw := envelopeRaw(p.t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.success",
+		Payload: payload, DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+200, p.seq.take())
+	raw.Stream = cievidence.ReceiptsStream
+	p.apply(raw)
+}
+
+// read applies a cold-start status-list answer for context in epoch through boundary.
+func (p *deliverySettlement) read(context string, epoch int64, boundary uint64, observed testStatus) {
+	p.t.Helper()
+	answer := envelopeRaw(p.t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: context, HeadSHA: p.sha,
+		Reason: contracts.RepairColdStart, Boundary: boundary, BoundaryEpoch: epoch, ReadAt: stamp(90), BackfillStartedAt: stamp(90), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observed.rest()}),
+	}), testEpoch+100, p.seq.take())
+	answer.Stream = bus.Stream
+	p.apply(answer)
+}
+
+func (p *deliverySettlement) listed(where string) string {
+	p.t.Helper()
+	var got string
+	if err := p.pool.QueryRow(p.t.Context(), `select coalesce(string_agg(delivery_guid || '@' || (stream_epoch - $2), ' ' order by delivery_guid, stream_epoch), '')
+		from `+where, p.sha, testEpoch).Scan(&got); err != nil {
+		p.t.Fatal(err)
+	}
+	return got
+}
+
+func (p *deliverySettlement) unread() string {
+	p.t.Helper()
+	return p.listed(`ci_receipt_uncovered where head_sha = $1`)
+}
+
+func (p *deliverySettlement) marked() string {
+	p.t.Helper()
+	return p.listed(`ci_receipt_debts where head_sha = $1 and delivery_settled_at is not null`)
+}
+
+func (p *deliverySettlement) exec(sql string, args ...any) {
+	p.t.Helper()
+	if _, err := p.pool.Exec(p.t.Context(), sql, args...); err != nil {
+		p.t.Fatalf("%v\n%s", err, sql)
+	}
+}
+
+// An answer in one copy stream incarnation marks its delivery's row in a second one. Once the
+// answered incarnation's rows are gone, a redelivery into a third incarnation is stored settled where
+// the marked row names its status version (deliverySettledElsewhere through delivery_settled_at), and
+// owed where it names a newer status version than the answer proved, as main's receipt is.
+// Mutants: applyReceipt's insert never marks (chain@7 reads unread; fails); a marked row settles a
+// redelivery whatever status version it names (chain-newer@7 reads marked; fails).
+func TestARedeliveryIntoAThirdIncarnationIsStoredSettledOnlyForAVersionTheAnswerProved(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	p := newDeliverySettlement(t, pool, strings.Repeat("9", 40))
+	answered, marked, later := testEpoch+5, testEpoch+6, testEpoch+7
+	version := stamp(50)
+	p.receipt("chain", "ci/x", answered, 3, version, 103)
+	p.receipt("chain", "ci/x", marked, 6, version, 103)
+	p.receipt("chain-newer", "ci/y", answered, 4, time.Time{}, 0)
+	p.receipt("chain-newer", "ci/y", marked, 7, time.Time{}, 0)
+	if got := p.unread(); got != "chain@5 chain@6 chain-newer@5 chain-newer@6" {
+		t.Fatalf("before the answers the receipts read unread as %q", got)
+	}
+	p.read("ci/x", answered, 3, testStatus{p.sha, "ci/x", "success", 103, version, botA})
+	p.read("ci/y", answered, 4, testStatus{p.sha, "ci/y", "success", 90, stamp(40), botA})
+	if got, marks := p.unread(), p.marked(); got != "" || marks != "chain@6 chain-newer@6" {
+		t.Fatalf("after the answers the unread receipts are %q and the marked %q; want none unread and both replaced rows marked", got, marks)
+	}
+	p.exec(`delete from ci_receipt_debts where stream_epoch = $1`, answered)
+	if got := p.unread(); got != "" {
+		t.Fatalf("once the answered rows are gone the unread receipts are %q, want none", got)
+	}
+	p.receipt("chain", "ci/x", later, 2, version, 103)
+	p.receipt("chain-newer", "ci/y", later, 3, stamp(50), 104)
+	if got, marks := p.unread(), p.marked(); got != "chain-newer@7" || marks != "chain@6 chain@7 chain-newer@6" {
+		t.Errorf("the redeliveries into a third incarnation left unread %q and marked %q; want chain@7 stored settled, "+
+			"and chain-newer@7, whose status 104 is newer than the status 90 its answer proved, owed", got, marks)
+	}
+}
+
+// A versionless receipt row that an answer in another copy stream incarnation marked keeps the mark
+// when a second receipt names a status version that answer proves, and loses it, reading unread
+// again, when the answer proved only an older status, while the answered row still stands.
+// Mutants: neither learnReceipt nor the trigger ci_receipt_debts_unsettle takes the mark back
+// (learn-unproved@6 stays marked and covered; fails).
+func TestALearnedVersionKeepsOnlyTheMarkItsAnswerProves(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	p := newDeliverySettlement(t, pool, strings.Repeat("b", 40))
+	answered, marked := testEpoch+5, testEpoch+6
+	p.receipt("learn-proved", "ci/p", answered, 3, time.Time{}, 0)
+	p.receipt("learn-proved", "ci/p", marked, 6, time.Time{}, 0)
+	p.receipt("learn-unproved", "ci/u", answered, 3, time.Time{}, 0)
+	p.receipt("learn-unproved", "ci/u", marked, 6, time.Time{}, 0)
+	p.read("ci/p", answered, 3, testStatus{p.sha, "ci/p", "success", 103, stamp(50), botA})
+	p.read("ci/u", answered, 3, testStatus{p.sha, "ci/u", "success", 90, stamp(40), botA})
+	if got, marks := p.unread(), p.marked(); got != "" || marks != "learn-proved@6 learn-unproved@6" {
+		t.Fatalf("after the answers the unread receipts are %q and the marked %q; want none unread and both replaced rows marked", got, marks)
+	}
+	p.receipt("learn-proved", "ci/p", marked, 6, stamp(50), 103)
+	p.receipt("learn-unproved", "ci/u", marked, 6, stamp(50), 103)
+	if got, marks := p.unread(), p.marked(); got != "learn-unproved@6" || marks != "learn-proved@6" {
+		t.Errorf("after both rows learned status 103 the unread receipts are %q and the marked %q; want learn-proved@6 still marked "+
+			"(its answer held status 103) and learn-unproved@6 unmarked and unread (its answer held only status 90)", got, marks)
+	}
+}
+
+// The trigger ci_receipt_debts_settle marks, after the statement, the rows of a deleted answered
+// row's delivery that the statement leaves, also where one statement deletes several rows of that
+// delivery, and only rows whose status version the deleted row's answer proves, of that delivery alone.
+// Mutants: the trigger runs before the delete (the statement fails, since the trigger changed a row
+// it then deletes; fails).
+func TestADeleteOfSeveralRowsOfADeliveryMarksTheRowsItLeaves(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	p := newDeliverySettlement(t, pool, strings.Repeat("c", 40))
+	insert := func(delivery string, epoch, answered int64, created time.Time, id int64, answeredAt *time.Time, answeredID *int64) {
+		t.Helper()
+		p.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, answered_through, status_created_at, status_id, answered_status_created_at, answered_status_id, raw_stream)
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, $2, $3, 4, now(), $4, $5, $6, $7, $8, $9)`,
+			p.sha, delivery, testEpoch+epoch, answered, created, id, answeredAt, answeredID, cievidence.CopiesStream)
+	}
+	proved, provedID := stamp(50), int64(103)
+	insert("whole", 1, 4, proved, 103, &proved, &provedID)
+	insert("whole", 2, 0, proved, 103, nil, nil)
+	insert("whole", 3, 0, proved, 103, nil, nil)
+	insert("whole", 4, 0, stamp(60), 104, nil, nil)
+	insert("bystander", 3, 0, proved, 103, nil, nil)
+	if marks := p.marked(); marks != "" {
+		t.Fatalf("rows read marked before any delete: %q", marks)
+	}
+	if _, err := pool.Exec(t.Context(), `delete from ci_receipt_debts where delivery_guid = 'whole' and stream_epoch in ($1, $2)`,
+		testEpoch+1, testEpoch+2); err != nil {
+		t.Fatalf("one statement that deletes the answered row and a sibling of its delivery: %v", err)
+	}
+	if got, marks := p.unread(), p.marked(); marks != "whole@3" || got != "bystander@3 whole@4" {
+		t.Errorf("after the delete the marked rows are %q and the unread %q; want whole@3 marked alone, "+
+			"whole@4 (a newer status than the answer proved) and the bystander unread", marks, got)
+	}
+}
+
+// The status backfill's paging set (ReadStatusBackfillContexts) keeps #13897's set where a row is
+// settled only by its mark: the delivery's answered row is deleted, the trigger marks the row that
+// stays, the served head shows the context, and the paging set still leaves it out, as #13897's
+// view left out the unread row, so the backfill pages no further for it.
+// Mutants: the paging set reads the mark (ci/held is wanted; fails).
+func TestTheBackfillPagingSetLeavesOutAContextOnlyAMarkSettles(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	p := newDeliverySettlement(t, pool, strings.Repeat("e", 40))
+	applyEach(t, pool, testStatus{p.sha, "ci/held", "success", 201, stamp(10), botA}.delivery(t, p.seq.take()),
+		testStatus{p.sha, "ci/free", "success", 202, stamp(10), botA}.delivery(t, p.seq.take()),
+		testStatus{p.sha, "ci/owed", "success", 203, stamp(10), botA}.delivery(t, p.seq.take()))
+	for _, row := range []struct {
+		delivery, context string
+		epoch, answered   int64
+	}{{"held-delivery", "ci/held", 1, 4}, {"held-delivery", "ci/held", 2, 0}, {"owed-delivery", "ci/owed", 2, 0}} {
+		p.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, answered_through, raw_stream)
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, $2, 0, $3, $4, 4, now(), $5, $6)`,
+			p.sha, row.context, row.delivery, testEpoch+row.epoch, row.answered, cievidence.CopiesStream)
+	}
+	wanted := func(when string, marks string) {
+		t.Helper()
+		if got := p.marked(); got != marks {
+			t.Fatalf("%s: marked %q, want %q", when, got, marks)
+		}
+		head := readHead(t, pool, testRepo, p.sha)
+		if len(statusesOf(head, "ci/held")) != 1 || len(statusesOf(head, "ci/owed")) != 0 {
+			t.Fatalf("%s: the served head shows ci/held %v and ci/owed %v; want ci/held served and ci/owed held", when,
+				statusesOf(head, "ci/held"), statusesOf(head, "ci/owed"))
+		}
+		want, err := ReadStatusBackfillContexts(ctx, pool, testRepo, p.sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !want["ci/free"] || want["ci/held"] || want["ci/owed"] {
+			t.Errorf("%s the backfill's paging set is %v; want ci/free alone, as #13897's view leaves ci/held and ci/owed out", when, want)
+		}
+	}
+	wanted("while the answered row stands", "")
+	p.exec(`delete from ci_receipt_debts where delivery_guid = 'held-delivery' and stream_epoch = $1`, testEpoch+1)
+	wanted("once only the mark settles the delivery", "held-delivery@2")
+}
