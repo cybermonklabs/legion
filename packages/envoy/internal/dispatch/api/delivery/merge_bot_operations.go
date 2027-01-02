@@ -56,10 +56,10 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	if err != nil {
 		return nil, err
 	}
-	if core.LegionPublisher(caller) && (in.Repo != LegionPublisherStagingRepo || in.By != LegionPublisherStagingBy) {
+	if publisherReadsOtherStagings(caller, in.Repo, in.By) {
 		return nil, apicode.Refuse(apicode.ReadOnlyToken, "%s", s.PublisherRefusal)
 	}
-	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInpu
 	if err != nil {
 		return nil, err
 	}
-	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 	if err != nil {
 		return nil, err
 	}
-	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
 	if err != nil {
 		return nil, err
 	}
@@ -200,11 +200,11 @@ func (s *Server) mergeBotRecordRepo(raw string) (string, error) {
 	return owner + "/" + name, nil
 }
 
-func (s *Server) mergeBotRecordDay(in *mergebotops.DayInput) (repo string, day time.Time, err error) {
+func (s *Server) mergeBotRecordDay(rawRepo, rawDay string) (repo string, day time.Time, err error) {
 	if s.Deps.MergeBot == nil {
 		return "", time.Time{}, apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
 	}
-	repo, day, refused := mergeBotDayOf(in.Repo, in.Day)
+	repo, day, refused := mergeBotDayOf(rawRepo, rawDay)
 	if refused != nil {
 		return "", time.Time{}, refused
 	}
