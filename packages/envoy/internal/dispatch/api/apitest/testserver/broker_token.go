@@ -124,9 +124,9 @@ func (r *BrokerTokenRig) DaemonOf(t *testing.T, project string) func(method, pat
 }
 
 // DesignGatesRequest publishes the design gates of an issue as the Legion daemon of its project.
-func (r *BrokerTokenRig) DesignGatesRequest(t *testing.T, issue string, body any) *http.Request {
+func (r *BrokerTokenRig) DesignGatesRequest(t *testing.T, issue string, gates any) *http.Request {
 	t.Helper()
-	return r.DaemonOf(t, core.LegionProjectOfForTest(issue))(http.MethodPut, "/api/v1/issues/"+issue+"/design-gates", body)
+	return r.DaemonOf(t, core.LegionProjectOfForTest(issue))(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"design_gates": gates})
 }
 
 func (r *BrokerTokenRig) Agent(t *testing.T, session, person, token string) apitest.Sender {

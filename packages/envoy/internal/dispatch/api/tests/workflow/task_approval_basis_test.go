@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,15 +22,10 @@ func TestTaskDraftKeepsStandingSourceApproval(t *testing.T) {
 	approved := apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
 	publish := func(open bool) {
 		t.Helper()
-		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v1/issues/" + rig.Issue.Key + "/design-gates"}})
-		request := rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
-			"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
-			"open":  open,
-		}}, "")
-		published := apitest.DecodeBody[issues.IssueDesignGatesForTest](t, apitest.WantStatus(t, "publish the daemon's gate display", rig.Serve(request), http.StatusOK))
-		if published.Open == nil || *published.Open != open {
-			t.Fatalf("expected gate display open=%t, got %+v", open, published)
-		}
+		apitest.WantStatus(t, "publish the daemon's gate display", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
+			"design_gates":      []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
+			"design_gates_open": open,
+		}), http.StatusOK)
 	}
 	publish(true)
 	team := uuid.NewString()

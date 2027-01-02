@@ -164,7 +164,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 		ask("the spec sent back", post, v+"/artifacts/{id}/reviews", v+"/artifacts/"+spec+"/reviews", map[string]any{"state": "changes_requested", "reason": "More of it." + cite})
 		if first {
 			ask("the spec's first version reviewed", post, v+"/artifacts/{id}/versions/{number}/reviews", v+"/artifacts/"+spec+"/versions/1/reviews", map[string]any{"state": "changes_requested", "reason": "More of it." + cite})
-			ask("the design gates", put, v+"/issues/{key}/design-gates", on+"/design-gates", map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": spec}}})
 			ask("the spec turned into a premortem", post, v+"/issues/{key}/artifacts/{slug}/premortem-convert", on+"/artifacts/spec/premortem-convert", map[string]any{"prevented_by": []any{}, "dry_run": true})
 		} else {
 			ask("the parent's approval of the visible issue", post, v+"/issues/{key}/parent-approvals", on+"/parent-approvals", map[string]any{"spec_version": 1})

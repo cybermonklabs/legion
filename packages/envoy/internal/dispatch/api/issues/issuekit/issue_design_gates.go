@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,21 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type DesignGatePublication struct {
-	By          model.Actor `json:"-" dispatch:"private"`
-	TellsOpen   bool        `json:"-" dispatch:"private"`
-	Open        *bool       `json:"-" dispatch:"private"`
-	OpenPresent bool        `json:"-" dispatch:"private"`
-}
-
-func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core.IssueDesignGate, publication DesignGatePublication) (*time.Time, *bool, []string, error) {
+func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core.IssueDesignGate, sent *core.GatesOpen, by model.Actor) ([]string, error) {
 	found, err := legionkit.ReadDesignGateRecord(ctx, tx, issue)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	left := legionkit.DesignGateRecord{Gates: gates, Open: found.Open, OpenPresent: found.OpenPresent}
-	if publication.TellsOpen {
-		left.Open, left.OpenPresent = publication.Open, publication.OpenPresent
+	if sent != nil {
+		left.Open, left.OpenPresent = sent.Open, true
 	}
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
@@ -44,11 +36,11 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	if _, err := tx.Exec(ctx, `
 		delete from design_gates where issue = $1 and not (step = any($2::text[]))
 	`, issue, steps); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	by, err := core.EncodeJSON(publication.By)
+	publishedBy, err := core.EncodeJSON(by)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	args := []any{issue}
 	var writes []string
@@ -71,30 +63,27 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	}
 	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
 	onConflict := `issue=design_gate_publications.issue`
-	if publication.TellsOpen {
+	if sent != nil {
 		onConflict = `published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`
 	}
 	statement := with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
 		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
-		on conflict(issue) do update set ` + onConflict + `
-		returning published_at, open`
-	args = append(args, left.Open, left.OpenPresent, by)
-	var publishedAt time.Time
-	var open *bool
-	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
-		return nil, nil, nil, err
+		on conflict(issue) do update set ` + onConflict
+	args = append(args, left.Open, left.OpenPresent, publishedBy)
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return nil, err
 	}
 	scopeChanged, err := legionkit.TaskApprovalGateScopeChanged(ctx, tx, issue, found.Gates, gates)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	var moved []string
 	if scopeChanged {
 		if moved, err = workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 	}
-	return &publishedAt, open, moved, nil
+	return moved, nil
 }
 
 // DesignGateTaskChanges are the events a design-gate write appends for the slots whose readiness it moved

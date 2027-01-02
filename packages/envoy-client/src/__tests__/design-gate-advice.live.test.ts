@@ -69,8 +69,9 @@ describe.skipIf(!dispatchStackEnabled)(
     const publishGates = async (issue: string, gates: readonly PublishedGate[]): Promise<void> => {
       if (stack === undefined || daemons === undefined) throw new Error("no stack is running");
       const project = issue.slice(0, issue.indexOf("-"));
-      const route = `/api/v1/issues/${issue}/design-gates`;
-      await daemons.request(stack.url, project, "PUT", route, { gates });
+      await daemons.request(stack.url, project, "PATCH", `/api/v2/issues/${issue}`, {
+        design_gates: gates,
+      });
     };
 
     beforeAll(async () => {

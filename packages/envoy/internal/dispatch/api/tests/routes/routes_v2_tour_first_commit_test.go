@@ -412,13 +412,6 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			return tour, firstCommitSend(sends[name](t, tour), agent)
 		}
 	}
-	byItsDaemon := func(name string) prepare {
-		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
-			send := sends[name](t, tour)
-			project, _, _ := strings.Cut(strings.Split(send.Target, "/")[4], "-")
-			return tour, firstCommitSend(send, testserver.OutageByItsDaemon(t, tour, project, nil).As)
-		}
-	}
 	onAnAnsweredComment := func(target string, body func(project, now string) map[string]any) prepare {
 		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			made := tour.Issue(t)
@@ -486,9 +479,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 					return sending
 				}}
 		},
-		"PUT /api/v1/issues/{key}/design-gates": byItsDaemon("PUT /api/v1/issues/{key}/design-gates"),
-		"PUT /api/v1/settings/delivery":         onDeliverySettings("/api/v1/settings/delivery"),
-		"PUT /api/v2/settings/delivery":         onDeliverySettings("/api/v2/settings/delivery"),
+		"PUT /api/v1/settings/delivery": onDeliverySettings("/api/v1/settings/delivery"),
+		"PUT /api/v2/settings/delivery": onDeliverySettings("/api/v2/settings/delivery"),
 	}
 	maps.Copy(writes, firstCommitsBesideTheTour())
 	return writes

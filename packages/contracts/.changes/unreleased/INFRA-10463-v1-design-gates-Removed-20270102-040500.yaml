@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has `PUT /api/v1/issues/{key}/design-gates`, which answers `410 API_V1_ENDED`.
+  - Its schemas `IssueDesignGates` and `IssueDesignGatesInput` are gone, and `@legion/contracts` no longer exports their types. `PatchIssueV2Input`, from `@legion/contracts/dispatch-api-v2`, has the same facts in `design_gates` and `design_gates_open`.
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-10463

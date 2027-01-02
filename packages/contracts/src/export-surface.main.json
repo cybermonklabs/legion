@@ -396,8 +396,6 @@
     "IssueDeployedEventPayload": "type",
     "IssueDeployedEventPayloadSchema": "schema:strict",
     "IssueDesignGate": "type",
-    "IssueDesignGates": "type",
-    "IssueDesignGatesInput": "type",
     "IssueDetails": "type",
     "IssueDuplicateError": "type",
     "IssueEventChanges": "type",
