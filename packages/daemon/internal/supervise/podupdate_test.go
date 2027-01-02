@@ -205,7 +205,7 @@ func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenItsRepairLands(t *testing.
 	}
 }
 
-func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenARetirementLandsIt(t *testing.T) {
+func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenALaterWriteLandsIt(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateReady)
 	h := newHarnessOf(t, restored)
@@ -215,14 +215,15 @@ func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenARetirementLandsIt(t *test
 
 	writeError := brokenConnection()
 	h.store.fail("PutClaim", writeError)
-	h.store.fail("PutClaimAndDelivery", writeError)
 	if err := h.handle(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons}); !errors.Is(err, writeError) {
 		t.Fatalf("the round's opening answered %v, want its claim write's error", err)
 	}
 	wakes.wantWakes(t, 0, "after the store failed to write the round,")
 	h.store.fail("PutClaim", nil)
-	h.store.fail("PutClaimAndDelivery", nil)
-	wakes.wantWakes(t, 1, "after the retirement wrote the claim that holds the round,")
+	if err := h.m.EntryGiven(h.ctx, restored.Role, h.claim().GivenEntry+1); err != nil {
+		t.Fatalf("the later claim write of a given entry = %v, want it made", err)
+	}
+	wakes.wantWakes(t, 1, "after a later write stored the claim that holds the round,")
 }
 
 func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T) {

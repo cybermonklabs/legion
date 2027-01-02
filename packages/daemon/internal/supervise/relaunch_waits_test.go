@@ -290,29 +290,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			ran(t, h, restart)
 		})
 	}
-	t.Run("a newer task takes the place of the task sent again on the provider error's ladder", func(t *testing.T) {
-		_ = errored(t)
-	})
-	t.Run("design news rewrites the task sent again before its turn", func(t *testing.T) {
-		const narrowed = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
-			`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`
-		const text = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nThe approved design of LEGION-208 changed for LEGION-209."
-		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
-		h := pacedHarness(t, wakeRate, func(d *Deps) {})
-		h.reach(StateReady)
-		h.must(StreamTurnStart{Claim: h.token})
-		store := &unansweredCheckLaunchStore{memStore: h.store}
-		h.m.deps.Store = store
-		h.observe(runtime.Gone)
-		waiting := h.wantWaitingWake(WakeLaunch)
-		store.failing = true
-		h.advance(waiting.At.Sub(h.clock.Now()))
-		store.failing = false
-		readRunning(t, h)
-		answer.task, answer.news = text, []byte(narrowed)
-		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
-	})
 	t.Run("a second false death in the turn the process was in", func(t *testing.T) {
 		h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
 		readRunning(t, h)

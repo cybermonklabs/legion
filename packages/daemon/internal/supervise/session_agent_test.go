@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -142,16 +141,14 @@ func TestCodexReplacementAgentKeepsItsNewHomeAcrossSupervisorRestart(t *testing.
 		if err != nil || home != "/claim/8" {
 			t.Fatalf("launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
 		}
-		for _, want := range []string{
-			"LEGION_CODEX_FRESH_GENERATION=8",
-			"LEGION_CODEX_RESUME_MARKER=",
-			"LEGION_CODEX_THREAD_FILE=/claim/8/thread-" + strconv.FormatUint(spec.Generation, 10) + ".json",
-		} {
+		if spec.CodexFreshGeneration != 8 || spec.ResumeSessionFile != "" || spec.ResumeSessionID != "" {
+			t.Fatalf("launch generation %d is fresh from generation %d and resumes %q (%q), want a fresh session from generation 8 that resumes nothing",
+				spec.Generation, spec.CodexFreshGeneration, spec.ResumeSessionID, spec.ResumeSessionFile)
 		}
 	}
 }
 
-func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
+func TestASessionLeftOnAHeldNameRecordsWhetherItWasAnotherAgents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -177,18 +174,14 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 				t.Fatalf("the claim of agent %q records the abandoned session %+v, want %q left behind as %s's, another agent's = %v",
 					got.SessionAgent, got.Abandoned, session, stepAgentA, tc.another)
 			}
-			h.registerFresh()
-
-			if tc.another {
-				for _, want := range []string{"You are a new agent on this step", strconv.Quote(session), "legion/LEGION-209", "dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
-				}
-			} else {
+			if stored := h.store.load(h.token).Abandoned; stored.Session != session || stored.Agent != stepAgentA {
+				t.Fatalf("the store records the abandoned session %+v, want %q left behind as %s's", stored, session, stepAgentA)
 			}
 		})
 	}
 }
 
-func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
+func TestANewAgentIsNotGivenAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	t.Parallel()
 	c := byIDClaim(StateQueued, 3)
 	c.SessionAgent = stepAgentA
@@ -220,8 +213,6 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 		t.Fatalf("the claim records the agent %q of its session and the lost session %+v; want %s's, and %s lost as %s's, another agent's",
 			got.SessionAgent, got.Abandoned, keyAgentB, idSession, stepAgentA)
 	}
-	r.registerFresh()
-
 }
 
 func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
@@ -385,9 +376,10 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			wantRow:  wantHandOverToB,
 		},
 		{
-			name: "a start for another agent carries the ended work, the refused-turn run and the resume mark whole",
+			name: "a start for another agent marks the ended work told and clears the turn outcomes, the session run and the resume mark",
 			claim: func() Claim {
 				c := releasedOfA()
+				c.EndedWork, c.TurnOutcomes, c.SessionRun = endedTells, []TurnOutcome{{Generation: 1, Sequence: 1, Refused: true, Message: "overloaded"}}, SessionRun{Ends: 1}
 				c.AgentResumeGeneration = 5
 				return c
 			},
@@ -395,7 +387,7 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			relaunch: probeRelaunch,
 			wantRow: func(t *testing.T, s Claim) {
 				if !s.EndedWork.Told || len(s.TurnOutcomes) != 0 || s.SessionRun.Ends != 0 || s.AgentResumeGeneration != 0 {
-					t.Fatalf("the row tells %t, keeps provider errors, %d turns, a session run ending %d launches and resume mark %d; want %s told nothing of %s's work and its session's records cleared",
+					t.Fatalf("the row tells %t, keeps %d turns, a session run ending %d launches and resume mark %d; want %s told nothing of %s's work and its session's records cleared",
 						s.EndedWork.Told, len(s.TurnOutcomes), s.SessionRun.Ends, s.AgentResumeGeneration, keyAgentB, stepAgentA)
 				}
 			},
