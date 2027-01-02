@@ -101,7 +101,6 @@ func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 var retiredControllerNoticeKinds = []NoticeKind{
 	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
 	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
-	TreeStalledNotice,
 }
 
 // RetiredNoticeOf names the kind of a queued notice that an earlier release wrote and this one settles
