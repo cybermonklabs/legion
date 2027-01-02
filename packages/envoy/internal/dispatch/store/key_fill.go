@@ -442,12 +442,17 @@ func endKeyFillStep(step string) string {
 }
 
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
-// batch walks over them again.
+// the table left the key fill, its name is a view now, or a migration dropped it. It also takes the rows of such a table out
+// of waits_for, because no batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
 		if table.Leaving != "" || table.View {
+			leaving = append(leaving, name)
+		}
+	}
+	for name := range droppedTables {
+		if _, walked := classes[name]; !walked {
 			leaving = append(leaving, name)
 		}
 	}

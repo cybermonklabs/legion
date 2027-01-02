@@ -428,6 +428,7 @@ The migration before the drop sets both to one time, and inserts the row where t
 Without it, the fill of a server that still lists the table misses it at each try, and stops.
 A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
 The migration does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
+The table's entry moves from `RowSecurityClasses` to `droppedTables`, because the key fill ends the row of each table there again where a restore has opened it (`endStepsOfLeavingTables`).
 Both migrations may run while the fill runs, except while it is inside the table's own step: there it can miss the table once, and it passes over the step at the next try, a second later.
 If its server ends within that second, the fill stays paused with a stop that names SQLSTATE 42P01.
 No row is lost, and `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
@@ -439,9 +440,9 @@ Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, a
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
-Its row in `key_fills` stays, as ended, until the rollback floor is a release that walks the table no more.
-A server of an older release adds a missing row again, at its start or when its fill reaches the step, and its fill then tries the dropped table and stops with SQLSTATE 42P01.
-Once no such release can run, a migration deletes the row, because nothing would end it once a restore had opened it again.
+Its row in `key_fills` stays, as ended, until the rollback floor is a release that walks the table no more, and a later migration deletes it.
+Without the row, a server of an older release adds it again, at its start or when its fill reaches the step, and its fill then tries the dropped table and stops with SQLSTATE 42P01.
+While the row stays, the key fill ends it again wherever a restore has opened it, because `droppedTables` names the table.
 The release that drops the table moves its entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
 Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
