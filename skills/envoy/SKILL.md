@@ -80,10 +80,11 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
-1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
+In a subagent, read `skill://envoy/references/subagents.md` before step 1: ending your turn ends your run.
+
+1. **Subscribe before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI), and `notifications.github.<owner>.<repo>.pr.<n>` for a merge.
    If you need to learn which checks are required, read GitHub once.
-2. **Wait for the head's result.** In a subagent, ending your turn ends your run: read `skill://envoy/references/subagents.md` before you wait.
-   In any other session, if checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
+2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).
    Envoy waits for recorded checks to finish. It also requires `ENVOY_CI_DEBOUNCE` (normally 5 seconds) without a check event. You do not need `ci.workflow_job` events.
    Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
