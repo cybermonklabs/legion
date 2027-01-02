@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
 			"and its use are stored, without waiting for the model. The initial read has state defining; GET " +
 			"/definitions/{id} streams its draft and reads its final result (defined or failed). " +
-			"The selections the ask's own text holds also send the session that asked it one " +
+			"The selections the ask's own text holds also send the agent that opened it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
 			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of " +

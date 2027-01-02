@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"commits, a related-item check searches the document's project for the question and waits at most 5 seconds; " +
 			"the advice's suggestions say whether it found related items (outcome, with the reason in missing when not " +
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
-			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
+			"ASK_KIND_INPUT for an ask it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
 		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		Recovery:   core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),

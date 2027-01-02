@@ -64,7 +64,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
-	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
+	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):                 "Agent",
 	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
@@ -74,7 +74,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
-	reflect.TypeOf(conversations.ReplyRead{}):            "MessageReplyResult",
+	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
@@ -88,6 +88,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.MentionRead{}):              "CommentMentionRead",
 	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
@@ -246,11 +247,11 @@ var (
 	}
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
-		"description": "an issue priority, P0 to P3. " +
-			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+		"description": "an issue priority level, P0 to P3. " +
+			"Board rank orders admission, the merge window and the next issue. Priority level does not. " +
 			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
 			"and P0 work uses the high model-gateway class. " +
-			"A holder's resolved priority decides which cap counts it and which gateway class it gets.",
+			"A holder's resolved priority level decides which cap counts it and which gateway class it gets.",
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",

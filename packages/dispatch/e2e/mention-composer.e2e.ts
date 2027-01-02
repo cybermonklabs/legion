@@ -108,7 +108,14 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
       body: "[@role-x](dispatch://role/role-x)",
       delivery: "btw",
     });
-    await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
+    await expect
+      .poll(async () =>
+        (await getSentMessages()).map((sent) => {
+          const { delivery } = JSON.parse(String(sent.payload)) as { delivery: { mode: string } };
+          return { mode: delivery.mode, session: sent.target_session };
+        })
+      )
+      .toEqual([{ mode: "btw", session: "planner" }]);
 
     await page
       .getByRole("form", { name: "Comment composer" })
@@ -569,9 +576,13 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   await setSessionSendStatus("planner", 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply behavior" });
-  const parent = await createComment(issue.key, {
-    body: "Parent",
-    delivery: "steer",
+  const parent = await createComment(
+    issue.key,
+    { body: "Parent" },
+    { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
+  );
+  const named = await createComment(issue.key, {
+    body: "Take a look",
     mentions: [{ target: "session:planner" }],
   });
   const alice = await asUser(browser, "alice");
@@ -579,11 +590,8 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: "Parent" });
-    await card.getByRole("button", { name: "Reply" }).click();
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+    await turns.filter({ hasText: "Parent" }).getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
     await expect(composer.getByLabel("Comment")).toHaveValue(
       "[@Planner](dispatch://agent/planner) "
@@ -596,9 +604,12 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
     const retry = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/comments/${parent.id}/deliveries`)
+        candidate.url().endsWith(`/api/v1/comments/${named.id}/deliveries`)
     );
-    await card.getByRole("button", { name: "Retry" }).click();
+    await turns
+      .filter({ hasText: "Take a look" })
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
     expect((await retry).request().postDataJSON()).toEqual({
       delivery: "steer",
       target: "session:planner",
@@ -629,17 +640,22 @@ test("a Retry of a delivered mention reaches the session again", async ({ browse
   await expect
     .poll(attempts, { message: "the Retry's attempt was not recorded sent", timeout: 0 })
     .toEqual([first, { attempt: 2, duplicate: false, state: "sent" }]);
+  const key = `${comment.id}:session:planner:steer`;
   await expect
     .poll(() => getSentMessages())
-    .toMatchObject([{ target_session: "planner" }, { target_session: "planner" }]);
+    .toMatchObject([
+      { idempotency_key: key, target_session: "planner" },
+      { idempotency_key: `${key}:2`, target_session: "planner" },
+    ]);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
+    await expect(deliveries.getByRole("listitem")).toHaveCount(2);
     await expect(deliveries).toContainText("sent");
-    await expect(deliveries).not.toContainText("Already sent by an earlier attempt");
+    await expect(deliveries).not.toContainText("Already sent");
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();

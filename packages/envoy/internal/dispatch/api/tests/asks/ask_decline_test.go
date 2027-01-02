@@ -124,7 +124,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	})
 }
 
-const declineWords = "The person chose not to answer this ask. Decide the next step without an answer. Do not open this ask again unless the facts change. Write in your work what you assumed."
+const declineWords = "The person chose not to answer this ask. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed."
 
 func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	t.Parallel()

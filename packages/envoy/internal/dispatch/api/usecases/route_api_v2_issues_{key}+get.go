@@ -58,7 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project's order, or one line for its primary document, with no step, where the project gates none or the " +
 			"issue is a child in its project, with artifact_id and approval null where that document does not exist, and " +
 			"approval in the shape a row of artifacts carries; conversation_nodes, whether its conversation tree (GET " +
-			"/api/v2/issues/{key}/tree?view=conversation) holds a requirement or a check in any state, except one that its own writer withdrew: " +
+			"/api/v2/issues/{key}/tree?view=conversation) holds a statement or a check in any state, except one that its own writer withdrew: " +
 			"posts and asks do not count, and a node the caller cannot see is not counted; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
@@ -70,14 +70,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
 			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +
 			"counted from 1 and length the number of issues in the daemon's waiting line, or null where that line does " +
-			"not name the issue; blocked_by lists the issues that block it in the daemon's order, [] when none, and needs " +
-			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not blocker " +
+			"not name the issue; blocked_by lists the issues that it needs in the daemon's order, [] when none, and needs " +
+			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not needs " +
 			"links; and waiting_on is what the issue waits on from a person, {kind, ask, artifact_id, gate_version, " +
 			"since, answered_at, answered_by}, each member but kind absent where the daemon wrote none. waiting_on is " +
 			"null when there is no wait, and also when what the daemon stored does not decode or names no kind, which " +
 			"Dispatch logs with the issue key. For a caller who does not see every project, blocked_by and needs " +
 			"leave out each issue that they cannot see; place and length in waiting_line count only the issues that " +
-			"they can see; waiting_on is null when the question or the document that it names is one that they " +
+			"they can see; waiting_on is null when the ask or the document that it names is one that they " +
 			"cannot see; and the error of a read that failed is one fixed sentence, which does not give the " +
 			"daemon's error. A project that names no daemon is not refused: its issue answers " +
 			"configured false, state null and read null, whatever rows an earlier daemon left, and its runs_revision. " +

@@ -133,6 +133,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
+  NO_REQUIREMENTS_GAP,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POSSIBLY_DELIVERED_CAUSES,
@@ -600,8 +601,8 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
-// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
-// this window bounds, so the stream, the hosts and the dashboard read one number.
+// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment says which repeats this
+// window drops, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
 
 // DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
@@ -639,6 +640,10 @@ const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
 // session itself. Generated from NO_LIVE_SESSION in packages/contracts so the listener, Dispatch
 // and every reader that keys on the words spell them once.
 const NoLiveSession = ${JSON.stringify(NO_LIVE_SESSION)}
+
+// NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.
+// Generated from NO_REQUIREMENTS_GAP in packages/contracts, which the dispatch command compares with.
+const NoRequirementsGap = ${JSON.stringify(NO_REQUIREMENTS_GAP)}
 
 // DeletedPostDeliveryError is what a delete settles each send of its post still pending with.
 // Generated from DELETED_POST_DELIVERY_ERROR in packages/contracts so the string Dispatch writes
@@ -2517,8 +2522,7 @@ const UnconfirmedCause = ${JSON.stringify(ROLE_SEND_UNCONFIRMED_CAUSE)}
 // confirmed the message in time.
 const UnreadCause = ${JSON.stringify(ROLE_SEND_UNREAD_CAUSE)}
 
-// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient. The
-// dashboard words its retry on the same list.
+// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
 var PossiblyDeliveredCauses = []string{
 ${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("\n")}
 }

@@ -76,7 +76,7 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 	windows, err := dueUndeliveredWindows(ctx, deps, instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the windows of undelivered events due a message", "error", err)
+			slog.Error("dispatch outbox: read the windows of undelivered events due a note", "error", err)
 		}
 		return false, true
 	}
@@ -84,31 +84,31 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		if ctx.Err() != nil || o.pastDeadline(hold) {
 			return false, false
 		}
-		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
+		commentID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
 			ID: window.messageID(), IssueKey: window.issueKey, Body: undeliveredMessage(window),
 		})
 		if err != nil {
 			if lostToContextEnd(ctx, err) {
 				return false, false
 			}
-			slog.Error("dispatch outbox: post the message about events undelivered to a role",
+			slog.Error("dispatch outbox: post the note about events undelivered to a role",
 				"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "error", err)
 			if err := backOffUndeliveredWindow(ctx, deps, instance, window, retry.Delay(window.failures+1)); err != nil {
-				slog.Error("dispatch outbox: back off the message about events undelivered to a role",
+				slog.Error("dispatch outbox: back off the note about events undelivered to a role",
 					"issue_key", window.issueKey, "role", window.role, "error", err)
 			}
 			continue
 		}
 		mark, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		err = markUndeliveredWindowPosted(mark, deps, instance, window, messageID)
+		err = markUndeliveredWindowPosted(mark, deps, instance, window, commentID)
 		cancel()
 		if err != nil {
 			slog.Error("dispatch outbox: mark the events undelivered to a role posted",
-				"issue_key", window.issueKey, "role", window.role, "message_id", messageID, "error", err)
+				"issue_key", window.issueKey, "role", window.role, "comment_id", commentID, "error", err)
 			continue
 		}
-		slog.Info("dispatch outbox: posted the message about events undelivered to a role",
-			"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "message_id", messageID)
+		slog.Info("dispatch outbox: posted the note about events undelivered to a role",
+			"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "comment_id", commentID)
 	}
 	return len(windows) == batchSize, false
 }
@@ -139,12 +139,12 @@ func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) (
 	return windows, nil
 }
 
-func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, messageID string) error {
+func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, commentID string) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = now(), message_id = $3::uuid, next_attempt_at = null
+		update outbox_role_undelivered_notes set posted_at = now(), comment_id = $3::uuid, next_attempt_at = null
 		where event_id = any($1) and role = $2 and posted_at is null
 		  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
-	`, window.eventIDs(), window.role, messageID, instance, publisherHold)
+	`, window.eventIDs(), window.role, commentID, instance, publisherHold)
 	return err
 }
 
@@ -188,7 +188,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 	if len(window.notes) != 1 {
 		count = fmt.Sprintf("%d events", len(window.notes))
 	}
-	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Dispatch kept each event for the role for an hour at a time, and no session took the role:\n",
+	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Dispatch kept each event for the role for an hour at a time, and no agent took the role:\n",
 		count, window.role)
 	first := 1
 	for _, list := range lists {
@@ -201,7 +201,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 		}
 		first += len(list)
 	}
-	fmt.Fprintf(&body, "\nEach event has a role.undelivered record in this issue's history. To deliver one, find the session that should hold role `%s`, then send it the work again.",
+	fmt.Fprintf(&body, "\nEach event has a role.undelivered record in this issue's history. To deliver one, find the agent that should hold role `%s`, then send it the work again.",
 		window.role)
 	return body.String()
 }
@@ -228,7 +228,7 @@ func undeliveredNoteLine(note undeliveredNote) string {
 	if note.reason == model.RoleUndeliveredCopyGone {
 		fmt.Fprintf(&line, ": kept %s, and Envoy no longer held the copy to keep it again\n", keeps)
 	} else {
-		fmt.Fprintf(&line, ": kept %s, and no session took it\n", keeps)
+		fmt.Fprintf(&line, ": kept %s, and no agent took it\n", keeps)
 	}
 	return line.String()
 }

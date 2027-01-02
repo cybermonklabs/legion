@@ -14,8 +14,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/coverage"),
-		Description: "What each requirement of the issue's spec lacks. " +
-			"A requirement is a `requirement` block of the spec; requirements lists them in document " +
+		Description: "What each statement of the issue's spec lacks. " +
+			"A statement is a `requirement` block of the spec; requirements lists them in document " +
 			"order, each with its reference, its words - a link's text, never its target, and each dispatch:// address " +
 			"as written - and how many `check` and " +
 			"`plan_task` blocks of any document of the issue or of any descendant issue, at any status, name it in " +

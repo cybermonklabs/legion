@@ -383,7 +383,7 @@ const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
   agents: "No thread between agents on this issue.",
   all: "No threads on this issue yet.",
   mine: "You have not written in a thread of this issue.",
-  waiting: "No unread reply is waiting on you.",
+  waiting: "Nothing on this issue is waiting on you.",
 };
 
 function emptyWords(view: ThreadsView, more: boolean): string {
@@ -633,7 +633,7 @@ function ThreadsOfIssue({
     opened?.kind === "missing" && record !== undefined ? rowsSeen.current.get(record) : undefined;
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
-    itemQuery: threadsItemQuery(issueKey),
+    itemQuery: threadsItemQuery,
     lists: issueThreadLists(issueKey),
   });
   const closedOf = (row: ThreadsRow) =>

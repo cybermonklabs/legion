@@ -101,7 +101,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	}
 	start := asks.NewRewriting{AskedBy: who, Original: rewrite.Original, Instructions: asked.Instructions, Bound: a.Reads.RewriteBound}
 	if run.Waiting != nil {
-		start.Question = &run.Waiting.Message
+		start.Question = &run.Waiting.Post
 	}
 	run.Started, err = run.Start(ctx, tx, start)
 	if errors.Is(err, asks.ErrNone) {

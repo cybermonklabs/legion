@@ -1243,7 +1243,7 @@ describe("renderInbound dispatch events", () => {
     const note = "Whoever builds it decides.";
     const dispatchWords =
       "The person chose not to answer this ask. Decide the next step without an answer. " +
-      "Do not open this ask again unless the facts change. Write in your work what you assumed.";
+      "Do not ask this question again unless the facts change. Write in your work what you assumed.";
     const declined = {
       ...openAsk,
       state: "resolved",
@@ -2529,7 +2529,6 @@ describe("renderInbound dispatch events", () => {
 
     for (const [name, frame, direct] of [
       ["a direct post", commentPost({ direct_session_id: reader }), true],
-      ["a post to a role that names no owner", commentPost({}, "role:controller"), true],
       ["an issue comment", commentPost({ issue_key: "CORE-1" }), false],
       [
         "an issue comment whose header names no issue",

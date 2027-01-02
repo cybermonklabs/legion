@@ -83,13 +83,16 @@ var (
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
-	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	DirectThreadOfAnotherSession = Condition{"direct conversation read as an agent outside it"}
+	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
+	// document owns.
+	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (
-	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
+	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the agent"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
 	AcceptOfAgentWrittenMessage  = Condition{"accept of a message an agent wrote for its person"}
 	AcceptOfOtherMode            = Condition{"accept of a message sent neither as a Send nor as an Aside"}
@@ -99,6 +102,7 @@ var (
 	AcceptOfAttemptAnotherAsked  = Condition{"accept of an attempt another than the author requested"}
 	AcceptOfFailedAttempt        = Condition{"accept of a failed attempt"}
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
+	AcceptOfWithdrawnAttempt     = Condition{"accept of an attempt a stop withdrew"}
 )
 
 var (
@@ -116,7 +120,7 @@ var (
 	// CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
 	CorrectionOfDirectMessage = Condition{"correction of a direct message"}
 	// BroadcastReachesNobody is a broadcast none of whose sessions can take it.
-	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
+	BroadcastReachesNobody = Condition{"broadcast reaches no agent"}
 )
 
 var (
@@ -131,11 +135,4 @@ var (
 	AcceptRefused = Condition{"accept refused"}
 )
 
-var (
-	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
-	// names a post a later build wrote with no message side.
-	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
-	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
-	// a comment with no issue and no document, which this build holds as no message.
-	PostOfALaterBuild = Condition{"direct post of a later build"}
-)
+var ()

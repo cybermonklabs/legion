@@ -270,7 +270,7 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row's words; after the last, the first again |
+| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
 | `Escape` | From a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |

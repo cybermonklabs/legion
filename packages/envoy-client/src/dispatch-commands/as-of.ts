@@ -121,7 +121,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "/items/*/thread": "the threads",
   "/counts/asks_waiting": "the waiting ask count",
   "/counts/threads_unread": "the unread thread count",
-  "/counts/needs_you": `the count of ${DISPATCH_NAMES.asks_waiting_on_you}`,
+  "/counts/needs_you": `the count of ${DISPATCH_NAMES.waiting_on_you}`,
   "/counts/by_type": "the counts by type",
   priority_rank: "the priority rank of each entry",
   "/token": "the document token",

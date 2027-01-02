@@ -27,7 +27,7 @@ type AdviceDeclinedAsk struct {
 
 type WriteAdvice struct {
 	IssueStatus             string      `json:"issue_status" closedset:"issue_status"`
-	SessionWritesSinceHuman *int        `json:"session_writes_since_human,omitempty" description:"Counts the caller's messages, comments and asks on this issue since the last event by a person or the last reminder for this session on this issue, whichever came later. A count of 100 means 100 or more. The count excludes merge train acceptance records. A merge train acceptance record omits this field."`
+	SessionWritesSinceHuman *int        `json:"session_writes_since_human,omitempty" description:"Counts the caller's messages, comments and asks on this issue since the last event by a person or the last reminder for this agent on this issue, whichever came later. A count of 100 means 100 or more. The count excludes merge train acceptance records. A merge train acceptance record omits this field."`
 	YourOpenAsks            []AdviceAsk `json:"your_open_asks"`
 	LegionManagedStatus     *bool       `json:"legion_managed_status,omitempty"`
 	*DocumentBlocks
@@ -116,6 +116,16 @@ func (response advised) MarshalJSON() ([]byte, error) {
 		key = "," + key
 	}
 	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
+}
+
+// Reshaped is value as reshape makes it, with the advice that WithAdvice or WithRawAdvice put beside
+// value, if any.
+func Reshaped(value any, reshape func(payload any) any) any {
+	if response, ok := value.(advised); ok {
+		response.payload = reshape(response.payload)
+		return response
+	}
+	return reshape(value)
 }
 
 func WithAdvice(payload any, advice *WriteAdvice) any {

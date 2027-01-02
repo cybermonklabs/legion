@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"target held to exist before anything is written, and " +
 			"every item written in one transaction, so a refusal of any item writes none of them; or " +
 			"the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched " +
-			"against the priority the thread's issue resolves to: its own, else that of the nearest issue above it " +
+			"against the priority level the thread's issue resolves to: its own, else that of the nearest issue above it " +
 			"that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a " +
 			"key, none), issue or artifact}, each " +
 			"absent list meaning every value - with set read_through, marking read the unread threads it narrows " +

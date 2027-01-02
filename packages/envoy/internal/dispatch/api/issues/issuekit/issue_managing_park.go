@@ -72,7 +72,7 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 				return childResumeRefusal(step, "The child's parent changed after it was parked.")
 			}
 			if actorID != session {
-				return childResumeRefusal(step, "Another session parked this child.")
+				return childResumeRefusal(step, "Another agent parked this child.")
 			}
 			return nil
 		}

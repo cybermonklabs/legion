@@ -92,7 +92,7 @@ func RefuseUnfollowing(follows bool) error {
 	if follows {
 		return nil
 	}
-	return apicode.Refuse(apicode.FollowerNotFound, "session does not follow this ask")
+	return apicode.Refuse(apicode.FollowerNotFound, "the agent does not follow this ask")
 }
 
 // HandTo asks another person an open ask.

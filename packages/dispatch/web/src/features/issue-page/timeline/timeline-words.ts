@@ -113,7 +113,7 @@ export const TIMELINE_WORDS = {
   milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
   milestone_due: (due: string) => `Due ${due}.`,
   milestone_no_due: "No due day.",
-  needs_you: "waiting on you",
+  needs_you: DISPATCH_NAMES.waiting_on_you.toLowerCase(),
   needs_you_title: (title: string) => `Open the ask: ${title}`,
   needs_you_more: (count: number) => ` and ${count} more`,
   milestone_asks: "Asks:",

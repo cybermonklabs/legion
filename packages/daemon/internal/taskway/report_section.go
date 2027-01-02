@@ -212,7 +212,7 @@ func (t Task) reviewForm() reportForm {
 func (t Task) acceptanceForm() reportForm {
 	return reportForm{
 		fields: []reportField{
-			{"summary", "Both requirements are met at the accepted commit. The tester's and the reviewer's reports cover it.", "what you accept, and the evidence for it."},
+			{"summary", "Both statements are met at the accepted commit. The tester's and the reviewer's reports cover it.", "what you accept, and the evidence for it."},
 			{"verdict", "pass", "`pass` or `fail`. It decides the task."},
 			t.checkedCommit("accepted"),
 		},

@@ -88,7 +88,7 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"caller must prove its session, the daemon must republish the holder with proof, or the daemon has not listed the session.\n\n" +
 		"Project <P> records proven sessions, and the credential of this call does not prove session <s>, " +
 		"so Dispatch took no role of <key> for this call. A credential that proves the session, such as its " +
-		"broker token, records the role that the session holds.\n\n" +
+		"broker token, records the role that the agent holds.\n\n" +
 		"If the holder was published without the daemon's proof, the notice says the daemon must republish it.\n\n" +
 		"For a session that has no published role, Dispatch instead adds this reason: Session <s> is not " +
 		"among the role holders of <key> that the Legion daemon last published. If the daemon started this " +

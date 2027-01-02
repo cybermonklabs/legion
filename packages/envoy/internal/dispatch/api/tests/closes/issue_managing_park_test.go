@@ -76,7 +76,7 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 						{"older park without a recorded permission", "cannot verify the permission used"},
 						{"changed parent", "the child's parent changed"},
 						{"removed authority", "current managing architect"},
-						{"replacement architect", "another session parked"},
+						{"replacement architect", "another agent parked"},
 						{"later person stop while parked", "a person stopped"},
 						{"later controller stop while parked", "controller stopped"},
 						{"later move to icebox while parked", "a person stopped"},

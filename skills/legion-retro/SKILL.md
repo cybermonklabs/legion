@@ -24,6 +24,15 @@ The retro is a task with no phase.
 
 ## Steps
 
+Before step 1, record the change ID and the commit ID of `@` in the shared workspace for the last checks.
+Record them once and never replace them.
+`<copy>` is the directory on the task's `Working copy:` line, or `$LEGION_WORKSPACE` if the line names none.
+If the task gives a command that opens the working copy, run that command first.
+
+```sh
+jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
+```
+
 1. **Read the work.** Read the issue, agreed spec, selected plan and its task threads, assigned pull request, task reports, reviews, threads and `dispatch results`. Read a named handoff with `dispatch handoff-read`.
    - Use the exact assigned delivery revision as `<head>`, not the merge commit. Read the change at `<head>` and give each reader that diff, even if the merger has already pushed. If the pull request's head moved, assess and report the assigned revision.
    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
@@ -91,4 +100,20 @@ The retro is a task with no phase.
 
 If a read fails or Dispatch or GitHub refuses a write, stop before completion.
 For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
-Send the command and its output to the architect's topic on your `Legion addressing` line.
+
+Before you send anything, ask `envoy_role_get` who holds the architect's role.
+`<role>` is the part of the architect's topic on your `Legion addressing` line after `notifications.role.`.
+If the role has a `live` holder, or you cannot find out, send the command and its output to that topic.
+
+If it has no `live` holder, send nothing to that topic and do not wait for the architect:
+
+1. Check the shared workspace with step 3 of `skill://legion-retro/references/before-you-complete.md`.
+   `<revision>` is the pull request's current head, or `<head>` if there is none or you cannot read it.
+2. Write a comment to a file in a directory that you make with `mktemp -d` and post it with `dispatch comment --issue <key> --mention-role <role> --body-file <path>`.
+   Give the command that stopped you, each read, write or check that you could not finish, the lessons and other findings that you could not post, and the result of the workspace check.
+   Put command output in a code block, so that a link in it notifies nobody.
+3. Send the comment's link to the project's controller on your `Legion addressing` line, whether the workspace check passed or failed.
+   If Dispatch refuses this comment, send its text to the controller instead of the link, and go on with point 4.
+4. If the workspace check failed, do not complete.
+   If it passed, report your result as step 9 says, with its summary and rating, and link the comment in the summary if Dispatch took it.
+   No other condition in “Done when”, step 9 or `before-you-complete.md` holds back this completion.

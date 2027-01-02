@@ -7,8 +7,6 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   IssueCollaborators,
-  MessageThreadPage,
-  MessageWithTrees,
   MyReplyRow,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -16,7 +14,6 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { routeUrl } from "../web/src/api/paths";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
-import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -26,7 +23,6 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   deleteComment,
   getIssue,
@@ -37,7 +33,6 @@ import {
   putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
-  replyToMessageBlock,
   resolveAsk,
   userHeaders,
 } from "./api";
@@ -77,8 +72,6 @@ export function daemonName(project: string): string {
 export const KIND_WORDS = {
   ask: "Ask",
   comment: "Comment",
-  message: "Message",
-  messageTo: "Message to",
   text: "Comment on text",
 } as const;
 
@@ -347,10 +340,10 @@ async function writeFiller(key: string, kind: Filler, index: number): Promise<st
     }
     case "message":
       return (
-        await createMessage(key, {
+        await createComment(key, {
           body: `Filler message ${n} to the planner.`,
           delivery: "aside",
-          target: "role:planner",
+          mentions: [{ target: "role:planner" }],
         })
       ).id;
   }
@@ -372,10 +365,10 @@ async function seedSecondIssue(
   project: string
 ): Promise<{ readonly key: string; readonly note: string }> {
   const issue = await createIssue({ project, title: "Threads past the newest 200 events" });
-  const note = await createMessage(
+  const note = await createComment(
     issue.key,
     { body: "The second issue's note to its people." },
-    as(PLANNER)
+    { login: OTHER }
   );
   await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
   const root = await createComment(
@@ -394,9 +387,9 @@ async function seedSecondIssue(
       )
     );
   }
-  await createMessage(
+  await createComment(
     issue.key,
-    { body: "A reply after the newest 200 events began.", in_reply_to: note.id },
+    { body: "A reply after the newest 200 events began.", reply_to: note.id },
     as(REVIEWER)
   );
   return { key: issue.key, note: note.id };
@@ -456,7 +449,7 @@ export async function seedThreads(
   let written = 1;
   written += (await writeFillers(key, FILLERS.before.slice(1), written)).length;
 
-  const note = await createMessage(
+  const note = await createComment(
     key,
     { body: "The planner reads the spec before it writes the plan." },
     as(PLANNER)
@@ -468,14 +461,18 @@ export async function seedThreads(
   );
   await createComment(key, { body: "Added it.", reply_to: agentsTalk.id }, as(PLANNER));
   const status = await createComment(key, { body: "Status: the plan is written." }, as(PLANNER));
-  const agents = await createMessage(
+  const agents = await createComment(
     key,
-    { body: "Which reads does the list send?", delivery: "aside", target: `session:${PLANNER.id}` },
+    {
+      body: "Which reads does the list send?",
+      delivery: "aside",
+      mentions: [{ target: `session:${PLANNER.id}` }],
+    },
     as(REVIEWER)
   );
-  const agentsReply = await createMessage(
+  const agentsReply = await createComment(
     key,
-    { body: "Three pages and the events.", in_reply_to: agents.id },
+    { body: "Three pages and the events.", reply_to: agents.id },
     as(PLANNER)
   );
   const agentText = await createComment(
@@ -500,19 +497,23 @@ export async function seedThreads(
   await createComment(key, { ask_id: settled.id, body: "Noted." }, as(PLANNER));
   await createComment(key, { ask_id: settled.id, body: "Thank you." });
 
-  const fourth = await createMessage(
+  const fourth = await createComment(
     key,
-    { body: "Does Agents list the agents' notes?", delivery: "aside", target: "role:planner" },
+    {
+      body: "Does Agents list the agents' notes?",
+      delivery: "aside",
+      mentions: [{ target: "role:planner" }],
+    },
     { login: OTHER }
   );
-  const fourthReply = await createMessage(
+  const fourthReply = await createComment(
     key,
-    { body: "No, only the threads between agents.", in_reply_to: fourth.id },
+    { body: "No, only the threads between agents.", reply_to: fourth.id },
     as(PLANNER)
   );
-  await createMessage(key, {
+  await createComment(key, {
     body: "Good, that keeps it short.",
-    in_reply_to: fourthReply.id,
+    reply_to: fourthReply.id,
   });
 
   const text = await createComment(key, {
@@ -532,19 +533,19 @@ export async function seedThreads(
     as(REVIEWER)
   );
 
-  const first = await createMessage(key, {
+  const first = await createComment(key, {
     body: "Can the list show who is in each thread?",
     delivery: "aside",
-    target: "role:planner",
+    mentions: [{ target: "role:planner" }],
   });
-  const firstAgentReply = await createMessage(
+  const firstAgentReply = await createComment(
     key,
-    { body: "Yes, each author once.", in_reply_to: first.id },
+    { body: "Yes, each author once.", reply_to: first.id },
     as(PLANNER)
   );
-  const firstPersonReply = await createMessage(key, {
+  const firstPersonReply = await createComment(key, {
     body: "In the order they first wrote?",
-    in_reply_to: firstAgentReply.id,
+    reply_to: firstAgentReply.id,
   });
 
   const open = await createAsk(
@@ -557,9 +558,13 @@ export async function seedThreads(
     body: "Which threads does it begin?",
   });
 
-  const third = await createMessage(
+  const third = await createComment(
     key,
-    { body: "How many rows does a page draw?", delivery: "aside", target: "role:reviewer" },
+    {
+      body: "How many rows does a page draw?",
+      delivery: "aside",
+      mentions: [{ target: "role:reviewer" }],
+    },
     { login: OTHER }
   );
 
@@ -568,30 +573,30 @@ export async function seedThreads(
 
   await putIssueState(key, { last_read_seq: (await getIssue(key)).last_seq });
 
-  await createMessage(key, { body: "Twenty rows.", in_reply_to: third.id }, as(REVIEWER));
+  await createComment(key, { body: "Twenty rows.", reply_to: third.id }, as(REVIEWER));
   await createComment(key, { ask_id: open.id, body: "The ones its session begins." }, as(PLANNER));
   const firstLate = [
     (
-      await createMessage(
+      await createComment(
         key,
-        { body: "Yes, in that order.", in_reply_to: firstPersonReply.id },
+        { body: "Yes, in that order.", reply_to: firstPersonReply.id },
         as(PLANNER)
       )
     ).id,
     (
-      await createMessage(
+      await createComment(
         key,
-        { body: "And each name once.", in_reply_to: firstPersonReply.id },
+        { body: "And each name once.", reply_to: firstPersonReply.id },
         as(PLANNER)
       )
     ).id,
   ] as const;
 
-  const daemonRoot = await createMessage(key, { body: "Planning started." }, as(daemon));
-  await createMessage(key, { body: "Thank you.", in_reply_to: daemonRoot.id });
-  await createMessage(
+  const daemonRoot = await createComment(key, { body: "Planning started." }, as(daemon));
+  await createComment(key, { body: "Thank you.", reply_to: daemonRoot.id });
+  await createComment(
     key,
-    { body: "The plan is on its way.", in_reply_to: daemonRoot.id },
+    { body: "The plan is on its way.", reply_to: daemonRoot.id },
     as(PLANNER)
   );
 
@@ -611,24 +616,24 @@ export async function seedThreads(
     await resolveAsk(resolved, { kind: "resolved", reason: "Settled in the remark." }, as(PLANNER));
   }
 
-  const second = await createMessage(key, {
+  const second = await createComment(key, {
     body: `${LONG_FIRST_LINE}\n\nThe rest of the message.`,
     delivery: "aside",
-    target: "role:reviewer",
+    mentions: [{ target: "role:reviewer" }],
   });
-  const secondReply = await createMessage(
+  const secondReply = await createComment(
     key,
-    { body: "Agreed.", in_reply_to: second.id },
+    { body: "Agreed.", reply_to: second.id },
     as(REVIEWER)
   );
-  await createMessage(key, { body: "Then I will write it so.", in_reply_to: secondReply.id });
+  await createComment(key, { body: "Then I will write it so.", reply_to: secondReply.id });
 
-  const quoting = await createMessage(key, {
+  const quoting = await createComment(key, {
     body: "The row draws its first line.\n\nThe line is cut at a word with an ellipsis.",
     delivery: "aside",
-    target: "role:tester",
+    mentions: [{ target: "role:tester" }],
   });
-  const quotingReply = await replyToMessageBlock(
+  const quotingReply = await replyToCommentBlock(
     key,
     quoting.id,
     "b2",
@@ -712,7 +717,7 @@ export async function readAs<T>(path: string, login: string = READER): Promise<T
   return (await response.json()) as T;
 }
 
-export type Route = "asks" | "comments" | "messages";
+export type Route = "asks" | "comments";
 
 export interface Entry {
   readonly id: string;
@@ -721,7 +726,6 @@ export interface Entry {
   readonly answers: string | null;
   readonly body: string;
   readonly quote: string | null;
-  readonly target: string | null;
   readonly joins: boolean;
 }
 
@@ -729,7 +733,7 @@ export interface ThreadRecord {
   readonly id: string;
   readonly threadId: string;
   readonly route: Route;
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   readonly onText: boolean;
   readonly quote: string | null;
   readonly root: Entry;
@@ -816,20 +820,6 @@ function commentEntry(comment: CommentWithTrees, root: string | null): Entry {
     id: comment.id,
     joins: true,
     quote: quoteOf(comment.reply_block),
-    target: null,
-  };
-}
-
-function messageEntry(message: MessageWithTrees): Entry {
-  return {
-    answers: message.in_reply_to,
-    at: message.created_at,
-    author: message.author,
-    body: message.body,
-    id: message.id,
-    joins: true,
-    quote: quoteOf(message.reply_block),
-    target: message.target,
   };
 }
 
@@ -867,27 +857,6 @@ export async function readRoutePage(
       }),
     };
   }
-  if (route === "messages") {
-    const page = await readAs<MessageThreadPage>(
-      routeUrl("/api/v1/issues/{key}/messages", { key }, { ...shared, person: query.person }),
-      reader
-    );
-    return {
-      before: page.before,
-      remaining: page.remaining,
-      threads: (page.threads ?? []).map((row) => {
-        const thread = { id: row.message.id, lastActivity: row.last_activity_at, route };
-        const built = recordsOf(
-          thread,
-          "message",
-          messageEntry(row.message),
-          (row.replies ?? []).map(messageEntry),
-          null
-        );
-        return { ...thread, ...built, waitsOnReader: false };
-      }),
-    };
-  }
   const page = await readAs<AskThreadPage>(
     routeUrl("/api/v1/issues/{key}/asks", { key }, { ...shared, thread: "1" }),
     reader
@@ -905,7 +874,6 @@ export async function readRoutePage(
         id: row.id,
         joins: true,
         quote: null,
-        target: null,
       };
       const replies: Entry[] = (row.thread?.replies ?? []).map((reply) =>
         commentEntry(reply, row.id)
@@ -919,7 +887,6 @@ export async function readRoutePage(
           id: `${row.id}#answer`,
           joins: true,
           quote: null,
-          target: null,
         });
       }
       if (row.resolution !== undefined) {
@@ -931,7 +898,6 @@ export async function readRoutePage(
           id: `${row.id}#resolution`,
           joins: false,
           quote: null,
-          target: null,
         });
       }
       const built = recordsOf(thread, "ask", root, replies, row.anchor?.quote ?? null);
@@ -1005,34 +971,33 @@ async function mergedPages(
   }
 }
 
-function threeRoutes(key: string, author?: string): RouteReader[] {
+function allRoutes(key: string, author?: string): RouteReader[] {
   return [
     (before) => readRoutePage(key, "comments", { author, before, person: "in" }),
-    (before) => readRoutePage(key, "messages", { author, before, person: "in" }),
     (before) => readRoutePage(key, "asks", { author, before }),
   ];
 }
 
 export function allPages(key: string): Promise<ChoicePage[]> {
-  return mergedPages(threeRoutes(key), () => true);
+  return mergedPages(allRoutes(key), () => true);
 }
 
 export function minePages(key: string, reader: string = READER): Promise<ChoicePage[]> {
-  return mergedPages(threeRoutes(key, reader), (record) =>
+  return mergedPages(allRoutes(key, reader), (record) =>
     record.entries.some((entry) => isViewer(entry.author, reader))
   );
 }
 
 export function agentsPages(key: string): Promise<ChoicePage[]> {
   return mergedPages(
-    [(before) => readRoutePage(key, "messages", { before, person: "none" })],
+    [(before) => readRoutePage(key, "comments", { before, person: "none" })],
     () => true
   );
 }
 
 export async function allThreads(key: string): Promise<ReadonlyMap<string, ServerThread>> {
   const threads = new Map<string, ServerThread>();
-  for (const route of threeRoutes(key)) {
+  for (const route of allRoutes(key)) {
     for (let page = await route(undefined); ; page = await route(page.before ?? undefined)) {
       for (const thread of page.threads) threads.set(thread.id, thread);
       if (page.before === null) break;
@@ -1042,7 +1007,7 @@ export async function allThreads(key: string): Promise<ReadonlyMap<string, Serve
 }
 
 export async function allFirstPages(key: string): Promise<ReadonlySet<string>> {
-  const pages = await Promise.all(threeRoutes(key).map((route) => route(undefined)));
+  const pages = await Promise.all(allRoutes(key).map((route) => route(undefined)));
   return new Set(pages.flatMap((page) => page.threads.map((thread) => thread.id)));
 }
 
@@ -1096,8 +1061,6 @@ export const WRITE_EVENTS: Readonly<Record<string, true>> = {
   "ask.resolved": true,
   "comment.answered": true,
   "comment.created": true,
-  "message.answered": true,
-  "message.created": true,
 };
 
 function eventEntry(event: DispatchEvent): string | undefined {
@@ -1147,16 +1110,6 @@ export function authorName(actor: Actor, project: string): string {
   return actor.id;
 }
 
-function targetName(target: string, thread: ServerThread, project: string): string {
-  const party = partyOfAddress(target);
-  if (party?.kind === "role") return party.role;
-  const id = party?.kind === "agent-session" ? party.session : target;
-  const author = thread.entries.find(
-    (entry) => entry.author.kind === "session" && entry.author.id === id
-  )?.author;
-  return authorName(author ?? { id, kind: "session" }, project);
-}
-
 export interface ExpectedRow {
   readonly id: string;
   readonly href: string;
@@ -1174,17 +1127,8 @@ export function expectedRow(
   key: string,
   project: string
 ): ExpectedRow {
-  const target = record.root.target;
   const kind =
-    record.kind === "ask"
-      ? KIND_WORDS.ask
-      : record.kind === "comment"
-        ? record.onText
-          ? KIND_WORDS.text
-          : KIND_WORDS.comment
-        : target === null
-          ? KIND_WORDS.message
-          : `${KIND_WORDS.messageTo} ${targetName(target, thread, project)}`;
+    record.kind === "ask" ? KIND_WORDS.ask : record.onText ? KIND_WORDS.text : KIND_WORDS.comment;
   const people: string[] = [];
   for (const entry of record.entries) {
     const name = authorName(entry.author, project);

@@ -31,7 +31,7 @@ export function dispatch_ask() {
       "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval.\n\n" +
       `${ASK_BLOCK_FORM}\n\n` +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
-      "Use dispatch message for information a person needs now. " +
+      "Use dispatch comment --mention-person <login> for information a person needs now. " +
       "The command first compares the question with earlier answers. If a person may already have answered it, the command creates no ask, shows those answers and exits 1. " +
       "Act on an answer that settles your question. If none does, ask again with --force. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +

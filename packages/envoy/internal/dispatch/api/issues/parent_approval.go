@@ -310,7 +310,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 }
 
 func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProject core.ProjectTie, session string) (string, error) {
-	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
+	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the agent that holds the child's parent architect claim can approve it.")
 	parent, err := issuekit.ParentOf(ctx, tx, key)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

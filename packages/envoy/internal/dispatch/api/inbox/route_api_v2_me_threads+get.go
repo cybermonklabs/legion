@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"position, as the global event log is, rather than counted; as_of the database time of the one read-only " +
 			"repeatable-read snapshot " +
 			"the rows were read in, which is what a mark-all passes back as its read mark. Each row names the thread, its " +
-			"owner, its issue's own priority (priority, left out where it sets none), the priority that issue resolves " +
+			"owner, its issue's own priority level (priority, left out where it sets none), the priority level that issue resolves " +
 			"to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the " +
 			"issue that comes from (priority_from, null where it is the issue's own or one of a project that the " +
 			"caller does not read), those two always present and null on a row with no issue, its project, the " +

@@ -39,6 +39,7 @@ const EDGE_WORDS: Readonly<Record<EdgeDirection, ReadonlyMap<GraphEdgeKind, stri
   out: new Map([["blocked_by", DISPATCH_NAMES.needs.toLowerCase()]]),
   in: new Map([
     ["blocked_by", DISPATCH_NAMES.needed_by.toLowerCase()],
+    ["needs", DISPATCH_NAMES.needed_by.toLowerCase()],
     ["child_of", "parent of"],
     ["owned_by", "owns"],
     ["followed_by", "follows"],

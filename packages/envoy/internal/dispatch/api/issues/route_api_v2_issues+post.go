@@ -43,16 +43,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found "+
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
-			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
-			"itself through its parent, or whose check would read the issues under more than 1,024 top issues, is 409 ISSUE_CYCLE. "+DependencyConflictText+"A priority of 0 needs the p0 scope or the project's "+
+			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue need "+
+			"itself through its parent, or whose check would read the issues under more than 1,024 top issues, is 409 ISSUE_CYCLE. "+DependencyConflictText+"A priority level of 0 needs the p0 scope or the project's "+
 			"registered controller on its own broker credential; Dispatch binds a controller for P0 only when its "+
 			"project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. "+
-			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
+			"A create that names priority level 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
 			"a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token "+
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+
-			"create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has "+
-			"is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the "+
-			"parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority "+
+			"create that names a priority level of 1 to 3 needs no scope; a priority level that an issue above the new issue has "+
+			"is none of its own. A new issue with no priority level of its own takes its parent's resolved_priority: the "+
+			"parent's own priority level if set, or the nearest priority level above it in any project otherwise. A new issue with no priority level "+
 			"under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller "+
 			"registered for the new issue's project uses its own broker credential. The controller's credential "+
 			"must prove the registered session. The parent's architect must be a session in one of the parent's own "+
@@ -63,9 +63,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch "+
 			"returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check "+
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+
-			"does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no "+
+			"does not name, gets the normal parent refusal. A create with no priority level needs no p0 scope if it has no "+
 			"parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported "+
-			"answers that issue and sets no priority. needs and blocked_by name the issue keys it waits on; "+
+			"answers that issue and sets no priority level. needs and blocked_by name the keys of the issues it needs; "+
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),

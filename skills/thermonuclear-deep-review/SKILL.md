@@ -71,7 +71,7 @@ Answer each row the change affects, even if it leaves the affected control uncha
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
 
-- A security concern with no stated exploit path is Minor hardening, not a traced security defect. So is a missing check that no statement, caller, state or attack path needs.
+- A security concern with no stated exploit path is Minor hardening, not a traced security defect. So is a missing check that no requirement, caller, state or attack path needs.
 
 - Report at most two ranked hardening items; put the rest in one paragraph.
 

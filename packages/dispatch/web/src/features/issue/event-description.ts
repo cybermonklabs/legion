@@ -10,6 +10,7 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -113,7 +114,7 @@ const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
   ask: "ask",
   check: "check",
   comment: "post",
-  requirement: "statement",
+  requirement: DISPATCH_NAMES.statement.toLowerCase(),
 };
 
 function nodeKind(node: ChangedNodeLine): string {
@@ -350,6 +351,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message taken as the agent's own turn";
     case "message.withdrawn":
       return "Message withdrawn from the agent's queue";
+    case "comment.accepted":
+      return "Post taken as the agent's own turn";
+    case "comment.withdrawn":
+      return "Post withdrawn from the agent's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -364,7 +369,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "comment",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );
