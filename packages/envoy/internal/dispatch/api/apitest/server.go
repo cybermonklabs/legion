@@ -411,8 +411,17 @@ const (
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
+	return DatabaseFingerprintOn(t, database.Pool)
+}
+
+// DatabaseFingerprintOn is DatabaseFingerprint read through database: the store's pool, or one
+// connection of its own. Each connection plans the fingerprint's statement over every table once
+// and then keeps that plan, so a test that takes many fingerprints reads them faster through one
+// connection than through a pool, whose every new connection plans the statement again.
+func DatabaseFingerprintOn(t *testing.T, database store.Queryer) map[string]string {
+	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
+	rows, err := database.Query(ctx, `
 		select t.tablename
 		from pg_tables t
 		where t.schemaname = 'public'
@@ -452,7 +461,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			from pg_attribute where attrelid = 'public.search_upkeep_window_slots'::regclass and attnum > 0 and not attisdropped)`)
 	}
 	var values []string
-	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+	if err := database.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
 		t.Fatalf("fingerprint the tables: %v", err)
 	}
 	if slots && values[len(tables)] != slotColumns {

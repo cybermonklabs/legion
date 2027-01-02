@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -81,12 +83,27 @@ type storedState struct {
 	sessions map[string]string
 }
 
-func storedStateOf(t *testing.T, tour *testserver.RouteTour) storedState {
+type fingerprintedTour struct {
+	*testserver.RouteTour
+	fingerprints *pgx.Conn
+}
+
+func fingerprinted(t *testing.T, tour *testserver.RouteTour) fingerprintedTour {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), tour.Database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("open a connection for the fingerprints of the tour's database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return fingerprintedTour{RouteTour: tour, fingerprints: conn}
+}
+
+func storedStateOf(t *testing.T, tour fingerprintedTour) storedState {
 	t.Helper()
 	settleWrites(t, tour.Served)
 	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 	return storedState{
-		tables:   apitest.DatabaseFingerprint(t, tour.Database),
+		tables:   apitest.DatabaseFingerprintOn(t, tour.fingerprints),
 		proofs:   apitest.DpopProofRows(t, tour.Database),
 		owners:   apitest.SessionOwnerRows(t, tour.Database),
 		sessions: apitest.AgentSessionRows(t, tour.Database),
@@ -108,7 +125,7 @@ func noRoomForLargeBodies(t *testing.T, bodies *core.LargeBodies) (leave func())
 // 503 REQUEST_BODIES_BUSY and stores nothing under each of keys, of which "" is none. Sent again under
 // the last of them it waits, holding no database connection, and answers want once there is room. A
 // want of 0 is any answer that is not for want of room.
-func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest, keys []string, send func(key string) *http.Request, want int, hold func(*httptest.ResponseRecorder)) {
+func holdLargeBody(t *testing.T, tour fingerprintedTour, request testserver.TourRequest, keys []string, send func(key string) *http.Request, want int, hold func(*httptest.ResponseRecorder)) {
 	t.Helper()
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
 	leave := noRoomForLargeBodies(t, bodies)
@@ -189,11 +206,12 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 		}
 		steps[step.Route()] = append(steps[step.Route()], step)
 	}
+	contract := testserver.NewTourContract(t)
 	for group := range heldGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
 			t.Parallel()
 			shared := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-			contract := testserver.NewTourContract(t)
+			sharedHeld := fingerprinted(t, shared)
 			for index := group; index < len(waiting); index += heldGroups {
 				t.Run(waiting[index], func(t *testing.T) {
 					step, tour, request := stepWithBody(t, shared, steps[waiting[index]])
@@ -209,7 +227,11 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 					if request.Body == nil {
 						want = 0
 					}
-					holdLargeBody(t, tour, request, keys, func(key string) *http.Request { return tour.Request(t, route, request, key) }, want, func(refused *httptest.ResponseRecorder) {
+					held := sharedHeld
+					if tour != shared {
+						held = fingerprinted(t, tour)
+					}
+					holdLargeBody(t, held, request, keys, func(key string) *http.Request { return tour.Request(t, route, request, key) }, want, func(refused *httptest.ResponseRecorder) {
 						contract.HoldRefusalAnswer(t, route, refused, apicode.RequestBodiesBusy)
 					})
 				})
@@ -233,6 +255,7 @@ func stepWithBody(t *testing.T, shared *testserver.RouteTour, steps []testserver
 func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	held := fingerprinted(t, tour)
 	project := tour.Project(t)
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Large bodies"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -267,7 +290,7 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 				}
 				return sending
 			}
-			holdLargeBody(t, tour, testserver.TourRequest{}, slices.Compact([]string{"", row.key}), send, http.StatusCreated, func(refused *httptest.ResponseRecorder) {
+			holdLargeBody(t, held, testserver.TourRequest{}, slices.Compact([]string{"", row.key}), send, http.StatusCreated, func(refused *httptest.ResponseRecorder) {
 				if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "REQUEST_BODIES_BUSY" {
 					t.Fatalf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
 				}
