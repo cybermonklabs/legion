@@ -280,36 +280,49 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}
 }
 
-func TestARevokeOnTwoFunctionsIsLostForTheOneThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
+func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
 	ctx := context.Background()
 	app := scratchRoles(t, server, "app")[0]
 	const role, take = "0002_role.up.sql", "0003_revoke.up.sql"
+	const onTables, onFunctions = "revoke select, insert on one, two", "revoke execute on function f(gone), g()"
 	set := editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table gone (id integer primary key);\n" +
 			"create function f(a gone) returns integer language sql as $$ select 1 $$;\n" +
-			"create function g() returns integer language sql as $$ select 1 $$;\n",
+			"create function g() returns integer language sql as $$ select 1 $$;\n" +
+			"create table one (id integer primary key);\ncreate table two (id integer primary key);\n",
 		role:               "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
-		take:               "revoke execute on function f(gone), g() from public, " + app + ";\n",
-		"0004_gone.up.sql": "drop table gone cascade;\n",
+		take:               onTables + " from " + app + ";\n" + onFunctions + " from public, " + app + ";\n",
+		"0004_gone.up.sql": "drop table gone cascade;\ndo $$ begin drop table one; end $$;\nalter table two rename to three;\n",
 	})
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}}
-	cut := func(lists declarations) crafted {
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+	listsWith := func(declared ...string) declarations {
+		return declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}, dumped: []guard{{file: take, statements: declared}}}
+	}
+	cut := func(lists declarations) (crafted, []string) {
+		var log strings.Builder
+		text, err := cutBaseline(ctx, &log, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+		t.Logf("the cut:\n%s", log.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return set.with(crafted{baselineName(cutVersion): text})
+		return set.with(crafted{baselineName(cutVersion): text}), slices.DeleteFunc(strings.Split(log.String(), "\n"), func(line string) bool { return !strings.Contains(line, "dumpedBlocks") })
 	}
-	if err := migrateWithTexts(t, testDatabase(t, server).URL(), cut(lists)); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	undeclared, named := cut(listsWith(onTables))
+	if err := migrateWithTexts(t, testDatabase(t, server).URL(), undeclared); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("a baseline that repeats a REVOKE on a function that is gone answers %v; want that it does not exist", err)
 	}
-	lists.dumped = []guard{{file: take, statements: []string{"revoke execute on function f(gone), g()"}}}
-	head := cut(lists)
+	if len(named) != 1 {
+		t.Errorf("the cut names a declared REVOKE in %q; want one line", named)
+	}
+	lists := listsWith(onTables, onFunctions)
+	head, named := cut(lists)
+	if len(named) != 2 || !inOrder(named[0], take, "are left: public.three.", onTables) || !inOrder(named[1], take, "are left: public.g.", onFunctions) {
+		t.Errorf("the cut names %q; want one line for each declared REVOKE, with the object that is left", named)
+	}
 	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
 	o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, set.load(t), migration(t, head.load(t), baselineName(cutVersion)), lists)
 	if err != nil {
@@ -389,6 +402,13 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"revoke execute on function f() from public, reader",
 		"revoke select on t from public",
 		"revoke select (c) on t from reader",
+		"comment on table t is 'a table'",
+		"comment on column t.c is 'a column'",
+		"comment on index t_c is 'an index'",
+		"comment on constraint c_not_null on t is 'a constraint'",
+		"comment on trigger trg on t is 'a trigger'",
+		"comment on function f() is 'a function'",
+		"comment on policy p on t is null",
 		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
 		`do $$ begin grant select ("id", "c") on "public"."t" to reader; end $$`,
 	} {
@@ -398,6 +418,10 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"create collation german (locale = 'de_DE')",
+		"comment on extension vector is 'an extension'",
+		"comment on role reader is 'a role'",
+		"comment on database dispatch is 'a database'",
+		"comment on tablespace pg_default is 'a tablespace'",
 		"savepoint s",
 		"release savepoint s",
 		"rollback to savepoint s",

@@ -28,7 +28,7 @@ func TestALoginBehindAnotherFlagIsNotPrinted(t *testing.T) {
 			{"prove", "--database-url", "postgres://127.0.0.1:1/none", "--repo", login},
 		} {
 			var stdout, stderr bytes.Buffer
-			if code := run(args, &stdout, &stderr); code != exitNoAnswer {
+			if code := run(t.Context(), args, &stdout, &stderr); code != exitNoAnswer {
 				t.Errorf("%q exited %d; want %d", args, code, exitNoAnswer)
 			}
 			requireWords(t, stderr.String(), args[len(args)-2]+formOfALogin)
@@ -48,7 +48,7 @@ func TestTheCutRefusesBadFlagsWithoutPrintingTheirValues(t *testing.T) {
 		{"prove", "--" + sensitive},
 	} {
 		var stdout, stderr bytes.Buffer
-		code := run(args, &stdout, &stderr)
+		code := run(t.Context(), args, &stdout, &stderr)
 		if code != exitNoAnswer || stderr.Len() == 0 {
 			t.Errorf("%s refused flags with exit %d and stderr %q; want exit 2 and a cause", args[0], code, stderr.String())
 		}

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `baseline cut` carries the comments that migrations put on Dispatch's tables, columns, functions and other objects, so a migration with a `COMMENT ON` no longer stops it. It now stops, and names the column, the object or the statement, where the new baseline would lose work that its proof did not show: a seeded time that is a clock with an offset, a seeded day such as `current_date`, a time that a migration gives without its zone, a trigger of a constraint that is not enabled, and a comment on the database, on an extension or on a built-in object. For a `REVOKE` in the list `dumpedBlocks` or `retired` it prints a line that names each table, sequence and function that is left without it. A migration that main only gave another number before it could run no longer stops the cut as a lost migration. Its printed steps say how to correct each of these, and how to go on when a test of the pull request fails. After Ctrl-C it drops its scratch databases, and it names each one that it cannot drop.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-10598

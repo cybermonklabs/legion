@@ -17,6 +17,7 @@ go_library(
         "dump.go",
         "guide.go",
         "inventory.go",
+        "left.go",
         "main.go",
         "manifest.go",
         "next.go",

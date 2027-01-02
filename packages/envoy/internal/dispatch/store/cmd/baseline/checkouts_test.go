@@ -137,7 +137,7 @@ func (c *cutCheckout) runOn(template string, args ...string) (int, string, strin
 	if c.lookPath == nil {
 		next.lookPath = exec.LookPath
 	}
-	code := next.run(append([]string{"--repo", c.dir}, args...))
+	code := next.run(c.t.Context(), append([]string{"--repo", c.dir}, args...))
 	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }

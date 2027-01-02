@@ -172,33 +172,39 @@ func joinedRights(rights string) string {
 	return strings.Join(statements, ";\n") + ";\n"
 }
 
-func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
+func commentsIn(schemaDump string) []string {
+	return slices.DeleteFunc(pgmigrate.Statements(schemaDump), func(statement string) bool {
+		return !strings.HasPrefix(statement, "COMMENT ON ") || strings.HasPrefix(statement, "COMMENT ON EXTENSION ")
+	})
+}
+
+func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (schema, comments string, err error) {
 	dump, err := dbcompare.Dump(ctx, databaseURL, append(slices.Clone(dumpFlags), "--schema-only")...)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	copied, err := testdb.CreateScratch(ctx, databaseURL, "template1", "baseline_round_trip")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	defer func() { _ = copied.Drop(ctx, databaseURL) }()
+	defer dropScratch(ctx, log, databaseURL, copied)
 	if _, err := dbcompare.Client(ctx, dbcompare.Command{
 		Program: "psql", Shown: "load of the schema dump of " + label + " into a scratch database", DatabaseURL: copied.URL(),
 		Stdin: strings.NewReader(dump), Args: []string{"--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1"},
 	}); err != nil {
-		return "", err
+		return "", "", err
 	}
-	schema, err := dbcompare.SchemaDump(ctx, copied.URL())
+	schema, err = dbcompare.SchemaDump(ctx, copied.URL())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	own, err := dbcompare.SchemaDump(ctx, databaseURL)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_, _ = fmt.Fprintf(log, "schema: one dump and load of %s removed (-) and added (+) these lines. Each database of the comparison gets the same dump and load, so these lines are no failure:\n", label)
 	writeWholeDiff(log, label, own, label+" after the round trip", schema)
-	return schema, nil
+	return schema, strings.Join(commentsIn(own), "\n"), nil
 }
 
 func writeWholeDiff(w io.Writer, aName, a, bName, b string) {
@@ -218,16 +224,20 @@ func writeWholeDiff(w io.Writer, aName, a, bName, b string) {
 }
 
 func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string) ([]finding, error) {
-	aSchema, err := roundTrip(ctx, log, aLabel, a)
+	aSchema, aComments, err := roundTrip(ctx, log, aLabel, a)
 	if err != nil {
 		return nil, err
 	}
-	bSchema, err := roundTrip(ctx, log, bLabel, b)
+	bSchema, bComments, err := roundTrip(ctx, log, bLabel, b)
 	if err != nil {
 		return nil, err
 	}
+	var findings []finding
 	if diff := dbcompare.SchemaDiff(aSchema, bSchema); diff != "" {
-		return []finding{{"schema", fmt.Sprintf("the schemas of %s (-) and %s (+) differ after one round trip of each:\n%s", aLabel, bLabel, diff)}}, nil
+		findings = append(findings, finding{"schema", fmt.Sprintf("the schemas of %s (-) and %s (+) differ after one round trip of each:\n%s", aLabel, bLabel, diff)})
 	}
-	return nil, nil
+	if diff := dbcompare.SchemaDiff(aComments, bComments); diff != "" {
+		findings = append(findings, finding{"schema", fmt.Sprintf("the comments on the objects of %s (-) and %s (+) differ:\n%s", aLabel, bLabel, diff)})
+	}
+	return findings, nil
 }

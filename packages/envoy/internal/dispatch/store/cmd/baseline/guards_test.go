@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	advice   = "Ask one question for each statement"
+	advice   = "Work on the line above that starts with"
 	nothing  = "No file of the checkout changed. Correct the cause. Then run this command again"
 	replayed = "cut: replayed the "
 	proving  = "prove: the history of "
@@ -382,7 +382,7 @@ func TestARunIsOfTheCheckoutThatHoldsTheWorkingDirectory(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Chdir(row.dir)
 			var stdout, stderr bytes.Buffer
-			if code := runNext([]string{"--calibrate"}, &stdout, &stderr); code != row.code {
+			if code := runNext(t.Context(), []string{"--calibrate"}, &stdout, &stderr); code != row.code {
 				t.Errorf("the run exited %d; want %d", code, row.code)
 			}
 			requireWords(t, stdout.String()+stderr.String(), row.says)
