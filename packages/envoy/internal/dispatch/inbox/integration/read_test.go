@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -851,9 +850,7 @@ func TestReadFollowsAHandOn(t *testing.T) {
 func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
-	}
+	insertRankedPriorities(t, s.db)
 	issue := func(title string, fields map[string]any) string {
 		fields["project"], fields["title"] = "CORE", title
 		key, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", fields, alice))["key"].(string)
@@ -897,9 +894,7 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
-	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
-	}
+	insertRankedPriorities(t, s.db)
 	issue := func(project, parent string, advances ...string) string {
 		fields := map[string]any{"project": project, "title": "Ranked", "force": true}
 		if parent != "" {
@@ -1216,7 +1211,7 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -1258,6 +1253,15 @@ func issueKey(t *testing.T, handler http.Handler, title string) string {
 	issue := created(t, send(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": title}, alice))
 	key, _ := issue["key"].(string)
 	return key
+}
+
+func insertRankedPriorities(t *testing.T, db *store.Store) {
+	t.Helper()
+	exec(t, db, `
+		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'priority', id, 'priority', 'project', 'live', jsonb_build_object('title', 'The ' || id, 'rank', rank), now(),
+		       jsonb_build_object('kind', 'user', 'id', $1::text), 0
+		from (values ('first', 'a'), ('second', 'b')) as made (id, rank)`, alice)
 }
 
 func exec(t *testing.T, db *store.Store, statement string, args ...any) {
