@@ -401,8 +401,7 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 // transition that the owner's record holds (settle); a rescue holds the actor until its pod's
 // removal is confirmed. An actor that its record holds running and whose launcher has a link needs
 // nothing more once its connection serves the link. Any other is resumed: the record takes the
-// resume before the call, and says the actor runs only once its launcher serves the link. An issue
-// actor's RoleBinding in the workloads cluster is written first, on each call.
+// resume before the call, and says the actor runs only once its launcher serves the link.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
 	if err := r.bindActor(ctx, owner); err != nil {
 		return nil, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)

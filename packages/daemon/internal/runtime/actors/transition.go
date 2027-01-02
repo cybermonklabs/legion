@@ -202,6 +202,9 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		owner = recorded
 	}
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	if err := r.bindActor(ctx, owner); err != nil {
+		return nil, owner, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)
+	}
 	if err := r.writePolicy(ctx, owner, false); err != nil {
 		return nil, owner, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
 	}

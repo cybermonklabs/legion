@@ -700,7 +700,7 @@ var nestedKeys = []memberGroup{
 		{Name: "operators", Default: "the daemon serves no operator route", RequiredBy: "no",
 			Description: "The operator route beside the worker stream: `POST /v1/requests` with the actor owner's requests (suspend, resume, reach-resume, rescue, move and return) for the daemon's own actors, each admitted by a TokenReview and two SubjectAccessReviews, in `agent-session-control`, that name the actor's atespace; and a rescue's claim writer and copy pod."},
 		{Name: "workloads", Default: "an actor gets no access to the cluster that runs it", RequiredBy: "no",
-			Description: "Lets each issue actor's roles run the issue's test workloads in the cluster that runs the actors: the daemon writes one RoleBinding for each issue actor, writes one `tcp` egress rule for each Service of the issue's Jobs, routes the cluster's control plane through the egress gateway with the actor's token, and tells each role where the cluster is. How a role uses it: docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md."},
+			Description: "Lets each issue actor's roles run the issue's test workloads in the cluster that runs the actors: the daemon writes one RoleBinding for each issue actor, writes `tcp` egress rules of at most 16 ports each for each Service of the issue's Jobs, and leaves out a Service whose rules do not fit in the 256 rules of a policy, routes the cluster's control plane through the egress gateway with the actor's token, and tells each role where the cluster is. How a role uses it: docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md."},
 	}},
 	{Path: actorsWorkloadsKey, Members: []member{
 		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials", RequiredBy: "no",

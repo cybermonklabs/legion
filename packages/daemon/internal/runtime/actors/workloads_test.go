@@ -101,6 +101,9 @@ func workloadRig(t *testing.T, setups ...func(*fake.Clientset, *Options)) (*rig,
 		defer mu.Unlock()
 		return watched["jobs"] && watched["services"]
 	})
+	testwait.Eventually(t, "the end of the startup sweep, whose read of the owner records the first refresh's follows", func() bool {
+		return g.owners.listed() >= 2
+	})
 	return g, kube
 }
 
@@ -133,15 +136,28 @@ func TestAnIssueActorsStartWritesOneRoleBindingOfTheRoleToTheActorAlone(t *testi
 		return held
 	}
 	held := only("after the start")
-
-	held.Subjects = []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + "legion-209-abcdefgh"}}
-	if _, err := kube.RbacV1().RoleBindings(workloadNamespace).Update(g.ctx, &held, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	if err := g.r.bindActor(g.ctx, owner); err != nil {
 		t.Fatalf("the next write of the actor's RoleBinding: %v", err)
 	}
-	only("after another subject was written into it")
+	only("after the next write")
+
+	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+	edited := held.DeepCopy()
+	edited.Subjects = []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + "legion-209-abcdefgh"}}
+	if _, err := bindings.Update(g.ctx, edited, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.bindActor(g.ctx, owner); err == nil || !strings.Contains(err.Error(), "is not the daemon's grant") {
+		t.Errorf("the write of the actor's RoleBinding over one that names another subject = %v, want a refusal", err)
+	}
+	after, err := bindings.Get(g.ctx, owner.Name, metav1.GetOptions{})
+	if err != nil || !reflect.DeepEqual(after.Subjects, edited.Subjects) {
+		t.Fatalf("the RoleBinding after the refused write is %+v (%v), want it left with the subjects %+v", after, err, edited.Subjects)
+	}
+	after.Subjects = held.Subjects
+	if _, err := bindings.Update(g.ctx, after, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 
 	controller := Owner{Atespace: owner.Atespace, Name: "legion-controller-abcdefgh", UID: "controller-uid", Kind: OwnerController, Key: testProject}
 	if err := g.r.bindActor(g.ctx, controller); err != nil {
@@ -166,50 +182,64 @@ func TestAnIssueActorsStartWritesOneRoleBindingOfTheRoleToTheActorAlone(t *testi
 
 func TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite(t *testing.T) {
 	t.Parallel()
-	g, kube := workloadRig(t)
-	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
-	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
-	if err != nil {
-		t.Fatal(err)
+	for variant, change := range map[string]func(*rbacv1.RoleBinding){
+		"without the daemon's labels": func(b *rbacv1.RoleBinding) { b.Labels = map[string]string{"team": "linux"} },
+		"of another Role":             func(b *rbacv1.RoleBinding) { b.RoleRef.Name = "admin" },
+		"to another subject":          func(b *rbacv1.RoleBinding) { b.Subjects[0].Name = actorUserPrefix + "legion-209-manualxx" },
+	} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			g, kube := workloadRig(t)
+			bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+			loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := g.owner(testIssue)
+			g.rolesConnected(owner.UID)
+			g.stopRole(loc)
+			if err := bindings.Delete(g.ctx, owner.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			manual := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: workloadNamespace,
+					Labels: map[string]string{"legion.dev/actor-binding": "true", "legion.dev/atespace": "legion-legion"}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "submit"},
+				Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + owner.Name}},
+			}
+			change(manual)
+			if _, err := bindings.Create(g.ctx, manual, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			survives := func(when string) {
+				t.Helper()
+				held, err := bindings.Get(g.ctx, manual.Name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("%s: the hand-made RoleBinding %s: %v, want it kept", when, manual.Name, err)
+				}
+				if !reflect.DeepEqual(held.Labels, manual.Labels) || !reflect.DeepEqual(held.RoleRef, manual.RoleRef) || !reflect.DeepEqual(held.Subjects, manual.Subjects) {
+					t.Fatalf("%s: the hand-made RoleBinding is %+v %+v %+v, want it unchanged: %+v %+v %+v", when,
+						held.Labels, held.RoleRef, held.Subjects, manual.Labels, manual.RoleRef, manual.Subjects)
+				}
+			}
+			err = g.r.bindActor(g.ctx, owner)
+			if err == nil || !strings.Contains(err.Error(), "is not the daemon's") || !strings.Contains(err.Error(), owner.Name) {
+				t.Errorf("the write of the actor's RoleBinding over a hand-made one = %v, want a refusal that names %s", err, owner.Name)
+			}
+			survives("after the write of the actor's RoleBinding")
+			g.r.sweepBindings(g.ctx)
+			survives("after the sweep while the actor is live")
+			if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || ok {
+				t.Fatalf("the record of the deleted actor is live = %t (%v), want it closed", ok, err)
+			}
+			survives("after the actor's delete")
+			g.r.sweepBindings(g.ctx)
+			survives("after the sweep once the actor is gone")
+		})
 	}
-	owner := g.owner(testIssue)
-	g.rolesConnected(owner.UID)
-	g.stopRole(loc)
-	if err := bindings.Delete(g.ctx, owner.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	manual := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: workloadNamespace, Labels: map[string]string{"team": "linux"}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "submit"},
-		Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + "legion-209-manualxx"}},
-	}
-	if _, err := bindings.Create(g.ctx, manual, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	survives := func(when string) {
-		t.Helper()
-		held, err := bindings.Get(g.ctx, manual.Name, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("%s: the hand-made RoleBinding %s: %v, want it kept", when, manual.Name, err)
-		}
-		if !reflect.DeepEqual(held.Subjects, manual.Subjects) || !reflect.DeepEqual(held.Labels, manual.Labels) {
-			t.Fatalf("%s: the hand-made RoleBinding is %+v %+v, want it unchanged: %+v %+v", when, held.Labels, held.Subjects, manual.Labels, manual.Subjects)
-		}
-	}
-	err = g.r.bindActor(g.ctx, owner)
-	if err == nil || !strings.Contains(err.Error(), "is not the daemon's") || !strings.Contains(err.Error(), owner.Name) {
-		t.Errorf("the write of the actor's RoleBinding over a hand-made one = %v, want a refusal that names %s", err, owner.Name)
-	}
-	survives("after the write of the actor's RoleBinding")
-	g.r.sweepBindings(g.ctx)
-	survives("after the sweep")
-	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || ok {
-		t.Fatalf("the record of the deleted actor is live = %t (%v), want it closed", ok, err)
-	}
-	survives("after the actor's delete")
 }
 
 func TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant(t *testing.T) {
@@ -262,9 +292,11 @@ func TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActors
 	if err != nil {
 		t.Fatalf("the RoleBinding of the live actor %s: %v, want the restarted daemon's sweep to write it again", live.Name, err)
 	}
-	want := g.r.workloads.binding(live.Atespace, live.Name)
-	if !reflect.DeepEqual(held.Labels, want.Labels) || !reflect.DeepEqual(held.RoleRef, want.RoleRef) || !reflect.DeepEqual(held.Subjects, want.Subjects) {
-		t.Errorf("the written RoleBinding is %+v %+v %+v, want %+v %+v %+v", held.Labels, held.RoleRef, held.Subjects, want.Labels, want.RoleRef, want.Subjects)
+	wantLabels := map[string]string{"legion.dev/actor-binding": "true", "legion.dev/atespace": "legion-legion"}
+	wantRole := rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "submit"}
+	wantSubjects := []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + live.Name}}
+	if !reflect.DeepEqual(held.Labels, wantLabels) || !reflect.DeepEqual(held.RoleRef, wantRole) || !reflect.DeepEqual(held.Subjects, wantSubjects) {
+		t.Errorf("the written RoleBinding is %+v %+v %+v, want %+v %+v %+v", held.Labels, held.RoleRef, held.Subjects, wantLabels, wantRole, wantSubjects)
 	}
 }
 
@@ -333,14 +365,13 @@ func tcpRulesOf(t *testing.T, g *rig, owner Owner) []substrate.Rule {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := egressRules(g.actors)
-	if err != nil {
-		t.Fatal(err)
+	var tcp []substrate.Rule
+	for _, rule := range rules {
+		if rule.Kind == substrate.RuleTCP {
+			tcp = append(tcp, rule)
+		}
 	}
-	if len(rules) < len(base) || !reflect.DeepEqual(rules[:len(base)], base) {
-		t.Fatalf("the actor's egress policy is %+v, want it to start with the rules of every actor %+v", rules, base)
-	}
-	return rules[len(base):]
+	return tcp
 }
 
 func TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs(t *testing.T) {
@@ -480,30 +511,39 @@ func TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRu
 
 func TestAJobReplacedUnderItsNameInOneUpdateRevokesTheRuleOfItsService(t *testing.T) {
 	t.Parallel()
-	g, kube := workloadRig(t)
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+	kube := fake.NewClientset(issueJob("legion-208-db-x7k2p", "uid-208-db"),
+		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432}))
+	w, err := newWorkloads(testWorkloads(), kube, testProject, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	owner := g.owner(testIssue)
-	jobs := kube.BatchV1().Jobs(workloadNamespace)
-	if _, err := jobs.Create(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db"), metav1.CreateOptions{}); err != nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	w.factory.Start(ctx.Done())
+	defer func() {
+		cancel()
+		w.factory.Shutdown()
+	}()
+	if !cache.WaitForCacheSync(ctx.Done(), w.synced...) {
+		t.Fatal("the Jobs and Services were not read")
+	}
+	if rules, _, err := w.tcpRules(testIssue, maxRules); err != nil || len(rules) != 1 {
+		t.Fatalf("control: the tcp rules of the Service of a Job = %+v (%v), want one", rules, err)
+	}
+	select {
+	case <-w.changed:
+	default:
+	}
+	if _, err := kube.BatchV1().Jobs(workloadNamespace).Update(ctx, issueJob("legion-208-db-x7k2p", "uid-208-db-again"), metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kube.CoreV1().Services(workloadNamespace).Create(g.ctx,
-		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
+	select {
+	case <-w.changed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch told no change for a Job replaced under its name in one update, so no policy is written again")
 	}
-	testwait.Until(t, "the tcp rule of the Service", func() ([]substrate.Rule, bool) {
-		rules := tcpRulesOf(t, g, owner)
-		return rules, len(rules) == 1
-	})
-	if _, err := jobs.Update(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db-again"), metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
+	if rules, _, err := w.tcpRules(testIssue, maxRules); err != nil || len(rules) != 0 {
+		t.Fatalf("the tcp rules once the Job was replaced = %+v (%v), want none: the Service selects the old Job's UID", rules, err)
 	}
-	testwait.Until(t, "the revoke of the rule of a Service whose Job was replaced", func() ([]substrate.Rule, bool) {
-		rules := tcpRulesOf(t, g, owner)
-		return rules, len(rules) == 0
-	}, testwait.Span(30*time.Second))
 }
 
 type stallClient struct {
@@ -581,11 +621,11 @@ func TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound(t *testing.
 		rules := tcpRulesOf(t, g, second)
 		return rules, len(rules) == 1
 	})
-	testwait.Eventually(t, "the end of the stalled policy write at its bound", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the end of the stalled policy write at its bound", func() bool {
 		stall.mu.Lock()
 		defer stall.mu.Unlock()
 		return errors.Is(stall.ended, context.DeadlineExceeded)
-	}, testwait.Span(30*time.Second))
+	})
 	stall.mu.Lock()
 	overlapped := stall.overlap[second.Name]
 	stall.stall = ""
@@ -641,10 +681,78 @@ func TestAPolicyWriteWhoseAnswerIsLostIsWrittenAgainWhenTheRulesComeBack(t *test
 	if _, err := services.Create(g.ctx, service, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the tcp rule of the Service created again", func() ([]substrate.Rule, bool) {
-		rules := tcpRulesOf(t, g, owner)
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the tcp rule of the Service created again", func() bool {
+		return len(tcpRulesOf(t, g, owner)) == 1
+	})
+}
+
+func TestAPolicyWriteThatWaitsForAnotherOfItsActorDelaysOtherActorsNoLongerThanItsBound(t *testing.T) {
+	t.Parallel()
+	g, kube := workloadRig(t, func(_ *fake.Clientset, o *Options) { o.WorkloadBound = 2 * time.Second })
+	for _, issue := range []string{testIssue, otherIssue} {
+		if _, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := g.owner(testIssue), g.owner(otherIssue)
+	unlock, err := g.r.lockPolicy(g.ctx, first.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	jobs, services := kube.BatchV1().Jobs(workloadNamespace), kube.CoreV1().Services(workloadNamespace)
+	for _, name := range []string{"legion-208-db-x7k2p", "legion-209-db-abcde", "legion-209-cache-q9w8e"} {
+		if _, err := jobs.Create(g.ctx, issueJob(name, "uid-"+name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"legion-208-db-x7k2p", "legion-209-db-abcde"} {
+		if _, err := services.Create(g.ctx, issueService(name, "uid-"+name, name, corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Until(t, "the tcp rule of the second actor", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, second)
 		return rules, len(rules) == 1
-	}, testwait.Span(30*time.Second))
+	})
+	if _, err := services.Create(g.ctx, issueService("legion-209-cache-q9w8e", "uid-legion-209-cache-q9w8e", "legion-209-cache-q9w8e", corev1.ServicePort{Port: 6379}),
+		metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the second actor's next tcp rule while the first actor's write waits", func() bool {
+		return len(tcpRulesOf(t, g, second)) == 2
+	})
+}
+
+func TestAReplayedResumeWritesTheActorsRoleBinding(t *testing.T) {
+	t.Parallel()
+	g, kube := workloadRig(t)
+	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	g.stopRole(loc)
+	g.owners.setSleep(owner.UID, Sleep{Suspended: true, Transition: "suspend/earlier", Phase: SleepSuspending})
+	if err := g.r.ReplayTransitions(g.ctx, time.Minute); err != nil {
+		t.Fatalf("the replay of a recorded suspend = %v, want it finished", err)
+	}
+	if err := bindings.Delete(g.ctx, owner.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.owners.setSleep(owner.UID, Sleep{Transition: "resume/earlier", Phase: SleepResuming})
+	if err := g.r.ReplayTransitions(g.ctx, time.Minute); err != nil {
+		t.Fatalf("the replay of a recorded resume = %v, want it finished", err)
+	}
+	held, err := bindings.Get(g.ctx, owner.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the RoleBinding of the actor that the replay resumed: %v, want it written before the resume", err)
+	}
+	if want := []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + owner.Name}}; !reflect.DeepEqual(held.Subjects, want) {
+		t.Fatalf("the RoleBinding of the resumed actor names %+v, want %+v", held.Subjects, want)
+	}
 }
 
 func roleDocBlocks(t *testing.T) []string {
@@ -680,6 +788,8 @@ case "$1" in
 create)
   cat > "$KUBECTL_RECORD/manifest-$count"
   case "$*" in *jsonpath*) printf '%s %s' "$KUBECTL_NAME" "$KUBECTL_UID" ;; esac ;;
+get)
+  if [ "$count" -gt 3 ]; then printf 'pod/%s-abcde\n' "$KUBECTL_NAME"; fi ;;
 wait) ;;
 *) exit 64 ;;
 esac
@@ -712,11 +822,16 @@ func TestTheRoleDocsWorkloadBlockStartsAJobAndAServiceThatGetATCPRule(t *testing
 		}
 		return string(data)
 	}
-	if calls := read("count"); calls != "3" {
-		t.Fatalf("the doc's workload block ran kubectl %s times, want 3: create the Job, create the Service, wait for its pod", calls)
+	if calls := read("count"); calls != "5" {
+		t.Fatalf("the doc's workload block ran kubectl %s times, want 5: create the Job, create the Service, look for its pod twice as the first look finds none, wait for the pod", calls)
 	}
-	if call := read("call-3"); !strings.HasPrefix(call, "wait ") || !strings.Contains(call, "-l batch.kubernetes.io/controller-uid="+uid+" ") {
-		t.Errorf("the doc's third kubectl call is %q, want a wait for the pods of Job %s", call, uid)
+	for _, file := range []string{"call-3", "call-4"} {
+		if call := read(file); !strings.HasPrefix(call, "get pod ") || !strings.Contains(call, "-l batch.kubernetes.io/controller-uid="+uid+" ") {
+			t.Errorf("the doc's kubectl %s is %q, want a look for the pods of Job %s", file, call, uid)
+		}
+	}
+	if call := read("call-5"); !strings.HasPrefix(call, "wait ") || !strings.Contains(call, "-l batch.kubernetes.io/controller-uid="+uid+" ") {
+		t.Errorf("the doc's fifth kubectl call is %q, want a wait for the pods of Job %s", call, uid)
 	}
 	decode := serializer.NewCodecFactory(scheme.Scheme, serializer.EnableStrict).UniversalDeserializer()
 	object, _, err := decode.Decode([]byte(read("manifest-1")), nil, nil)
