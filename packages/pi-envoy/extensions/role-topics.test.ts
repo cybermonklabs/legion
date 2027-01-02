@@ -222,7 +222,7 @@ async function waitFor(
 
 async function registeredTopics(stack: EnvoyStack, session: string): Promise<readonly string[]> {
   const response = await fetch(`${stack.envoyUrl}/v1/registry/${session}`);
-  if (response.status === 404) return [];
+  if (response.status === 404) return ["(not registered)"];
   if (!response.ok) {
     throw new Error(`GET /v1/registry/${session}: ${response.status} ${await response.text()}`);
   }
