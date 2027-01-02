@@ -447,4 +447,14 @@ test("forecast reads differ when a finish, its certainty or color, or a missing 
       new Map(partial).set("m1", { at: 1, incomplete: { ...incomplete, tasks: 1 }, late: false })
     )
   ).toBe(false);
+  expect(
+    sameForecasts(
+      partial,
+      new Map(partial).set("m1", {
+        at: 1,
+        incomplete: { ...incomplete, dependencies: ["1 linked issue unavailable"] },
+        late: false,
+      })
+    )
+  ).toBe(false);
 });

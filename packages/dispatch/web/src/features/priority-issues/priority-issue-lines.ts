@@ -450,7 +450,8 @@ export function sameForecasts(
       forecast.sooner !== was.sooner ||
       forecast.incomplete?.undated !== was.incomplete?.undated ||
       forecast.incomplete?.tasks !== was.incomplete?.tasks ||
-      forecast.incomplete?.childIssues !== was.incomplete?.childIssues
+      forecast.incomplete?.childIssues !== was.incomplete?.childIssues ||
+      forecast.incomplete?.dependencies?.join("\n") !== was.incomplete?.dependencies?.join("\n")
     ) {
       return false;
     }

@@ -81,8 +81,8 @@ const forecastMember = (key: string): MilestoneRead["issue_details"][number] => 
 
 function askForecast(
   milestones: readonly MilestoneRead[],
-  timelines: Record<string, IssueTimeline> = {},
-  other: Record<string, readonly MilestoneRead[]> = {}
+  timelines: Record<string, IssueTimeline | null> = {},
+  other: Record<string, readonly MilestoneRead[] | null> = {}
 ) {
   return milestoneForecasts(
     CORE,
@@ -253,7 +253,7 @@ test("a milestone takes the latest finish of its tasks, member issues, issue wai
   }
 });
 
-test("the first linked issue without a finish supplies the reason", () => {
+test("linked issues without steps contribute a count alongside a dated member", () => {
   const milestone = forecastMilestone({
     issues: ["OPS-1", "OPS-2"],
     issue_details: [forecastMember("OPS-1"), forecastMember("OPS-2")],
@@ -264,7 +264,9 @@ test("the first linked issue without a finish supplies the reason", () => {
     "OPS-2": work("OPS-2", 4),
     "OPS-3": timelineRead([], { issue_key: "OPS-3" }),
   }).get("deliver");
-  expect(milestoneForecastWords(forecast)).toBe("No forecast: OPS-1 has no steps yet");
+  expect(milestoneForecastWords(forecast)).toBe(
+    "Not before Tue 24 Nov. 2 linked issues have no forecast"
+  );
 });
 
 test("a hidden link only contributes a count and never produces a read", () => {
@@ -291,17 +293,104 @@ test("a hidden link only contributes a count and never produces a read", () => {
   );
 });
 
+test("hidden links count alongside visible dated work without producing any reads of their own", () => {
+  const attempted: string[] = [];
+  const active = forecastMilestone({ tasks: ["finish"], omitted_issues: 2 });
+  const forecast = milestoneForecasts(
+    CORE,
+    [active],
+    TIMELINE_NOW,
+    {
+      timeline: (key) => {
+        attempted.push(key);
+        return work(key, 2);
+      },
+      milestones: (key) => {
+        attempted.push(key);
+        return null;
+      },
+    },
+    UTC
+  ).get("deliver");
+  expect(attempted).toEqual([CORE]);
+  expect(milestoneForecastWords(forecast)).toBe(
+    "Not before Tue 24 Nov. 2 linked issues or milestones hidden"
+  );
+});
+
+test.each([
+  [
+    forecastMilestone({ tasks: ["finish"], issues: ["OPS-1"] }),
+    { "OPS-1": null },
+    {},
+    "1 linked issue unavailable",
+  ],
+  [
+    forecastMilestone({
+      tasks: ["finish"],
+      waits_for: forecastWaits({ milestones: ["OPS-1/prepare"] }),
+    }),
+    {},
+    { "OPS-1": null },
+    "1 linked milestone unavailable",
+  ],
+  [
+    forecastMilestone({
+      tasks: ["finish"],
+      waits_for: forecastWaits({ milestones: ["OPS-1/prepare"] }),
+    }),
+    {},
+    { "OPS-1": [] },
+    "1 required milestone missing",
+  ],
+  [
+    forecastMilestone({
+      tasks: ["finish"],
+      waits_for: forecastWaits({
+        milestones: ["OPS-1/prepare"],
+        milestone_details: [
+          {
+            ref: "OPS-1/prepare",
+            id: "prepare",
+            name: null,
+            issue_key: "OPS-1",
+            issue_title: "Preparation",
+            issue_status: "in_progress",
+            issue_closed_at: null,
+            missing: true,
+            done_at: null,
+            status: null,
+            expected_at: null,
+            due_date: null,
+          },
+        ],
+      }),
+    }),
+    {},
+    {},
+    "1 required milestone missing",
+  ],
+] as const)(
+  "an unavailable or missing dependency keeps the known date %#",
+  (active, timelines, roster, words) => {
+    const forecast = askForecast([active], { ...timelines, [CORE]: work(CORE, 2) }, roster).get(
+      "deliver"
+    );
+    expect(milestoneForecastWords(forecast)).toBe(`Not before Tue 24 Nov. ${words}`);
+  }
+);
+
 test("a cycle of milestone waits has no forecast", () => {
   const waits = (id: string) => forecastWaits({ milestones: [id] });
   const forecast = askForecast(
-    [forecastMilestone({ waits_for: waits("OPS-4/rollout") })],
-    {},
+    [forecastMilestone({ tasks: ["finish"], waits_for: waits("OPS-4/rollout") })],
+    { [CORE]: work(CORE, 2) },
     { "OPS-4": [forecastMilestone({ id: "rollout", waits_for: waits(`${CORE}/deliver`) })] }
   ).get("deliver");
   expect(milestoneForecastWords(forecast)).toBe("No forecast: milestones need each other");
 });
 
-test("an open prerequisite with no work has no forecast, while a completed prerequisite contributes no delay", () => {
+test("an empty prerequisite contributes a count while a completed one contributes no delay", () => {
   const milestone = forecastMilestone({
     tasks: ["finish"],
     waits_for: forecastWaits({ milestones: ["OPS-4/rollout"] }),
@@ -313,7 +402,7 @@ test("an open prerequisite with no work has no forecast, while a completed prere
     );
   }
   expect(milestoneForecastWords(forecast(target))).toBe(
-    "No forecast: OPS-4’s milestone Rollout has no work listed"
+    "Not before Tue 24 Nov. 1 linked milestone has no forecast"
   );
   expect(forecast({ ...target, done_at: hoursFromNow(-1) })).toEqual({
     at: TIMELINE_NOW + 2 * HOUR,
@@ -400,8 +489,22 @@ test("a finish shown as or sooner is uncolored after the due day", () => {
   expect(milestoneForecastWords(forecast, "UTC")).toBe("At the speed so far: Wed 25 Nov or sooner");
 });
 
+test("an or-sooner estimate is late when other dated work already passes the due day", () => {
+  const active = forecastMilestone({
+    tasks: ["finish"],
+    issues: ["OPS-1"],
+    due_date: "2026-11-24",
+  });
+  const forecast = askForecast([active], {
+    [CORE]: work(CORE, 6),
+    "OPS-1": { ...work("OPS-1", 8), omitted_folded_agent_spans: 1 },
+  }).get("deliver");
+  expect(forecast).toEqual({ at: TIMELINE_NOW + 8 * HOUR, late: true, sooner: true });
+  expect(milestoneForecastWords(forecast, "UTC")).toBe("At the speed so far: Wed 25 Nov or sooner");
+});
+
 test("an or-sooner estimate cannot become a late earliest day because a task was omitted", () => {
-  const deadline = forecastMilestone({ tasks: ["finish"], due_date: "2026-11-24" });
+  const deadline = forecastMilestone({ tasks: ["finish", "outside"], due_date: "2026-11-24" });
   const uncertain = { ...work(CORE, 6), omitted_folded_agent_spans: 1, omitted_tasks: 1 };
   const forecast = askForecast([deadline], { [CORE]: uncertain }).get("deliver");
   expect(milestoneForecastWords(forecast)).toBe("No forecast: some work times are unknown");
@@ -819,14 +922,16 @@ test("a linked forecast preserves the priority table's milestone read retry on m
   }
 });
 
-test("a whole member issue has no finish while its own direct child has unmeasured open work", () => {
+test("a whole member issue gives a bound on its dated work and counts its open child", () => {
   const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
   const timeline = {
     ...work("OPS-1", 2),
     child_issues: [childIssue("OPS-2", "todo", { parent: "OPS-1" })],
   };
   const forecast = askForecast([active], { "OPS-1": timeline }).get("deliver");
-  expect(milestoneForecastWords(forecast)).toBe("No forecast: OPS-1 has 1 open child issue");
+  expect(milestoneForecastWords(forecast)).toBe(
+    "Not before Tue 24 Nov. 1 open child issue has no forecast"
+  );
 });
 
 test("a named milestone gives its earliest day and counts work without a schedule", () => {
@@ -846,22 +951,30 @@ test("a named milestone gives its earliest day and counts work without a schedul
   expect(forecast).toMatchObject({ at: TIMELINE_NOW + 2 * HOUR, late: false });
 });
 
-test.each([
-  ["a prerequisite", [timelineTask("prepare"), timelineTask("deliver", { needs: ["prepare"] })], 4],
-  ["a named task", [timelineTask("prepare")], 2],
-] as const)(
-  "a named milestone gives its earliest day when the timeline leaves out %s",
-  (_kind, tasks, hours) => {
-    const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
-    const timeline = timelineRead([...measuredTimelineTasks([1, 2, 3]), ...tasks], {
-      issue_key: CORE,
-      omitted_tasks: 1,
-    });
-    const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
-    expect(milestoneForecastWords(forecast)).toBe("Not before Tue 24 Nov. 1 task left out");
-    expect(forecast).toMatchObject({ at: TIMELINE_NOW + hours * HOUR, late: false });
-  }
-);
+test("a named milestone does not count unrelated timeline omissions", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+  const timeline = timelineRead(
+    [
+      ...measuredTimelineTasks([1, 2, 3]),
+      timelineTask("prepare"),
+      timelineTask("deliver", { needs: ["prepare"] }),
+    ],
+    { issue_key: CORE, omitted_tasks: 5 }
+  );
+  const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
+  expect(forecast).toEqual({ at: TIMELINE_NOW + 4 * HOUR, late: false });
+});
+
+test("a named milestone counts only omitted tasks it names", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+  const timeline = timelineRead([...measuredTimelineTasks([1, 2, 3]), timelineTask("prepare")], {
+    issue_key: CORE,
+    omitted_tasks: 5,
+  });
+  const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
+  expect(milestoneForecastWords(forecast)).toBe("Not before Tue 24 Nov. 1 task left out");
+  expect(forecast).toMatchObject({ at: TIMELINE_NOW + 2 * HOUR, late: false });
+});
 
 test("a shared timeline omission can account for only one absent task across prerequisites", () => {
   const active = forecastMilestone({
@@ -879,13 +992,11 @@ test("a shared timeline omission can account for only one absent task across pre
   );
 });
 
-test("the forecast counts a known removed task separately from a timeline omission", () => {
+test("the forecast counts a known removed task and ignores unrelated omissions", () => {
   const active = forecastMilestone({ tasks: ["finish", "removed"], missing_tasks: ["removed"] });
   const timeline = { ...work(CORE, 2), omitted_tasks: 1 };
   const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
-  expect(milestoneForecastWords(forecast)).toBe(
-    "Not before Tue 24 Nov. 1 task has no forecast. 1 task left out"
-  );
+  expect(milestoneForecastWords(forecast)).toBe("Not before Tue 24 Nov. 1 task has no forecast");
 });
 
 test("an absent-only prerequisite counts against the known date of its sibling work", () => {
@@ -929,25 +1040,27 @@ test("a whole member issue gives its earliest day and counts tasks and child iss
   );
 });
 
-test.each([
-  [[1, 2, 3], "Not before Tue 24 Nov. 1 task left out. 2 child issues left out"],
-  [[1, 2], "No forecast: 2 of 3 steps finished so far"],
-] as const)("a member with only clipped open work and measured finishes %j", (measured, words) => {
-  const active = forecastMilestone({
-    tasks: ["finish"],
-    issues: ["OPS-1"],
-    issue_details: [forecastMember("OPS-1")],
-  });
-  const timeline = timelineRead(measuredTimelineTasks(measured), {
-    issue_key: "OPS-1",
-    omitted_tasks: 1,
-    omitted_child_issues: 2,
-  });
-  const forecast = askForecast([active], { [CORE]: work(CORE, 2), "OPS-1": timeline }).get(
-    "deliver"
-  );
-  expect(milestoneForecastWords(forecast)).toBe(words);
-});
+test.each([[[1, 2, 3]], [[1, 2]]] as const)(
+  "a member with only clipped open work keeps a sibling date with measured finishes %j",
+  (measured) => {
+    const active = forecastMilestone({
+      tasks: ["finish"],
+      issues: ["OPS-1"],
+      issue_details: [forecastMember("OPS-1")],
+    });
+    const timeline = timelineRead(measuredTimelineTasks(measured), {
+      issue_key: "OPS-1",
+      omitted_tasks: 1,
+      omitted_child_issues: 2,
+    });
+    const forecast = askForecast([active], { [CORE]: work(CORE, 2), "OPS-1": timeline }).get(
+      "deliver"
+    );
+    expect(milestoneForecastWords(forecast)).toBe(
+      "Not before Tue 24 Nov. 1 task left out. 2 child issues left out"
+    );
+  }
+);
 
 test("a named milestone has no day when every open task lacks a schedule", () => {
   const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
@@ -972,7 +1085,7 @@ test("a clipped forecast is late only when its earliest day is after the due day
     ["2026-11-27", false],
     ["2026-11-28", false],
   ] as const) {
-    const active = forecastMilestone({ due_date, tasks: ["finish"] });
+    const active = forecastMilestone({ due_date, tasks: ["finish", "outside"] });
     const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
     expect(milestoneForecastWords(forecast)).toBe("Not before Fri 27 Nov. 1 task left out");
     expect(forecast).toMatchObject({ at: TIMELINE_NOW + 72 * HOUR, late });

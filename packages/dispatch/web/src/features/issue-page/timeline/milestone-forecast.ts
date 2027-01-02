@@ -35,13 +35,28 @@ interface OmittedWork {
 interface ForecastGaps extends OmittedWork {
   readonly undated: ReadonlySet<string>;
   readonly absent: ReadonlySet<string>;
+  readonly wholeIssue: boolean;
 }
 
 type GapsByIssue = ReadonlyMap<string, ForecastGaps>;
 type NamedWork = Pick<MilestoneRead, "tasks" | "missing_tasks">;
 
+const dependencyWords = {
+  child: ["open child issue has no forecast", "open child issues have no forecast"],
+  hidden: ["linked issue or milestone hidden", "linked issues or milestones hidden"],
+  issue: ["linked issue has no forecast", "linked issues have no forecast"],
+  milestone: ["linked milestone has no forecast", "linked milestones have no forecast"],
+  missing: ["required milestone missing", "required milestones missing"],
+  unavailableIssue: ["linked issue unavailable", "linked issues unavailable"],
+  unavailableMilestone: ["linked milestone unavailable", "linked milestones unavailable"],
+} as const;
+type DependencyKind = keyof typeof dependencyWords;
+type DependencyGap = { readonly kind: DependencyKind; readonly count: number };
+type DependencyGaps = ReadonlyMap<string, DependencyGap>;
+
 interface IncompleteForecast extends OmittedWork {
   readonly undated: number;
+  readonly dependencies?: readonly string[];
 }
 
 export type MilestoneForecast =
@@ -55,7 +70,10 @@ interface ForecastReads {
 
 type ForecastDate = ForecastFinish & { readonly knownAt?: number };
 type ForecastPart =
-  | ((ForecastDate | { readonly missing: string }) & { readonly gaps?: GapsByIssue })
+  | ((ForecastDate | { readonly missing: string; readonly cycle?: true }) & {
+      readonly gaps?: GapsByIssue;
+      readonly dependencies?: DependencyGaps;
+    })
   | "pending"
   | undefined;
 
@@ -96,9 +114,11 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
   let knownAt: number | undefined;
   let missing: string | undefined;
   const gaps = new Map<string, ForecastGaps>();
+  const dependencies = new Map<string, DependencyGap>();
   for (const part of parts) {
     if (part === undefined) continue;
     if (part === "pending") return part;
+    for (const [key, gap] of part.dependencies ?? []) dependencies.set(key, gap);
     for (const [issue, count] of part.gaps ?? []) {
       const held = gaps.get(issue);
       gaps.set(issue, {
@@ -106,10 +126,11 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
         absent: new Set([...(held?.absent ?? []), ...count.absent]),
         tasks: Math.max(held?.tasks ?? 0, count.tasks),
         childIssues: Math.max(held?.childIssues ?? 0, count.childIssues),
+        wholeIssue: (held?.wholeIssue ?? false) || count.wholeIssue,
       });
     }
     if ("missing" in part) {
-      if (part.gaps === undefined) return part;
+      if (part.cycle) return part;
       missing ??= part.missing;
       continue;
     }
@@ -123,24 +144,40 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
       latest = part;
     }
   }
-  const partial = gaps.size === 0 ? {} : { gaps };
+  const partial = {
+    ...(gaps.size > 0 ? { gaps } : {}),
+    ...(dependencies.size > 0 ? { dependencies } : {}),
+  };
   if (latest !== undefined) return { ...latest, knownAt, ...partial };
   return missing === undefined ? undefined : { missing, ...partial };
+}
+
+function dependencyGap(
+  key: string,
+  kind: DependencyKind,
+  missing: string,
+  count = 1
+): ForecastPart {
+  return { missing, dependencies: new Map([[key, { kind, count }]]) };
 }
 
 function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPart {
   if (read.closed_at !== null) return undefined;
   const tasks = timelineTasks(read);
   const own = tasks.filter((task) => !isChild(task) && task.in_plan);
-  if (named === undefined) {
-    const openChildren = read.child_issues.filter(
-      (child) => (child.parent ?? read.issue_key) === read.issue_key && child.status !== "done"
-    ).length;
-    if (openChildren > 0)
-      return {
-        missing: `${read.issue_key} has ${openChildren} open child ${openChildren === 1 ? "issue" : "issues"}`,
-      };
-  }
+  const openChildren =
+    named === undefined
+      ? read.child_issues.filter(
+          (child) => (child.parent ?? read.issue_key) === read.issue_key && child.status !== "done"
+        )
+      : [];
+  const dependencies = new Map<string, DependencyGap>(
+    openChildren.map((child) => [`child:${child.key}`, { kind: "child", count: 1 }])
+  );
+  const missingChildren =
+    openChildren.length > 0
+      ? `${read.issue_key} has ${openChildren.length} open child ${openChildren.length === 1 ? "issue" : "issues"}`
+      : undefined;
   const names = named === undefined ? undefined : new Set(named.tasks);
   const targets =
     names === undefined ? own : own.filter((task) => names.has(milestoneTaskId(task)));
@@ -149,23 +186,58 @@ function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPa
   const hasAbsent = absent.size > 0;
   const open = targets.filter((task) => !taskDone(task));
   const omittedTasks = read.omitted_tasks;
+  const undated = new Set<string>();
+  for (const task of named?.missing_tasks ?? []) {
+    if (absent.delete(task)) undated.add(task);
+  }
   const omittedChildren = named === undefined ? read.omitted_child_issues : 0;
-  const omitted = omittedTasks + omittedChildren;
+  const omitted =
+    (named === undefined ? omittedTasks : Math.min(omittedTasks, absent.size)) + omittedChildren;
   const missingTarget = `${read.issue_key} does not show every task on the milestone`;
   const missingSchedule =
     omitted > 0
       ? `${read.issue_key} has ${omitted} tasks or child issues left out`
       : `${read.issue_key} has unfinished tasks without a forecast`;
+  const partial = () => ({
+    ...(undated.size === 0 && absent.size === 0 && omitted === 0
+      ? {}
+      : {
+          gaps: new Map([
+            [
+              read.issue_key,
+              {
+                undated,
+                absent,
+                tasks: omittedTasks,
+                childIssues: omittedChildren,
+                wholeIssue: named === undefined,
+              },
+            ],
+          ]),
+        }),
+    ...(dependencies.size === 0 ? {} : { dependencies }),
+  });
   if (open.length === 0 && !hasAbsent) {
     if (named !== undefined) return undefined;
-    if (omitted === 0)
-      return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
+    if (omitted === 0) {
+      if (missingChildren !== undefined) return { missing: missingChildren, ...partial() };
+      return dependencyGap(
+        `issue:${read.issue_key}`,
+        "issue",
+        `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}`
+      );
+    }
   }
   const measured = own.flatMap((task) => measuredDurations(task, now)).sort((a, b) => a - b);
   const middle = Math.floor(measured.length / 2);
   const right = measured[middle];
   if (measured.length < MIN_MEASURED_STEPS || right === undefined) {
-    return { missing: `${measured.length} of ${MIN_MEASURED_STEPS} steps finished so far` };
+    for (const task of open) undated.add(milestoneTaskId(task));
+    return {
+      missing:
+        missingChildren ?? `${measured.length} of ${MIN_MEASURED_STEPS} steps finished so far`,
+      ...partial(),
+    };
   }
   const median = ((measured[Math.floor((measured.length - 1) / 2)] ?? right) + right) / 2;
   const counted = countedRuns(
@@ -184,28 +256,18 @@ function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPa
   const targetKeys = new Set(open.filter((task) => planned.has(task.key)).map((task) => task.key));
   const scheduled = counted.tasks.filter((task) => targetKeys.has(task.key));
   const finish = finishOf(counted.tasks, planned, undefined, now, null, counted.leftOut, scheduled);
-  const undated = new Set(open.filter((task) => !planned.has(task.key)).map(milestoneTaskId));
-  for (const task of named?.missing_tasks ?? []) {
-    if (absent.delete(task)) undated.add(task);
+  for (const task of open) {
+    if (!planned.has(task.key)) undated.add(milestoneTaskId(task));
   }
-  const partial =
-    undated.size === 0 && absent.size === 0 && omitted === 0
-      ? {}
-      : {
-          gaps: new Map([
-            [
-              read.issue_key,
-              { undated, absent, tasks: omittedTasks, childIssues: omittedChildren },
-            ],
-          ]),
-        };
   if (finish === undefined) {
     return {
-      missing: hasAbsent && (open.length === 0 || omitted === 0) ? missingTarget : missingSchedule,
-      ...partial,
+      missing:
+        missingChildren ??
+        (hasAbsent && (open.length === 0 || omitted === 0) ? missingTarget : missingSchedule),
+      ...partial(),
     };
   }
-  return { at: finish.at, ...(finish.sooner ? { sooner: true } : {}), ...partial };
+  return { at: finish.at, ...(finish.sooner ? { sooner: true } : {}), ...partial() };
 }
 
 function milestoneWait(ref: string, issue: string): readonly [string, string] {
@@ -213,20 +275,31 @@ function milestoneWait(ref: string, issue: string): readonly [string, string] {
   return cut < 0 ? [issue, ref] : [ref.slice(0, cut), ref.slice(cut + 1)];
 }
 
-function countGaps(gaps: GapsByIssue): IncompleteForecast {
+function countGaps(
+  gaps: GapsByIssue | undefined,
+  dependencies: DependencyGaps | undefined
+): IncompleteForecast {
   let undated = 0;
   let tasks = 0;
   let childIssues = 0;
-  for (const count of gaps.values()) {
+  for (const count of gaps?.values() ?? []) {
     let unexplained = 0;
     for (const task of count.absent) {
       if (!count.undated.has(task)) unexplained++;
     }
-    undated += count.undated.size + Math.max(0, unexplained - count.tasks);
-    tasks += count.tasks;
+    const accounted = Math.min(count.tasks, unexplained);
+    undated += count.undated.size + unexplained - accounted;
+    tasks += count.wholeIssue ? count.tasks : accounted;
     childIssues += count.childIssues;
   }
-  return { undated, tasks, childIssues };
+  const totals = new Map<DependencyKind, number>();
+  for (const { kind, count } of dependencies?.values() ?? []) {
+    totals.set(kind, (totals.get(kind) ?? 0) + count);
+  }
+  const words = [...totals.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([kind, count]) => `${count} ${dependencyWords[kind][count === 1 ? 0 : 1]}`);
+  return { undated, tasks, childIssues, ...(words.length > 0 ? { dependencies: words } : {}) };
 }
 
 export function milestoneForecasts(
@@ -247,7 +320,7 @@ export function milestoneForecasts(
       read === undefined
         ? "pending"
         : read === null
-          ? { missing: "1 linked issue unavailable" }
+          ? dependencyGap(`issue:${key}`, "unavailableIssue", "1 linked issue unavailable")
           : workOf(read, now, named);
     if (named === undefined) issueWork.set(key, finish);
     return finish;
@@ -255,7 +328,7 @@ export function milestoneForecasts(
   function visit(key: string, milestone: MilestoneRead): ForecastPart {
     if (milestone.done_at !== null) return undefined;
     const address = `${key}/${milestone.id}`;
-    if (visiting.has(address)) return { missing: "milestones need each other" };
+    if (visiting.has(address)) return { missing: "milestones need each other", cycle: true };
     if (finished.has(address)) return finished.get(address);
     visiting.add(address);
     const answer = readMilestone(key, milestone);
@@ -271,13 +344,17 @@ export function milestoneForecasts(
         details.issue_status === "done")
     )
       return undefined;
-    if (details?.missing) return { missing: "a milestone this needs was removed" };
     const [targetIssue, targetID] = milestoneWait(ref, key);
+    const address = `milestone:${targetIssue}/${targetID}`;
+    if (details?.missing)
+      return dependencyGap(address, "missing", "a milestone this needs was removed");
     const roster = targetIssue === issue ? milestones : reads.milestones(targetIssue);
     if (roster === undefined) return "pending";
-    if (roster === null) return { missing: "1 linked milestone unavailable" };
+    if (roster === null)
+      return dependencyGap(address, "unavailableMilestone", "1 linked milestone unavailable");
     const target = roster.find((one) => one.id === targetID);
-    if (target === undefined) return { missing: "a milestone this needs is missing" };
+    if (target === undefined)
+      return dependencyGap(address, "missing", "a milestone this needs is missing");
     return visit(targetIssue, target);
   }
   function readMilestone(key: string, milestone: MilestoneRead): ForecastPart {
@@ -286,10 +363,15 @@ export function milestoneForecasts(
       (milestone.omitted_issues ?? 0) +
       (waits?.omitted_issues ?? 0) +
       (waits?.omitted_milestones ?? 0);
-    if (hidden > 0)
-      return {
-        missing: `${hidden} linked ${hidden === 1 ? "issue or milestone" : "issues or milestones"} hidden`,
-      };
+    const hiddenPart =
+      hidden === 0
+        ? undefined
+        : dependencyGap(
+            `hidden:${key}/${milestone.id}`,
+            "hidden",
+            `${hidden} ${dependencyWords.hidden[hidden === 1 ? 0 : 1]}`,
+            hidden
+          );
     const closed = new Set(
       (milestone.issue_details ?? [])
         .filter((member) => member.closed_at !== null || member.status === "done")
@@ -301,13 +383,20 @@ export function milestoneForecasts(
       issues.size === 0 &&
       (waits?.milestones.length ?? 0) === 0
     ) {
-      return { missing: `${key}’s milestone ${milestone.name} has no work listed` };
+      return (
+        hiddenPart ??
+        dependencyGap(
+          `milestone:${key}/${milestone.id}`,
+          "milestone",
+          `${key}’s milestone ${milestone.name} has no work listed`
+        )
+      );
     }
     const own = milestone.tasks.length === 0 ? undefined : timelineWork(key, milestone);
     const linked = [...issues]
       .filter((member) => !closed.has(member))
-      .map((member) =>
-        member === key ? { missing: "an issue needs itself" } : timelineWork(member)
+      .map<ForecastPart>((member) =>
+        member === key ? { missing: "an issue needs itself", cycle: true } : timelineWork(member)
       );
     const needed =
       waits?.milestones.map((ref) =>
@@ -317,7 +406,7 @@ export function milestoneForecasts(
           waits.milestone_details?.find((detail) => detail.ref === ref)
         )
       ) ?? [];
-    return latestPart([own, ...linked, ...needed]);
+    return latestPart([hiddenPart, own, ...linked, ...needed]);
   }
 
   const result = new Map<string, MilestoneForecast>();
@@ -328,16 +417,20 @@ export function milestoneForecasts(
     if ("missing" in part) result.set(milestone.id, { missing: part.missing });
     else {
       const end = milestone.due_date === null ? undefined : dayEnd(milestone.due_date, clock);
-      const incomplete = part.gaps === undefined ? undefined : countGaps(part.gaps);
+      const incomplete =
+        part.gaps === undefined && part.dependencies === undefined
+          ? undefined
+          : countGaps(part.gaps, part.dependencies);
       const at = incomplete === undefined ? part.at : part.knownAt;
       if (at === undefined) {
         result.set(milestone.id, { missing: "some work times are unknown" });
         continue;
       }
       const sooner = incomplete === undefined && part.sooner === true;
+      const certain = sooner ? part.knownAt : at;
       result.set(milestone.id, {
         at,
-        late: end !== undefined && !sooner && at >= end,
+        late: end !== undefined && certain !== undefined && certain >= end,
         ...(sooner ? { sooner: true } : {}),
         ...(incomplete === undefined ? {} : { incomplete }),
       });
@@ -366,7 +459,7 @@ export function milestoneForecastWords(
           .map((part) => part.value)
           .join(" ");
   if (forecast.incomplete !== undefined) {
-    const { undated, tasks, childIssues } = forecast.incomplete;
+    const { undated, tasks, childIssues, dependencies } = forecast.incomplete;
     return [
       `Not before ${day}`,
       undated > 0 ? `${undated} ${undated === 1 ? "task has" : "tasks have"} no forecast` : "",
@@ -374,6 +467,7 @@ export function milestoneForecastWords(
       childIssues > 0
         ? `${childIssues} child ${childIssues === 1 ? "issue" : "issues"} left out`
         : "",
+      ...(dependencies ?? []),
     ]
       .filter(Boolean)
       .join(". ");
