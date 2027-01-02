@@ -412,6 +412,13 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    slices.Concat(keyedRefusals, []string{"NOTICE_ARTIFACT_REFUSAL_INVALID"}),
 		routes:      []string{"POST /api/v2/issues/{key}/notice-comments"},
 	},
+	"ReplyToDirectPost": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToDirectPost(ctx, callUUID, "session:planner", 1, "planner", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/direct-replies"},
+	},
 	"OutageJoin": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.OutageJoin(ctx, dispatch.OutageJoin{Project: callProject, Item: 1, Effect: 1, Kind: "launch", Subject: "s", Episode: 1, LastError: "e"}))
@@ -772,7 +779,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"ReplyToMessage": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
 		},
 		dropsAnswer: true,
 		routes:      []string{"POST /api/v2/messages/{id}/replies"},
@@ -972,6 +979,7 @@ var ownStructs = map[string][]string{
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
+		"unnamed DirectReplyInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
 		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",

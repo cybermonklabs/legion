@@ -448,8 +448,7 @@ const goalBothSteps = "gates:\n  design: [spec, criteria]\n"
 // The deployment gates both documents on purpose. With the spec alone, its approval opens the tree's
 // design gate, record.ran (record/project.go) counts the root as one that ran, and hasQueuedRootPlace
 // never gives it a first slot: that order cannot happen in production, so this test does not build it.
-// Registering a spec also needs the root architect's grant (gateRegister in api/architect.go). The
-// approval comes before the start only here, while the Verification document waits, or through a
+// The approval comes before the start only here, while the Verification document waits, or through a
 // backlog return (TestTheGoalOpensWhenAdmissionStartsTheRootsWork).
 func TestARootApprovedBeforeItsFirstAdmissionGetsItsGoalWhenItsWorkStarts(t *testing.T) {
 	t.Parallel()
