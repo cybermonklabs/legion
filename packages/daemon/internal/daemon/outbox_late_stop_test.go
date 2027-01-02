@@ -201,6 +201,93 @@ func TestOutboxStopLeavesTheRefusedGenerationUntilItsOwnReceipt(t *testing.T) {
 	}
 }
 
+func TestAStopRetainsTheExactScopeAcrossAnUnknownRefusalAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+	firstClock := &heldClock{at: fleetStart}
+	f.rig.sup.deps.Runtime, f.rig.sup.deps.Clock = rt, firstClock
+	want := podUpdateLocator(f.launch.Claim, custodyTestIssue, podUpdatePod)
+	rt.ScriptSpawn(fake.SpawnResult{Locator: *want})
+	c, loc := f.process(supervise.StateReady, true)
+	m, found := f.rig.sup.Machine(c.Token)
+	if !found {
+		t.Fatal("the ready claim was not supervised")
+	}
+	rt.HoldStop(func(address runtime.Locator) {
+		scope, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+		if err != nil || !found || scope.StopRequestedAt.IsZero() || scope.Locator == nil ||
+			scope.Locator.Incarnation != address.Incarnation {
+			t.Errorf("Stop reached %s before the exact obligation was durable: %+v, %t, %v", address.Incarnation, scope, found, err)
+		}
+		if len(rt.CallsOf("Stop")) == 2 {
+			rt.receipt.Store(&address)
+		}
+	})
+	checkFailure := func(code string) supervise.Claim {
+		t.Helper()
+		stored, found, err := f.store.ReadClaim(ctx, c.Token)
+		if err != nil || !found || stored.InfrastructureFailure == nil ||
+			stored.InfrastructureFailure.Code != code || stored.Budgets != (supervise.Budgets{}) {
+			t.Fatalf("stored Stop failure = %+v, %t, %v, want %s without a budget charge", stored.InfrastructureFailure, found, err, code)
+		}
+		return stored
+	}
+
+	rt.FailStop(apierrors.NewServiceUnavailable("the API server is restarting"))
+	if err := m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Tree: c.Tree, CutsTurn: true}); err == nil {
+		t.Fatal("the first Stop unexpectedly succeeded")
+	}
+	checkFailure("ServiceUnavailable")
+	original, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || original.StopRequestedAt.IsZero() {
+		t.Fatalf("first durable stop = %+v, %t, %v", original, found, err)
+	}
+
+	rt.FailStop(errors.New("connection lost before the cause was classified"))
+	if timers := firstClock.fireKind(supervise.TimerInfrastructureStop); timers != 1 {
+		t.Fatalf("transient Stop armed %d retry timers, want one", timers)
+	}
+	stored := checkFailure("unknown")
+	f.rig.sup.stop()
+	restarted := newIssueRig(t)
+	secondClock := &heldClock{at: fleetStart.Add(time.Minute)}
+	restarted.sup.store, restarted.sup.deps.Store, restarted.sup.deps.Runtime, restarted.sup.deps.Clock = f.store, f.store, rt, secondClock
+	if _, err := restarted.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatal(err)
+	}
+	m, found = restarted.sup.Machine(c.Token)
+	if !found {
+		t.Fatal("the stopped claim's supervisor was not restored")
+	}
+	if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("start before the old scope ended = %v, want a wait", err)
+	}
+	if starts := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); starts != 1 {
+		t.Fatalf("%d processes started before the receipt, want only the original", starts)
+	}
+	rt.FailStop(nil)
+	if timers := secondClock.fireKind(supervise.TimerInfrastructureStop); timers != 1 {
+		t.Fatalf("restored unresolved Stop armed %d retry timers, want one", timers)
+	}
+	calls := rt.CallsOf("Stop")
+	if len(calls) != 3 {
+		t.Fatalf("Stop calls = %v, want two refused calls and one successful retry", calls)
+	}
+	for _, call := range calls {
+		if call.Locator.Claim != loc.Claim || call.Locator.Incarnation != loc.Incarnation || call.Locator.Sandbox == nil ||
+			*call.Locator.Sandbox != *loc.Sandbox {
+			t.Fatalf("Stop targeted %+v, want %+v", call.Locator, loc)
+		}
+	}
+	closed, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !closed.StopRequestedAt.Equal(original.StopRequestedAt) ||
+		closed.EndedAt.IsZero() || closed.EndKind != runtime.ScopeEnded {
+		t.Fatalf("settled stop = %+v, %t, %v, want the original obligation with exact proof", closed, found, err)
+	}
+}
+
 func TestLeftTreeWaitsForAnUnlocatedStopEvenWithoutAMachine(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
