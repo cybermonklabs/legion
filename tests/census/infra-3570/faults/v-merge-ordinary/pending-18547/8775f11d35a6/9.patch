@@ -1,0 +1,17 @@
+Fault: Infer a merge from a checking consumer
+Expect: (?:a checking consumer selected a separate delivery for B)|(?:a checking consumer selected a separate delivery for G)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bee5d69c3c18..f0b6fe2d9ce9 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -125,7 +125,9 @@ func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+ 
+ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
+ 	if p.MergeMode == ExplicitMerges {
+-		return p.mergeOf(task) != nil
++		return p.mergeOf(task) != nil || task.ProducesWork() && slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
++			return other.Checking() && slices.Contains(taskNeeds(other), task.ID)
++		})
+ 	}
+ 	if p.LegacyMergeSlots != nil {
+ 		return p.LegacyMergeSlots[task.TaskKey()] != ""

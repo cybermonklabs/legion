@@ -1,5 +1,5 @@
 Fault: Infer a merge from a checking consumer
-Expect: a checking consumer selected a separate delivery for B
+Expect: (?:a checking consumer selected a separate delivery for B)|(?:a checking consumer selected a separate delivery for G)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go

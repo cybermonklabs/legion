@@ -1,0 +1,16 @@
+Fault: Open E's pull request before it joins its inputs
+Expect: E's pull request opened without the joined commit of d
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+index e1f87a91b320..096f43878d0e 100644
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -149,6 +149,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
+ 		}
+ 	}
+ 	for _, input := range attempt.Definition.DependencyInputs {
++		if source, found := taskAttemptOf(snapshot, input.Attempt); found && len(source.Definition.DependencyInputs) > 1 {
++			continue
++		}
+ 		if input.Revision != "" && input.Repository != "" {
+ 			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) in %s at %s.", input.Issue, input.TaskKey, input.Repository, input.Revision)
+ 		} else if input.Revision != "" {

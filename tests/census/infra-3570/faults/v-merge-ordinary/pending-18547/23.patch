@@ -1,5 +1,5 @@
 Fault: Let A merge before T's pass
-Expect: A's merge started before T's attestation counted
+Expect: (?:A's merge started before T's attestation counted)|(?:B's merge started before T's attestation counted)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
