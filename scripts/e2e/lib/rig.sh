@@ -380,7 +380,7 @@ daemon_needs_serve() {
   )
 }
 
-daemon_needs_value() { sed -n "s/^$2=//p" "$1/environment"; }
+daemon_needs_value() { awk -v wanted="$2" 'index($0, wanted "=") == 1 { print substr($0, length(wanted) + 2) }' "$1/environment"; }
 
 start_event_bus() {
   local log=$evidence/logs/nats.log bus_address

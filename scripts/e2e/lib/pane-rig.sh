@@ -298,7 +298,6 @@ pane_rig_daemon_environment() {
     pane_rig_environment+=(PGPASSWORD="$daemon_pgpassword")
   fi
   pane_rig_environment+=(
-    "${daemon_needs_environment[@]}"
     LEGION_POSTGRES_DSN="$daemon_dsn"
     LEGION_OMP_PATH="$stub"
     LEGION_TMUX_PATH="$tmux_bin"
@@ -328,7 +327,7 @@ pane_rig_launch_daemon() {
   command+=" $(pane_rig_sh_quote "$legion") start --config $(pane_rig_sh_quote "$work/legion.yaml")"
   command+=" >>$(pane_rig_sh_quote "$evidence/logs/daemon.log") 2>&1"
   read_exec_env
-  (exec_with_env "${pane_rig_environment[@]}" -- \
+  (exec_with_env "${daemon_needs_environment[@]}" "${pane_rig_environment[@]}" -- \
     tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon /bin/sh -c "$command") ||
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
@@ -353,7 +352,7 @@ pane_rig_exited() { [ "$(proc_start "$1")" != "$2" ]; }
 pane_rig_config_check() {
   pane_rig_daemon_environment
   read_exec_env
-  (exec_with_env "${pane_rig_environment[@]}" TMUX_TMPDIR="$tmux_tmpdir" -- \
+  (exec_with_env "${daemon_needs_environment[@]}" "${pane_rig_environment[@]}" TMUX_TMPDIR="$tmux_tmpdir" -- \
     timeout 120 "$legion" config check --config "$work/legion.yaml") 2>&1
 }
 

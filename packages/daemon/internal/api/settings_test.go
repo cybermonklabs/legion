@@ -500,7 +500,7 @@ func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
 	const cert = "/fixture/daemon-tls-certificate.pem"
 	const key = "/fixture/daemon-tls-private.key"
 	const url = "https://daemon.example.test:13370"
-	const configFile = minimalSettingsFile + "daemon_url: " + url + "\ntls_cert_file: " + cert + "\ntls_key_file: " + key + "\n"
+	configFile := minimalSettingsFile + "daemon_url: " + url + "\ntls_cert_file: " + cert + "\ntls_key_file: " + key + "\n"
 	for _, tc := range []struct{ name, setting, path string }{
 		{"certificate", "tls_cert_file", cert},
 		{"key", "tls_key_file", key},

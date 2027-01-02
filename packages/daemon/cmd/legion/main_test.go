@@ -691,10 +691,15 @@ const demoChecked = "Config OK: project=DEMO design-gate-steps=spec nats-daemon-
 
 var demoCheckConfigOK = demoChecked + demoProjectLines + modelsNoneLine
 
-const tmuxCheckKeys = configtest.Daemon + `project: DEMO
+const tmuxCheckKeys = `project: DEMO
 port: 13370
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 operator_token_file: ./operator-token
+dispatch_url: http://127.0.0.1:1
+dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true
+nats_urls: [nats://127.0.0.1:1]
+scoped_nats_intake: true
 nats_daemon_service_token_file: ./nats-service-token
 github_apps:
   implement: { app_id: "1", private_key: implement-test-key }
@@ -714,7 +719,7 @@ func projectsConfig(t *testing.T, projects string) string {
 	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	body := fmt.Sprintf("state_dir: %s\n%s%s", filepath.Join(dir, "state"), tmuxCheckKeys, projects)
 	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n",
-		filepath.Join(dir, "nats-service-token"): legiontest.ServiceToken()} {
+		filepath.Join(dir, "dispatch-token"): "dispatch-token\n", filepath.Join(dir, "nats-service-token"): legiontest.ServiceToken()} {
 		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -1273,6 +1278,7 @@ dispatch_url: https://dispatch.internal.example
 dispatch_token_broker: true
 nats_urls: [nats://nats.internal.example:4222]
 scoped_nats_intake: true
+nats_daemon_service_token_file: ./nats-service-token
 projects:
   DEMO: {}
 github_apps:
@@ -1288,7 +1294,7 @@ runtime:
     agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
 %s`, filepath.Join(dir, "state"), command, command, tc.runtime)
 			config := filepath.Join(dir, "legion.yaml")
-			for name, contents := range map[string]string{config: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n"} {
+			for name, contents := range map[string]string{config: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n", "nats-service-token": legiontest.ServiceToken()} {
 				if !filepath.IsAbs(name) {
 					name = filepath.Join(dir, name)
 				}
