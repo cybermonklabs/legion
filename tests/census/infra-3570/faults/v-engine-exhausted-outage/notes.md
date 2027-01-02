@@ -1,0 +1,2 @@
+- 5, 6, 7: the same product changes as v-engine-derived-architect 3, 4, 5 (the two checks share these faults); each check holds its own copy of the patch.
+- 4: no patch. The approved control is an order of events that the existing case the_child_moves_under_another_parent plants; its control_case row is already line 22 of the check's map.
