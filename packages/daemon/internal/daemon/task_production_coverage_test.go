@@ -65,7 +65,11 @@ func TestTwoNamedMergesCloseOnceEachDeliveryHasItsPass(t *testing.T) {
 		s.work(is, is.a)
 		s.work(is, is.b)
 	}
-	s.stage("work reported")
+	for _, is := range []*prodCovIssue{first, second} {
+		s.review(is, is.a)
+		s.review(is, is.b)
+	}
+	s.stage("work reviewed")
 
 	s.merge(first, first.a)
 	s.merge(first, first.b)
@@ -248,11 +252,19 @@ Implement the first change.
 Implement the second change.
 :::
 
-:::plan_task{#deliver-a role="merger" merge_of="work-a" needs=%[1]q}
+:::plan_task{#review-a role="reviewer" needs=%[1]q attests=%[1]q}
+Review the first change independently.
+:::
+
+:::plan_task{#review-b role="reviewer" needs=%[2]q attests=%[2]q}
+Review the second change independently.
+:::
+
+:::plan_task{#deliver-a role="merger" merge_of="work-a" needs=%[6]q}
 Merge the first change.
 :::
 
-:::plan_task{#deliver-b role="merger" merge_of="work-b" needs=%[2]q}
+:::plan_task{#deliver-b role="merger" merge_of="work-b" needs=%[7]q}
 Merge the second change.
 :::
 
@@ -263,7 +275,7 @@ Run the approved check of the second change on its protected delivery and record
 :::plan_task{#side role="implementer" workspace="worktree" needs=%[5]q}
 Tidy a part of the project that neither check covers.
 :::
-`, link+"work-a", link+"work-b", link+"deliver-b", "dispatch://"+key+"/artifact/verification-md#b-cov-b", link+last))
+`, link+"work-a", link+"work-b", link+"deliver-b", "dispatch://"+key+"/artifact/verification-md#b-cov-b", link+last, link+"review-a", link+"review-b"))
 	for _, task := range is.plan.Tasks {
 		if task.ID == "check-b" && (task.Check == nil || task.Check.Block != "cov-b" || task.Check.Merger != "deliver-b" || task.Role != string(claim.RoleTester)) {
 			t.Fatalf("prodcov %s: the selected check task does not name cov-b at deliver-b: %+v", key, task)
@@ -288,6 +300,16 @@ func (s *prodCovStory) work(is *prodCovIssue, d *prodCovDelivery) {
 	d.work.submit(t, s.client, report.Facts{Summary: "Implemented the " + d.name + " change.", Commit: d.head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: d.pull}})
 	d.work.worker.endTurn()
+}
+
+func (s *prodCovStory) review(is *prodCovIssue, d *prodCovDelivery) {
+	r := s.r
+	t := r.t
+	t.Helper()
+	r.on(is.key)
+	review := takeAttestationTask(r, s.client, "review-"+strings.TrimPrefix(d.task, "work-"), claim.RoleReviewer, d.head, d.pull)
+	review.submit(t, s.client, report.Facts{Summary: "The " + d.name + " change passes review.", Verdict: "pass", Commit: d.head, Body: "{}"})
+	review.worker.endTurn()
 }
 
 func (s *prodCovStory) merge(is *prodCovIssue, d *prodCovDelivery) {
