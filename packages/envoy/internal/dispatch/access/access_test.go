@@ -262,6 +262,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"CommentClause":                CommentClause("c", "true", "$1"),
 		"ConversationClause":           ConversationClause("c", "$1"),
 		"ConversationClauseAmongAsked": ConversationClauseAmongAsked("c", "$1"),
+		"OwnPostClauseAmongAsked":      OwnPostClauseAmongAsked("c", "$1"),
 		"OwnedRowClause":               OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause":   ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                   ItemClause("c", "$1"),

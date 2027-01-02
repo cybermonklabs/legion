@@ -177,10 +177,22 @@ func ConversationClauseAmongAsked(alias, viewerParam string) string {
 		else `+ConversationClause(alias, viewerParam)+` end)`)
 }
 
-// FirstPostsSQL selects the first posts whose ids the query ids selects, with the columns that ConversationClauseAmongAsked and
-// FirstPostSessions read.
+// OwnPostClauseAmongAsked is ConversationClauseAmongAsked for a first post that a person wrote, in a relation whose
+// column writer is WritingSession of its author. No session is the author of such a post, and for thousands of them it takes longer
+// to read the author's fields again than to judge the sessions.
+func OwnPostClauseAmongAsked(alias, viewerParam string) string {
+	return clause("OwnPostClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+`
+		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
+			and (`+alias+`.writer is null or `+SessionClauseAmongAsked(alias+`.writer`, viewerParam)+`))
+		else `+ConversationClause(alias, viewerParam)+` end)`)
+}
+
+// FirstPostColumns are the columns of a first post that ConversationClauseAmongAsked and FirstPostSessions read.
+const FirstPostColumns = `id, issue_key, artifact_id, direct_session_id, reply_to, author`
+
+// FirstPostsSQL selects the FirstPostColumns of the first posts whose ids the query ids selects.
 func FirstPostsSQL(ids string) string {
-	return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(` + ids + `))`
+	return `select ` + FirstPostColumns + ` from comments where id = any(array(` + ids + `))`
 }
 
 // DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). Four events of a message
