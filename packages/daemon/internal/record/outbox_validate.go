@@ -678,33 +678,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
-	if kind != IntakeGaveUpNotice {
-		if count != 0 || len(giveUps) > 0 {
-			return fmt.Errorf("a %s notice carries a count or names give-ups; only an intake-gave-up notice does", kind)
-		}
-		return nil
-	}
-	if count < 1 {
-		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
-	}
-	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
-	}
-	for _, giveUp := range giveUps {
-		if giveUp.ID <= 0 {
-			return fmt.Errorf("an intake-gave-up notice names each give-up by its positive record id, not %d", giveUp.ID)
-		}
-	}
-	if role != "" {
-		return fmt.Errorf("an intake-gave-up notice carries no role, not %q: it is the controller's alone", role)
-	}
-	return nil
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
 		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)

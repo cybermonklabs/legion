@@ -160,11 +160,7 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()}
-=======
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim
@@ -222,11 +218,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		}
 		held, err = AppendHeldTaskStarts(ctx, tx, held, pause.ID, s.now())
 		return err
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	}, OwedStart: OwedStartRow}
-=======
-	}, OwedStart: owedStart}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	var resumed store.Resumed
 	err := store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -262,7 +254,6 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	return ended, held, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // AppendHeldTaskStarts adds the native starts to the held outbox rows for the pause.
 func AppendHeldTaskStarts(ctx context.Context, tx pgx.Tx, held []record.PauseHeldRow, id int64, now time.Time) ([]record.PauseHeldRow, error) {
 	starts, err := store.PauseTaskStartsTx(ctx, tx, id)
@@ -284,8 +275,6 @@ func AppendHeldTaskStarts(ctx context.Context, tx pgx.Tx, held []record.PauseHel
 	return held, nil
 }
 
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
 	s.log.Info("pause: the project is resumed", "pause", ended.ID, "by", string(ended.EndedBy.Kind), "by_session", ended.EndedBy.Session,
 		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held))
@@ -365,12 +354,8 @@ func StopKey(pause store.Pause, issue string) string {
 	return pause.Project
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // OwedStartRow builds the start row owed to a worker whose issue the project records.
 func OwedStartRow(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
-=======
-func owedStart(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	project, err := claim.ProjectToken(ended.Project)
 	if err != nil {
 		return store.PauseRow{}, err

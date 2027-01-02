@@ -514,7 +514,6 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	if err := q.applyTriageLabel(ctx, hint, readEvent); err != nil {
 		return withReconcileErrors(err)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if err := q.applyReviewFact(ctx, hint, readEvent); err != nil {
 		return withReconcileErrors(err)
 	}
@@ -654,9 +653,6 @@ func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.Dispatch
 		"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "missing", missing)
 	issue.Ancestors, issue.AncestorsKnown = nil, false
 	return issue
-=======
-	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 const (

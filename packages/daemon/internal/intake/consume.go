@@ -1369,19 +1369,12 @@ const (
 )
 
 type messageOutcome struct {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	kind    outcomeKind
-	what    string
-	nakWhat string
-	err     error
-=======
 	kind        outcomeKind
 	what        string
 	nakWhat     string
 	err         error
 	dropUnowned bool
 	// settled says the message was handled and only its open failure's delete failed.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	settled bool
 }
 

@@ -212,18 +212,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
 	var sessionStops sessionStopsInFlight
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole)
 	launches.runtime, launches.oldPods = rt, &sync.Map{}
 	conns, specs := stagedSupervision(listener, launches, sup, log)
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
-=======
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
-		sup, log)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{

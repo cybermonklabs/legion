@@ -45,12 +45,8 @@ go_test(
         "session_evidence_test.go",
         "session_id_test.go",
         "shim_test.go",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-        "stop_test.go",
         "stream_wss_test.go",
         "task_delivery_test.go",
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "totals_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shim/shim_test.tsv",
@@ -86,11 +82,8 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "//packages/envoy/clock/clocktest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

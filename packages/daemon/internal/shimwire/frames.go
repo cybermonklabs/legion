@@ -141,11 +141,7 @@ type LauncherHello struct {
 	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
 	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
@@ -1031,91 +1027,6 @@ func (f Handoff) Validate() error {
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func (f ReadUnpushed) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.Sessions) > MaxReadUnpushedSessions:
-		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
-	}
-	for _, session := range f.Sessions {
-		if !claim.SessionIDRule.MatchString(session) {
-			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
-		}
-	}
-	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
-}
-
-func (f ReadUnpushedResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
-	case f.Commits < 0:
-		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
-	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
-		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f WorkspaceWork) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
-}
-
-func validateWorkspaceMergedHeads(kind string, heads []string) error {
-	if len(heads) > MaxWorkspaceWorkMergedHeads {
-		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
-	}
-	for i, head := range heads {
-		if !commitid.Valid(head) {
-			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
-		}
-	}
-	return nil
-}
-
-func (f WorkspaceWorkResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
-	case !f.OK && (f.Changed || f.Count != 0 || len(f.Commits) != 0):
-		return fmt.Errorf("%w: workspace-work-result refuses and still reports work", ErrMalformedFrame)
-	case f.OK && f.Head == "":
-		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitid.Valid(f.Head):
-		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
-	case len(f.Commits) > MaxWorkspaceWorkCommits:
-		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
-	case f.Count < len(f.Commits):
-		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
-	}
-	for i, commit := range f.Commits {
-		if !commitid.Valid(commit) {
-			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
-		}
-	}
-	return nil
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func cutForError(value string) string {
 	limit, _ := commitid.HexLength(commitid.SHA256)
 	if len(value) <= limit {

@@ -68,17 +68,7 @@ type projectReleaseStore interface {
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 type releasingStore struct{ *store.Store }
-=======
-type projectReleasePods interface {
-	runtime.IssueSuspender
-	ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error)
-	ProjectSandboxesFromAPI(context.Context) ([]runtime.ProjectSandbox, error)
-	DeleteProjectSandbox(context.Context, string) error
-	ReleaseProjectController(context.Context, claim.Token) error
-}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 type projectReleaser struct {
 	ctx                context.Context
@@ -87,13 +77,9 @@ type projectReleaser struct {
 	mark               *projectRelease
 	store              projectReleaseStore
 	machines           *supervisor
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	pods               runtime.ProjectPods
 	agentRuns          *taskwayRuns
 	taskEnds           *taskEnds
-=======
-	pods               projectReleasePods
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
 	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
@@ -113,12 +99,8 @@ type projectReleaser struct {
 
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
 		agentRuns: s.plan.agentRuns, taskEnds: s.plan.taskEnds,
-=======
-		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: st, machines: s.supervisor,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
 		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,
@@ -138,7 +120,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	if timing.poll > 0 {
 		r.poll, r.reread = timing.poll, timing.poll
 	}
-	if pods, ok := s.runtime.(projectReleasePods); ok {
+	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
 		r.pods = pods
 	}
 	if w != nil && w.outbox != nil {
@@ -235,10 +217,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r.mark.recorded(release.ID)
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	r.run = run
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until the release finishes",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),

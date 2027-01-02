@@ -717,31 +717,18 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
 		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
 		ownParkResumeWords+
 		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
-		"ask the project controller with escalate, or a person.")
-=======
-		"standing at backlog or triage and never run, start it yourself with "+
-		"`dispatch issue-update --issue <child> --status todo`. "+
-		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
 		"ask a person in Dispatch.")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		"Read the child in Dispatch. "+ownParkResumeWords+
 		"Any other child that has already started, or that anyone else stopped or paused, "+
-		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
-		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
-=======
-		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
 		"is not yours to restart. Open a Dispatch ask for a person, naming the child and why it should restart.")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 // ownParkResumeWords is the one restart Dispatch takes from a managing architect.

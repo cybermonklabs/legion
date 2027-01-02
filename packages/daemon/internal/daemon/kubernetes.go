@@ -528,13 +528,9 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		opts := *configured
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
-		opts.LaunchersClosed = listener.Closed()
-=======
 		opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = address, st, cached, renames
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)

@@ -53,7 +53,7 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.recordPodFailure(ctx, tx, f) }); err != nil {
 			return err
 		}
-		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+		w.wakeOutbox(f.Issue, record.OutboxKindNotice)
 		return nil
 	}
 	if f.Frozen {
@@ -119,7 +119,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	}
 	var notice string
 	unlessAfter := &ready
-	deleteAdvice := "You may delete that pod"
+	deleteAdvice := "A person may delete that pod"
 	switch {
 	case count.inRow >= limit:
 		unlessAfter = nil
@@ -127,7 +127,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 			return err
 		}
 		notice = fmt.Sprintf("The pod of %s failed %d times in a row, so the daemon starts nothing of this issue any more, its architect included.", f.Issue, count.inRow)
-		deleteAdvice = fmt.Sprintf("You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`", f.Issue)
+		deleteAdvice = fmt.Sprintf("A person may delete that pod with `legion controller delete-pod --issue %s --reason <why>`", f.Issue)
 	case told.After(ready):
 		return nil
 	case count.updates >= limit:
@@ -138,40 +138,69 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return nil
 	}
 	notice += fmt.Sprintf(" Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
-		"%s, retire the node, and tell the people of the issue. You need no order for it. "+
+		"%s, or retire the node: ask a person in Dispatch for it. "+
 		"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod.",
 		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause), deleteAdvice)
 	if count.inRow >= limit {
-		notice += fmt.Sprintf(" A delete with that command lets the tries go on. Without one, let them go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
+		notice += fmt.Sprintf(" A delete with that command lets the tries go on. Without one, a person lets them go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
 			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)
 	}
 	slot, _ := f.Claim.Slot()
-	return w.tellController(ctx, tx, f.Issue, f.At, unlessAfter, claim.Role(slot), notice)
-}
-
-func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	failed := "its last start failed"
-	if c.Budgets.LaunchFailures > 1 {
-		failed = fmt.Sprintf("its last %d starts failed", c.Budgets.LaunchFailures)
-	}
-	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, fmt.Sprintf(
-		"The architect of %s cannot start: %s. No other architect hears of it. The last error: %s\n\n"+
-			"The daemon goes on trying. Look at the pod of the issue, find the cause, and tell the people of the issue. "+
-			"When the cause is gone, start the architect at once with `legion controller retry --claim %s`. You need no order for it. "+
-			"Other agents of the issue can work in the same pod, so do not delete the pod for this alone. "+
-			"The daemon sends no second notice for this issue until its architect was ready again.",
-		c.Issue, failed, storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none")), c.Token))
-}
-
-func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
-	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
+	root, err := issueIsTreeRoot(ctx, tx, f.Issue)
+	if err != nil {
 		return err
 	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())
+	if first, err := record.PodTroubleTold(ctx, tx, f.Issue, f.At, unlessAfter); err != nil || !first {
+		return err
+	}
+	if root {
+		// The pod of a tree root runs its architect, and no architect is above it: a broken architect is the
+		// daemon's, and what the daemon cannot recover goes to its log.
+		pg.OnCommit(ctx, func() {
+			w.log.Warn(rootPodCannotStartLine, "issue", f.Issue, "role", slot, "pod", f.Pod, "podUID", f.PodUID, "node", f.Node,
+				"error", storetext.FarSideError(f.Cause), "notice", notice)
+		})
+		return nil
+	}
+	row, err := record.NewOutboxRow(f.Issue, record.Notice{Kind: "worker-died", Role: claim.Role(slot), Reason: notice}, w.clockNow())
 	if err != nil {
 		return err
 	}
 	return w.records.Enqueue(ctx, tx, row)
+}
+
+// rootPodCannotStartLine is the log line of a tree root's pod that cannot start, written once as the notice of
+// another issue's pod is sent to that issue's architect.
+const rootPodCannotStartLine = "workflow: the pod of a tree root cannot start; no agent is told"
+
+// rootArchitectCannotStartLine is the log line of a tree root architect that cannot start, written once until the
+// architect is ready again.
+const rootArchitectCannotStartLine = "workflow: the architect of a tree root cannot start; the daemon goes on trying and no agent is told"
+
+// tellRootArchitectCannotStart writes the log line of a tree root architect whose launches keep failing. A broken
+// architect is the daemon's: the daemon goes on trying, and no controller, agent or person is told.
+func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if first, err := record.PodTroubleTold(ctx, tx, c.Issue, w.clockNow(), &c.LastReady); err != nil || !first {
+		return err
+	}
+	failed := "its last start failed"
+	if c.Budgets.LaunchFailures > 1 {
+		failed = fmt.Sprintf("its last %d starts failed", c.Budgets.LaunchFailures)
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Warn(rootArchitectCannotStartLine, "issue", c.Issue, "claim", c.Token, "failed", failed,
+			"error", storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none")))
+	})
+	return nil
+}
+
+// issueIsTreeRoot answers whether a claim of issue is of the tree issue roots.
+func issueIsTreeRoot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var root bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and tree = $1)`, issue).Scan(&root); err != nil {
+		return false, fmt.Errorf("read whether %s is a tree root: %w", issue, err)
+	}
+	return root, nil
 }
 
 func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {

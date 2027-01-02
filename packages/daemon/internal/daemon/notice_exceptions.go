@@ -303,15 +303,9 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 	if kind != record.EventGivenUpNotice && agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false, nil
 	}
-	if kind == record.ClosedCheckFailedNotice {
-		return r.closedChildException(ctx, exception, reportedNotice{issue: issue, key: exception.DedupeKey, architect: architect}, row, createdAt)
-	}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
 		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
 	})

@@ -2,11 +2,13 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -343,10 +346,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	}
 	var givenUp, givingUp, dropping bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
-		if err != nil || !failure.OnRecord() {
-=======
 		owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
 		if err != nil {
 			return err
@@ -355,9 +354,8 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			dropping = true
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
 		}
-		failure, noted, err := note(ctx, tx)
-		if err != nil || !noted {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
+		if err != nil || !failure.OnRecord() {
 			return err
 		}
 		var reason record.IntakeGiveUpReason
@@ -418,27 +416,9 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	if spec.WakeOutbox != nil {
-		var noticed []string
-		for _, failure := range given {
-			if issue, ok := record.GiveUpIssue(spec.Project, failure.Subject); ok && failure.NoticeID != 0 && !slices.Contains(noticed, issue) {
-				noticed = append(noticed, issue)
-			}
-		}
-		if len(noticed) != 0 {
-			pg.OnCommit(ctx, func() {
-				for _, issue := range noticed {
-					spec.WakeOutbox(issue, record.OutboxKindNotice)
-				}
-			})
-		}
-=======
 func queueGiveUpNotice(ctx context.Context, tx pgx.Tx, spec ConsumerSpec, given record.IntakeFailure, owner failedEventOwner, now time.Time) error {
 	if owner.issue == "" {
 		return nil
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	reason := fmt.Sprintf("Legion could not process this event and stopped retrying it. Read the failure with `legion intake`.\n\n"+
 		"Record %d, consumer %s, subject %s, stream sequence %d, event ID %q, deliveries %d, reason %s.",
@@ -647,4 +627,86 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		})
 		return nil
 	})
+}
+
+type failedEventOwner struct {
+	issue string
+	claim claim.Token
+	role  claim.Role
+}
+
+func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage) (owner failedEventOwner, unowned bool, err error) {
+	subject := intakeSubject(message.Project, message.Subject)
+	if strings.HasPrefix(subject, subjectforms.IssueTopicPrefix) {
+		key, _, named := subjectforms.IssueEventKey(subject)
+		if !named {
+			return failedEventOwner{}, true, nil
+		}
+		if !projectIssueKey(key, message.Project) {
+			_, watched := decoded.Fact.(ForeignIssue)
+			return failedEventOwner{}, !watched && !strings.HasPrefix(message.EventID, rankEventID(message.Project, "")), nil
+		}
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil {
+			return failedEventOwner{}, false, err
+		}
+		if issue == nil || issue.Project != message.Project {
+			return failedEventOwner{}, true, nil
+		}
+		return failedEventOwner{issue: key, role: claim.RoleArchitect}, false, nil
+	}
+	project, err := claim.ProjectToken(message.Project)
+	if err != nil {
+		return failedEventOwner{}, false, err
+	}
+	owner, err = failedEventClaim(ctx, tx, message, decoded, project)
+	return owner, false, err
+}
+
+func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, error) {
+	var session, role string
+	switch {
+	case message.Subject == legionWakeSubject:
+		wake, ok := decoded.Fact.(ListenerWake)
+		if !ok {
+			var envelope envoyEnvelope
+			if json.Unmarshal(message.Payload, &envelope) == nil && envelope.Source == "envoy" {
+				fact, _ := decodeListenerWake(envelope.EventID, message.Project, envelope.Payload)
+				wake, _ = fact.(ListenerWake)
+			}
+		}
+		switch wake.Kind {
+		case ListenerWakeRole:
+			role = wake.Role
+		case ListenerWakeAgent, ListenerWakeFollowed:
+			session = wake.Session
+		}
+	case message.Consumer == handoffConsumerName(project):
+		if handoff, err := handoffOn(message.Subject, project, message.Payload); err == nil {
+			session = handoff.TargetSession
+		}
+	}
+	if role == "" && session == "" {
+		return failedEventOwner{}, nil
+	}
+	pods, err := new(store.Store).PodRecordsOf(message.Project)
+	if err != nil {
+		return failedEventOwner{}, err
+	}
+	var recipient supervise.Claim
+	var found bool
+	if role != "" {
+		recipient, found, err = pods.ClaimByToken(ctx, tx, role)
+	} else {
+		recipient, found, err = pods.ClaimBySession(ctx, tx, session)
+	}
+	if err != nil || !found || !claim.KeyOfProject(message.Project, recipient.Issue) {
+		return failedEventOwner{}, err
+	}
+	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, nil
+}
+
+func mayEnterWorkflow(fact Fact) bool {
+	issue, ok := fact.(DispatchIssue)
+	return ok && (issue.HandedOver || issue.AdmissionBound())
 }

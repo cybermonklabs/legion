@@ -206,13 +206,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
 		},
 		{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			Name: "state_token_file", Default: "no service reads the state: `GET /legion/v1/state` and an issue's record admit the operator's bearer and the sessions the daemon registered alone", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
 			Description: "The file holding the read-only bearer Dispatch presents when it reads the daemon's state whole (`GET /legion/v1/state?view=observed`), which opens that route and an issue's record (`GET /legion/v1/issues/{key}/record`) and nothing else; make it one long random string of its own, never the operator's, and give Dispatch the same value as its file for this project (`DISPATCH_LEGION_STATE_TOKEN_DIR`).",
-=======
-			Name: "state_token_file", Default: "the operator bearer and registered sessions can read daemon state and issue records", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
-			Description: "The file holding the read-only bearer Dispatch uses for `GET /legion/v1/state?view=observed` and `GET /legion/v1/issues/{key}/record`. Use a separate random token and give Dispatch the same value for this project in `DISPATCH_LEGION_STATE_TOKEN_DIR`.",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.StateTokenFile = v }),
 		},
 		{

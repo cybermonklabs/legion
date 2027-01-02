@@ -119,25 +119,8 @@ func (s *supervision) logLimitHeldWait(issue, pod string, group []supervise.Clai
 	if len(pending) == 0 {
 		return
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	s.log.Info(limitHeldWaitLine, "issue", issue, "round", supervise.PodRound(pod), "pod", pod, "roles", waiterRoles(pending),
 		"limit", string(limit), "limitValue", number, "waits", podWaitLead(issue, pod, pending))
-=======
-	roles := waiterRoles(pending)
-	notice := record.Notice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
-	wrote, err := s.plan.enqueue(ctx, issue, notice)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: queue an architect notice for a role waiting on its pod",
-				"issue", issue, "pod", pod, "roles", roles, "holder", holder.holder, "error", err)
-		}
-		return
-	}
-	if !wrote {
-		return
-	}
-	s.log.Info(line, "issue", issue, "pod", pod, "roles", roles, "holder", holder.holder)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	told.waits = append(slices.Clone(told.waits), keys...)
 	if !holder.since.IsZero() {
 		told.at = holder.at
@@ -170,7 +153,6 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 	return roles
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func podWaitLead(issue, pod string, waiters []podWaiter) string {
 	both := func(w podWaiter) bool {
 		return slices.ContainsFunc(waiters, func(other podWaiter) bool { return other.role == w.role && other.held != w.held })
@@ -243,16 +225,6 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "without a slot or a role this start needs")
 	}
 	return strings.Join(made, ", and ")
-=======
-func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
-	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
-		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
-	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans, holds),
-		func(waiters []podWaiter) string {
-			return podWaitLimitHeldWords(issue, pod, waiters, limit, number)
-		},
-		"supervise: queued an architect notice because a project limit holds back the round")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func turnsSince(group []supervise.Claim, at time.Time) []string {

@@ -21,12 +21,8 @@ go_library(
         "jjgit.go",
         "keptdownload.go",
         "origin.go",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-        "origin_tips.go",
         "processage_linux.go",
         "processage_other.go",
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "provision.go",
         "review_ancestry.go",
         "review_diff.go",

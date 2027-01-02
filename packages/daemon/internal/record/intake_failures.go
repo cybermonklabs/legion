@@ -13,23 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-const giveUpNoticeDelay = time.Minute
-
-const giveUpNoticeNames = 20
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 const ConsumerMovedPastError = "the consumer moved past it without delivering it again"
 
 type IntakeGiveUpReason string
@@ -394,7 +383,6 @@ func ReadIntakeFailurePayload(ctx context.Context, tx pgx.Tx, failure IntakeFail
 	return payload, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // GiveUpIssue is the issue of project that the given-up message's subject is an event of. Only a
 // Dispatch issue event names one.
 func GiveUpIssue(project, subject string) (string, bool) {
@@ -409,135 +397,14 @@ func GiveUpIssue(project, subject string) (string, bool) {
 	return key, ok && claim.KeyOfProject(project, key)
 }
 
-// countGiveUps tells the architect of a Legion issue of each give-up of that issue's event. A
-// give-up of an event of an issue no Legion tree records is deleted: no Legion issue owns it, so the
-// give-up log line is all that is kept of it. A give-up of any other event keeps its record for an
-// operator.
-func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
-	for i := range failures {
-		failure := &failures[i]
-		key, ok := GiveUpIssue(project, failure.Subject)
-		if !ok {
-			continue
-		}
-		issue, err := s.Issue(ctx, tx, key)
-		if err != nil {
-			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
-		}
-		if issue == nil {
-			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {
-				return fmt.Errorf("delete the give-up %d of an event no Legion issue owns: %w", failure.ID, err)
-			}
-			failure.Dropped = true
-			continue
-		}
-		notice, err := s.tellGiveUp(ctx, tx, key, failure.ID, now)
-		if err != nil {
-			return err
-		}
-		failure.NoticeID = notice
-=======
 func DropSweptIntakeFailure(ctx context.Context, tx pgx.Tx, failure IntakeFailure) error {
 	if _, err := tx.Exec(ctx, `delete from intake_failures where project = $1 and id = $2 and give_up_reason = $3`,
 		failure.Project, failure.ID, string(GiveUpConsumerMovedPast)); err != nil {
 		return fmt.Errorf("delete the unowned intake failure %d: %w", failure.ID, err)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-// tellGiveUp names the give-up record in the notice not yet attempted that tells issue's architect of
-// give-ups, opened if there is none, and writes every give-up the notice names into its words. The
-// records name their notice, which sets these notices apart from the issue's other message-refused
-// notices.
-func (s *Postgres) tellGiveUp(ctx context.Context, tx pgx.Tx, issue string, record int64, now time.Time) (int64, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return 0, err
-	}
-	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, issue); err != nil {
-		return 0, fmt.Errorf("lock %s's give-up notice: %w", issue, err)
-	}
-	var notice int64
-	err := tx.QueryRow(ctx, `select id from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and issue = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-			and exists (select 1 from intake_failures told where told.notice_id = outbox.id)
-		order by id limit 1 for update`, issue, string(MessageRefusedNotice)).Scan(&notice)
-	if errors.Is(err, pgx.ErrNoRows) {
-		opened, openErr := NewOutboxRow(issue, giveUpsNotice(issue, 1, nil), now.Add(giveUpNoticeDelay))
-		if openErr != nil {
-			return 0, fmt.Errorf("open %s's give-up notice: %w", issue, openErr)
-		}
-		notice, err = s.EnqueueID(ctx, tx, opened)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("find %s's give-up notice: %w", issue, err)
-	}
-	if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, record, notice); err != nil {
-		return 0, fmt.Errorf("keep notice %d on intake record %d: %w", notice, record, err)
-	}
-	rows, err := tx.Query(ctx, `select id, consumer, subject, count(*) over () from intake_failures
-		where notice_id = $1 order by id limit $2`, notice, giveUpNoticeNames)
-	if err != nil {
-		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
-	}
-	var named []namedGiveUp
-	count := 0
-	for rows.Next() {
-		var giveUp namedGiveUp
-		var subject []byte
-		if err := rows.Scan(&giveUp.id, &giveUp.consumer, &subject, &count); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
-		}
-		giveUp.subject = storetext.Text(string(subject))
-		named = append(named, giveUp)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
-	}
-	told, err := NewOutboxRow(issue, giveUpsNotice(issue, count, named), now)
-	if err != nil {
-		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
-	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, notice, string(told.Payload)); err != nil {
-		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
-	}
-	return notice, nil
-}
-
-type namedGiveUp struct {
-	id       int64
-	consumer string
-	subject  string
-}
-
-func giveUpsNotice(issue string, count int, named []namedGiveUp) Notice {
-	events := "an event"
-	if count != 1 {
-		events = fmt.Sprintf("%d events", count)
-	}
-	names := make([]string, len(named))
-	for i, giveUp := range named {
-		names[i] = fmt.Sprintf("%d (consumer %s, subject %s)", giveUp.id, giveUp.consumer, giveUp.subject)
-	}
-	list := strings.Join(names, "; ")
-	if more := count - len(named); more > 0 && len(named) > 0 {
-		list += fmt.Sprintf("; and %d more", more)
-	}
-	reason := fmt.Sprintf("Legion could not process %s of %s and gave up: it applies no given-up event unless an operator replays it, "+
-		"so what Legion holds of %s can be out of date.", events, issue, issue)
-	if list != "" {
-		reason += " The give-ups, by record: " + list + "."
-	}
-	reason += " An operator applies one again with `legion intake replay --give-up <id>`, or closes it with " +
-		"`legion intake discard --give-up <id> --reason <why>`."
-	return Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
 	var held *int64

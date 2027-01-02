@@ -687,7 +687,6 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 			return err
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		if row.Kind == record.OutboxKindDispatchStatus && !keepsOtherCloses {
 			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
 				return err
@@ -699,17 +698,6 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if finished != nil && finished.keepTaskNotice != nil {
 			retry, err := finished.keepTaskNotice(ctx, tx)
 			if err != nil {
-=======
-		finish := r.records.FinishOutbox
-		if len(follow) != 0 {
-			finish = r.records.FinishLeasedOutbox
-		}
-		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
-			return err
-		}
-		for _, next := range follow {
-			if _, err := enqueueOutboxRow(ctx, tx, r.records, next); err != nil {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 				return err
 			}
 			if retry {
@@ -1296,16 +1284,11 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if row.FirstPublishErr != nil {
+	if row.FirstPublishErr != nil && row.Kind != record.OutboxKindControllerNotice {
 		return firstPublishUnreadable{fmt.Errorf("outbox row %d: %w", row.ID, row.FirstPublishErr)}
 	}
-	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage {
+	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage && row.Kind != record.OutboxKindControllerNotice {
 		if err := validateFirstPublish(row, *row.FirstPublish); err != nil {
-=======
-	if row.Kind != record.OutboxKindControllerNotice && row.FirstPublish != nil {
-		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			return err
 		}
 	}
@@ -1335,15 +1318,13 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if kind, retired := record.RetiredNoticeOf(row); retired {
 		r.log.Info("outbox: a queued notice of a kind this daemon no longer sends is settled unsent",
 			"row", row.ID, "issue", row.Issue, "notice_kind", kind)
 		return nil
-=======
+	}
 	if row.Kind == record.OutboxKindControllerNotice {
 		return r.controllerNotice(ctx, row)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -3957,55 +3938,10 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow) err
 	if queued.Kind == "" {
 		return fmt.Errorf("controller notice row %d has no kind", row.ID)
 	}
-	switch queued.Kind {
-	case record.CoreObligationControllerNotice, record.ProductionCheckHeldNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice:
-		decoded, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return err
-		}
-		notice := record.Notice(decoded.(record.ControllerNotice))
-		next, err := record.NewOutboxRow(row.Issue, notice, r.now())
-		if err != nil {
-			return err
-		}
-		// The architect needs a new publish identity. An older daemon may have
-		// already reserved this row's original controller envelope.
-		return &finishedWith{follow: []record.OutboxRow{next}}
-	}
 	class, _ := record.ControllerNoticeClass(queued.Kind)
 	if class != record.ClassAlert {
 		return nil
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		return err
-	}
-	topic := notify.RoleTopicPrefix + string(role)
-	key, err := r.sendKey(ctx, row)
-	if err != nil {
-		return err
-	}
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var taken notify.Published
-	if err = r.heldBack(ctx, topic, key); err == nil {
-		var first record.FirstPublish
-		var sent any
-		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil, nil)
-		if err == nil {
-			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
-				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
-		}
-	}
-	if outcome, over := unreadEnd(taken, err); over {
-		r.log.Info("outbox controller notice finished with no session told",
-			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
-=======
 	decoded, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return err
@@ -4019,7 +3955,6 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow) err
 	case record.StallStoppedNotice:
 		r.logger().Warn("outbox recorded a stalled recovery", "row", row.ID, "project", r.dispatchProject,
 			"issue", row.Issue, "role", payload.Role, "reason", payload.Reason)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		return nil
 	}
 	key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
@@ -4168,8 +4103,6 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 // rootRanOutWaitPoll is how often a start that carries a person's ended wait looks again whether a person brought
 // back the failed tree root architect it is for.
 const rootRanOutWaitPoll = time.Minute
@@ -4177,7 +4110,9 @@ const rootRanOutWaitPoll = time.Minute
 // rootArchitectRanOut reports whether c is a tree root architect's claim that failed with a failure budget spent:
 // the claim whose end the workflow asks a person about, and which only a person or the controller starts again. It
 // reads the claim, not the row, because a row can name the claim under another role: the owner's retro names the
-// root architect's claim under the implementer's role (record.PlaceRole).
+// root architect's claim under the implementer's role (record.PlaceRole). No failure budget ends an architect
+// (supervise's exhausts: its launch is held at the limit), so the claim this finds is one a release before the
+// hourly hold ended and stored as failed with no exhausted_at, which the store reads back as failed (claimStateOf).
 func rootArchitectRanOut(c supervise.Claim) bool {
 	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
 }
@@ -4208,11 +4143,6 @@ func (r *outbox) finishRanOutRootStart(ctx context.Context, row record.OutboxRow
 	return r.owedRowDropped(ctx, issue, payload)
 }
 
-func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && state == supervise.StateFailed
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
 	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
 		"claim", token, "reason", reason)
@@ -4759,6 +4689,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if ranOutRootStart(current, payload) {
 				// The claim ran out after the check above: the steps between it and this read run without the
 				// machine's lock, and a launch they let through can end the claim.
+				// No launch ends an architect on a failure budget (supervise's exhausts), so no claim runs out between the
+				// two reads, and this check finds nothing; it stays for a claim an older release stored.
 				return r.finishRanOutRootStart(ctx, row, issue.Key, payload, token, current)
 			}
 			again := startRetry(token, payload, work, row.ID)
@@ -4810,6 +4742,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// next end would ask the person a second question about a claim that the first said the daemon does not start
 			// again automatically. The failure goes to the workflow as every other failure of the claim does. Every other
 			// start whose launch failed returns the error, and the outbox runs it again.
+			// An architect never ends on a failure budget (supervise's exhausts): its launch is held at the limit instead,
+			// so a launch here leaves the claim held, not failed, and this finish is not reached for a new end.
 			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
 			return nil

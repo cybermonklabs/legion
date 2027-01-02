@@ -32,6 +32,7 @@ go_library(
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
+        "release_task.go",
         "repoint.go",
         "role_entries.go",
         "role_epoch.go",
@@ -130,7 +131,6 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
-        "held_refresh_hold_end_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
@@ -222,11 +222,8 @@ go_test(
         "review_head_test.go",
         "role_entries_test.go",
         "role_epoch_test.go",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "role_failures_test.go",
-=======
         "root_restart_budget_test.go",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",

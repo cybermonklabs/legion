@@ -1587,7 +1587,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
@@ -1606,23 +1605,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
-=======
-		decoded := decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}
-		if err != nil {
-			outcome := nakOutcome("the issue worker could not settle the notification", "nak the issue notification", err)
-			switch hint.Kind {
-			case "issue.pull_request_attribution_changed", "pull_request.finalized":
-				outcome.dropUnowned = projectIssueKey(hint.Issue, c.spec.Project)
-			}
-			if run.failed(ctx, message, metadata, decoded, outcome) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
-			return
-		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decoded) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if !handoff(ctx, hint, complete) {
 		c.returnDispatchMessage(message, metadata)

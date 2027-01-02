@@ -580,6 +580,11 @@ type Machine struct {
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
 
+	// countRestartAtLaunch marks a start of a failed root architect that counts as a failed launch of the hour once
+	// it passes the launch hold (retry). It is not stored: a daemon that stops between that start and its launch
+	// loses the one count.
+	countRestartAtLaunch bool
+
 	keptPlace wakepace.KeptPlace
 	// taskStartLet is the held task process start that the wake pacing let out; the next start spends it.
 	taskStartLet *wake
@@ -1495,14 +1500,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	m.endCauseFailedStart(m.claim.LastStartFailure)
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+		return m.exhaustLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
 	}
 	if checkoutUnavailable {
 		m.claim.State = StateQueued
-=======
-		return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -2669,6 +2670,10 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
 	}
+	if m.countRestartAtLaunch {
+		m.countRestartAtLaunch = false
+		m.recordLaunchFailure()
+	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
 		if err != nil {
@@ -3014,13 +3019,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		if spent {
-			return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
-=======
-		if m.launchExhausted(starting, spent) {
-			return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+			return m.exhaustLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
 		}
 		if until, full := m.launchFailuresFull(); full {
 			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
@@ -3841,15 +3841,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if Charges(o) {
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	spent := m.chargeDeath(o)
 	m.processLost(o)
 	if spent {
-		return m.exhaust(ctx, failureCause(o), "deaths with work outstanding ran out")
-=======
-	if m.chargeDeath(o) {
-		return m.fail(ctx, failureCause(o), DeathsRanOut)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		return m.exhaust(ctx, failureCause(o), DeathsRanOut)
 	}
 	if Charges(o) {
 		m.claim.PendingCause = ""
@@ -3864,21 +3859,20 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		o := m.deathOutcome(cause)
 		if Charges(o) && slices.Contains(unready, m.claim.State) {
 			// Its start failed, so it counts, and the next one waits, as after each other failed start.
 			m.claim.PendingCause = ""
 			return m.finishTaskLaunchFailure(ctx, o)
 		}
+		// A task process that reached ready ended the run it was started for, so its failed starts before that start over.
+		// Only a claim that is relaunched after ready keeps its count past ready (ready, forgiveLaunchFailures).
+		m.claim.Budgets.LaunchFailures = 0
+		m.clearLaunchFailures()
 		spent := m.chargeDeath(o)
 		m.processLost(o)
 		if spent {
-			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
-=======
-		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
-			return m.persistFailedClaim(ctx, CauseDied, DeathsRanOut)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, DeathsRanOut)
 		}
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -4066,7 +4060,6 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	return m.endClaim(ctx, StateFailed, cause, why)
 }
 
@@ -4076,12 +4069,11 @@ func (m *Machine) exhaust(ctx context.Context, cause FailureCause, why string) e
 
 func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {
 	why = storetext.FarSideError(why)
-=======
-	why = storetext.FarSideError(m.restartFailureRanOut(why))
+	// The project's controller never ends on a failure budget: its launch is held (holdPastBudget). An architect
+	// never comes here on one (exhausts): the hourly hold holds its launch at the limit.
 	if BudgetRanOut(why) && !m.claim.endsOnBudget() {
 		return m.holdPastBudget(ctx, cause, why)
 	}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {

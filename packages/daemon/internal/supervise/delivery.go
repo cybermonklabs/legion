@@ -889,7 +889,6 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	return keepsTask, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // DeliveryHolds says why the task of request no longer holds, by the rules that drop the claim's pending task before
 // its send, or "" when it holds. With compose, a task that holds comes back with the plan's text and the working copy as
 // they are now.
@@ -913,17 +912,17 @@ func (m *Machine) DeliveryHolds(ctx context.Context, request RequestDeliver, com
 }
 
 var dropWhy = map[taskDrop]string{
-	dropUpdateAsk:      "it asks for an update round",
-	dropSpentRelaunch:  "the relaunch's record it tells no longer tells",
-	dropPhaseLeft:      "the issue left the phase, run or entry it was written for",
-	dropLookEnded:      "the production check look it was written for no longer holds",
-	dropRetroWakeTaken: "its tree takes a retro's wake no more",
-	dropRetroTaskLeft:  "the retro it was written for no longer holds",
-	dropWaitReplaced:   "the declaration, session or run of the wait it was written for changed",
+	dropUpdateAsk:         "it asks for an update round",
+	dropSpentRelaunch:     "the relaunch's record it tells no longer tells",
+	dropPhaseLeft:         "the issue left the phase, run or entry it was written for",
+	dropLookEnded:         "the production check look it was written for no longer holds",
+	dropRetroWakeTaken:    "its tree takes a retro's wake no more",
+	dropRetroTaskLeft:     "the retro it was written for no longer holds",
+	dropWaitReplaced:      "the declaration, session or run of the wait it was written for changed",
+	dropControllerStartup: "it is a controller start task that no longer runs",
 }
-=======
+
 const retiredControllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if m.claim.Role == claim.RoleController && p.Reason == "" && p.Task == retiredControllerStart {
@@ -1852,18 +1851,11 @@ func (c Claim) sentAgain(d Delivery) bool {
 }
 
 func abandonedTask(c Claim, d *Delivery, last bool) string {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if c.Role == claim.RoleController {
-		return controllerAbandonedTask(c, last)
-	}
 	branch := ""
 	if d == nil || d.RetroRun == 0 {
 		branch = "your branch " + d.BranchOf(c.Issue) + " and "
 	}
 	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
-=======
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
 		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)

@@ -107,15 +107,12 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // UseRetainedListingDrop tells dropped, after the commit, the issues whose retained listings a pass dropped at
 // retainedListingTries failures in a row, so the daemon can list them again.
 func (a *Admission) UseRetainedListingDrop(dropped func(keys []string)) {
 	a.listingDropped = dropped
 }
 
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (a *Admission) UseTaskReader(read func(string)) {
 	a.taskReader = read
 }
@@ -384,11 +381,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	return intake.Result{Refusal: refusal}, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) error {
-=======
-func (a *operation) endPass(ctx context.Context, tx pgx.Tx, _ []string, tick, block bool) error {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	var judged *passJudgement
 	final := func() (*passJudgement, error) {
 		if judged != nil {
@@ -403,12 +396,6 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, _ []string, tick, bl
 			return err
 		}
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-	if err := a.clearLegacyTodoWake(ctx, tx); err != nil {
-		return err
-	}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	if tick {
 		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
@@ -603,16 +590,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return nil, a.issuePass(ctx, tx, reparents)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
 		if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
 			return nil, err
-=======
-	handed := observation.HandedOver
-	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
-		if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
-			return nil, nil, err
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 	}
 	if observation.Status != "todo" || !observation.HandedOver {
@@ -620,20 +600,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
 		}
 		a.refreshHeldSummary(observation)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		return nil, a.issuePass(ctx, tx, reparents)
-=======
-		return a.issuePass(ctx, tx, reparents)
-	case !handed:
-		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
-		a.refreshHeldSummary(observation)
-		if !reparents {
-			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
-			return nil, nil, nil
-		}
-		_, released, err := a.promoteWritten(ctx, tx)
-		return released, nil, err
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
@@ -742,11 +709,7 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
-=======
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
 		return err

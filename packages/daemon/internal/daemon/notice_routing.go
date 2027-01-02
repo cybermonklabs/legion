@@ -460,24 +460,19 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+	if notice.Kind == record.EventGivenUpNotice {
+		return record.ClaimOrOwn(project, issue.Key, notice.Role, notice.Claim)
+	}
 	own, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice || notice.WorkerWarningFor(own) {
+		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice ||
+		notice.Kind == record.PostMergeCheckOverdueNotice || notice.WorkerWarningFor(own) {
 		return own, err
 	}
 	if (record.LaunchesFailing(notice) || record.DiesWithWork(notice)) && issue.Parent != nil {
 		if _, ok := tree[*issue.Parent]; ok {
 			return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
 		}
-=======
-	if notice.Kind == record.EventGivenUpNotice {
-		return record.ClaimOrOwn(project, issue.Key, notice.Role, notice.Claim)
-	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.PostMergeCheckOverdueNotice {
-		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }

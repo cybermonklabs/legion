@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -152,12 +151,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), send the claim and this notice to the project's controller, whose role topic is `" +
-			notify.RoleTopicPrefix + string(claim.ControllerToken(strings.ToLower(claim.ProjectOfKey(issue)))) + "`. ")
-=======
 		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), investigate the refused write. If you need a person to act, open a Dispatch ask with the claim and this notice. ")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))

@@ -29,12 +29,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	run := &releaseRun{bound: startedAt.Add(bound), stop: stop}
 	pods, others := r.inventory(run, sandboxes)
 	for _, pod := range pods {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		run.result.Sandboxes[pod.line].Outcome = api.ReleaseDeleted
-=======
-		line := &run.result.Sandboxes[pod.line]
-		line.Outcome = api.ReleaseDeleted
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	for _, i := range others {
 		line := &run.result.Sandboxes[i]

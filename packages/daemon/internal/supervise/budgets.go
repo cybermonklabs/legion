@@ -109,31 +109,11 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 	if !m.spendRelaunchBudget(o) {
 		return false, nil
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	return true, m.exhaust(ctx, failureCause(o), "launch failures ran out")
+	return true, m.exhaust(ctx, failureCause(o), LaunchFailuresRanOut)
 }
 
 func (m *Machine) exhausts() bool {
 	return m.claim.Role != claim.RoleArchitect
-=======
-	return true, m.fail(ctx, failureCause(o), LaunchFailuresRanOut)
-}
-
-func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
-	if !spent {
-		return false
-	}
-	if !m.claim.treeRoot() || m.deps.HeldRefreshPending == nil {
-		return true
-	}
-	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
-	if err != nil {
-		// A read that fails holds no launch past the limit: the claim ends as any claim whose launches ran out.
-		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh; its launch failures ran out", err)
-		return true
-	}
-	return !pending
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
@@ -149,15 +129,8 @@ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 }
 
 func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), "launch failures ran out")
-=======
-	ended := m.claim.EndedWork
-	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
-	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistFailedClaim(ctx, failureCause(o), LaunchFailuresRanOut)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), LaunchFailuresRanOut)
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
@@ -757,15 +730,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		if task {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, "prompt retirements ran out")
+			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, PromptRetiresRanOut)
 		}
-		return m.exhaust(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
-=======
-			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
-		}
-		return m.fail(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		return m.exhaust(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {

@@ -172,11 +172,7 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 		release := releasing.Release
 		s.log.Info("api: refused a pause: a project release runs", "release", release.ID, "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusConflict, pause.CodeReleasing, fmt.Sprintf(
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			"project release %d runs (started %s, bound %s). Pause once the release has finished (legion project release reads it)",
-=======
-			"project release %d runs (started %s, bound %s): nothing was paused. Pause once the release has finished (legion project release reads it)",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			release.ID, release.StartedAt.UTC().Format(time.RFC3339), release.BoundAt.UTC().Format(time.RFC3339)))
 	default:
 		s.logRequestFailure(r, err, "api: the project's pause failed", "by", string(by.Kind), "by_session", by.Session)

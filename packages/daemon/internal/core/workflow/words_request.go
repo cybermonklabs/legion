@@ -160,13 +160,8 @@ func phaseNotRestartedWords(role, issue string, p Phase) string {
 
 func restartsStoppedWords(issue string, o Owe, limit int64) string {
 	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended at least %d times, "+
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		"so the workflow starts it no more. Find what ends it, then ask the project's controller "+
-		"to retry the claim %s (legion claims retry) once that is fixed.", o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim)
-=======
 		"so the workflow starts it no more. Diagnose and fix the cause. If your parent architect owns the remedy, send it the evidence. "+
 		"If a person must retry claim %s, open a Dispatch ask naming it and `legion claims retry`.", o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func stepMovedWords(role, issue, now, asked string) string {

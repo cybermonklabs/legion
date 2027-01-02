@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -259,7 +260,6 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 			return err
 		}
 		if len(together) > unsavedArchitectsHear {
-			kind = record.OutboxKindControllerNotice
 			held, kept, err = u.keepForController(ctx, tx, issue, event, together, unsaved)
 			if held {
 				heldGroup = together
@@ -328,16 +328,18 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 		}
 		described = append(described, failure)
 	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.ConversationsUnsavedNotice, Reason: fmt.Sprintf(
-		"The conversations of %d agents of this project are not saved outside their pods. Their saves began to fail within %d minutes, so look for one cause, such as the store of the conversations. "+
-			"The agents work on. If a pod ends before a save succeeds, the next agent starts without the turns since then, so end none of these pods now. What the agents pushed is not affected. "+
-			"The daemon tells nobody of more agents that begin to fail in these minutes. The agents, each with the time since when its saves fail: %s. The error of the last save: %s",
-		len(together), int(unsavedTogether.Minutes()), strings.Join(described, ", "), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
-	if err != nil {
-		return false, false, err
-	}
-	return false, true, u.records.Enqueue(ctx, tx, row)
+	// A broken store of the conversations is the daemon's: what it cannot recover goes to its log, once for the
+	// window, and no controller, agent or person is told.
+	pg.OnCommit(ctx, func() {
+		u.log.Warn(unsavedGroupLine, "issue", issue, "agents", len(together), "withinMinutes", int(unsavedTogether.Minutes()),
+			"failing", strings.Join(described, ", "), "error", storetext.FarSideError(unsaved.Error))
+	})
+	return false, false, nil
 }
+
+// unsavedGroupLine is the log line of the saves of more agents than unsavedArchitectsHear that began to fail together.
+const unsavedGroupLine = "workflow: the conversations of many agents of this project are not saved outside their pods; " +
+	"look for one cause, such as the store of the conversations, and end none of these pods before the saves succeed"
 
 func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, bool, error) {
 	since = since.Truncate(time.Microsecond)

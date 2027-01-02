@@ -471,14 +471,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
-=======
-		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -558,18 +553,12 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		case shimwire.WorkspaceWork:
-			go m.readWorkspace(ctx, writer, command)
-			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
 			continue
 		case shimwire.LauncherAdmission:
 			admissions.take(command)
 			continue
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}

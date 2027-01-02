@@ -49,12 +49,8 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !written {
 		return err
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	return e.enqueue(ctx, tx, issue.Key, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("The start of task %s of %s is refused: %s.", task, issue.Key, refusal), Obligation: &owed})
-=======
-	return e.enqueue(ctx, tx, issue.Key, record.Notice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 const obligationStepKind = "step"

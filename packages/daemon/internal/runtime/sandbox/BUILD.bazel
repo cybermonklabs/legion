@@ -236,11 +236,6 @@ go_test(
         "memory_guard_test.go",
         "memory_kill_queue_test.go",
         "memory_test.go",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-        "merged_head_retry_test.go",
-        "merged_heads_pod_test.go",
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "model_omp_test.go",
         "moved_child_sandbox_test.go",
         "names_test.go",

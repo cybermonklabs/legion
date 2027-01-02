@@ -205,7 +205,6 @@ func pauseActorWords(by api.PauseActorView) string {
 func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		Short: "release every pod of the project for a move to another cluster; it reads no workspace and asks no role to push",
 		Args:  clicmd.NoArguments,
 	}
@@ -213,15 +212,6 @@ func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	bound := c.flags.Duration("bound", 0, "how long the release waits for a role in a turn or reporting background work before it stops the pod's roles, which cuts the turn; a started agent's unfinished task holds its pod past it (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
 	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read no workspace, and stop and delete nothing")
-=======
-		Short: "release the project's pods for a move to another cluster",
-		Args:  clicmd.NoArguments,
-	}
-	c := newProjectCall(cmd, stdout, stderr)
-	bound := c.flags.Duration("bound", 0, "how long the release gives active roles to finish before stopping them (default the daemon's pod_update_grace_minutes)")
-	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
-	dryRun := c.flags.Bool("dry-run", false, "list the project's pods and the roles a release would stop, without making changes or settling replacement records")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
 	})

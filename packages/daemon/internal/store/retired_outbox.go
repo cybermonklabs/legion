@@ -4,10 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-	"strings"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,25 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // RetireObsoleteWorkAtBoot drops the outbox work no daemon runs any more, and queues the ends that
 // work owed, due at at, the boot's moment by the daemon's clock.
 func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at time.Time) error {
 	if at.IsZero() {
 		return errors.New("retire obsolete work at boot: the boot needs its moment, by the daemon's clock")
 	}
-=======
-// retiredRowsLine is logged once a boot's retirement deletes any outbox row, with the count of
-// each delete, so the log shows what an earlier daemon had queued that no one is sent.
-const retiredRowsLine = "deleted obsolete outbox rows at boot"
-
-type retiredCount struct {
-	name string
-	rows int64
-}
-
-func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) error {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
@@ -55,18 +38,9 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project).Exec(counted("unpushed_work_messages"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 				or payload->>'reason' like '%The last read of its workspace%')`, project)
 		batch.Queue(queueSandboxCheckCloses, project, at.UTC())
 		batch.Queue(retireSandboxCheckBundles, project)
-=======
-				or payload->>'reason' like '%The last read of its workspace%')`, project).Exec(counted("workspace_wait_notices"))
-		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
-			and (payload->>'reason' like 'The bound of the update round is past. The claims of the issue record two pods.%'
-				or payload->>'reason' like 'The bound of the update round is past. The pod replacement waits for a role''s machine%')`, project).Exec(counted("two_pod_and_busy_stall_notices"))
-		batch.Queue(queueSandboxCheckCloses, project)
-		batch.Queue(retireSandboxCheckBundles, project).Exec(counted("issue_bundles"))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		batch.Queue(`update pod_holds set ended = true
 			where project = lower($1) and not ended and reason in (
 				'unpushed_work', 'workspace_unread', 'workspace_no_reader',

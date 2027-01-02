@@ -83,11 +83,7 @@ const (
 
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh},
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage, OutboxKindOutstandingDeliveryCheckRead},
-=======
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindMergeUncertain, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindMergeUncertain, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage, OutboxKindOutstandingDeliveryCheckRead},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
@@ -233,15 +229,9 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	ClosedCheckFailedNotice,
-	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
-=======
 	ClosedCheckFailedNotice, PostMergeCheckOverdueNotice,
-	CoreObligationControllerNotice, ProductionCheckHeldNotice, PodWaitHeldNotice, UpdateStalledNotice,
 	EventGivenUpNotice,
-	OwnerStepNotice, VerificationBranchEntryNotice,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
 const RefreshHeldNotice NoticeKind = "refresh-held"

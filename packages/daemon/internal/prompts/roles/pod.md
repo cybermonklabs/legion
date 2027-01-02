@@ -59,10 +59,7 @@
   Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
   For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
   Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   No close or pod update reads the workspace or keeps the pod for unpushed work.
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
 
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.

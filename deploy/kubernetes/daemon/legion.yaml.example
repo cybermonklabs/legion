@@ -59,15 +59,9 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
 #                                      # state (GET /legion/v1/state); it opens that route and an
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 #                                      # issue's record, and no other route. The same value goes in
 #                                      # Dispatch's legionStateTokens for this project, with this
 #                                      # daemon's URL as its stateUrl.
-=======
-#                                      # issue's record (GET /legion/v1/issues/<key>/record), and no
-#                                      # other route. The same value goes in Dispatch's legionStateTokens
-#                                      # for this project, with this daemon's URL as its stateUrl.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 dispatch_url: https://dispatch.example.com
 dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
                                       # at the secrets broker for its own Dispatch token, and each role

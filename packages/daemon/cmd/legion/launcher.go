@@ -9,11 +9,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"syscall"
-	"time"
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	"github.com/spf13/cobra"
 

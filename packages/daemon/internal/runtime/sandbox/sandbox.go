@@ -139,11 +139,7 @@ type Runtime struct {
 	cacheDial                                func(ctx context.Context, network, address string) (net.Conn, error)
 	gitBaseURL                               string
 	gitCA                                    []byte
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	originTips                               workspace.OriginTips
 	launchersClosed                          <-chan struct{}
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -414,27 +410,16 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		store:      opts.Store, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
-=======
-		store:      opts.Store, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
-		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
 		slotFences:          map[slotKey]*slotFence{},
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		originTips: opts.OriginTips,
-		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 		pool:     newWarmPool(),
 		keptTurn: make(chan struct{}, 1),
-=======
-		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -1215,176 +1200,6 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
-	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
-	}
-	conn, held, err := r.runningClaimConn(ctx, read.Issue, token)
-	if err != nil {
-		return runtime.UnpushedWork{}, err
-	}
-	if held.Role == claim.RoleReviewer {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
-	}
-	work, err := retryMergedHeadWidth(r, &requestHeads{sent: read.MergedHeads, mayRetry: true}, readUnpushedFrames,
-		[]any{"issue", read.Issue, "claim", token, "pod", held.Locator.Sandbox.PodUID},
-		func(sent []string) (runtime.UnpushedWork, error) {
-			read.MergedHeads = sent
-			return conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
-		})
-	if err != nil {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
-	}
-	return work, nil
-}
-
-var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
-
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := firstWorkspaceRead(mergedHeads, func(heads *requestHeads) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, heads)
-	})
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, &requestHeads{sent: heads})
-	}), nil
-}
-
-func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, heads *requestHeads) (runtime.WorkspaceWork, error) {
-	conn, held, err := r.runningClaimConn(ctx, issue, token)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	pod := held.Locator.Sandbox.PodUID
-	work, err := r.shimWorkspaceWork(ctx, issue, pod, token, conn, heads)
-	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.podLauncherRead(ctx, issue, pod, heads)
-		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
-			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
-		}
-		return work, fallbackErr
-	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, token, heads, []string{shimCannotRead(token, err)})
-	case err != nil && refusedSideHeadWidth(err.Error()):
-		work, fallbackErr := r.podLauncherRead(ctx, issue, pod, heads)
-		if fallbackErr != nil {
-			return work, fmt.Errorf("read %s's workspace over %s: %v; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
-		}
-		return work, nil
-	case err != nil:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
-	}
-	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
-		return work, nil
-	}
-	return r.podWorkspaceWork(ctx, issue, pod, token, heads, nil)
-}
-
-func (r *Runtime) shimWorkspaceWork(ctx context.Context, issue, pod string, token claim.Token, conn runtime.Conn, heads *requestHeads) (runtime.WorkspaceWork, error) {
-	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	work, err := retryMergedHeadWidth(r, heads, workspaceWorkFrames, []any{"issue", issue, "claim", token, "pod", pod},
-		func(sent []string) (runtime.WorkspaceWork, error) {
-			return conn.WorkspaceWork(ctx, issue, budget, sent)
-		})
-	work.PodUID = pod
-	return work, err
-}
-
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, heads *requestHeads, shims []string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	session, silent := r.launchers.podLaunchers(issue, pod)
-	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, heads)
-	}
-	var unasked []claim.Token
-	if len(shims) == 0 {
-		claims, err := r.store.IssueClaims(ctx, r.project, issue)
-		if err != nil {
-			return none, fmt.Errorf("read %s's workspace in pod %s: %w", issue, pod, err)
-		}
-		var conns []podRoleConn
-		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
-		for _, other := range conns {
-			work, err := r.shimWorkspaceWork(ctx, issue, pod, other.token, other.conn, heads)
-			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
-				shims = append(shims, shimCannotRead(other.token, err))
-				break
-			}
-			if err != nil {
-				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
-			}
-			return work, nil
-		}
-	}
-	return none, noLauncherRead(issue, pod, silent, shims, unasked)
-}
-
-func shimCannotRead(token claim.Token, err error) string {
-	return fmt.Sprintf("the shim of %s sent the read on to Oh My Pi, which refused it: %q", token, runtime.RefusalReason(err))
-}
-
-type podRoleConn struct {
-	token claim.Token
-	conn  runtime.Conn
-}
-
-func (r *Runtime) podRoleConns(claims []supervise.Claim, issue, pod string, except claim.Token) (conns []podRoleConn, unasked []claim.Token) {
-	for _, c := range claims {
-		if c.Project != r.project || c.Issue != issue || c.Token == except || c.Role == claim.RoleReviewer ||
-			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod {
-			continue
-		}
-		conn, err := r.runningProcessConn(*c.Locator)
-		if err != nil {
-			unasked = append(unasked, c.Token)
-			continue
-		}
-		conns = append(conns, podRoleConn{token: c.Token, conn: conn})
-	}
-	slices.SortFunc(conns, func(a, b podRoleConn) int { return strings.Compare(string(a.token), string(b.token)) })
-	slices.Sort(unasked)
-	return conns, unasked
-}
-
-func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
-	stored, found, err := r.store.ReadClaim(ctx, token)
-	if err != nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	if !found || stored.Locator == nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
-	}
-	conn, err := r.runningProcessConn(*stored.Locator)
-	if err != nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	return conn, stored, nil
-}
-
-func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
-	if err := r.checkLocator(loc); err != nil {
-		return nil, err
-	}
-	view, err := r.view(loc.Sandbox.Name)
-	if err != nil {
-		return nil, err
-	}
-	if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) {
-		return nil, fmt.Errorf("%s's recorded role process %s is not in its running issue pod", loc.Claim, loc.Incarnation)
-	}
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return nil, fmt.Errorf("%s has no connection to ask over", loc.Claim)
-	}
-	return conn, nil
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var errs []error
 	controllers := map[string]bool{}

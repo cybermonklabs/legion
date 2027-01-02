@@ -117,33 +117,12 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		return nil
 	}
 	if stale || !owes {
 		return nil
 	}
 	_, _, err := a.promote(ctx, tx)
-=======
-		return nil, nil
-	}
-	if stale || !owes {
-		return nil, nil
-	}
-	_, released, err := a.promote(ctx, tx)
-	return released, err
-}
-
-func (a *operation) clearLegacyTodoWake(ctx context.Context, tx pgx.Tx) error {
-	if a.fact.pass == nil {
-		return nil
-	}
-	held, _, err := record.HeldTodoWake(ctx, tx, a.project)
-	if err != nil || held.ID == 0 {
-		return err
-	}
-	_, err = a.store.DropOutboxRow(ctx, tx, held)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	return err
 }
 
