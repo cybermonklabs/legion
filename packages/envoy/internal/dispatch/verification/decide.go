@@ -465,7 +465,7 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
-		needed := d.namesNeededTasksPull(a)
+		needed := false
 		if !d.names(a.PullRequest) && !needed {
 			return false
 		}
