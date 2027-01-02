@@ -395,8 +395,8 @@ func TestOwnSend_ALostConnectionKeepsTheMessageAndTheNextOneTriesAtOnce(t *testi
 		after(time.Minute)
 		all := wantPosts(t, box, 5)
 		for i, p := range all[2:] {
-			if p.At != all[2].At || !strings.Contains(p.Header.Get(native.HeaderNatsMsgID), sendID(i+1)) {
-				t.Errorf("message %d of the new connection is %s at %s, want them all at once in their order", i+1, p.Header.Get(native.HeaderNatsMsgID), p.At)
+			if p.At != all[2].At || !strings.Contains(p.Body, sendID(i+1)) {
+				t.Errorf("message %d of the new connection is %s at %s, want them all at once in their order", i+1, p.Body, p.At)
 			}
 		}
 		if all[2].Body != all[0].Body {
@@ -431,7 +431,7 @@ func TestOwnSend_AFullStoreRefusesTheNewMessageAlone(t *testing.T) {
 			wantSend(t, m, native.SessionSendStored, "", true, false)
 		}
 		for _, p := range wantPosts(t, box, len(kept)) {
-			if strings.Contains(p.Header.Get(native.HeaderNatsMsgID), sendID(5000)) {
+			if strings.Contains(p.Body, sendID(5000)) {
 				t.Error("the refused message went out")
 			}
 		}

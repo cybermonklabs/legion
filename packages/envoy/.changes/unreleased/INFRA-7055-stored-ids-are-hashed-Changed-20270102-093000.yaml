@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The id under which an agent or a program stores its own message in Envoy's log is now a hash. It held the
+  project's key, the reader's address and the sender's own name for the message, and NATS can show an id to
+  an agent that may not read the message. packages/envoy/publish and listenerwire/native write it so, and
+  the TypeScript contracts as well.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-7055

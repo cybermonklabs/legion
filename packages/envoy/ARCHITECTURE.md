@@ -5050,6 +5050,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
+  The log gets a hash of that id (`native.StoredMsgID`), and so it does for a session's own message, because NATS can show a stored id to a program that may not read the message.
   A row that is sent again is stored once within the stream's duplicate window, which is as long as the stream keeps a message.
   A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.
   The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.

@@ -234,6 +234,13 @@ func (s SessionSender) envelope(said SessionSendText, names SessionSendNames, to
 	return body, nil
 }
 
+// StoredMsgID is the Nats-Msg-Id of the message whose sender calls it publicationID. The log can show a message's
+// id to a program that may not read the message, so the id is a hash, in which nobody finds the project, the
+// reader or the sender's own name for it. publicationID holds the sender's random id, so nobody can guess either.
+func StoredMsgID(publicationID string) string {
+	return plainDigest(publicationID)
+}
+
 func sessionSendSubjectMaxBytes(session string) int {
 	reply := len(SessionInboxPrefix) + len(session) + len(".") + digestHexLength + NativeReplySuffixMaxBytes
 	return min(SubjectMaxBytes, NatsMaxControlLineBytes-len("HPUB    \r\n")-reply-2*NatsSizeFieldMaxDigits)
@@ -253,7 +260,7 @@ func (s SessionSender) stored(said SessionSendText, names SessionSendNames, proj
 	publicationID := dedupeKey + ":" + subject + ":" + names.ID
 	return SessionSend{
 		ID: names.ID, PublicationID: publicationID, Subject: subject, Body: body,
-		Headers: Headers{{HeaderNatsMsgID, publicationID}, {HeaderNatsExpectedStream, SessionSendStream}},
+		Headers: Headers{{HeaderNatsMsgID, StoredMsgID(publicationID)}, {HeaderNatsExpectedStream, SessionSendStream}},
 	}, nil
 }
 

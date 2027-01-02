@@ -38,9 +38,9 @@ func (n Nonce) check() error {
 	return nil
 }
 
-// PublicationID is the id one publication of the daemon's keeps across every retry, the
-// publish's Nats-Msg-Id: the outbox row's dedupe key, a colon, the destination subject, a colon and
-// the row's Nonce. Its first two parts are the bus's forward id (bus.ForwardMsgID), and the nonce
+// PublicationID is the id one publication of the daemon's keeps across every retry: the outbox row's
+// dedupe key, a colon, the destination subject, a colon and the row's Nonce. The publish's Nats-Msg-Id
+// is its hash (native.StoredMsgID), which shows none of these to a program that learns the id. Its first two parts are the bus's forward id (bus.ForwardMsgID), and the nonce
 // keeps any session from publishing under the id first (the package's doc). Make one with
 // NewPublicationID; Stored refuses any other.
 type PublicationID string

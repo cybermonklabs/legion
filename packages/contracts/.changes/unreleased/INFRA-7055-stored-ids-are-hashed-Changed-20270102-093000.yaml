@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `agentSend` and `teamSend` write a hash of the message's publication id as its `Nats-Msg-Id`, so that the
+  id shows neither a project's key nor the reader. `publication_id` itself stays as it was.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-7055

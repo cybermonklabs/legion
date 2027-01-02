@@ -6,9 +6,9 @@
 //
 // # One publication, one id
 //
-// Each publish carries its PublicationID as its Nats-Msg-Id: the outbox row's dedupe key, the
-// destination subject and a nonce of 128 random bits that the daemon stores in the row before the
-// row's first publish. NATS drops a duplicate by Nats-Msg-Id across the whole stream, whatever the
+// Each publish carries a hash of its PublicationID as its Nats-Msg-Id (native.StoredMsgID). The
+// PublicationID is the outbox row's dedupe key, the destination subject and a nonce of 128 random bits
+// that the daemon stores in the row before the row's first publish. NATS drops a duplicate by Nats-Msg-Id across the whole stream, whatever the
 // subject (nats-server's checkMsgId), so an id a session can predict, such as the dedupe key and
 // the subject alone, could be taken by a session's own publish first, and the daemon's message would
 // then be answered as a duplicate and never stored. No session can learn the nonce before the
@@ -245,7 +245,7 @@ func (e *Outage) Error() string {
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
+// Stored publishes env to subject, under the hash of id as its Nats-Msg-Id and Nats-Expected-Stream set to
 // ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
 // names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
 // built, id one NewPublicationID made for it, and env an envelope that its readers take with subject
@@ -267,7 +267,7 @@ func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID
 	if err != nil {
 		return Stored{}, &Refused{Reason: ReasonEnvelope, Subject: subject, Err: err}
 	}
-	return p.publish(ctx, subject, string(id), body)
+	return p.publish(ctx, subject, native.StoredMsgID(string(id)), body)
 }
 
 func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []byte) (Stored, error) {

@@ -26,6 +26,7 @@ import { isRandomId, isWellFormedText, objectText, quoted, textBytes } from "./e
 import { tokenAnswerContextId } from "./envoy-native-token";
 import { goTrimSpace } from "./go-blank";
 import { PROGRAM_TOPIC_PREFIX } from "./publisher-source";
+import { sha256Hex } from "./sha256";
 import { agentSubject, NO_PROJECT, roleSubject } from "./subject";
 
 export const SESSION_SEND_STREAM = "ENVOY_NOTIFICATIONS";
@@ -268,7 +269,7 @@ function storedSend(
     publication_id,
     subject,
     headers: [
-      [NATS_MSG_ID_HEADER, publication_id],
+      [NATS_MSG_ID_HEADER, sha256Hex(textBytes(publication_id))],
       [NATS_EXPECTED_STREAM_HEADER, SESSION_SEND_STREAM],
     ],
     body,

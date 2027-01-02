@@ -266,7 +266,7 @@ func TestAStateRowIsStoredOnceAndItsRetryAnswersDuplicateWithTheFirstSequence(t 
 	held, err := stream.GetMsg(r.ctx, first.Sequence)
 	require.NoError(t, err)
 	require.Equal(t, subject, held.Subject)
-	require.Equal(t, string(state.id), held.Header.Get(jetstream.MsgIDHeader))
+	require.Equal(t, native.StoredMsgID(string(state.id)), held.Header.Get(jetstream.MsgIDHeader))
 	var body listenerwire.Envelope
 	require.NoError(t, json.Unmarshal(held.Data, &body))
 	require.Equal(t, state.env, body)
@@ -358,7 +358,7 @@ func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t 
 			require.Greater(t, own.Sequence, taken.Sequence)
 			held, err := stream.GetMsg(r.ctx, own.Sequence)
 			require.NoError(t, err)
-			require.Equal(t, string(row.id), held.Header.Get(jetstream.MsgIDHeader), "the id the row's message is stored under")
+			require.Equal(t, native.StoredMsgID(string(row.id)), held.Header.Get(jetstream.MsgIDHeader), "the id the row's message is stored under")
 
 			again, err := row.stored(r.ctx, p)
 			require.NoError(t, err)
@@ -505,7 +505,7 @@ func TestADelayedPermissionDenialDoesNotRefuseALaterPublishAfterAGrantChange(t *
 	}
 	held, err := stream.GetLastMsgForSubject(r.ctx, subject)
 	require.NoError(t, err)
-	require.Equal(t, second.id, publish.PublicationID(held.Header.Get(jetstream.MsgIDHeader)))
+	require.Equal(t, native.StoredMsgID(string(second.id)), held.Header.Get(jetstream.MsgIDHeader))
 	require.Equal(t, uint64(1), r.messages(t))
 	require.NoError(t, got.err, "the granted second publish must receive its own stored answer")
 	require.Equal(t, publish.ResultStored, got.stored.Result)
