@@ -501,6 +501,9 @@ var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_comment_state',
 	       'relpages', greatest(pg_relation_size('public.events_comment_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 54730::real, 'relallvisible', 0::integer)`, `
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_comment_receipts',
+	       'relpages', greatest(pg_relation_size('public.events_comment_receipts') / current_setting('block_size')::bigint, 2)::integer,
+	       'reltuples', 69250::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_message_state',
 	       'relpages', greatest(pg_relation_size('public.events_message_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 39520::real, 'relallvisible', 0::integer)`, `
@@ -512,8 +515,8 @@ var postEditStatistics = []string{`
 	       'reltuples', 13000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'events', 'attname', 'type', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
-	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
-	       'most_common_freqs', '{0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
+	       'most_common_vals', '{comment.delivery,issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
+	       'most_common_freqs', '{0.053,0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
 }
 
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
@@ -634,6 +637,13 @@ func seedIndexedReads(t *testing.T, w world) {
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
 		from generate_series(1, 400) n, generate_series(26, 33) s`)
+	w.exec(`
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'IDX-' || n, 1000 + s, 'comment.delivery', '{"kind":"session","id":"session-1"}',
+			jsonb_build_object('comment_id', md5('comment-' || n || '-' || s)::uuid, 'target', 'session-1', 'attempt', 1, 'state', 'delivered'),
+			false,
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s + 1)
+		from generate_series(1, 400) n, generate_series(3, 20) s`)
 	w.exec(`
 		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select md5('handbook-' || n)::uuid, 'IDX', 'handbook-' || n, 'handbook-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}',
