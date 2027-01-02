@@ -15,7 +15,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
-import { ConfirmDialog } from "../shell/ConfirmDialog";
+import { ConfirmDialog } from "../project/ConfirmDialog";
 import { doubtedNote, endedWithoutVerdict, stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";

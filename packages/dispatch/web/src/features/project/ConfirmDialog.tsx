@@ -3,14 +3,13 @@ import { type ReactNode, useRef } from "react";
 
 import { armHeldClick } from "../../components/held-press";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 
 export function ConfirmDialog({
   title,
   children,
   busyLabel,
   confirmLabel,
-  danger = false,
   focusFirst = "confirm",
   onCancel,
   onConfirm,
@@ -20,7 +19,6 @@ export function ConfirmDialog({
   children: string;
   busyLabel?: string;
   confirmLabel: string;
-  danger?: boolean;
   focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
   onConfirm: (control: HTMLButtonElement) => void;
@@ -55,7 +53,7 @@ export function ConfirmDialog({
           }}
           pending={busyLabel !== undefined}
           ref={focusFirst === "confirm" ? firstRef : undefined}
-          variant={danger ? "danger-outline" : "primary"}
+          variant="primary"
         >
           {busyLabel ?? confirmLabel}
         </Button>

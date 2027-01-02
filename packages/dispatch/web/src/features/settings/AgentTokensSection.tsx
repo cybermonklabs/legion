@@ -31,7 +31,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { ConfirmDialog } from "../shell/ConfirmDialog";
+import { DangerDialog } from "../shell/DangerDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -324,7 +324,7 @@ export function AgentTokensSection(): ReactNode {
       ? undefined
       : writeFailure(
           setTokenScopes,
-          `the scopes of ${edited.name}`,
+          `the permissions of ${edited.name}`,
           "changed",
           refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
         );
@@ -591,10 +591,8 @@ export function AgentTokensSection(): ReactNode {
         />
       ) : null}
       {asked === undefined ? null : (
-        <ConfirmDialog
+        <DangerDialog
           confirmLabel="Revoke"
-          danger
-          focusFirst="cancel"
           onCancel={() => setAsked(undefined)}
           onConfirm={() => {
             setAsked(undefined);
@@ -603,7 +601,7 @@ export function AgentTokensSection(): ReactNode {
           title={`Revoke “${asked.name}”?`}
         >
           Agents that use this token stop working at once.
-        </ConfirmDialog>
+        </DangerDialog>
       )}
       {edited === undefined ? null : (
         <EditTokenDialog

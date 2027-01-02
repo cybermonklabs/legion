@@ -2887,7 +2887,7 @@ test("a New token form opened after a refused creation offers no Retry of values
   }
 });
 
-test("while a token is created, a press on Creating token… and Enter in a cleared Label ask for no name", async () => {
+test("while a token is created, a press on Creating token… and Enter in a cleared Name ask for no name", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<CreatedAgentToken>();
   const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);

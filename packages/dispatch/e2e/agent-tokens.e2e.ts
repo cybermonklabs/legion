@@ -1412,7 +1412,7 @@ for (const name of ["Cancel", "Create token"] as const) {
   });
 }
 
-test("a form changed after its creation was refused offers no Retry and is sent as it shows, and a press on Creating token… with a cleared Label asks for nothing", async ({
+test("a form changed after its creation was refused offers no Retry and is sent as it shows, and a press on Creating token… with a cleared Name asks for nothing", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -1471,7 +1471,7 @@ test("a form changed after its creation was refused offers no Retry and is sent 
   expect(sent).toHaveLength(2);
   answer.resolve();
   await expect(dialog.getByRole("alert")).toBeVisible();
-  await expect(retry, "Retry over a cleared Label").toHaveCount(0);
+  await expect(retry, "Retry over a cleared Name").toHaveCount(0);
 });
 
 for (const [now, last, drawn] of [

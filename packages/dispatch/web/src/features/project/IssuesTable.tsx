@@ -54,7 +54,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
-import { ConfirmDialog } from "../shell/ConfirmDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { PlanFactsContext } from "./done-issues-columns";
 import { useDoneIssues, usePlanFacts } from "./done-issues-data";
 import { DONE_CELLS, DONE_LAYOUT } from "./done-issues-table";
