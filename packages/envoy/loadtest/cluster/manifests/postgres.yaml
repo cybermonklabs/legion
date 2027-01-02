@@ -221,18 +221,8 @@ spec:
         # A claim that goes with the pod. The kubelet ends a pod whose emptyDir passes its limit, and the
         # database with it; a full claim costs Postgres its later log lines alone.
         - name: private-log
-          ephemeral:
-            volumeClaimTemplate:
-              metadata:
-                labels:
-                  app.kubernetes.io/part-of: dispatch-loadtest
-                  dispatch-loadtest/run: __RUN_ID__
-              spec:
-                accessModes: [ReadWriteOnce]
-                storageClassName: __STORAGE_CLASS__
-                resources:
-                  requests:
-                    storage: __PG_LOG_VOLUME__
+          emptyDir:
+            sizeLimit: 1Gi
         - name: shm
           emptyDir:
             medium: Memory
