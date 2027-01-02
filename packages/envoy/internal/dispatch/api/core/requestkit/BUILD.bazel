@@ -45,6 +45,7 @@ go_library(
         "delivery_intent_wait.go",
         "delivery_live_hub.go",
         "display_trees.go",
+        "document_hooks.go",
         "document_project.go",
         "event_stream_relay.go",
         "going_frozen_search_testhooks.go",

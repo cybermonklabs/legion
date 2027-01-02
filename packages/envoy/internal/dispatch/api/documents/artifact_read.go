@@ -124,7 +124,7 @@ func (s *Server) artifactAtVersion(r *http.Request, query artifactReadV2Query) (
 	}
 	read.Blocks = text.Blocks
 	if query.includes("text") {
-		if err := s.drawVersion(ctx, r, rows.artifact.ID, text); err != nil {
+		if err := s.drawVersion(ctx, r.Header, rows.artifact.ID, text); err != nil {
 			return ArtifactReadV2{}, err
 		}
 		settled := false

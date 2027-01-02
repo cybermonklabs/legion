@@ -100,20 +100,20 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 	return len(bucketless) > 0, nil
 }
 
-func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
+func (s *Server) serveFileVersion(ctx context.Context, request versionRequest, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) (func(http.ResponseWriter), error) {
 	answerType := versionAnswerType(core.Deref(contentType))
 	etag, tagged := core.Deref(sha), sha != nil
-	if core.RequestAPIVersion(r) == core.ApiV2 && (sha != nil || content != nil) {
+	if request.api == core.ApiV2 && (sha != nil || content != nil) {
 		stored := etag
 		if sha == nil {
 			stored = files.SHA256(content)
 		}
 		etag, tagged = versionETag(stored, filename, answerType), true
-		if versionNotModified(w, r, etag) {
-			return
+		if core.IfNoneMatchMatches(request.headers.Values("If-None-Match"), etag) {
+			return versionNotModified(etag), nil
 		}
 	}
-	headers := func(length int64) {
+	headers := func(w http.ResponseWriter, length int64) {
 		httpanswer.Declare(w, httpanswer.Download)
 		w.Header().Set("Content-Type", answerType)
 		if tagged {
@@ -124,43 +124,42 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		w.WriteHeader(http.StatusOK)
 	}
 	if content != nil {
-		headers(int64(len(content)))
-		_, _ = w.Write(content)
-		return
+		return func(w http.ResponseWriter) {
+			headers(w, int64(len(content)))
+			_, _ = w.Write(content)
+		}, nil
 	}
 	if s.Deps.Files == nil || sha == nil {
-		refusal := documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, sha)
-		core.WriteError(w, r, refusal.Code, refusal.Message)
-		return
+		return nil, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, sha)
 	}
-	httpanswer.DeclareReadBound(w, core.FileOpenReadBound)
-	object, err := s.Deps.Files.Get(r.Context(), *sha)
+	httpanswer.DeclareReadBound(request.writer, core.FileOpenReadBound)
+	object, err := s.Deps.Files.Get(ctx, *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
 			slog.Error("dispatch: a file version's object is missing from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
-			core.WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
-			return
+			return nil, core.Errorf(apicode.FileMissing, "this file's bytes cannot be found")
 		}
-		if !accesslog.ClosedByClient(w, err) {
+		if !accesslog.ClosedByClient(request.writer, err) {
 			slog.Error("dispatch: read a file version from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 		}
-		core.WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
-		return
+		return nil, core.Errorf(apicode.FileStoreUnavailable, "the file store did not return this file")
 	}
-	defer object.Body.Close()
 	if size != nil && object.Size != *size {
+		object.Body.Close()
 		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
-		core.WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
-		return
+		return nil, core.Errorf(apicode.FileMissing, "this file's bytes cannot be found")
 	}
-	headers(object.Size)
-	if _, err := io.Copy(w, object.Body); err != nil {
-		if r.Context().Err() != nil {
-			return
+	return func(w http.ResponseWriter) {
+		defer object.Body.Close()
+		headers(w, object.Size)
+		if _, err := io.Copy(w, object.Body); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			panic(http.ErrAbortHandler)
 		}
-		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
-		panic(http.ErrAbortHandler)
-	}
+	}, nil
 }
 
 var javaScriptTypes = []string{
@@ -191,14 +190,12 @@ func versionETag(stored, filename, contentType string) string {
 	return core.QuotedTag(hash.Sum(sum[:0]))
 }
 
-func versionNotModified(w http.ResponseWriter, r *http.Request, tag string) bool {
-	if !core.IfNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
-		return false
+func versionNotModified(tag string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("ETag", tag)
+		w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
+		w.WriteHeader(http.StatusNotModified)
 	}
-	w.Header().Set("ETag", tag)
-	w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
-	w.WriteHeader(http.StatusNotModified)
-	return true
 }
 
 func versionFilename(name string, markdown bool, number int, newer bool) string {
