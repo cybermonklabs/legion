@@ -22,7 +22,7 @@ go_library(
         "roles/controller-headless.md",
         "roles/controller-interactive.md",
         "roles/controller.md",
-        "roles/pod.md",
+        "roles/issue.md",
         "roles/common.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",

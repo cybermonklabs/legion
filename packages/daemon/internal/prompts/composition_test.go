@@ -22,13 +22,13 @@ type composeRow struct {
 }
 
 var composeRows = []composeRow{
-	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
-	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "pod.md", "common.md"}},
-	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "common.md"}},
-	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "pod.md", "common.md"}},
-	{"tester", claim.RoleTester, false, []string{"tester.md", "pod.md", "common.md"}},
-	{"reviewer", claim.RoleReviewer, false, []string{"reviewer.md", "pod.md", "common.md"}},
-	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
+	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "issue.md", "common.md"}},
+	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "issue.md", "common.md"}},
+	{"planner", claim.RolePlanner, false, []string{"planner.md", "issue.md", "common.md"}},
+	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "issue.md", "common.md"}},
+	{"tester", claim.RoleTester, false, []string{"tester.md", "issue.md", "common.md"}},
+	{"reviewer", claim.RoleReviewer, false, []string{"reviewer.md", "issue.md", "common.md"}},
+	{"merger", claim.RoleMerger, false, []string{"merger.md", "issue.md", "common.md"}},
 }
 
 var controllerRows = []struct {
@@ -45,7 +45,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, _ []byte) error {
 		title, heading := "# ", "## "
-		if name == podPart || name == commonPart {
+		if name == issuePart || name == commonPart {
 			title, heading = "## ", "### "
 		}
 		var part strings.Builder
@@ -97,7 +97,7 @@ func TestStepsWithoutTypedPartsKeepThePodRoleFileAndCommonParts(t *testing.T) {
 	if err := os.WriteFile(promptFile, ownPrompt, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{string(source["pod.md"]), string(ownPrompt), string(source["common.md"])}
+	want := []string{string(source["issue.md"]), string(ownPrompt), string(source["common.md"])}
 	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
 		var got []string
 		parts, err := composer.ComposeStep(typ, promptFile)
@@ -167,7 +167,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
-	for _, part := range []string{"reviewer.md", "merger.md", podPart} {
+	for _, part := range []string{"reviewer.md", "merger.md", issuePart} {
 		mark(part, "Workflow")
 		mark(part, "Working with Legion")
 	}
@@ -208,8 +208,8 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			for _, text := range []struct{ name, part, body string }{
 				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
 				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
-				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
-				{"a custom review step's pod part", podPart, stepText.String()},
+				{"a replaced reviewer's text", issuePart, read(t, replaced.RolePromptPaths, replacedErr)},
+				{"a custom review step's issue part", issuePart, stepText.String()},
 				{"a custom review step's review part", "reviewer.md", stepText.String()},
 			} {
 				for _, other := range reviews {
@@ -259,14 +259,14 @@ func TestAMarkerEndsItsLine(t *testing.T) {
 // commits no change and whose checks all pass is none.
 func TestTheRoundTextCountsOneReturnPerRoundAndNoneForAnUnchangedPassingFix(t *testing.T) {
 	t.Parallel()
-	pod := rolePart(t, "pod.md")
+	issue := rolePart(t, "issue.md")
 	for _, sentence := range []string{
 		"Count one pull-request return for each round that ends with a changed result or a `fail`: a tester failure, a reviewer's `fail`, or a CI fix that commits a change.",
 		"A round with several of these is one return.",
 		"A CI fix that commits no change and whose checks all pass is no return.",
 	} {
-		if !strings.Contains(pod, sentence) {
-			t.Errorf("pod.md does not hold %q, want the agents told how a round counts as a return", sentence)
+		if !strings.Contains(issue, sentence) {
+			t.Errorf("issue.md does not hold %q, want the agents told how a round counts as a return", sentence)
 		}
 	}
 }

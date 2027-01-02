@@ -51,12 +51,12 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		podMarker    = "planted-pod-part-marker-3c9e"
+		issueMarker  = "planted-issue-part-marker-3c9e"
 		testerMarker = "planted-tester-part-marker-3c9e"
 		commonMarker = "planted-common-part-marker-3c9e"
 	)
 	for path, marker := range map[string]string{
-		composer.Part("pod.md"):    podMarker,
+		composer.Part("issue.md"):  issueMarker,
 		composer.Part("tester.md"): testerMarker,
 		composer.Part("common.md"): commonMarker,
 	} {
@@ -100,12 +100,12 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod := strings.Index(composed, podMarker)
+	issue := strings.Index(composed, issueMarker)
 	tester := strings.Index(composed, testerMarker)
 	own := strings.Index(composed, prompt)
 	common := strings.Index(composed, commonMarker)
-	if pod < 0 || tester <= pod || own <= tester || common <= own {
-		t.Errorf("the prober's composed prompt does not put the pod part, tester part, plan's prompt and common part in that order:\n%s", composed)
+	if issue < 0 || tester <= issue || own <= tester || common <= own {
+		t.Errorf("the prober's composed prompt does not put the issue part, tester part, plan's prompt and common part in that order:\n%s", composed)
 	}
 	again, err := launch("LEGION-43", "prober")
 	if err != nil || !slices.Equal(again.Prompt.RolePromptPaths, spec.Prompt.RolePromptPaths) {
@@ -930,7 +930,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 				if err != nil {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
-				want := append([]string{composer.Part("composed/pod+common.md")}, tc.extra...)
+				want := append([]string{composer.Part("composed/issue+common.md")}, tc.extra...)
 				if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
 					t.Fatalf("role text %q and repository role %q; want %q and the reviewer's file",
 						spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)

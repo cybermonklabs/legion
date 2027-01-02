@@ -95,7 +95,7 @@ The controls below change one behavior or instruction of the normal proof.
 | `precedence-reversed` | Reverses the repository precedence instruction in place and captures the prompt. | An independent reader finds that the instruction gives Legion's built-in text precedence. |
 | `guidance-in-generic-prompt` | Adds the scratch repository's architect marker to the built-in architect prompt without touching the repository file. | `repository-layer-generic-has-no-fixture-guidance` |
 | `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
-| `replace-drops-the-shared-parts` | Drops the pod part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
+| `replace-drops-the-shared-parts` | Drops the issue part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `replace-drops-the-architect-operations-part` | Drops the root goal-check instructions in architect replacement launches, and fails no other check. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |

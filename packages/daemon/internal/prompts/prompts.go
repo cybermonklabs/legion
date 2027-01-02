@@ -23,7 +23,7 @@ const partsDir = "roles"
 
 const (
 	commonPart              = "common.md"
-	podPart                 = "pod.md"
+	issuePart               = "issue.md"
 	architectPart           = "architect.md"
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
@@ -167,7 +167,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart, codexPart, podPart, commonPart}
+		parts = []string{claudePart, codexPart, issuePart, commonPart}
 		for typ, part := range stepParts {
 			if claim.ByCommand(typ.ServesAs()) {
 				parts = append(parts, part)
@@ -315,7 +315,7 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-var issueParts = []string{podPart, commonPart}
+var issueParts = []string{issuePart, commonPart}
 
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
@@ -394,7 +394,7 @@ func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) 
 	if c.taskByCommand && typ != "" && !claim.ByCommand(typ.ServesAs()) {
 		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
 	}
-	paths := []string{c.Part(podPart)}
+	paths := []string{c.Part(issuePart)}
 	if part, ok := stepParts[typ]; ok {
 		paths = append(paths, c.Part(part))
 	}

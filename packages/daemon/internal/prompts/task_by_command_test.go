@@ -206,7 +206,7 @@ func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
 		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md", "checker+pod+common.md",
 		"common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
-		"implementer.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
+		"implementer.md", "planner.md", "issue.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}

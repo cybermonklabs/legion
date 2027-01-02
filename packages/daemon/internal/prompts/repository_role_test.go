@@ -116,9 +116,9 @@ func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	for _, role := range ComposedRoles() {
 		t.Run(string(role), func(t *testing.T) {
 			parts, err := composer.ComposeReplaced(role)
-			want := []string{podPart, commonPart}
+			want := []string{issuePart, commonPart}
 			if role == claim.RoleArchitect {
-				want = []string{"architect-operations.md", "pod.md", "common.md"}
+				want = []string{"architect-operations.md", "issue.md", "common.md"}
 			}
 			checkJoins(t, source, parts.RolePromptPaths, err, want)
 		})

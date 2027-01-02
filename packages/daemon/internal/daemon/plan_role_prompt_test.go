@@ -47,7 +47,7 @@ func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string)
 
 func requireTestingRolePromptParts(t *testing.T, paths []string, composer *prompts.Composer, copied string) {
 	t.Helper()
-	for _, want := range []string{composer.Part("pod.md"), composer.Part("tester.md"), copied, composer.Part("common.md")} {
+	for _, want := range []string{composer.Part("issue.md"), composer.Part("tester.md"), copied, composer.Part("common.md")} {
 		if !slices.Contains(paths, want) {
 			t.Fatalf("the role prompt paths %q are missing %s", paths, want)
 		}

@@ -1779,12 +1779,12 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
 		if w.role == claim.RoleController {
-			body, err := os.ReadFile(l.expected.Part("pod.md"))
+			body, err := os.ReadFile(l.expected.Part("issue.md"))
 			if err != nil || len(body) == 0 {
-				r.t.Fatalf("read the issue prompt part pod.md: %v (%d bytes)", err, len(body))
+				r.t.Fatalf("read the issue prompt part issue.md: %v (%d bytes)", err, len(body))
 			}
 			if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
-				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
+				c.failFor(w, "%s's first request contains the issue prompt part issue.md", w.token)
 			}
 		}
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)

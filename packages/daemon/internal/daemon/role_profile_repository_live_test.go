@@ -88,7 +88,7 @@ func TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive(t *testing.T) {
 	defer l.stop()
 	r.check(l.spec.name+"-boot", l.boot)
 
-	writeRolePartFixture(t, l.stateDir, "pod.md", typedRolePod)
+	writeRolePartFixture(t, l.stateDir, "issue.md", typedRolePod)
 	writeRolePartFixture(t, l.stateDir, "common.md", typedRoleCommon)
 	parts := markBuiltinRoleParts(t, l.stateDir)
 	for _, role := range typedRepositoryRoles() {
@@ -557,9 +557,9 @@ func roleProfileSharedParts(role claim.Role) []string {
 		return []string{"common.md", "controller-headless.md"}
 	}
 	if role == claim.RoleArchitect {
-		return []string{"architect-operations.md", "pod.md", "common.md"}
+		return []string{"architect-operations.md", "issue.md", "common.md"}
 	}
-	return []string{"pod.md", "common.md"}
+	return []string{"issue.md", "common.md"}
 }
 
 func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {

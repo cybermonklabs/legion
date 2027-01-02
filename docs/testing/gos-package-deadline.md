@@ -36,7 +36,7 @@ Every test file of these packages has the `testhooks` build tag.
 Without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
 In any other package it leaves out the tests in the files that this tag constrains.
 
-A Legion role does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) has it run targeted checks.
+A Legion role does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/issue.md`) has it run targeted checks.
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 Where a package's test has `shards`, the target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
