@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchlauncher",
+    srcs = [
+        "deps.go",
+        "notice.go",
+        "report.go",
+        "saved.go",
+        "send.go",
+        "wait.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchlauncher",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/launcherwire",
+    ],
+)
+
+go_test(
+    name = "dispatchlauncher_test",
+    srcs = [
+        "report_test.go",
+        "save_helpers_test.go",
+        "send_test.go",
+        "wait_test.go",
+    ],
+    embed = [":dispatchlauncher"],
+    deps = ["//packages/envoy/launcherwire"],
+)

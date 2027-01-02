@@ -8,6 +8,7 @@ go_library(
         "task_workflow.go",
         "wait.go",
         "workflow_records.go",
+        "workflow_wait.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],
