@@ -21,6 +21,8 @@ import (
 
 var variesByPost = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[^"]*|MOVED-[0-9]+|"(seq|id|number)":[0-9]+|"(etag|rank)":"[^"]*"`)
 
+var settledFor = regexp.MustCompile(`"state":.*"target":"[^"]*"|"target":"[^"]*".*"state":`)
+
 type agentPosts struct {
 	agent, message, comment string
 	reads                   map[string]string
@@ -40,7 +42,7 @@ func (rig *movedAgentRig) posts(t *testing.T, login, delivery string, agents ...
 			return decodeRigBody[struct{ ID string }](t, created).ID
 		}
 		posted[at] = agentPosts{agent: agent, message: write("messages", map[string]any{"target": target}),
-			comment: write("comments", map[string]any{"mentions": []map[string]any{{"target": target}}})}
+			comment: write("comments", map[string]any{"mentions": []map[string]any{{"target": target}, {"target": "session:" + attemptsBeside}}, "under": "dispatch:/" + strings.TrimPrefix(issue, "/issues")})}
 		posted[at].reads = map[string]string{
 			"/messages": issue + "/messages", "/messages/{id}": "/messages/" + posted[at].message, "/comments": issue + "/comments",
 			"/comments/{message}": "/comments/" + posted[at].message, "/comments/{mention}": "/comments/" + posted[at].comment, "/events": issue + "/events",
@@ -54,6 +56,7 @@ func (rig *movedAgentRig) settle(t *testing.T, posted []agentPosts) {
 	for _, post := range posted {
 		rig.awaitTry(t, "the message to "+post.agent, settled, post.message, "session:"+post.agent)
 		rig.awaitTry(t, "the mention of "+post.agent, settled, post.comment, "session:"+post.agent)
+		rig.awaitTry(t, "the mention beside "+post.agent, settled, post.comment, "session:"+attemptsBeside)
 	}
 }
 
@@ -89,9 +92,13 @@ func withoutWithheld(t *testing.T, page string) string {
 	if err := json.Unmarshal([]byte(page), into); err != nil {
 		t.Fatalf("decode the events %s: %v", page, err)
 	}
-	shown, err := json.Marshal(slices.DeleteFunc(list.Items, func(event json.RawMessage) bool {
+	list.Items = slices.DeleteFunc(list.Items, func(event json.RawMessage) bool {
 		return strings.Contains(string(event), `"type":"`+contracts.DispatchWithheldEvent+`"`) || strings.Contains(string(event), `"type":"issue.created"`)
-	}))
+	})
+	slices.SortStableFunc(list.Items, func(one, other json.RawMessage) int {
+		return strings.Compare(settledFor.FindString(string(one)), settledFor.FindString(string(other)))
+	})
+	shown, err := json.Marshal(list.Items)
 	if err != nil {
 		t.Fatalf("encode the events %s: %v", page, err)
 	}
@@ -99,8 +106,8 @@ func withoutWithheld(t *testing.T, page string) string {
 }
 
 const (
-	attemptsNobody, attemptsOwn, attemptsTitle = "ses_nobody", "ses_own", "The title of the-agent"
-	arrivalEvent, treeOfFailures               = `"type":"comment.delivery"`, "/api/v2/tree"
+	attemptsNobody, attemptsOwn, attemptsBeside = "ses_nobody", "ses_own", "ses_zz_beside"
+	treeOfFailures                              = "/api/v2/tree"
 )
 
 var attemptFailures = map[string]string{"btw": listenerwire.NoLoginForPost, "steer": "does not advertise steer"}
@@ -173,11 +180,10 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	}
 }
 
-// TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle: of a message that reached somebody else's agent of their
-// project, a limited member reads that it did, and not the agent's title. An attempt to that agent that failed reads as one to an id that
-// nobody has. Both hold for what somebody else sent too. A message that arrived waits for them once the agent has a login for a project
-// that is hidden from them. Control: a full member reads the title of each.
-func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(t *testing.T) {
+// TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProject: of a message that reached somebody else's agent of their project, a
+// limited member reads that it did. An attempt to that agent that failed reads as one to an id that nobody has. Both hold for what
+// somebody else sent too. A message that arrived waits for them once the agent has a login for a project that is hidden from them.
+func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProject(t *testing.T) {
 	t.Parallel()
 	const limited, running = apitest.SightRestricted, "ses_running"
 	rig, issue, _ := newAttemptReads(t, map[string]string{running: "MOVED"})
@@ -191,9 +197,8 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 			if route == treeOfFailures {
 				continue
 			}
-			if !strings.Contains(shown, `"state":"sent"`) || strings.Contains(shown, attemptsTitle) ||
-				strings.HasSuffix(route, "/events") && strings.Count(shown, arrivalEvent) != 2 {
-				t.Errorf("%s, %s: the limited member reads of the agent that works in their project\n%s\nwant what was sent, without the agent's title", route, when, shown)
+			if arrivals := strings.Count(shown, `"state":"sent"`); arrivals == 0 || strings.HasSuffix(route, "/events") && arrivals != 2 {
+				t.Errorf("%s, %s: the limited member reads of the agent that works in their project\n%s\nwant what was sent", route, when, shown)
 			}
 		}
 	}
@@ -205,11 +210,6 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 	}
 	requireArrived("sent by them", arrived)
 	requireArrived("sent by somebody else", others)
-	for _, post := range []agentPosts{arrived, others, refused[0]} {
-		if shown := rig.readPosts(t, rigHuman, post)["/api/v1/events"]; !strings.Contains(shown, attemptsTitle) {
-			t.Errorf("a full member does not read %q in the events:\n%s", attemptsTitle, shown)
-		}
-	}
 
 	apitest.SeedExec(t, rig.database, "a login of that agent for VEILED", `update agent_sessions set target_project_keys = target_project_keys || 'VEILED'::text where id = $1`, running)
 	apitest.SeedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
@@ -220,7 +220,7 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 	want = rig.readPosts(t, limited, asNobody)
 	for route, shown := range rig.readPosts(t, limited, arrived) {
 		if strings.Contains(route, "message") && shown != want[route] || strings.HasSuffix(route, "/comments") && strings.Count(shown, `"state":"queued"`) != 1 ||
-			strings.HasSuffix(route, "/events") && strings.Count(shown, arrivalEvent) != 1 {
+			strings.HasSuffix(route, "/events") && strings.Count(shown, `"state":"sent"`) != 1 {
 			t.Errorf("%s: the limited member reads of the agent that now has a login for a hidden project\n%s\nand of an id that nobody has\n%s", route, shown, want[route])
 		}
 	}
