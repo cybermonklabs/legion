@@ -3,18 +3,28 @@ package actors
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/launcherwire"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/legion/atefake"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -167,6 +177,133 @@ func TestASavedReportKeepsTheActorAndItsVolumeThroughCleanup(t *testing.T) {
 	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
 		t.Fatalf("a second CleanupTree = %v, want nothing to do", err)
 	}
+}
+
+// heldDispatch is Dispatch for the launcher's sender of saved reports (agentrun.SendSaved): it
+// tells each report it gets on asked, and answers it with its receipt only once release is closed.
+type heldDispatch struct {
+	asked   chan string
+	release chan struct{}
+}
+
+const dispatchReceipt = `{"id":"receipt-1","status":"accepted"}`
+
+func (d *heldDispatch) Send(ctx context.Context, key string, _ launcherwire.SavedRequest) (int, string, error) {
+	select {
+	case d.asked <- key:
+	default:
+	}
+	select {
+	case <-d.release:
+		return http.StatusOK, dispatchReceipt, nil
+	case <-ctx.Done():
+		return 0, "", ctx.Err()
+	}
+}
+
+// idleDaemon is the daemon of the ended agent whose reports the sender sends: it has no turn to take.
+type idleDaemon struct{}
+
+func (idleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
+func (idleDaemon) Opened(agentrun.Orders)                       {}
+func (idleDaemon) Changed(agentrun.State)                       {}
+
+// v-saved-report-keeps-disk, joined: a report that the agent saved on the actor's volume holds the
+// operator's delete, sent through the daemon's operator delete route, until the role's sender has
+// Dispatch's receipt. The delete then goes on, and Agent Substrate's delete of the actor takes both
+// files, the report and its answer, with the volume. The actor's PID 1 lists the saved reports from
+// the files on the volume with the launcher's own read (launcher.SavedHolds): the test supplies no
+// list. The sender is the launcher's (agentrun.SendSaved), with a Dispatch that holds its answer
+// until the test lets it go. Control: a delete that reads no saved list (holds skips
+// link.SavedList) deletes the actor while the report has no answer: the route's first answer is 200
+// and not 409, and this test fails.
+func TestTheDeleteRouteIsHeldBySavedReportUntilDispatchsReceiptThenBothFilesGo(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	states := filepath.Join(paths.Volume, "role-states")
+	saved := filepath.Join(states, "tester", "agent", "saved")
+	journalDir := filepath.Join(states, "tester", "agent", "journal")
+	reportFile := filepath.Join(saved, "r1"+launcherwire.SavedRequestSuffix)
+	answerFile := filepath.Join(saved, "r1"+launcherwire.SavedAnswerSuffix)
+	savedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	report := fmt.Sprintf(`{"v":1,"kind":"report","key":"r1","method":"PUT","path":"/api/v2/issues/%s/runs/a1/reports","body":"{}",`+
+		`"issue":%q,"attempt":"a1","launch":1,"binding_id":"b1","session":"s1","saved_at":%q}`, testIssue, testIssue, savedAt.Format(time.RFC3339))
+	if err := errors.Join(os.MkdirAll(journalDir, 0o700), os.MkdirAll(saved, 0o700), os.WriteFile(reportFile, []byte(report), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := journal.Open(journalDir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(kept.NewRun(shimwire.GenerationDir(1)), kept.Close()); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.savedRoot = func(substrate.Actor) string { return states }
+	g.mu.Unlock()
+
+	const token = "operator-delete-token"
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := api.NewServer("127.0.0.1", 0, api.Options{OperatorToken: token, DispatchProject: testProject, Releaser: g.r, Log: quiet})
+	deleteByRoute := func() (int, string) {
+		request := httptest.NewRequest(http.MethodPost, api.OperatorActorDeleteRoute, strings.NewReader(`{"issue":"`+testIssue+`","rescued":true}`))
+		request.Header.Set("Authorization", "Bearer "+token)
+		reply := httptest.NewRecorder()
+		server.Handler.ServeHTTP(reply, request)
+		return reply.Code, reply.Body.String()
+	}
+	if code, body := deleteByRoute(); code != http.StatusConflict || !strings.Contains(body, api.ActorDeleteHeld) || !strings.Contains(body, "tester/r1") {
+		t.Fatalf("the delete route before the report was sent answered %d %s, want 409 %s naming tester/r1", code, body, api.ActorDeleteHeld)
+	}
+	g.requireKept(owner, paths, "a delete held by a saved report")
+
+	dispatch := &heldDispatch{asked: make(chan string, 1), release: make(chan struct{})}
+	sent := make(chan error, 1)
+	go func() {
+		settings := agentrun.Settings{Journal: journalDir, Saved: saved, LoginMade: savedAt.Add(-time.Minute), Log: quiet}
+		sent <- agentrun.SendSaved(g.ctx, settings, func(string) (agentrun.Daemon, error) { return idleDaemon{}, nil }, dispatch)
+	}()
+	select {
+	case key := <-dispatch.asked:
+		if key != "r1" {
+			t.Fatalf("Dispatch got the saved report %q, want r1", key)
+		}
+	case err := <-sent:
+		t.Fatalf("the sender ended with %v before it sent the saved report", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the sender has not sent the saved report to Dispatch after 30s")
+	}
+	if code, body := deleteByRoute(); code != http.StatusConflict || !strings.Contains(body, "tester/r1") {
+		t.Fatalf("the delete route while Dispatch has not answered answered %d %s, want 409 naming tester/r1", code, body)
+	}
+	g.requireKept(owner, paths, "a delete while Dispatch has not answered the saved report")
+
+	close(dispatch.release)
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("the sender after Dispatch's receipt = %v, want nil", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the sender has not ended 30s after Dispatch's receipt")
+	}
+	data, err := os.ReadFile(answerFile)
+	if err != nil {
+		t.Fatalf("the answer beside the saved report: %v, want Dispatch's receipt", err)
+	}
+	if answer, err := agentrun.DecodeSavedAnswer(data); err != nil || answer.Status != http.StatusOK || answer.Body != dispatchReceipt {
+		t.Fatalf("the answer beside the saved report is %+v (%v), want Dispatch's receipt", answer, err)
+	}
+
+	if code, body := deleteByRoute(); code != http.StatusOK || !strings.Contains(body, `"deleted":true`) {
+		t.Fatalf("the delete route after Dispatch's receipt answered %d %s, want 200 with the actor deleted", code, body)
+	}
+	for _, file := range []string{reportFile, answerFile} {
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("after the delete, %s: %v, want it gone with the actor's volume", file, err)
+		}
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
 }
 
 // Unpushed work holds a cleanup, and not a rescued delete: an operator's rescue says that the work

@@ -5,6 +5,7 @@
     "TestASpawnWhoseRecordClosedBeforeBindDeletesTheActorItCreated",
     "TestProbeAndObserveReadNoActorState",
     "TestASavedReportKeepsTheActorAndItsVolumeThroughCleanup",
+    "TestTheDeleteRouteIsHeldBySavedReportUntilDispatchsReceiptThenBothFilesGo",
     "TestUnpushedWorkHoldsACleanupAndNotARescuedDelete",
     "TestAnActorWhoseLauncherIsNotConnectedIsHeld",
     "TestTheAtespaceOfAProjectIsLegionAndItsKeyInLowercase",

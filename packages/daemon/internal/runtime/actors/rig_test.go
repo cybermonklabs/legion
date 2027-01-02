@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -171,6 +172,10 @@ type rig struct {
 	workspace    map[string]shimwire.WorkspaceWorkResult
 	drains       map[string][]string
 	deleted      map[string]bool
+	// savedRoot, when set, names the roles' state homes on an actor's volume: its PID 1 answers each
+	// saved-report list from the files there with the launcher's own read (launcher.SavedHolds), as
+	// an actor's launcher does, in place of holds.
+	savedRoot func(actor substrate.Actor) string
 	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
 	// connection (runtimeConn); the tests read on a connection of their own.
 	reads       atomic.Int64
@@ -473,8 +478,16 @@ func (g *rig) launch(actor substrate.Actor) {
 					listing(actor, token)
 				}
 				g.mu.Lock()
-				answer := g.holds[actor.UID]
+				answer, root := g.holds[actor.UID], g.savedRoot
 				g.mu.Unlock()
+				if root != nil {
+					answer = shimwire.LauncherSavedListResult{}
+					holds, unread, err := launcher.SavedHolds(root(actor))
+					if err != nil {
+						answer.Error = err.Error()
+					}
+					answer.Holds, answer.Unread = holds, unread
+				}
 				answer.ID = frame.ID
 				_ = writer.WriteFrame(answer)
 			case shimwire.LauncherDrainTaken:
