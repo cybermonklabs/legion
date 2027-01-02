@@ -327,6 +327,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Where fan-out could not tell the first subject, only a session that may see every project gets the copy.
   An instruction of the daemon that was stored again is for nobody but the session that its first subject names.
   A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, so the call answers `refused` only once the mark stands, and a repeat writes the same two messages.
+  A record takes the number only where it has room for the mark too.
 
 - A replica reads a copy by its number at the leader while fewer than 100,000 newer ones stand in the mailboxes.
   Older copies, all that the chain does not prove, and each one that the leader lacks or cannot read belong to a reader of old copies, and `chains.Old` is the one place where it joins.
@@ -942,7 +943,8 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
-  The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
+  The list of what a person said to asks (`asks.Reads.SaidBy` and `asks.Reads.SaidAndMarked`) holds an item to two rules, so that it is never wider than either: `access.ProjectClause` on the project of the item's `person_answers` row, and `access.ItemClause` on its ask, which reads the table of asks for each row that is counted.
+  The marks that a person put on answers (`asks.Reads.Agreements`, and those that `asks.Reads.SaidAndMarked` reads with its page) are held to two rules of the mark's ask in the same way: its sight (`rows.Sight`) and `access.ItemClause`.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
@@ -1313,6 +1315,10 @@ The six share one module, which pins their dependency versions, and one image; t
   `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
+
+- `internal/dispatch/refs/node_edges.go` reads the links of a comment, an ask, a document and a component that their own tables hold from those tables, and the rest from `graph_edges`.
+  A view in the place of a table keeps no index under a row policy, and a key does.
+  So a change of what the view says of one of these links changes that file too.
 
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
   The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
@@ -2522,13 +2528,13 @@ The six share one module, which pins their dependency versions, and one image; t
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger must write its rows here too.
 
-- `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it alone; they read `events`, `comments` and `asks` for the items of the page only.
+- `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it; they read `events`, `comments` and `asks` for the items of the page only, except that, for each row that they count, they also read the row's event or comment and that item's ask, to test its reader's access (`access.ItemClause`), which `GET /api/v1/me/answers` skips for a reader who sees every row (`access.SeesEveryRow`).
   With a `root` filter, or the `label=` filter of v2, the read collects all the person's rows in that tree, or on an issue that carries every picked label, first and takes the count and the page from those.
   PostgreSQL cannot estimate how many of the rows a tree or a label holds: a page cut straight from the list is planned as if half of them match, and compares each row it passes with every issue of the tree.
   Only two functions make its rows, `person_answers_keep_events` and `person_answers_keep_replies`, which the triggers on `events` and `comments` call in the writing transaction.
   The read may trust it because a server of the release before fires the triggers too, and an answer that two events carry is held by its lowest event id in whatever order the two are met.
   Triggers on `asks` and `artifacts` move an item's owners with the ask or its document, and a deleted ask takes its rows by the foreign key.
-  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
+  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) and to its ask (`access.ItemClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
 
 - `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
   They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
@@ -3732,7 +3738,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
   The initial check precedes sender admission and bus requests; later checks follow sender-stamp reads and may follow a stopped target's wake.
   A live role send measures the actual forward, including its dedupe prefix and holder epoch, immediately before publication.
-  A hand-off to a stopped agent's daemon measures its stamped envelope too.
+  A hand-off to a stopped agent's daemon measures its stamped envelope too, and so does a send that goes on to the role service.
   The server's max-payload checks remain alongside these checks, including the real message-id header for keyed sends and each later send's own check (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
   A kept forward is measured at HTTP admission in the form its drain builds (`roleForward.forwarded`), once with the prefixed key and once for each holder its `mention_dedupe_keys` names, with the widest epoch and time it can be given, since its eventual holder and store time are not known yet; the contracts bound no mention key's length, so the item's own keys are the longest any holder could get.
 
@@ -4730,12 +4736,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign stands for its own record until that record is read again as having no such stores.
   The ten seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
   Each store of the two is judged by itself, so silence from one hides no sign from the other.
+  A store of a role service that is made or deleted in the very seconds in which the hub falls silent can mislead a listener for that outage: it goes on serving, or it answers "try again" until the hub speaks again.
   An installation that is not finished keeps the ten seconds too.
   A listener that goes by that answer shows no number of a record, so whoever moves a group sees it, and has to wait for it.
   The time between two looks counts from the start of a look, and a listener looks at once when it is connected again, so that no read that fails once stops a role.
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
   So a listener that has read a record answers "try again" for every role once all those stores are gone, and one that starts in that time serves every role, since it cannot know better.
+  As soon as such a listener reads the record of one group, it takes the other one for missing until it has read that too, and it looks at that one at once.
   A listener whose auth service gives it no right to read the records ends at its start, before it takes a webhook, and an outage of the stores ends none.
   A listener whose own `ENVOY_EDGE_PROJECTS` is not that of its entry ends there too, and so does a listener of every project whose machine id is not: the hub gives it none of the role service's answers, and each call that it passed on would stay without one.
 
@@ -4757,6 +4765,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The list of holders decides none of this: it names the former holder for the clean-up after the claim.
   A claim that itself hears "try again" is not sent again, since the service can have stored it.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
+  Where another process of a session unsubscribes from everything, the holder's own later unsubscribe from everything does not find its role at the service, and the lease ends with the session's presence.
+  A claim that has landed is answered as it stands, also where the role's topic did not reach the session's interest row, as for a role of the listener; until the session claims the role again, an unsubscribe from everything does not find it either.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.
 
@@ -4765,9 +4775,45 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer of the service that got lost is told as `maybe_stored`, and a message that has ended there as a `410`, because the clients send again after each `5xx`.
   A claim whose answer got lost, or which the service does not settle, hears `bus_unanswered`: only after such an answer do the clients repeat it on the condition that nobody else holds the role.
 
-- For a role that a listener does not serve, it hands no kept message over, frees no role and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
+- For a role that a listener does not serve, it hands no kept message over, frees no claim of its own and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
   A message that lies on its side still ends with its hour, and its sender hears that nobody read this copy.
   A role message on the subject of a session that the service does not name as the holder is given back to the server and never ended.
+
+- A listener whose own projects leave out the role's project hears `not_allowed` from the service, also about a session's own hold.
+  It cannot know then whether the session holds the role, and can release nothing.
+  So it refuses to delete the session's interests with `403`, and an unsubscribe there that names the role leaves its topic where it is: neither says that the role is free.
+
+- A session gives back each role of a private project that its token does not name, and at an edge listener each role of a project that the token does not list, since such a holder gets no mail.
+  For a role that the listener serves, the registration itself does this and is refused where it cannot.
+  For a role of the role service the registration only notes the session, and a worker gives the role back afterwards (`roleCleanup`, `cmd/listener/role_cleanup.go`), because an outage of the service must cost no session its heartbeat.
+  A listener also notes a session whose registration it answers with `503` but can still renew: where the session's interest row, or an edge listener's list of repositories, cannot be read.
+  Such a registration can still renew the session, and without the note the session would keep the role for as long as that lasts.
+  It notes none whose rights it cannot know (`session.SessionEntry.WithoutCredential`): that session keeps its private roles until a registration says what it may hold.
+  What cannot be given back now, also while the role moves, waits for the session's next registration.
+  A session is marked as clean before it is judged, so that a claim which lands meanwhile ends the mark.
+  All marks end together, since each session without one costs a list of the held roles, and marks that end one by one would have the service list them without a pause.
+  A release that uses its five seconds up is the last one in that round, because a silent service would cost as much for each of the others.
+
+  A session on the native path does not register at a listener.
+  Its own client claims its roles again after a sign-in with other rights, and gives a role back once the role service answers `not_allowed`.
+  A client that has stopped gives nothing back: another session gets the role by a soft claim once the holder no longer counts as live, and by a hard claim at any time.
+
+- The worker reads the lease and then the session's entry, both at their leaders, just before the release: a process that claims the role in between has a later epoch than the one that is released.
+  Where the entry names the project by then, it releases nothing.
+  An edge listener also releases nothing where the session has registered at another listener by then, since an ordinary listener can give the session roles of a public project that its token does not list.
+  Only an edge listener looks there: each other listener gives back roles of private projects alone, and it also notes a session whose registration it refuses, which leaves the entry with the listener of the last accepted one.
+  The worker asks as the session, with no right to a project: the service tells each session of its own hold, and takes its release, whatever projects its sign-in names.
+  Such a release can still take the role from a newer registration, because a session that claims again keeps its epoch, and because the service can carry a release out as late as `roleservice.ActLimit` after it was asked.
+  The listener does not claim the role back: only the session knows whether it gave the role up meanwhile, and its client asks at each heartbeat who holds its role, and claims a free one.
+
+  A role can be free until its session's next heartbeat, at most about 90 seconds, where a newer registration that names the project lands between the last read and the end of the release.
+  Another session that claims the role in that time keeps it, and the first one is told.
+  Messages of sessions and of Dispatch are kept for the role.
+  A Legion daemon asks for its messages not to be kept, hears that nobody holds the role, and gives the message up.
+  A session of the fallback server of `claude-envoy` gets such a role back only when its agent claims it again.
+
+  The worker takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
+  It has that list read anew, because a session that an old one clears would not be judged again for minutes.
 
 - For a Dispatch a listener passes nothing on, since it may speak for no Dispatch.
   As nobody, Dispatch would see public projects alone, and a held role of a private project would look free; so it hears "try again" until it asks the role service itself.
@@ -4775,7 +4821,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The list of a session's roles is joined from both sides, and never from two different states: the listener reads the records again at their leader after both halves, and begins anew if one has changed.
   One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence.
-  It decides no act.
+  Where the service cannot read a role's lease, it names the role as unreadable.
+  Such a role stays with the session that the last joined list has for it, and is left out where that list has nobody: its lease can have a holder, so it is never taken for free.
+  The list decides no act.
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
@@ -6161,6 +6209,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
   It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (540 seconds by default).
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
+
+- A login that a machine gets by itself names no private project, neither when it is made nor at a renewal (`sharedLogin` in `internal/cipher/oauth/exchange.go`).
+  Such a login is a person's machine login or the pod of a person, where the token acts as the person.
+  Its trade keeps each project that it names, that is public and that its person sees (`projectaccess.PublicNow`), since a message from a restricted member reaches only an agent whose token names the project of the message.
+  It drops every other project and refuses none, since the machine cannot know which of its projects turned private.
+  The answer comes from Dispatch at that trade and never from a remembered or kept one.
+  A project that Dispatch gives no answer about is dropped too, with one warning in the log for the trade, so the login works on while Dispatch is away and its next trade names the project again.
+  Each trade decides this anew and its token comes without a refresh token, so no project is carried past `BROKER_ACCESS_TOKEN_SECONDS`.
+  The trade's answer, and no other one, has `issued_projects` and `projects`, the projects that the trade named and those that its token names, so that a client can tell.
+  The introspection of the token does not say what was dropped: a service reads a project there as one that the token had and lost.
+  The machine login of a restricted member has to name one project, so there the rule is that the project is public (`projectaccess.VisiblePublic`), by an answer that Dispatch gives at that trade and never by a kept one.
+  A project that turns private ends each token that names it, as every loss of access does, and the next trade gives a full member's login a token without the project and a restricted member's login none.
+  Where that loss is counted after Dispatch's answer and before the token is stored, the trade is refused `temporarily_unavailable` (`HoldAccess`), and the next one asks Dispatch again.
+  A sign-in that the person confirmed by hand keeps its projects, and so does a token whose projects an operator's entry lists: a Legion daemon and the pods of its agents.
+  A broker that has no Dispatch to ask still refuses each of these logins that names a project.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
   Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.

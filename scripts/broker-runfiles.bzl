@@ -3,7 +3,7 @@
 _Launcher = provider(fields = ["files"])
 
 def _launcher_impl(_target, ctx):
-    return [_Launcher(files = getattr(ctx.rule.files, "_deadline", []))]
+    return [_Launcher(files = getattr(ctx.rule.files, "deadline_runner", []))]
 
 _launcher = aspect(implementation = _launcher_impl)
 
