@@ -1,12 +1,13 @@
 import { topicForms } from "@legion/contracts";
 import { noLongerFollowed } from "./followed-topics";
-import type { Binding, RecordView } from "./records";
+import type { RecordView } from "./records";
 import type { TopicChange } from "./records-native";
 import {
   claimIn,
   createRemovals,
   type FollowRecords,
   type RemovalHost,
+  type RemovalRecords,
   type Removals,
   savedRemovals,
 } from "./removals";
@@ -25,9 +26,9 @@ export type NativeRemovalHost = Pick<
 >;
 
 export interface NativeRemovalRecords
-  extends Pick<FollowRecords, "appendIf" | "inOrder" | "now">,
-    Pick<RemovalHost, "save" | "signal" | "tell"> {
-  readonly binding: Binding;
+  extends RemovalRecords,
+    Pick<FollowRecords, "inOrder">,
+    Pick<RemovalHost, "save" | "signal"> {
   readonly opened: RecordView;
   readonly newId: () => string;
   readonly pause: NonNullable<RemovalHost["pause"]>;
@@ -50,7 +51,7 @@ export function createNativeRemovals(
   host: NativeRemovalHost,
   records: NativeRemovalRecords
 ): Removals {
-  const { binding, handOn, inOrder, newId, now, opened, pause, save, signal, tell, view } = records;
+  const { binding, handOn, inOrder, newId, now, opened, pause, save, signal, view } = records;
   const asked = new Set<string>();
   return createRemovals(
     {
@@ -60,8 +61,6 @@ export function createNativeRemovals(
       pause,
       save,
       signal,
-      tell,
-      cleared: async () => undefined,
       claim: (request, isKept = () => false) =>
         inOrder(async () => {
           const before = await view();
@@ -69,7 +68,6 @@ export function createNativeRemovals(
             records,
             request,
             savedFollows(before).state,
-            undefined,
             isKept,
             (topics) =>
               listedIn(before, topics).map((topic) => ({ id: newId(), topic, kind: "unfollow" }))

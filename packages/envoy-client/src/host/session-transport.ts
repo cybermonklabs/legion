@@ -1,7 +1,6 @@
 import type { DeliveryCapability } from "@legion/contracts";
 import type { EnvoyPresence, RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
-import type { PathServers } from "../envoy-settings";
 import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { RoleName } from "../native/host";
@@ -19,7 +18,6 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
-import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
   OpenSessionMail,
@@ -54,7 +52,6 @@ import {
   type TransportBroker,
   type TransportConnection,
   type TransportFactoryInput,
-  type TransportPath,
   type TransportPathController,
   type TransportPathStatus,
   tokenPathRequest,
@@ -73,8 +70,6 @@ const MOVE_WITHIN_MS = 10_000;
 type SignIn = SessionMailOpening["signIn"];
 type Start = TransportFactoryInput<undefined>;
 
-export type RelayStart = Omit<Start, "context">;
-
 export interface NativePath {
   readonly openSessionMail: OpenSessionMail;
   readonly broker: (request: TokenPathRequest, session: string) => TransportBroker;
@@ -89,7 +84,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly sessionId: string;
   readonly process: string;
   readonly capabilities: Omit<NativePathCapabilities, "library">;
-  readonly servers: PathServers;
+  readonly servers: NatsServers;
   readonly deliveryModes: DeliveryModes;
   readonly harness: SessionMailHarness;
   readonly told: ToldSilences;
@@ -105,12 +100,11 @@ export interface SessionTransportSetup extends NativePath {
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
   readonly replaces?: Replacement | undefined;
   readonly replacedBefore?: (() => Promise<readonly string[]>) | undefined;
-  readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
+  readonly signIn: (tokens: NatsTokenFunctions, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
   readonly opened: (native: NativeSession) => void;
   readonly roleAnswered?: ((role: RoleName, isHeld: boolean) => void) | undefined;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
-  readonly startRelay: (input: RelayStart) => Promise<TransportConnection>;
 }
 
 export interface NativeSession {
@@ -220,7 +214,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
   let unfinished: Unfinished | undefined;
-  let savedCards: SavedCards | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
   let hasOpened = false;
   let hasLeft = false;
@@ -248,13 +241,13 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     claimed.resolve();
   };
 
-  const reportOf = (path: TransportPath, { signal, connection }: Start) => {
-    const stands = outage.connectionOf(path);
+  const reportOf = ({ signal, connection }: Start) => {
+    const stands = outage.connection();
     return (isUp: boolean): void => {
       if (signal.aborted) return;
       connection(isUp);
       stands(isUp);
-      if (isUp && path === "native") open?.mail.removals?.connected();
+      if (isUp) open?.mail.removals?.connected();
     };
   };
 
@@ -420,7 +413,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       session = await setup.openSessionMail({
         session: sessionId,
         process: setup.process,
-        signIn: reporting(signInForRights, reportOf("native", given)),
+        signIn: reporting(signInForRights, reportOf(given)),
         presence: () => setup.presence(given.takes()),
         log,
         host: mail.host,
@@ -501,43 +494,9 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         firstConnectionStands: false,
         deliveryModes,
         broker: setup.broker(
-          tokenPathRequest({
-            capabilities,
-            servers,
-            firstConnectionStands: false,
-            replaced: native.replaced,
-          }),
+          tokenPathRequest({ firstConnectionStands: false, replaced: native.replaced }),
           setup.sessionId
         ),
-        async startRelay(given) {
-          refuseAfterLeaving();
-          markOpen();
-          answered.resolve();
-          const cards = openSavedCards({
-            mail: setup.mail,
-            harness,
-            clock,
-            view: setup.view,
-            isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
-            log: (line) => log("warn", line),
-          });
-          savedCards = cards;
-          const connection = reportOf("relay", given);
-          const relay = await setup
-            .startRelay({ ...given, connection })
-            .catch(async (error: unknown) => {
-              await cards.close();
-              throw error;
-            });
-          cards.show();
-          return {
-            ...relay,
-            async close() {
-              await cards.close();
-              await relay.close();
-            },
-          };
-        },
         startNative,
         tell: outage.tellPath,
         onError: (error) => warn("the session's path to Envoy failed", error),
@@ -547,7 +506,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
-    untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
+    untilEnded: (identity) => unfinished?.untilEnded(identity),
     stopUnfinished: () => unfinished?.stop(),
     async setDeliveryModes(modes) {
       deliveryModes = modes;

@@ -1,6 +1,7 @@
 import { pathTokens } from "../broker-credential";
-import { type EnvoyInbound, type PathServers, pathServers } from "../envoy-settings";
+import type { EnvoyInbound } from "../envoy-settings";
 import type { BrokerSignInOptions } from "../native/broker-sign-in";
+import type { NatsServers } from "../nats-connection";
 import type { SessionMailOpening } from "./session-mail";
 import type { NativePath } from "./session-transport";
 
@@ -19,9 +20,8 @@ export const releasedNative: NativeBuild = {
   },
 };
 
-export function nativeWayServers(inbound: EnvoyInbound | undefined): PathServers | undefined {
-  const servers = pathServers(inbound);
-  return servers?.native === undefined ? undefined : servers;
+export function nativeWayServers(inbound: EnvoyInbound | undefined): NatsServers | undefined {
+  return inbound !== undefined && "servers" in inbound ? inbound.servers : undefined;
 }
 
 export function signInOnDemand(options: BrokerSignInOptions): SignIn {

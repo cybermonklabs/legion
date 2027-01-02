@@ -2294,7 +2294,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       appendIf: async (batch, may) =>
         (await ask(savesOnce(records, binding, batch, may))).kind !== "refused",
       save: (removal) => append({ kind: "removal", payload: removal }),
-      tell: async (text) => void (await note(text)),
       unfollow: (topics) =>
         change(
           topics.map((topic) => ({ topic, kind: "unfollow" })),

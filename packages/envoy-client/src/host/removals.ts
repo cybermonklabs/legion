@@ -4,24 +4,14 @@ import {
   DISPATCH_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
-  ROLE_TOPIC_PREFIX,
   topicForms,
 } from "@legion/contracts";
-import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { rfc3339MillisIfSet } from "../rfc3339";
-import { isInboxOrRoleTopic, rememberedTopics } from "../stream-topics";
-import {
-  EnvoyApiError,
-  EnvoyStoppingError,
-  EnvoyUnreachedError,
-  expandSubscriptionTopics,
-  listenerRoleKey,
-  roleClaimMayLand,
-  type UnsubscribeInput,
-} from "../transport";
+import { isInboxOrRoleTopic } from "../stream-topics";
+import { expandSubscriptionTopics } from "../transport";
 import { endedTopics, type FollowedTopics, noLongerFollowed } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
@@ -35,6 +25,7 @@ import {
   type RecordView,
 } from "./records";
 import type { TopicChange } from "./records-native";
+import type { LedgerState } from "./relay-records";
 import {
   followChange,
   followsAfter,
@@ -49,7 +40,7 @@ export type RemovalRequest = Pick<Removal, "eventId" | "topics"> & {
   readonly askedAt?: number | undefined;
 };
 
-export type UnfollowAnswer = "committed" | "unanswered" | { readonly refused: string };
+export type UnfollowAnswer = "committed" | "unanswered";
 
 export type RemovalDispatch = Pick<
   DispatchClient,
@@ -70,8 +61,6 @@ export interface RemovalHost {
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
-  cleared(topics: readonly string[]): Promise<unknown>;
-  tell(text: string, eventId: string): Promise<void>;
   log(text: string): void;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
@@ -115,20 +104,6 @@ export interface TopicTurns {
   isAwaited(topic: string): boolean;
   leftToWaiting(): readonly string[];
   returned(row: readonly string[]): readonly string[];
-}
-
-export interface OwnRemoval {
-  readonly topics: readonly string[];
-  readonly shortKeys?: readonly string[];
-  isFollowed(topic: string): boolean;
-  send(topics: readonly string[]): Promise<UnfollowAnswer>;
-  cleared(topics: readonly string[]): Promise<unknown>;
-}
-
-export interface RemovalResult {
-  readonly went: readonly string[];
-  readonly stayed: readonly string[];
-  readonly answer: UnfollowAnswer;
 }
 
 export interface Removals {
@@ -441,109 +416,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   };
 }
 
-export async function removeTopics(
-  turns: TopicTurns,
-  { topics, shortKeys = [], isFollowed, send, cleared }: OwnRemoval
-): Promise<RemovalResult> {
-  const went = noLongerFollowed(topics, isFollowed);
-  const stayed = topics.filter((topic) => !went.includes(topic));
-  if (went.length === 0 && shortKeys.length === 0) return { went, stayed, answer: "committed" };
-  const sentAt = turns.newest();
-  const answer = await send(went);
-  if (answer === "committed") {
-    await cleared(went.filter((topic) => !turns.isFollowedAgain(topic, sentAt)));
-  }
-  return { went, stayed, answer };
-}
-
-export interface RoleHandBack {
-  readonly role: string;
-  readonly sessionID: string;
-  readonly leftBy: string;
-  readonly epoch?: number | undefined;
-}
-
-export interface RoleHandBacks {
-  send(handBack: RoleHandBack): Promise<void>;
-  isUnanswered(role: string, sessionID: string): boolean;
-  settle(role: string, sessionID: string): Promise<boolean>;
-}
-
-export const roleRelease = ({
-  role,
-  sessionID,
-  leftBy,
-  epoch,
-}: RoleHandBack): UnsubscribeInput => ({
-  sessionID,
-  topics: [ROLE_TOPIC_PREFIX + role],
-  clientInstanceID: leftBy,
-  ...(epoch === undefined ? {} : { holderEpochs: { [role]: epoch } }),
-});
-
-export function createRoleHandBacks(
-  unsubscribe: (release: UnsubscribeInput) => Promise<void>
-): RoleHandBacks {
-  const unanswered = new Map<string, RoleHandBack>();
-  const open = new Map<string, Promise<unknown>>();
-  const claimOf = (role: string, sessionID: string): string =>
-    `${listenerRoleKey(role)}@${sessionID}`;
-  const keyOf = ({ role, sessionID, leftBy }: RoleHandBack): string =>
-    `${claimOf(role, sessionID)}@${leftBy}`;
-  const unansweredOf = (claim: string): readonly RoleHandBack[] =>
-    [...unanswered.values()].filter(({ role, sessionID }) => claimOf(role, sessionID) === claim);
-
-  const oneAtATime = <T>(claim: string, call: () => Promise<T>): Promise<T> => {
-    const answer = (open.get(claim) ?? Promise.resolve()).then(call).finally(() => {
-      if (open.get(claim) === ended) open.delete(claim);
-    });
-    const ended = answer.catch(() => undefined);
-    open.set(claim, ended);
-    return answer;
-  };
-
-  const send = async (handBack: RoleHandBack): Promise<void> => {
-    try {
-      await unsubscribe(roleRelease(handBack));
-    } catch (error) {
-      if (roleClaimMayLand(error)) unanswered.set(keyOf(handBack), handBack);
-      throw error;
-    }
-    unanswered.delete(keyOf(handBack));
-  };
-
-  const repeat = async (handBack: RoleHandBack): Promise<void> => {
-    try {
-      await send(handBack);
-    } catch (error) {
-      if (error instanceof EnvoyStoppingError) throw error;
-      if (unfollowRefusal(error) === "unanswered" || roleClaimMayLand(error)) {
-        throw new EnvoyUnreachedError(
-          `role ${handBack.role} was not asked for: session ${handBack.sessionID} gave it back before, and the listener has not answered that: ${messageFor(error)}`
-        );
-      }
-      unanswered.delete(keyOf(handBack));
-    }
-  };
-
-  return {
-    send: (handBack) =>
-      oneAtATime(claimOf(handBack.role, handBack.sessionID), () => send(handBack)),
-    isUnanswered(role, sessionID) {
-      const claim = claimOf(role, sessionID);
-      return open.has(claim) || unansweredOf(claim).length > 0;
-    },
-    settle(role, sessionID) {
-      const claim = claimOf(role, sessionID);
-      return oneAtATime(claim, async () => {
-        const owed = unansweredOf(claim);
-        for (const handBack of owed) await repeat(handBack);
-        return owed.length > 0;
-      });
-    },
-  };
-}
-
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
@@ -556,12 +428,16 @@ export interface FollowLine {
 }
 
 export interface FollowRecords {
-  readonly binding: Binding;
   readonly now: () => number;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
   current(): Promise<SavedFollows>;
   append(lines: readonly FollowLine[]): Promise<unknown>;
+}
+
+export interface RemovalRecords {
+  readonly binding: Binding;
+  readonly now: () => number;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
@@ -582,9 +458,6 @@ export type TakeFollows = (changes: SavedChanges) => KeptFollows;
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
   takeChanges(take: TakeFollows): Promise<void>;
-  ownTimes(follows: Readonly<Record<string, number>>): Record<string, number>;
-  followAlways(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
-  claim(request: RemovalRequest, isKept?: (topic: string) => boolean): Promise<Removal>;
   newest(): LedgerState | undefined;
   known(): LedgerState | undefined;
   isSaved(): boolean;
@@ -596,7 +469,7 @@ interface AskedList {
 }
 
 async function refusedBy(
-  records: Pick<FollowRecords, "appendIf">,
+  records: Pick<RemovalRecords, "appendIf">,
   batch: readonly HostRecord[],
   may: MayWrite
 ): Promise<RecordView | undefined> {
@@ -609,15 +482,13 @@ async function refusedBy(
 }
 
 export async function claimIn(
-  records: Pick<FollowRecords, "appendIf" | "binding" | "now">,
+  records: RemovalRecords,
   { eventId, topics: named, askedAt }: RemovalRequest,
   known: LedgerState | undefined,
-  unsaved: FollowPayload | undefined,
   isKept: (topic: string) => boolean,
-  changesFor: (topics: readonly string[]) => readonly TopicChange[] = () => []
+  changesFor: (topics: readonly string[]) => readonly TopicChange[]
 ): Promise<Removal> {
-  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
-    const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
+  const endedIn = (follows: LedgerState | undefined): readonly string[] => {
     const names = new Set(follows?.asked);
     const ended = new Set(
       endedTopics(named, (topic) => names.has(topic)).filter((topic) => !isKept(topic))
@@ -659,16 +530,6 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   const undated = new Map<string, number>();
   const withClaims = ({ list, known }: AskedList): LedgerState =>
     unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
-  const append = async (topics: readonly string[], named: readonly string[]): Promise<void> => {
-    const names = named.map(normalizeSubscriptionTopic).filter((topic) => topics.includes(topic));
-    const change: FollowPayload = {
-      operation: "change",
-      added: { topics: [...topics], ...(names.length === 0 ? {} : { asked: names }) },
-      removed: {},
-    };
-    await records.append([{ change }]);
-    follows = followsAfter(await records.saved(follows), change);
-  };
   return {
     save(list) {
       const own = { list, known: unfollows.length };
@@ -723,26 +584,6 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         }
         if (back.length > 0) await records.append(back);
       }),
-    ownTimes: (times) =>
-      Object.fromEntries(
-        Object.entries(times).filter(([topic, since]) => undated.get(topic) !== since)
-      ),
-    followAlways: (topics, named) =>
-      records.inOrder(async () => {
-        const saved = rememberedTopics(topics);
-        if (saved.length > 0) await append(saved, named);
-        return saved;
-      }),
-    claim: (request, isKept = () => false) =>
-      records.inOrder(async () => {
-        follows = await records.saved(follows);
-        const unsaved = asked && followChange(follows, withClaims(asked));
-        const removal = await claimIn(records, request, follows, unsaved, isKept);
-        const change = unfollowChange(removal.topics);
-        unfollows.push(change);
-        follows = followsAfter(follows, change);
-        return removal;
-      }),
     newest: () => (asked === undefined ? follows : withClaims(asked)),
     known: () => follows,
     isSaved: () => asked === undefined,
@@ -763,13 +604,6 @@ export function removalRequest(
   if (typeof eventId === "string" && eventId !== "") return { eventId, topics, askedAt };
   log(`a removal of ${topics.join(", ")} has no event id, so it changes nothing`);
   return undefined;
-}
-
-export function unfollowRefusal(error: unknown): UnfollowAnswer {
-  if (!(error instanceof EnvoyApiError)) return "unanswered";
-  const { status } = error.details;
-  const isAskedAgain = status < 400 || status >= 500 || [401, 404, 408, 425, 429].includes(status);
-  return isAskedAgain ? "unanswered" : { refused: messageFor(error) };
 }
 
 const refusalCode = (error: unknown): string | undefined =>
@@ -811,36 +645,19 @@ export function createRemovals(
     known.set(removal.eventId, removal);
   };
 
-  const askListener = (topics: readonly string[]): Promise<RemovalResult> =>
+  const askEnvoy = (topics: readonly string[]): Promise<UnfollowAnswer> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
-      return await removeTopics(host.turns, {
-        topics,
-        isFollowed: (topic) => host.isFollowed(topic),
-        send: (left) => host.unfollow(left),
-        cleared: (left) => host.cleared(left),
-      });
+      const left = noLongerFollowed(topics, (topic) => host.isFollowed(topic));
+      return left.length === 0 ? "committed" : await host.unfollow(left);
     });
 
-  const isEnded = async (removal: Removal): Promise<boolean> => {
+  const untilEnded = async (removal: Removal): Promise<void> => {
     await host.followsBack;
     for (let wait = UNFOLLOW_WAIT_MS; ; wait = Math.min(wait * 2, UNFOLLOW_WAIT_MAX_MS)) {
-      const { went, answer } = await askListener(removal.topics);
+      const answer = await askEnvoy(removal.topics);
       host.signal.throwIfAborted();
-      if (answer === "committed") return true;
-      if (answer !== "unanswered") {
-        const topics = went.join(", ");
-        host.log(`the listener refused to end the subscription to ${topics}: ${answer.refused}`);
-        if (removal.state === "refused") return false;
-        await host.tell(
-          `A person asked to end this session's subscription to ${topics}, and Envoy's listener ` +
-            `refused it: ${answer.refused}. The session asks it again at its next start.`,
-          removal.eventId
-        );
-        host.signal.throwIfAborted();
-        await keep({ ...removal, state: "refused" });
-        return false;
-      }
+      if (answer === "committed") return;
       await pause(wait, host.signal);
     }
   };
@@ -863,7 +680,7 @@ export function createRemovals(
   const settle = async (first: Removal): Promise<void> => {
     let removal = first;
     if (isUnconfirmed(removal)) {
-      if (!(await isEnded(removal))) return;
+      await untilEnded(removal);
       removal = { ...removal, state: "committed" };
       await keep(removal);
     }

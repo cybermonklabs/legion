@@ -5,7 +5,6 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
-import type { LedgerState } from "../delivery-ledger";
 import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
@@ -17,12 +16,12 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
+import type { LedgerState } from "./relay-records";
 import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
   FOLLOWS_GONE,
-  keptBackWords,
   leavesOutWords,
   leftOutWords,
   movedWords,
@@ -455,17 +454,6 @@ export function notAtEnvoy(
   );
 }
 
-export function answeredByListener(
-  { native }: RecordView,
-  topics: Iterable<string>
-): NativeSessionPayload | undefined {
-  const settled = normalized(topics);
-  const answered = [...native.changes.values()].flatMap(({ id, topic }) =>
-    settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
-  );
-  return answered.length === 0 ? undefined : { answered };
-}
-
 export function unlistedWishes(
   view: RecordView
 ): Readonly<Record<TopicChange["kind"], readonly string[]>> {
@@ -473,18 +461,6 @@ export function unlistedWishes(
   if (savedFollows(view).state !== undefined) return wishes;
   for (const { topic, kind } of newestChanges(view).values()) wishes[kind].push(topic);
   return wishes;
-}
-
-export function wishesOnRelay(
-  topics: readonly string[],
-  isKeptBack: (topic: string) => boolean,
-  warnings: readonly string[] = []
-): { readonly keptBack: readonly string[]; readonly lines: readonly string[] } {
-  const keptBack = topics.filter(isKeptBack);
-  const about = warnings.filter((warning) =>
-    topics.some((topic) => warning.startsWith(`${topic} `) || warning.startsWith(`${topic}: `))
-  );
-  return { keptBack, lines: [...keptBack.map(keptBackWords), ...about] };
 }
 
 export function changedOnRelay(

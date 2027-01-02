@@ -1,8 +1,3 @@
-import {
-  type ConsumerDeliverySnapshot,
-  gapNoticeText,
-  type KeyedGapNotice,
-} from "../consumer-delivery";
 import type { DispatchDelivery } from "../delivery";
 import { messageFor } from "../errors";
 import { dispatchAnswer } from "./dispatch-answer";
@@ -34,9 +29,8 @@ import {
   type Unavailable,
 } from "./records";
 import type { RecordsOutage } from "./records-outage";
-import { createFollowWriter, type FollowWriter, type Removal } from "./removals";
-import { relayPosition, savedFollows } from "./saved-follows";
-import { answeredByListener } from "./session-mail-news";
+import { createFollowWriter, type FollowWriter } from "./removals";
+import { savedFollows } from "./saved-follows";
 
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
@@ -44,17 +38,6 @@ const OUTAGE_LINE_MS = 60_000;
 const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
 
 type RuntimeDelivery = Omit<DeliveryRequest<ConfirmedOutcome>, "binding">;
-
-const timesIn = (position: ConsumerDeliverySnapshot): string =>
-  JSON.stringify({
-    ...position,
-    resume: position.gap_pending ? position.resume?.stream_id : undefined,
-  });
-
-const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
-  JSON.stringify([stream_id, sequence]);
-
-export const gapEvent = (key: KeyedGapNotice["key"]): string => `gap:${gapIdOf(key)}`;
 
 export const noticeIdentity = (
   sessionId: string,
@@ -113,21 +96,7 @@ export interface RecordRuntime {
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<boolean>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
-  gap(
-    notice: KeyedGapNotice,
-    show: (identity: HandledIdentity, content: string) => Promise<ConfirmedOutcome>
-  ): Promise<void>;
   readonly saveFollows: FollowWriter["save"];
-  followAlways(
-    topics: readonly string[],
-    named: readonly string[],
-    newest: () => ConsumerDeliverySnapshot
-  ): Promise<void>;
-  readonly claimRemoval: FollowWriter["claim"];
-  saveRemoval(removal: Removal): Promise<void>;
-  followsAnswered(topics: readonly string[]): Promise<void>;
-  savePosition(position: ConsumerDeliverySnapshot): Promise<void>;
-  timesSaving(): Promise<void> | undefined;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
   close(): void;
@@ -261,13 +230,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     );
     return run;
   };
-  let position: ConsumerDeliverySnapshot | undefined;
-  let positionWrite: Promise<void> | undefined;
-  let savedTimes = "";
-  let givenTimes = "";
-  let timesSaving: Promise<void> | undefined;
   const follows = createFollowWriter({
-    binding,
     now: Date.now,
     inOrder,
     saved: async () => savedFollows(await view()).state,
@@ -278,12 +241,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
           hostRecord(binding, "follow-change", change, askedAt)
         )
       ),
-    async appendIf(batch, may) {
-      const { kind } = await settled<{ readonly kind: string }>(() =>
-        store.appendIf(binding, batch, may)
-      );
-      return kind !== "refused";
-    },
   });
 
   return {
@@ -342,72 +299,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       return read.kind === "found" && read.value;
     },
     answered: (delivery) => dispatchAnswer(binding.sessionId, delivery, Date.now()),
-    async gap(notice, show) {
-      const gapId = gapIdOf(notice.key);
-      if ((await view()).gaps.has(gapId)) return;
-      const content = gapNoticeText(notice);
-      const eventId = gapEvent(notice.key);
-      const identity = noticeIdentity(binding.sessionId, eventId, content);
-      const outcome = await coordinator.deliver({
-        binding,
-        identity,
-        signal,
-        effect: () => ({
-          admitted: Promise.resolve(),
-          effect: show(identity, content),
-        }),
-      }).effect;
-      if (outcome.kind !== "conversation" || !("effect" in outcome)) {
-        throw new Error("the gap's notice has no saved row");
-      }
-      await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
-    },
     saveFollows: follows.save,
-    async followAlways(topics, named, newest) {
-      const saved = await follows.followAlways(topics, named);
-      if (saved.length === 0) return;
-      await inOrder(() => save("relay-position", relayPosition(newest())));
-    },
-    claimRemoval: follows.claim,
-    saveRemoval: (removal) => inOrder(() => save("removal", removal)),
-    followsAnswered: (topics) =>
-      inOrder(async () => {
-        const answered = answeredByListener(await view(), topics);
-        if (answered !== undefined) await save("native-session", answered);
-      }),
-    savePosition(next) {
-      position = next;
-      positionWrite ??= inOrder(async () => {
-        positionWrite = undefined;
-        const newest = position;
-        if (newest === undefined) return;
-        position = undefined;
-        const times = timesIn(newest);
-        const { consumer, sequence, ...rest } = relayPosition(newest);
-        const unchanged = newest.resume !== undefined && times === savedTimes;
-        await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
-        savedTimes = times;
-      });
-      const written = positionWrite;
-      const saving: Promise<void> = written
-        .catch((error: unknown) => {
-          if (signal.aborted) return;
-          log("envoy: the relay position was not saved", {
-            error: messageFor(error),
-            sessionID: binding.sessionId,
-          });
-        })
-        .then(() => {
-          if (timesSaving === saving) timesSaving = undefined;
-        });
-      const times = timesIn(next);
-      if (times !== givenTimes) {
-        givenTimes = times;
-        timesSaving = saving;
-      }
-      return written;
-    },
-    timesSaving: () => timesSaving,
     async confirmLateRows() {
       for (const saved of (await view()).completions) {
         if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;

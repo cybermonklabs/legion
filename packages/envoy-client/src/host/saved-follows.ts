@@ -8,12 +8,11 @@ import {
 } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
-import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
-import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
 import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 import { newsOf } from "./records-native";
+import type { ConsumerDeliverySnapshot, LedgerState } from "./relay-records";
 
 const UNBOUND_STREAM = "legacy-unbound";
 

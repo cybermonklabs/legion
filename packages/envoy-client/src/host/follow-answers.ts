@@ -22,6 +22,9 @@ export interface UnsubscribeAnswer {
 
 export const NO_LONGER_LISTED = "Envoy's list of this session no longer holds it";
 
+export const FOLLOW_NOT_SAVED =
+  "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
+
 export type FollowTool = "envoy_subscribe" | "envoy_unsubscribe";
 
 const STOPPING: ReadonlyMap<string, string> = new Map<FollowTool, string>([

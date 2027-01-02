@@ -1,11 +1,9 @@
 import type { Status } from "@nats-io/nats-core";
-import type { RelayHeaders } from "./relay-frame";
 
 export interface InboundMessage {
   readonly subject: string;
   readonly data: Uint8Array;
   readonly reply?: string;
-  readonly headers?: RelayHeaders;
 }
 
 export interface InboundSubscription extends AsyncIterable<InboundMessage> {

@@ -1,4 +1,4 @@
-import { envoyNoticeText } from "../delivery-ledger";
+import { envoyNoticeText } from "../envoy-notice";
 import type { Unavailable } from "./records";
 
 const TOLD_AFTER_MS = 60_000;

@@ -1,7 +1,6 @@
 import {
   BROKER_URL_VAR,
   IDENTITY_VAR,
-  type PathTrade,
   type ReadTrade,
   usesTokenFile,
 } from "@legion/cipher-client/environment";
@@ -131,8 +130,7 @@ export async function dispatchSettings(
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly tokenFiles?: boolean | undefined;
-    readonly path?: PathTrade | undefined;
-    readonly brokerFirst?: boolean | undefined;
+      readonly brokerFirst?: boolean | undefined;
   } = {}
 ): Promise<DispatchConfigResolution> {
   const target = await dispatchTarget(env, config, options.tokenFiles === true, {
@@ -144,8 +142,7 @@ export async function dispatchSettings(
   try {
     if (source.kind === "broker") {
       const { read } = source;
-      const path = read === undefined ? options.path : undefined;
-      credential = brokerCredential(env, options.session, read, path);
+      credential = brokerCredential(env, options.session, read);
     } else if (source.kind === "files")
       credential = fileTokenCredential(source, url, source.proofOrigin);
     else {

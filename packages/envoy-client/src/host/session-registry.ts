@@ -1,18 +1,24 @@
-import type { EnvoyClient, Interest, SetRoleInput, SubscribeResult } from "../transport";
+import type { Interest, RoleInfo, SetRoleInput } from "../transport";
 
-export type RegistrationAnswer = Interest & Partial<Omit<SubscribeResult, keyof Interest>>;
+export type RegistrationAnswer = Interest & { readonly subagentDirect?: true };
 
 export type RoleClaimAnswer =
   | {
       readonly claimed: true;
       readonly interest?: Interest;
-      readonly holderEpoch?: number;
       readonly warnings: readonly string[];
     }
   | { readonly claimed: false; readonly holder: string };
 
-export interface SessionRegistry
-  extends Pick<EnvoyClient, "unsubscribe" | "getInterest" | "getRole" | "unregisterSession"> {
+export interface UnsubscribeInput {
+  readonly sessionID: string;
+  readonly topics: readonly string[];
+}
+
+export interface SessionRegistry {
+  readonly unsubscribe: (input: UnsubscribeInput) => Promise<void>;
+  readonly getInterest: (sessionID: string) => Promise<Interest>;
+  readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly setRole: (input: SetRoleInput) => Promise<RoleClaimAnswer>;
   readonly claimUnderWay?: (role: string) => string | undefined;
   readonly tellGrant?: (role: string, text: string) => void;

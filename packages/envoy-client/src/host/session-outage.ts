@@ -3,7 +3,7 @@ import type { RoleName } from "../native/host";
 import { digestOfWords } from "./identity";
 import type { Notice } from "./records-native";
 import { mailSilentWords, movingWords, silentWords } from "./session-mail-words";
-import type { PathNotice, TransportPath } from "./transport-path";
+import type { PathNotice } from "./transport-path";
 
 const ROLE_SILENCE_WAIT_MS = 90_000;
 const MAIL_MOVES_AFTER_MS = 150_000;
@@ -27,7 +27,7 @@ export interface SessionOutage {
   releaseRole(role: RoleName): void;
   claimRole(role: RoleName): void;
   tellPath(notice: PathNotice): void;
-  connectionOf(path: TransportPath): (isUp: boolean) => void;
+  connection(): (isUp: boolean) => void;
   libraryStopped(): void;
   resume(noticeIds: readonly string[]): void;
 }
@@ -357,7 +357,7 @@ export function createSessionOutage({
       } else if (kind === "recovered") move("path");
       else refuse("path", text);
     },
-    connectionOf(path) {
+    connection() {
       let isStanding = false;
       return (isUp) => {
         if (isUp && isStanding) move("path");
@@ -365,12 +365,10 @@ export function createSessionOutage({
         isStanding = isUp;
         stopWaiting();
         if (!isUp) return;
-        if (path === "relay") foldRoles();
         move("path");
         tellUntoldEnds();
         if (!isMailLeftBehind) return;
-        if (path === "relay") endMailLeftBehind();
-        else cancelMoving = clock.setTimer(MAIL_MOVES_AFTER_MS, endMailLeftBehind);
+        cancelMoving = clock.setTimer(MAIL_MOVES_AFTER_MS, endMailLeftBehind);
       };
     },
     libraryStopped() {

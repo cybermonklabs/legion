@@ -23,11 +23,7 @@ export interface NativeRegistryOptions {
   readonly native: NativeSession;
   readonly view: () => Promise<RecordView>;
   readonly directory: () => string;
-  readonly listener: Pick<
-    EnvoyClient,
-    "getInterest" | "getRole" | "unregisterSession" | "unsubscribe"
-  >;
-  readonly wasNative: (sessionID: string) => boolean;
+  readonly listener: Pick<EnvoyClient, "getInterest" | "getRole">;
   readonly isSubagentAddress?: (topic: string) => boolean;
   readonly clock: NativeClock;
   readonly began: (topics: readonly string[], times: ReadonlyMap<string, number>) => void;
@@ -127,10 +123,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       return { ...interest(topics), subagentDirect: true };
     },
     async unsubscribe(input) {
-      if (input.sessionID !== sessionID) {
-        if (!options.wasNative(input.sessionID)) await listener.unsubscribe(input);
-        return;
-      }
+      if (input.sessionID !== sessionID) return;
       for (const topic of input.topics) {
         const role = roleOf(topic);
         if (role === undefined) continue;
@@ -196,9 +189,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     async getInterest(asked) {
       if (asked !== sessionID) return listener.getInterest(asked);
       return interest(await follows());
-    },
-    async unregisterSession(input) {
-      if (!options.wasNative(input.sessionID)) await listener.unregisterSession(input);
     },
     roleAnswered(role, isHeld) {
       const key = roleKey(role);

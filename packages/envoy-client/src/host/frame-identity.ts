@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { ConsumerFrame } from "../consumer-delivery";
 import {
   type DispatchDelivery,
   type RenderInboundResult,
@@ -36,8 +35,7 @@ const TOO_LARGE_NOTICE_KEY = "envoy.too_large.";
 
 export function frameIdentity(
   sessionId: string,
-  rendered: RenderInboundResult,
-  frame?: Pick<ConsumerFrame, "streamID" | "streamSeq">
+  rendered: RenderInboundResult
 ): HandledIdentity {
   const { envelope, delivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
@@ -82,11 +80,7 @@ export function frameIdentity(
           ),
         }
       : {}),
-    eventId:
-      named(envelope?.event_id) ??
-      (frame === undefined
-        ? `delivery:${randomUUID()}`
-        : `relay:${frame.streamID}:${frame.streamSeq}`),
+    eventId: named(envelope?.event_id) ?? `delivery:${randomUUID()}`,
     ...(sourceEventId === undefined ? {} : { sourceEventId }),
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
     ...(replaced === undefined ? {} : { publicationDigest: digestOfWords(replaced) }),
