@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime/pprof"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -45,9 +48,47 @@ func dispatchRelease() string {
 }
 
 func main() {
+	diagProfile()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+// diagProfile profiles this process's CPU between two marker files that the e2e test writes.
+// DIAGNOSTIC ONLY, never merge.
+func diagProfile() {
+	dir := os.Getenv("LEGION_DIAG_PROFILE_DIR")
+	if dir == "" {
+		return
+	}
+	role := "harness"
+	if len(os.Args) > 1 {
+		role = os.Args[1]
+	}
+	go func() {
+		wait := func(name string) {
+			for {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		wait("diag-profile.start")
+		path := filepath.Join(dir, fmt.Sprintf("cpu-%s-%d.pprof", role, os.Getpid()))
+		f, err := os.Create(path)
+		if err != nil {
+			return
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
+			return
+		}
+		wait("diag-profile.stop")
+		pprof.StopCPUProfile()
+		_ = f.Close()
+		_ = os.WriteFile(path+".done", nil, 0o600)
+	}()
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
