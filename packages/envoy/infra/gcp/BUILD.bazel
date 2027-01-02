@@ -640,7 +640,7 @@ go_control_run_test(
     filter = "TestNoStaticUserReachesFanout",
     library = "//packages/envoy/infra/core",
     message = [
-        "TestNoStaticUserReachesFanout/first-hold/denies_in_the_user's_rules\tfanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
+        "TestNoStaticUserReachesFanout/first-hold/denies_in_the_user's_rules\tfanout-static-user: CLIENTS: static/static-step-down: a static user may change what fan-out keeps",
         "TestNoStaticUserReachesFanout/containment/denies_in_the_user's_rules\tfanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
     ],
     patch = "faults/static-user-without-denies.patch",

@@ -3014,7 +3014,7 @@ _FANOUT_CONTROLS = [
         "no_first_measure",
         "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn",
         [
-            "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/send_limit_true\tfinished-body refusal: status",
+            "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/send_limit_false\tfinished-body refusal: status",
             "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/publish_limit_true\tfinished-body refusal: status",
         ],
     ),
