@@ -35,6 +35,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
   `src/engine-host.ts` takes the same writing settings and the same reading of a part (`src/part-reading.ts`).
 
+- The places in a text (`src/text-places.ts`): where code, links and questions stand in the Markdown of a comment, a question or a message, in bytes of the text as given.
+  It reads the syntax tree before any block is made, so it answers for a text that the editor refuses.
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
