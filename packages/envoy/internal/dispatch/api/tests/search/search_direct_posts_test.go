@@ -224,7 +224,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	graphs(t, rig.Database)
 	served := rig.Handler
 	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
+		r.Header.Set(searchkit.MeaningVectorArmsHeader, "all")
 		served.ServeHTTP(w, r)
 	})
 	t.Run("by the meaning vector arms", func(t *testing.T) {

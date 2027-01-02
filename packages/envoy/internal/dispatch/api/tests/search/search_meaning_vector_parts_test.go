@@ -443,7 +443,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 // TestTheQueueTakesEachSliceByItsState holds the queue's choice for each slice the reach read
 // (meaningQueue.build): a slice read exactly is an exact item; a walked slice is a walk item; a cold
 // slice is a cold walk for an arm that reads an unwalkable slice exactly
-// (meaningVectorArmKind.exactWhenUnwalkable: the issue, ask and message arms), and is left out,
+// (meaningVectorArmKind.exactWhenUnwalkable: the issue and ask arms), and is left out,
 // marked graph_cold, for the document and comment arms; and a missing graph is an exact item for
 // the first and left out, marked graph_missing, for the others. The control is a reach that failed:
 // no item but the mark reach_failed.
@@ -591,7 +591,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		apitest.IssueEmbeddingText(laterTitle, ""):   apitest.AngledVector(0.9, 3),
 		"barometer": apitest.QueryVector(),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn})
 	ctx := t.Context()
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "VLKA", "name": "Vector A",
