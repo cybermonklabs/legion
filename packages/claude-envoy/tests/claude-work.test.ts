@@ -873,6 +873,7 @@ const noticeOf = (agent: string): string =>
   String(
     nestedParent.find((row) => String(row["content"]).includes(`<task-id>${agent}`))?.["content"],
   )
+const delivered = { promptSource: "system", turnOrigin: "task_notification" }
 const DROPPED: Record<string, string[]> = {
   none: ["<task-id>", "<tool-use-id>"],
   task: ["<tool-use-id>"],
@@ -966,7 +967,7 @@ function stepOf(token: string): Step {
     case "turn":
       return root(user("Go on."))
     case "leave":
-      return root(user(noticeOf(NESTED_CHILD)))
+      return root(user(noticeOf(NESTED_CHILD), delivered))
     case "call":
       return root({
         message: {
@@ -1259,22 +1260,45 @@ test("the record of a nested subagent takes no transcript link from a subagent o
   expect(links).toEqual(ids.map((id) => `cursor-a${id}`))
 })
 
-test("past the launch limit the list holds the same nested subagents in the same states, in each order of reading", () => {
-  const record = (owner: string, count: number, offset: number): Row[] =>
-    Array.from({ length: count }, (_, index) => {
+test("past every limit of the nested records the list holds the same nested subagents, states and transcript links in each order of reading", () => {
+  const launches = (owner: string, offset: number): Row[] =>
+    Array.from({ length: 150 }, (_, index) => {
       const id = `${owner}${index}`
       return [called(id, 10 + index * 2 + offset, owner), acked(id, 11 + index * 2 + offset, owner)]
     }).flat()
-  const first = record("afirst", 128, 0)
-  const second = record("asecond", 129, 1)
-  const notices = ["afirst", "asecond"].flatMap((owner) =>
-    Array.from({ length: 12 }, (_, index) => ended(`${owner}${index * 10}`, 400 + index)),
+  const ids = ["afirst", "asecond"].flatMap((owner) =>
+    Array.from({ length: 150 }, (_, index) => `${owner}${index}`),
   )
-  const from = (owner: string | undefined, read: readonly Row[]) =>
-    read.map((row) => ({ owner, row }))
-  const reads = [from("afirst", first), from("asecond", second), from(undefined, notices)]
+  const others = Array.from({ length: 800 }, (_, index) =>
+    ended(`other${index}`, 1000 + index / 1000),
+  )
+  const last = "asecond149"
+  const taskOnly: Row = {
+    content: `<task-notification>\n<task-id>a${last}</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>`,
+    operation: "enqueue",
+    timestamp: new Date(MADE + 900_000).toISOString(),
+    type: "queue-operation",
+  }
+  const notices = ids.flatMap((id, index) =>
+    index % 10 === 0 || id === last ? [] : [ended(id, 400 + index)],
+  )
+  const records = (owner: string) =>
+    ids.flatMap((id) => (id.startsWith(owner) ? [spoke(`a${id}`, 350)] : []))
+  const own = Array.from({ length: 300 }, (_, index) => spoke(`a${last}`, 500 + index / 10))
+  const from = (rows: readonly Row[]) =>
+    rows.map((row) => ({
+      owner: typeof row["agentId"] === "string" ? row["agentId"] : undefined,
+      row,
+    }))
+  const reads = [
+    from(launches("afirst", 0)),
+    from(launches("asecond", 1)),
+    from([...notices, taskOnly, ...others]),
+    from(records("afirst")),
+    from([...records("asecond"), ...own]),
+  ]
   const read = (order: readonly number[]) => {
-    const view = watching(MADE - 1)
+    const view = watching(MADE - 1, { transcriptCursor: (agentId) => `cursor-${agentId}` })
     ownAgents(view, ["first", "second"])
     for (const { owner, row } of order.flatMap((index) => reads[index] ?? [])) {
       if (owner === undefined) view.feed([row])
@@ -1282,15 +1306,23 @@ test("past the launch limit the list holds the same nested subagents in the same
     }
     return { follow: view.work.followed().toSorted(), rows: view.last().subagents }
   }
-  const found = read([0, 1, 2])
+  const found = read([0, 1, 2, 3, 4])
   expect(found.rows).toHaveLength(AGENT_STREAM_WORK_LIMITS.subagents)
-  expect(found.rows.every(({ state }) => state === "running")).toBe(true)
+  expect(found.rows.find(({ id }) => id === last)).toMatchObject({
+    endedAt: MADE + 900_000,
+    state: "completed",
+    transcriptCursor: `cursor-a${last}`,
+  })
+  const running = found.rows.filter(({ state, id }) => state === "running" && id.startsWith("a"))
+  expect(running.map(({ transcriptCursor }) => transcriptCursor)).toEqual(
+    running.map(({ id }) => `cursor-a${id}`),
+  )
   for (const order of [
-    [0, 2, 1],
-    [1, 0, 2],
-    [1, 2, 0],
-    [2, 0, 1],
-    [2, 1, 0],
+    [4, 3, 2, 1, 0],
+    [2, 0, 1, 3, 4],
+    [3, 4, 0, 1, 2],
+    [1, 0, 4, 3, 2],
+    [2, 4, 3, 1, 0],
   ])
     expect(read(order), `read ${order}`).toEqual(found)
 })
@@ -1316,6 +1348,39 @@ test.each([
     view.work.child("aparent", called("send", 30, "aparent", name))
     view.work.child("aparent", answered("send", words, 31, "aparent"))
     expect(view.last().subagents.find(({ id }) => id === "mid")?.state).toBe(state)
+  },
+)
+
+test.each([
+  ["a person's prompt that quotes them", "running", {}],
+  ["Claude Code's delivery of them", "completed", delivered],
+  [
+    "Claude Code's delivery that names its origin",
+    "completed",
+    { ...delivered, origin: { kind: "task-notification" } },
+  ],
+] as const)(
+  "the notices of a subagent and of its own subagent in %s leave both %s",
+  (_label, state, source) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, ["parent"])
+    view.work.child("aparent", called("mid", 10, "aparent"))
+    view.work.child("aparent", acked("mid", 11, "aparent"))
+    const told = ["parent", "mid"].map(
+      (id) =>
+        `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n</task-notification>`,
+    )
+    const at = new Date(MADE + 20_000).toISOString()
+    view.feed([
+      {
+        message: { content: told.join("\n"), role: "user" },
+        timestamp: at,
+        type: "user",
+        ...source,
+      },
+    ])
+    const rows = view.last().subagents.map(({ id, state }) => `${id} ${state}`)
+    expect(rows).toEqual([`parent ${state}`, `mid ${state}`])
   },
 )
 

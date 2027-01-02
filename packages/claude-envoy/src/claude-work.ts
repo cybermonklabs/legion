@@ -18,7 +18,7 @@ import {
   type WorkDeps,
 } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { claudeResponseRow } from "./claude-transcript-events"
+import { claudeResponseRow, taskNotificationText } from "./claude-transcript-events"
 
 type TaskStatus = "pending" | "in_progress" | "completed"
 
@@ -39,8 +39,6 @@ interface Call {
   readonly name: string
   readonly input: Fields | undefined
 }
-
-const NESTED_KEYS_MAX = 4 * WORK_ROWS_MAX
 
 const WATCHED_TOOLS = new Set([
   "Agent",
@@ -130,7 +128,16 @@ interface Fact {
   readonly state: AgentStreamSubagentState
   readonly toolCount?: number | undefined
   readonly kind?: "kill" | "own"
+  readonly id?: string
 }
+
+function keptLatest<T>(kept: Map<string, T>, key: string, value: T, older: Order<T>): void {
+  kept.set(key, value)
+  if (kept.size > WORK_ROWS_MAX) kept.delete([...kept].sort(older)[0]?.[0] ?? key)
+}
+
+type Order<T> = (a: [string, T], b: [string, T]) => number
+const launchedFirst: Order<Nested> = ([a, x], [b, y]) => x.at - y.at || a.localeCompare(b)
 
 function earlier(a: Fact, b: Fact): number {
   const rank = ({ kind, state }: Fact) => (kind === "kill" ? 2 : state === "running" ? 0 : 1)
@@ -143,7 +150,10 @@ function folded(facts: Fact[], startedAt: number) {
   let ran = Number.NEGATIVE_INFINITY
   let latest = Number.NEGATIVE_INFINITY
   let toolCount: number | undefined
+  const applied = new Set<string | undefined>()
   for (const fact of facts.sort(earlier)) {
+    if (fact.id !== undefined && applied.has(fact.id)) continue
+    applied.add(fact.id)
     if (fact.kind !== "kill" || state === "running") latest = Math.max(latest, fact.at)
     if (fact.kind === "kill" ? state !== "running" : fact.kind === "own" && state === "incomplete")
       continue
@@ -325,6 +335,8 @@ export class ClaudeWork {
   readonly #kills = new Map<string, number>()
   #startedAt: number
   #shown = ""
+  #batch = 0
+  #following: string[] = []
 
   constructor(deps: ClaudeWorkDeps) {
     this.#deps = deps
@@ -344,7 +356,7 @@ export class ClaudeWork {
         this.#user(row, at)
         break
       case "attachment":
-        this.#attachment(row, at)
+        this.#notified(taskNotificationText(row, false) ?? "", at)
         break
       case "system":
         if (row["subtype"] === "agents_killed" && at !== undefined) {
@@ -353,7 +365,7 @@ export class ClaudeWork {
             if (state === "running") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
           }
           this.#stoppedAt = at
-          rememberBoundedEntry(this.#kills, String(at), at, WORK_ROWS_MAX)
+          keptLatest(this.#kills, String(at), at, ([, a], [, b]) => a - b)
           this.#mark(this.#subagents.stop(at))
         }
         break
@@ -407,11 +419,20 @@ export class ClaudeWork {
     const own = this.#subagents.list()
     const listed = new Set(own.map(({ id }) => id))
     const ids = [...this.#agents].flatMap(([agentId, id]) => (listed.has(id) ? [agentId] : []))
-    return [...ids, ...this.#nestedView(own).follow]
+    if (this.#batch === 0) this.#following = this.#nestedView(own).follow
+    return [...ids, ...this.#following]
+  }
+
+  batch(): () => void {
+    this.#batch += 1
+    return () => {
+      this.#batch -= 1
+      if (this.#moved()) this.publish()
+    }
   }
 
   linkChild(agentId: string, toolUseId: string): boolean {
-    rememberBoundedEntry(this.#named, toolUseId, agentId, NESTED_KEYS_MAX)
+    this.#named.set(toolUseId, agentId)
     if (this.#agents.has(agentId)) return false
     if (!this.#subagents.has(toolUseId)) {
       rememberBoundedEntry(this.#waiting, agentId, toolUseId, WORK_ROWS_MAX)
@@ -431,10 +452,10 @@ export class ClaudeWork {
     const id = this.#agents.get(agentId)
     let changed = this.#childTasks(row)
     this.#childFacts(agentId, row)
-    const recorded = id === undefined ? this.#nestedRecorded : this.#recorded
-    if (row["agentId"] === agentId && !recorded.has(agentId)) {
-      rememberBounded(recorded, agentId, WORK_ROWS_MAX)
-      changed = id !== undefined
+    if (row["agentId"] === agentId && id === undefined) this.#nestedRecorded.add(agentId)
+    if (row["agentId"] === agentId && id !== undefined && !this.#recorded.has(agentId)) {
+      rememberBounded(this.#recorded, agentId, WORK_ROWS_MAX)
+      changed = true
     }
     if (id !== undefined && !this.#halted.has(id) && childRuns(row)) {
       const at = timeOf(row["timestamp"])
@@ -456,12 +477,13 @@ export class ClaudeWork {
   }
 
   stop(at: number): void {
-    rememberBoundedEntry(this.#kills, String(at), at, WORK_ROWS_MAX)
+    keptLatest(this.#kills, String(at), at, ([, a], [, b]) => a - b)
     if (this.#subagents.stop(at) || this.#moved()) this.publish()
   }
 
   reset(startedAt?: number): void {
     this.#startedAt = startedAt ?? this.#startedAt
+    this.#following = []
     for (const kept of [this.#nested, this.#named, this.#facts, this.#kills]) kept.clear()
     for (const kept of [this.#nestedRecorded, this.#childSends]) kept.clear()
     this.#calls.clear()
@@ -571,21 +593,17 @@ export class ClaudeWork {
       const id = text(use["id"])
       const input = fields(use["input"])
       const name = use["type"] === "tool_use" ? text(use["name"]) : undefined
-      if (id !== undefined && name === "SendMessage")
-        rememberBounded(this.#childSends, id, WORK_ROWS_MAX)
+      if (id !== undefined && name === "SendMessage") this.#childSends.add(id)
       const launched =
         name === "Agent" || (name === "Task" && typeof input?.["prompt"] === "string")
       if (id === undefined || !launched) continue
       const agent = text(input?.["subagent_type"])
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       const launch = { agent, at, background: input?.["run_in_background"] === true, title }
-      this.#nested.set(id, { ...launch, parent: agentId })
-      const [oldest] = this.#nested.size > WORK_ROWS_MAX ? this.#launched() : []
-      if (oldest !== undefined) this.#nested.delete(oldest[0])
+      keptLatest(this.#nested, id, { ...launch, parent: agentId }, launchedFirst)
     }
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
-    if (fields(row["origin"])?.["kind"] === "task-notification")
-      this.#told(promptText(content) ?? "", at)
+    this.#told(taskNotificationText(row, true) ?? "", at)
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
       const id = text(result?.["tool_use_id"])
@@ -595,7 +613,7 @@ export class ClaudeWork {
       if (launch === undefined && !sent) continue
       const words = rowTexts(result["content"]).join("\n")
       const named = (sent ? RESUMED : AGENT_TASK).exec(words)?.[1]
-      if (named !== undefined) rememberBoundedEntry(this.#named, id, named, NESTED_KEYS_MAX)
+      if (named !== undefined) this.#named.set(id, named)
       if (sent && named !== undefined) this.#fact(id, "resume", { at, state: "running" })
       const failed = result["is_error"] === true ? "failed" : "completed"
       const state = text(row["toolDenialKind"]) === undefined ? failed : "incomplete"
@@ -609,8 +627,7 @@ export class ClaudeWork {
       const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
       const task = NOTIFIED_TASK.exec(notification)?.[1]?.trim()
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
-      if (named !== undefined && task !== undefined)
-        rememberBoundedEntry(this.#named, named, task, NESTED_KEYS_MAX)
+      if (named !== undefined && task !== undefined) this.#named.set(named, task)
       const key = named ?? task
       if (key === undefined || state === undefined || at === undefined) continue
       const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
@@ -622,18 +639,13 @@ export class ClaudeWork {
 
   #fact(key: string, id: string, fact: Fact): void {
     const facts = this.#facts.get(key) ?? new Map<string, Fact>()
-    const had = facts.get(id)
-    if (had !== undefined && had.at <= fact.at) return
-    rememberBoundedEntry(facts, id, fact, WORK_ROWS_MAX)
-    rememberBoundedEntry(this.#facts, key, facts, NESTED_KEYS_MAX)
+    keptLatest(facts, `${id} ${fact.at}`, { ...fact, id }, ([, a], [, b]) => earlier(a, b))
+    this.#facts.set(key, facts)
   }
 
   #moved(): boolean {
-    return this.#nested.size > 0 && JSON.stringify(this.#subagentRows()) !== this.#shown
-  }
-
-  #launched(): [string, Nested][] {
-    return [...this.#nested].sort(([a, x], [b, y]) => x.at - y.at || a.localeCompare(b))
+    if (this.#batch > 0 || this.#nested.size === 0) return false
+    return JSON.stringify(this.#subagentRows()) !== this.#shown
   }
 
   #nestedView(own: readonly AgentStreamSubagent[]) {
@@ -671,7 +683,9 @@ export class ClaudeWork {
       above.set(id, parentId)
       return listed
     }
-    const rows = this.#launched().flatMap(([id, launch]) => show(id, launch) ?? [])
+    const rows = [...this.#nested]
+      .sort(launchedFirst)
+      .flatMap(([id, launch]) => show(id, launch) ?? [])
     const room = AGENT_STREAM_WORK_LIMITS.subagents - own.length
     const kept = new Set<string>()
     for (const row of activeSubagentsFirst(rows)) {
@@ -728,17 +742,9 @@ export class ClaudeWork {
     }
     if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
     this.#subagents.turnEnded()
-    this.#notified(prompt, at)
+    this.#notified(taskNotificationText(row, false) ?? "", at)
     this.#mark(this.#subagents.turnStarted())
     this.#change({ kind: "turn" }, at)
-  }
-
-  #attachment(row: Fields, at: number | undefined): void {
-    const attachment = fields(row["attachment"])
-    if (attachment?.["type"] !== "queued_command") return
-    if (attachment["commandMode"] !== "task-notification") return
-    const prompt = text(attachment["prompt"])
-    if (prompt !== undefined) this.#notified(prompt, at)
   }
 
   #result(
@@ -852,7 +858,7 @@ export class ClaudeWork {
   #resumed(useId: string, outcome: Fields | undefined, at: number | undefined): void {
     if (outcome?.["success"] !== true) return
     const agentId = text(outcome["resumedAgentId"])
-    if (agentId !== undefined) rememberBoundedEntry(this.#named, useId, agentId, NESTED_KEYS_MAX)
+    if (agentId !== undefined) this.#named.set(useId, agentId)
     if (at !== undefined) this.#fact(useId, "resume", { at, state: "running" })
     const id = agentId === undefined ? undefined : this.#agents.get(agentId)
     const launch = id === undefined ? undefined : this.#launches.get(id)

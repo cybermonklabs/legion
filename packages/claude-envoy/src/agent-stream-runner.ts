@@ -466,7 +466,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           const record = claudeChildTranscript(path, agentId)
           if (record === undefined) return { stop: () => undefined }
           return follow({
-            hold: () => (transcript === owner ? hold.hold() : () => undefined),
+            hold: () => {
+              if (transcript !== owner) return () => undefined
+              const held = [work.batch(), hold.hold()]
+              return () => {
+                for (const release of held) release()
+                if (current()) children?.follow(work.followed())
+              }
+            },
             path: record,
             row: (row) => {
               if (!current()) return
