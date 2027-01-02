@@ -71,6 +71,7 @@ func (n *nestedChild) admit() {
 	f.admitWithApprovedSpec(f.home, n.parent)
 	f.admitPlannedChild(f.home, n.child)
 	f.home.admitted(n.child.Key)
+	f.home.ready(n.child.Key)
 	if parent, child := f.home.architects[n.parent.Key], f.home.architects[n.child.Key]; parent.session == "" || child.session == "" || parent.session == child.session {
 		f.t.Fatalf("the parent and the child run under architects %q and %q, want one of each issue's own", parent.session, child.session)
 	}

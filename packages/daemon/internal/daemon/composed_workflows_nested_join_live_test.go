@@ -153,9 +153,14 @@ func composedNestedScenario(t *testing.T, layout nestedLayout, refusal *nestedRe
 		s.offerJoinWithoutSecondInput()
 	}
 	join, pull := s.addJoinAndRefuseOtherVersions()
-	landed, evidence := s.deliverJoin(join, pull)
-	s.startConsumer(join, landed, evidence)
-	f.finish(s.starts, s.receipts)
+	s.passJoin(join, pull)
+	t.Run("join-merges", func(sub *testing.T) {
+		f.t, s.t = sub, sub
+		defer func() { f.t, s.t = t, t }()
+		landed, evidence := s.mergeJoin(join, pull)
+		s.startConsumer(join, landed, evidence)
+		f.finish(s.starts, s.receipts)
+	})
 }
 
 func (s *nestedScenario) selectPlans() {
@@ -500,10 +505,8 @@ func (s *nestedScenario) requireRefusal(label string, team composedTeam, issue, 
 	}
 }
 
-// deliverJoin runs f3 and its check, lands its pull request as a protected merge, and runs the
-// child's last check after the merge. f and h wait through the protected merge while that check is
-// open; g reports meanwhile. It returns the merge and the event of the child's verified close.
-func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFinalization, string) {
+// passJoin runs f3 and its check; h still waits, and g reports while f waits.
+func (s *nestedScenario) passJoin(head string, pull composedPull) {
 	f, t := s.f, s.t
 	view := f.workflow("child-join-start", s.child.Key)
 	joiner := f.workerFor(f.home, s.child.Key, claim.RoleImplementer, view.slot(t, "f3").Key)
@@ -517,10 +520,19 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	}
 	s.starts = append(s.starts, joiner.start)
 	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: head, PullRequest: pull.result(), Body: `{}`}))
+	t.Logf("the join's inputs and head: f1 %s, f2 %s, f3 %s on pull request #%d", s.first, s.second, head, pull.number)
 	checkStart, checked := nestedPassCheck(f, s.child.Key, pull, "f3-check")
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
-
 	f.assertChildWaiting("h-before-protected-merge", s.parent.Key, "h", s.child.Key)
+	s.receipts = append(s.receipts, f.report(s.independent, report.Facts{Summary: "g is done while f waits", Body: `{}`,
+		Commit: f.gitHome.Commit(t, "nested-g", map[string]string{"g.txt": "work of g\n"}, "Produce g")}))
+}
+
+// mergeJoin lands f3's pull request through its merge task as a protected merge, and runs the
+// child's last check after the merge. f and h wait through the protected merge while that check is
+// open. It returns the merge and the event of the child's verified close.
+func (s *nestedScenario) mergeJoin(head string, pull composedPull) (composedFinalization, string) {
+	f, t := s.f, s.t
 	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, nestedServedBy(f, s.child.Key, "f3", "merger").Key)
 	s.starts = append(s.starts, merger.start)
 	landed := f.landDeliveryPull(s.listener, "child-protected", pull, true)
@@ -529,8 +541,6 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	f.assertChildWaiting("h-after-protected-merge", s.parent.Key, "h", s.child.Key)
 	verifier := f.workerFor(f.home, s.child.Key, claim.RoleTester, f.workflow("child-last-check", s.child.Key).slot(t, "q-verify").Key)
 	s.starts = append(s.starts, verifier.start)
-	s.receipts = append(s.receipts, f.report(s.independent, report.Facts{Summary: "g is done while f waits", Body: `{}`,
-		Commit: f.gitHome.Commit(t, "nested-g", map[string]string{"g.txt": "work of g\n"}, "Produce g")}))
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
 		h := f.workflow("h-while-check-open", s.parent.Key).slot(t, "h")
 		return h.Ready || h.Attempt != "" || f.readClose("child-while-check-open", s.child.Key).State == "closed"

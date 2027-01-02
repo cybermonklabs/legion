@@ -1,0 +1,15 @@
+Fault: the read of a child's verified close takes the child's protected delivery instead, so in the composed two-merge run the parent's h leaves its wait after a protected merge of the child while the child's agreed check is still open
+Expect: left its wait before the child's verified close|h started after both protected merges while the child's verification was open
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..0b73decf3b86 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -824,2 +824,8 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
+ 	}
++	r.closed[issue] = nil
++	if delivered, _ := r.issueDelivery(ctx, issue); len(delivered) != 0 {
++		r.closed[issue] = &delivered[0]
++		return &delivered[0], nil
++	}
++	delete(r.closed, issue)
+ 	rows, err := r.q.Query(ctx, `
