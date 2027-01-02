@@ -3,12 +3,12 @@
 package routes_test
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -17,9 +17,10 @@ import (
 )
 
 // TestAReadFromMemoryRunsNoStatement sends each read whose drive says that it answers FromMemory. The other tests of the drives
-// excuse such a read from the statement that they want of every other one, so here its handler has to run none, on any pool.
-// The layers in front of the handler read the caller and what they see, and their statements don't count. A read whose
-// handler no request reaches has to be one that its drive expects to be refused.
+// excuse such a read from the statement that they want of every other one, so here its handler has to run none, on any pool and
+// on any context. The one exception is the read of what the caller may see, which a handler off the request pool makes when it
+// first asks. The layers in front of the handler make theirs before it, and those don't count. A read whose handler no request
+// reaches has to be one that its drive expects to be refused with 403.
 func TestAReadFromMemoryRunsNoStatement(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -38,14 +39,10 @@ func TestAReadFromMemoryRunsNoStatement(t *testing.T) {
 		reached := false
 		chain := testserver.ChainOf(t, served, table, route, func(w http.ResponseWriter, r *http.Request) {
 			reached = true
-			r, _, _, err := served.RequestViewerOf(r)
-			if err != nil && !errors.Is(err, core.ErrNoAdmittedCaller) {
-				t.Errorf("read the caller of %s: %v", name, err)
-			}
 			from := world.Tracer.Count()
 			route.Handler(w, r)
 			for _, statement := range world.Tracer.Since(from) {
-				if statement.Marked {
+				if statement.Sql != access.VisibleProjectsSQL {
 					t.Errorf("%s answers from memory (%s), but its handler ran %.200s", name, drive.FromMemory, strings.Join(strings.Fields(statement.Sql), " "))
 				}
 			}
@@ -56,7 +53,7 @@ func TestAReadFromMemoryRunsNoStatement(t *testing.T) {
 				chain.ServeHTTP(httptest.NewRecorder(), sender.Request(t, target))
 			})
 		}
-		if !reached && drive.Status < http.StatusBadRequest {
+		if !reached && drive.Status != http.StatusForbidden {
 			t.Errorf("no request reached the handler of %s, so nothing shows that it runs no statement", name)
 		}
 		t.Logf("%s: its handler was reached: %t", name, reached)

@@ -61,8 +61,9 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.StoreOf(ctx).Pool.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
-		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	})
 	stop()
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)

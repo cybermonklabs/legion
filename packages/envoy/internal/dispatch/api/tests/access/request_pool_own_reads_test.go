@@ -18,21 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestAReadWithoutAStatementAsksTheRequestPoolNothing sends the reads that answer from the caller's credential, from the
 // secrets broker or from the process's memory, as a full member and as one who is limited in two of the three states. The
 // broker answers here, which it doesn't for the drives of TestAllPublicDeploymentUnchanged. No handler asks the request pool,
-// and each caller's answer changes with their member kind alone.
+// none asks any pool after the broker's answer, and each caller's answer changes with their member kind alone.
 func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 	t.Parallel()
 	const full, limited = "alice", "carol@example.com"
 	broker := apitest.NewFakeBrokerRig(t)
-	client := cipher.New(broker.Server.URL, apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken))
+	trace := &apitest.PoolStatements{}
+	var beforeItsAnswer atomic.Int64
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beforeItsAnswer.Store(int64(trace.Count()))
+		broker.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	client := cipher.New(front.URL, apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken))
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	beside := testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Tracer: trace,
 		Register: func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 			deps.AgentSecrets = client
 			return beside(mux, lifetime, deps)
@@ -61,9 +70,18 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 			state.RequireNoStatement(t, read.path, func() {
 				for _, person := range []string{full, limited} {
 					asked := broker.Calls
-					answer := apitest.DispatchRequest(t, handler, http.MethodGet, read.path, nil, person)
+					request := apitest.NewDispatchRequest(t, http.MethodGet, read.path, nil, person)
+					answer := httptest.NewRecorder()
+					handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
 					if answer.Code != read.status || (broker.Calls > asked) != read.fromBroker {
 						t.Errorf("while %s, %s at %s: %d %s after %d calls of the broker, want %d", state.Name, person, read.path, answer.Code, answer.Body, broker.Calls-asked, read.status)
+					}
+					if read.fromBroker {
+						for _, statement := range trace.Since(int(beforeItsAnswer.Load())) {
+							if statement.Marked {
+								t.Errorf("while %s, %s at %s: after the broker was asked the server ran %.200s", state.Name, person, read.path, statement.Sql)
+							}
+						}
 					}
 					body := answer.Body.String()
 					if person == limited && state.Policies {
