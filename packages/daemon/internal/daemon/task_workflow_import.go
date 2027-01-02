@@ -74,6 +74,12 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
 		return fmt.Errorf("decode saved import of %s: %w", issue, err)
 	}
+	if err := w.carryImportedChildWait(ctx, issue, stage, source, &input); err != nil {
+		return err
+	}
+	if sent, err := json.Marshal(input); err == nil {
+		stage.Payload = sent
+	}
 	var receiptBody json.RawMessage
 	if input.Plan != nil || input.PersonWait != nil {
 		client, ok := w.dispatch.(dispatch.TaskWorkflowImportClient)
