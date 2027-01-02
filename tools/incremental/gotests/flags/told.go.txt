@@ -30,7 +30,9 @@ const legionSize = 1 << 26
 var (
 	legionAt   uintptr
 	legionPid  int
-	legionSeen [1 << 13]uintptr
+	// legionSeen holds the keys of the lines that were written, so that each is written once. It has room for about 300,000 of them, and takes up
+	// memory only where a key fell: a process that asks for few names touches few of its pages.
+	legionSeen [1 << 19]uintptr
 	// legionAloud says that the process reads what package testing prints.
 	legionAloud bool
 )
@@ -143,6 +145,9 @@ func legionSay(kind, file string, line int) {
 }
 
 // legionKnown says whether something was written down before. Two goroutines that come here at once may both write it, which does no harm.
+// It holds the key of a text and not the text. With 78,000 names the chance that two of them share a key is about one in 6,000 million, and nobody
+// can choose names that do, as the key is another one in each process. Where 16 places in a row are taken, it says no, and the line is written
+// again.
 func legionKnown(key uintptr, keep bool) bool {
 	if key == 0 {
 		key = 1
