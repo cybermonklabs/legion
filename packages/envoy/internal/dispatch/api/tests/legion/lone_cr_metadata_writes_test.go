@@ -178,6 +178,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		{"a broker token that proves its session: actor.origin", "", actorProven},
 		{"GET /api/v1/search: the record's words", "/api/v1/search", search},
 		{"GET /api/v2/search-results: the record's words", "/api/v2/search-results", search},
+		{"GET /api/v2/search: the record's words", "/api/v2/search", search},
 		{"POST /api/v1/issues/{key}/handoffs/{phase}: body", "/api/v1", handoff},
 		{"POST /api/v2/issues/{key}/handoffs: body", "/api/v2", handoff},
 	} {

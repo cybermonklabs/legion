@@ -215,10 +215,10 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T)
 	cut := apitest.DatabaseCut(t, f.Database)
 	apitest.FillTextVersionsPast(t, f.Database, cut)
 	var reads []authorRead
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 		reads = append(reads, authorReads(route).all()...)
 	}
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", searchListPath} {
 		present := authorReads(route)
 		for _, read := range []authorRead{present.word, present.keywordsOnly} {
 			reads = append(reads, authorRead{"at the cut: " + read.name, testserver.WithAsOf(t, read.target, cut)})
@@ -250,7 +250,7 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuth
 	}
 	requireAuthorIndexMissing("before the searches")
 	var reads []authorRead
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 		reads = append(reads, authorReads(route).all()...)
 	}
 	requireAuthorOfOnlyVaultIsNobody(t, f, carols, reads)

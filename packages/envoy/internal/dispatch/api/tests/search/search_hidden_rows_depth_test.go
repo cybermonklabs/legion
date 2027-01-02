@@ -238,7 +238,7 @@ type depthTarget struct{ target, path string }
 
 func depthTargets(query, suffix string) []depthTarget {
 	var targets []depthTarget
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, search.SearchMaxLimitForTest)
 		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
 	}

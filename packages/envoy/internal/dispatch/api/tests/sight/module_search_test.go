@@ -12,6 +12,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 	"GET /api/v2/search-records: the newest page below a position",
 	"GET /api/v2/search-results: several projects within a window",
+	"GET /api/v2/search: several projects within a window",
 	"POST /api/v2/search-records/{id}/opened-hits",
 })
 
@@ -20,4 +21,6 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/search-records",
 	"GET /api/v2/search-results",
 	"GET /api/v2/search-results: narrowed to two kinds",
+	"GET /api/v2/search",
+	"GET /api/v2/search: narrowed to two kinds",
 })

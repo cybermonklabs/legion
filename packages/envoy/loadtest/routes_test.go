@@ -363,8 +363,8 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 	}
 	want := map[string]int{
 		"GET /api/v2/issues/{key}/comments?limit=200":                             137,
-		"GET /api/v2/search-results?q={search_term}&project={project}":            137,
-		"GET /api/v2/search-results?q={status_term}&project={project}":            136,
+		"GET /api/v2/search?q={search_term}&project={project}":                    137,
+		"GET /api/v2/search?q={status_term}&project={project}":                    136,
 		"GET /api/v2/artifacts/{review_page_artifact_id}?include=text":            240,
 		"GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": 210,
 		"GET /api/v2/artifacts/{review_index_artifact_id}?include=text":           100,
@@ -412,8 +412,8 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 	}
 	want := map[string][]string{
 		"/api/v2/issues/{key}/comments?limit=200":                             {"/api/v2/issues/LOOP-1/comments?limit=200"},
-		"/api/v2/search-results?q={search_term}&project={project}":            {"/api/v2/search-results?q=alpha+beta&project=LOOP", "/api/v2/search-results?q=beta&project=LOOP", "/api/v2/search-results?q=gamma&project=LOOP"},
-		"/api/v2/search-results?q={status_term}&project={project}":            {"/api/v2/search-results?q=resolved&project=LOOP", "/api/v2/search-results?q=needs+review&project=LOOP"},
+		"/api/v2/search?q={search_term}&project={project}":                    {"/api/v2/search?q=alpha+beta&project=LOOP", "/api/v2/search?q=beta&project=LOOP", "/api/v2/search?q=gamma&project=LOOP"},
+		"/api/v2/search?q={status_term}&project={project}":                    {"/api/v2/search?q=resolved&project=LOOP", "/api/v2/search?q=needs+review&project=LOOP"},
 		"/api/v2/artifacts/{review_page_artifact_id}?include=text":            {"/api/v2/artifacts/review-page?include=text", "/api/v2/artifacts/review-page-2?include=text"},
 		"/api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": {"/api/v2/issues/LOOP-1/comments?artifact=part-1&limit=200", "/api/v2/issues/LOOP-1/comments?artifact=part-2&limit=200"},
 		"/api/v2/artifacts/{review_index_artifact_id}?include=text":           {"/api/v2/artifacts/review-index?include=text"},
@@ -456,8 +456,8 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 		"part_slug":                "/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text",
 		"review_page_artifact_id":  "/api/v2/artifacts/{review_page_artifact_id}?include=text",
 		"review_index_artifact_id": "/api/v2/artifacts/{review_index_artifact_id}?include=text",
-		"search_term":              "/api/v2/search-results?q={search_term}",
-		"status_term":              "/api/v2/search-results?q={status_term}",
+		"search_term":              "/api/v2/search?q={search_term}",
+		"status_term":              "/api/v2/search?q={status_term}",
 	} {
 		t.Run(hole, func(t *testing.T) {
 			mix, err := parseRouteMix("loop", "1 loop agent GET "+path)

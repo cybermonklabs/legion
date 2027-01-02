@@ -97,7 +97,7 @@ func TestASearchForOnlyAKeyListsTheIssueThenWhatReferencesItWithoutTheModel(t *t
 	searchForKey(t, handler, "alice", "/api/v1/search", url.Values{"q": {other}}).require(t, []string{"issue " + other}, 1, false)
 	want := []string{"issue " + cited, "comment " + edited, "comment " + waiting, "document " + document}
 	for _, text := range []string{cited, strings.ToLower(cited)} {
-		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 			t.Run(path+" "+text, func(t *testing.T) {
 				answer := searchForKey(t, handler, "alice", path, url.Values{"q": {text}})
 				answer.require(t, want, len(want), false)
@@ -274,16 +274,16 @@ func TestASearchForOnlyAKeyAppliesEachFilter(t *testing.T) {
 		paths  []string
 		want   []string
 	}{
-		{url.Values{}, []string{v1, v2}, []string{issue, last, closed, document, bobs, ask, early}},
-		{url.Values{"kind": {"comment", "ask"}}, []string{v1, v2}, []string{last, closed, bobs, ask, early}},
-		{url.Values{"kind": {"issue", "document"}}, []string{v1, v2}, []string{issue, document}},
-		{url.Values{"project": {"OTHR"}}, []string{v1, v2}, []string{bobs}},
-		{url.Values{"project": {"KEYS", "OTHR"}}, []string{v2}, []string{issue, closed, document, bobs, ask, early}},
-		{url.Values{"status": {"done"}}, []string{v1, v2}, []string{closed}},
-		{url.Values{"author": {"bob"}}, []string{v1, v2}, []string{bobs}},
+		{url.Values{}, []string{v1, v2, searchListPath}, []string{issue, last, closed, document, bobs, ask, early}},
+		{url.Values{"kind": {"comment", "ask"}}, []string{v1, v2, searchListPath}, []string{last, closed, bobs, ask, early}},
+		{url.Values{"kind": {"issue", "document"}}, []string{v1, v2, searchListPath}, []string{issue, document}},
+		{url.Values{"project": {"OTHR"}}, []string{v1, v2, searchListPath}, []string{bobs}},
+		{url.Values{"project": {"KEYS", "OTHR"}}, []string{v2, searchListPath}, []string{issue, closed, document, bobs, ask, early}},
+		{url.Values{"status": {"done"}}, []string{v1, v2, searchListPath}, []string{closed}},
+		{url.Values{"author": {"bob"}}, []string{v1, v2, searchListPath}, []string{bobs}},
 		{url.Values{"updated_since": {between}}, []string{v1}, []string{last, closed, document, bobs, ask}},
-		{url.Values{"from": {between}}, []string{v2}, []string{last, closed, document, bobs, ask}},
-		{url.Values{"to": {between}}, []string{v2}, []string{issue, early}},
+		{url.Values{"from": {between}}, []string{v2, searchListPath}, []string{last, closed, document, bobs, ask}},
+		{url.Values{"to": {between}}, []string{v2, searchListPath}, []string{issue, early}},
 	} {
 		for _, path := range tc.paths {
 			t.Run(fmt.Sprintf("%s %v", path, tc.filter), func(t *testing.T) {

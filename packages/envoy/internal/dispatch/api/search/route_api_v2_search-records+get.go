@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read: core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
-			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
+			"/api/v2/search-results, GET /api/v2/search or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
 			strconv.Itoa(core.WholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +

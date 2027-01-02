@@ -196,7 +196,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	testserver.AwaitBackgroundWrites(t, srv)
 	release := holdEverySlot(t, srv)
 
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 		started := time.Now()
 		response := apitest.ServeSearch(handler, apitest.SearchAs(path+"?q=sextant", "alice", ""))
 		took := time.Since(started)
@@ -273,7 +273,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "EMPTY", "Lighthouse roster", "The keeper logs the tide.")
 	testserver.AwaitBackgroundWrites(t, srv)
 	holdEverySlot(t, srv)
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 		response := apitest.ServeSearch(handler, apitest.SearchAs(path+"?q=astrolabe", "alice", ""))
 		requireBusy(t, path, response)
 		requireNoEmbedding(t, e, path, "astrolabe")
@@ -285,7 +285,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 	unembedded, _, _, plain := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateInteractionIssue(t, unembedded, "EMPTY", "Lighthouse roster", "The keeper logs the tide.")
 	testserver.AwaitBackgroundWrites(t, plain)
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 		response := apitest.ServeSearch(unembedded, apitest.SearchAs(path+"?q=astrolabe", "alice", ""))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s with no embedder answered %d %s, want 200 with an empty page: only a busy search refuses SEARCH_BUSY", path, response.Code, response.Body)

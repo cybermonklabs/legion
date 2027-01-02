@@ -144,11 +144,13 @@ func TestSearchReadsTheFirst64KiBOfAnUploadedFile(t *testing.T) {
 	if want := []string{short, long}; !slices.Equal(order, want) {
 		t.Errorf("a search for a number in a link address of both files, and in the text of the longer one at 90 KB, answers %v, want the shorter file first, %v", order, want)
 	}
-	current := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?keywords_only=true&q=quokkaline", nil, "alice")
-	if answer := apitest.DecodeBody[struct {
-		FileBytesSearched int `json:"file_bytes_searched"`
-	}](t, current); current.Code != http.StatusOK || answer.FileBytesSearched != 65536 {
-		t.Errorf("GET /api/v2/search-results: status %d, file_bytes_searched %d, want 200 and 65536", current.Code, answer.FileBytesSearched)
+	for _, path := range []string{"/api/v2/search-results", "/api/v2/search"} {
+		current := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?keywords_only=true&q=quokkaline", nil, "alice")
+		if answer := apitest.DecodeBody[struct {
+			FileBytesSearched int `json:"file_bytes_searched"`
+		}](t, current); current.Code != http.StatusOK || answer.FileBytesSearched != 65536 {
+			t.Errorf("GET %s: status %d, file_bytes_searched %d, want 200 and 65536", path, current.Code, answer.FileBytesSearched)
+		}
 	}
 
 	cut := apitest.DatabaseCut(t, database)

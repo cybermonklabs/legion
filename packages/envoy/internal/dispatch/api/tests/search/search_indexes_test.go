@@ -34,8 +34,8 @@ import (
 )
 
 var (
-	searchIndexPaths     = []string{"/api/v1/search", "/api/v2/search-results"}
-	searchIndexPastPaths = []string{"/api/v1/search", "/api/v1/search/results"}
+	searchIndexPaths     = []string{"/api/v1/search", "/api/v2/search-results", searchListPath}
+	searchIndexPastPaths = []string{"/api/v1/search", "/api/v1/search/results", searchListPath}
 )
 
 type searchIndexAnswer struct {

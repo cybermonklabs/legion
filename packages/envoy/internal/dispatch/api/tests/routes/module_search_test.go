@@ -26,6 +26,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
 		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
 	},
+	"GET /api/v2/search": {
+		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidInput},
+		{Name: "a page_token of no page", Change: refusalQuery("page_token", "nonsense"), Code: apicode.PageTokenInvalid},
+	},
 	"GET /api/v2/search-records": {
 		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
