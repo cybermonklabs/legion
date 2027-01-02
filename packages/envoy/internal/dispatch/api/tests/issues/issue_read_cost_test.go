@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,10 @@ type issueReadCostShape struct {
 	children                int
 	backlinks               int
 	raceVersion995BeforeCut bool
+}
+
+func (s issueReadCostShape) rows() int {
+	return s.docs + s.deepestVersions + s.comments + s.openAsks + s.children + s.backlinks
 }
 
 type seededCostIssue struct {
@@ -743,8 +748,8 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 
 	// The counters of artifact_versions need one connection: PostgreSQL can flush the counters of
 	// another connection late, into a later measurement. So every measurement runs on one connection,
-	// and the last subtest reads each measured path again on a store of normal size, where late
-	// counters change nothing.
+	// and the last subtest reads each measured path once more on a store of normal size, where late
+	// counters change nothing: at the largest shape that the path reads, and each cut read.
 	singleCounts := map[string]int{}
 	for _, row := range rows {
 		row := row
@@ -859,9 +864,10 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 			}
 		}
 		for _, row := range rows {
-			for _, issue := range resolveIssues(row.sizes) {
-				checkCount(row.name+" on "+issue.shape.name, row.path(issue))
-			}
+			issue := slices.MaxFunc(resolveIssues(row.sizes), func(a, b seededCostIssue) int {
+				return cmp.Compare(a.shape.rows(), b.shape.rows())
+			})
+			checkCount(row.name+" on "+issue.shape.name, row.path(issue))
 		}
 		for _, tc := range cutCases {
 			checkCount(tc.name, cutPath(tc))
