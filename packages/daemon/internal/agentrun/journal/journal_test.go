@@ -667,7 +667,6 @@ func TestNoTurnIsDueAfterAStopUntilATurnOfAPromptEnded(t *testing.T) {
 	for name, ending := range map[string]Ending{
 		"a person's stop": {Reason: launcherwire.EndReasonStopped},
 		"a full context":  {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeContextOverflow}},
-		"a refusal":       {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}},
 	} {
 		for _, kind := range []Kind{KindWork, KindCompact} {
 			t.Run(name+" of "+string(kind), func(t *testing.T) {
@@ -886,15 +885,17 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 
 // After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt ended. A message
 // that came into such a turn changes nothing: the journal has it before the adapter refuses it. The same holds after a
-// refusal of the model.
+// full context, but not after a refusal of the model.
 func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		first                  []Kind
-		refused, message, owes bool
+		first         []Kind
+		fails         string
+		message, owes bool
 	}{
 		"right after the stop":        {},
-		"after a refusal":             {refused: true},
+		"after a full context":        {fails: CodeContextOverflow},
+		"after a refusal":             {fails: CodeModelRefused, owes: true},
 		"after a compaction":          {first: []Kind{KindCompact}},
 		"after another one":           {first: []Kind{KindProgram, KindCompact, KindProgram}},
 		"after a turn with a prompt":  {first: []Kind{KindProgram, KindWork}, owes: true},
@@ -905,8 +906,8 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 				t.Parallel()
 				r := newRig(t)
 				turn, halts := r.begin("message-1"), Ending{Reason: launcherwire.EndReasonStopped}
-				if tc.refused {
-					halts = Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}}
+				if tc.fails != "" {
+					halts = Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: tc.fails}}
 				}
 				_, err := r.EndTurn(turn, halts, nil)
 				r.must(err)
@@ -1346,7 +1347,7 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 	}{
 		"a stop":                                    {first: stops, after: true, last: true},
 		"a full context":                            {first: fails(CodeContextOverflow), after: true, last: true},
-		"a refusal of the model":                    {first: fails(CodeModelRefused), after: true, last: true},
+		"a refusal of the model":                    {first: fails(CodeModelRefused)},
 		"another error":                             {first: fails("529")},
 		"the end of the program":                    {first: ends(launcherwire.EndReasonInterrupted)},
 		"a stop, and a turn that completes":         {first: stops, then: ends(launcherwire.EndReasonCompleted), after: true},
@@ -1647,8 +1648,8 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			retry: Retry{Failures: 2, Due: due}, noCalls: true,
 		},
 		"failed, and the model refuses a turn of the program": {
-			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeModelRefused}},
-			retry: Retry{Failures: 2},
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later, Error: TurnError{Code: CodeModelRefused}},
+			owed: "first", retry: Retry{Failures: 2, Due: later}, noCalls: true,
 		},
 		"interrupted, and the conversation of the program gets too long": {
 			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}},

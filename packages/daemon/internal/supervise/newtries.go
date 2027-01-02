@@ -11,9 +11,9 @@ import (
 // NewTriesSpent says that the launcher that runs the claim's agent program does not try again by itself
 // after a model error in run Generation: turn Turn failed, and either it used up the new tries or no new
 // try clears its error. Detail is that error. CannotClear says that the next message would meet the error
-// too, which fails the claim of each role. It is not set for a refusal of the content by the model. That
-// one and new tries that ran out end a worker as exhausted, and an architect keeps its process and its
-// state, so its next message gets a new try. The launcher sends the end of a turn again until the daemon
+// too, which fails the claim of each role. New tries that ran out end a worker as exhausted, and an
+// architect keeps its process and its state, so its next message gets a new try. It is so for a refusal of
+// the content by the model too, also from a launcher of an earlier release, which does not try it again. The launcher sends the end of a turn again until the daemon
 // answers, so the same fact can come more than once. TooLong says that the error is the length of the
 // conversation, which only a new conversation ends.
 type NewTriesSpent struct {

@@ -440,7 +440,7 @@ func turnError(failure error) journal.TurnError {
 	case kind == "contextWindowExceeded":
 		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
 	case slices.Contains([]string{"cyberPolicy", "misalignmentPolicyViolation"}, kind):
-		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+		read.Code, read.Retryable = journal.CodeModelRefused, new(true)
 	case kind == "badRequest":
 		read.Retryable = new(false)
 	}
