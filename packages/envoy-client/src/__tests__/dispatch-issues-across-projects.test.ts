@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/page-answer";
+import { problemAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -38,20 +40,22 @@ const requests: URLSearchParams[] = [];
 const server = Bun.serve({
   port: 0,
   fetch(request) {
-    const { pathname, searchParams } = new URL(request.url);
-    if (request.method === "GET" && pathname === "/api/v1/issues") {
+    const url = new URL(request.url);
+    const { pathname, searchParams } = url;
+    if (request.method === "GET" && pathname === "/api/v2/issues") {
       requests.push(searchParams);
+      const from = searchParams.get("updated_from");
+      if (from !== null && from !== AT) {
+        return problemAnswer(400, {
+          code: "INVALID_QUERY",
+          error: "updated_from must be an RFC3339 time, such as 2026-11-17T09:00:00Z",
+        });
+      }
       const project = searchParams.get("project");
       const rows = ROWS.filter((row) => project === null || row.key.startsWith(`${project}-`)).map(
         summaryRow
       );
-      if (!searchParams.has("limit")) return Response.json(rows);
-      return Response.json({
-        issues: rows,
-        total: rows.length,
-        limit: Number(searchParams.get("limit")),
-        offset: Number(searchParams.get("offset")),
-      });
+      return Response.json(pageOf(rows, url));
     }
     if (pathname === "/api/v1/whoami") {
       return Response.json({
@@ -123,7 +127,7 @@ describe("dispatch issues across projects", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(requests.map((query) => [query.get("order"), query.get("project")])).toEqual([
+    expect(requests.map((query) => [query.get("sort"), query.get("project")])).toEqual([
       ["rank", null],
     ]);
     expect(stdout.trimEnd().split("\n")).toEqual([
@@ -139,7 +143,7 @@ describe("dispatch issues across projects", () => {
     const { code, stdout } = await run(["issues", "--project", "ACME"]);
 
     expect(code).toBe(0);
-    expect(requests.map((query) => [query.get("order"), query.get("project")])).toEqual([
+    expect(requests.map((query) => [query.get("sort"), query.get("project")])).toEqual([
       [null, "ACME"],
     ]);
     expect(stdout.trimEnd().split("\n")).toEqual([
@@ -147,5 +151,19 @@ describe("dispatch issues across projects", () => {
       "ACME-2 [todo] Wire the importer",
       "ACME-1 [in_progress] Import every project",
     ]);
+  });
+
+  test("an --updated-since that is no time is refused in the words of that flag", async () => {
+    const { code, stdout } = await run(["issues", "--updated-since", "yesterday"]);
+
+    expect(code).toBe(1);
+    expect(stdout).toBe("INVALID_UPDATED_SINCE: updated_since must be an RFC3339 timestamp\n");
+  });
+
+  test("blanks around an --updated-since do not reach Dispatch", async () => {
+    const { code } = await run(["issues", "--all", "--updated-since", ` ${AT}\n`]);
+
+    expect(code).toBe(0);
+    expect(requests.map((query) => query.get("updated_from"))).toEqual([AT]);
   });
 });
