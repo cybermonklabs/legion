@@ -128,7 +128,8 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // migration does before that, so its first statement that locks one takes them all. It stops the reads of no busy table
 // (busy_tables.txt), which is seldom free, and README.md says when it may wait for one. A partitioned table is several
 // relations. Postgres takes the lock of an "add column if not exists" before it looks for the column, so a migration names
-// no table that it leaves as it was.
+// no table that it leaves as it was. One migration that locks one table does not wait:
+// testdata/lock_form_migrations.txt marks it nowait and says why.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
@@ -153,6 +154,7 @@ type lockProbe struct {
 	db     *Store
 	runner *pgx.Conn
 	locks  func(pid int32) (map[string][]string, error)
+	atOnce bool
 }
 
 func (p lockProbe) begin(t *testing.T) pgx.Tx {
@@ -283,7 +285,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 		return []string{fmt.Sprintf("is not refused at once %s, one of the %d relations that it locks: it waited %t and ended with %v", beside, len(trace.locks), waited, ended)}
 	case several && holding != "":
 		return []string{fmt.Sprintf("holds %s after it was refused %s", holding, name)}
-	case !several && refused:
+	case !several && refused && !p.atOnce:
 		return []string{fmt.Sprintf("is refused at once %s, want it to wait for that relation", beside)}
 	case !several && ended != nil && !ReadSQLState(ended).Is(pgerrcode.LockNotAvailable):
 		return []string{fmt.Sprintf("ended with %v after it waited for %s", ended, name)}
