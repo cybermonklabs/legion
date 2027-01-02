@@ -132,7 +132,7 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	specs := &unpushedCommitSpecs{}
-	r.sup.deps.Specs = specs
+	r.sup.deps.Specs, r.sup.deps.Limits.LaunchFailures = specs, 5
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "follow", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,8 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 		t.Fatalf("the try after origin has the commit: %v", err)
 	}
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != checkoutMismatchHead {
-		t.Fatalf("once origin has commit %s, the try started %+v, want one process on that commit", checkoutMismatchHead, calls)
+		t.Fatalf("once origin has commit %s, the try after the ended launches %v started %+v, want one process on that commit",
+			checkoutMismatchHead, client.endedLaunches(), calls)
 	}
 	if got := noticesOfKind(t, st.Pool(), custodyTestIssue, ""); len(got) != 1 {
 		t.Fatalf("the start on the pushed commit left the notices %+v, want the one notice", got)
