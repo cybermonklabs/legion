@@ -42,6 +42,8 @@ import (
 // LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
 // takes it from here alone, since a request that only its own input calls a dry run was admitted as the
 // write, and its answer is kept as the write's.
+//
+// Owner is what the request works on, and nil where the operation's policy states no owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -63,6 +65,7 @@ type Request struct {
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
 	DryRun      bool
+	Owner       *DecidedOwner
 
 	writer            http.ResponseWriter
 	address           *url.URL

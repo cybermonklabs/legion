@@ -1911,6 +1911,13 @@ The six share one module, which pins their dependency versions, and one image; t
   Everyone else meets the route's own class.
   Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
 
+- An operation that works on one of several kinds of thing states the keys of its query or its JSON body that name it (`Owner` in `internal/dispatch/platform/routing/policy.go`).
+  `GateOwner` (`internal/dispatch/api/usecases/owner_gate.go`) reads only these keys, refuses a request that names none or two, and holds the caller to the thing's project or session.
+  It stands outside the keyed-write layer, so a refused request claims no `Idempotency-Key`, and a kept answer goes only to a caller who still sees the thing.
+  It stands inside the layers that judge the token and the early caller rules, so a caller whom they refuse learns nothing of the thing.
+  A late caller rule stands behind it, as behind the sight of a path's row.
+  The judge's admission can leave the value of such a key open (`Varies` in `JudgeAdmission`); every other key and value of its query is compared as it stands.
+
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
 - A keyed Stop saves the session's reported withdrawals and the press time on its key before it writes the withdrawal rows, so that a retry can finish those writes without asking the session to stop again.
