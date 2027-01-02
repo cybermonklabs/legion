@@ -297,6 +297,8 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 		"a receipt that names no key":       {answer: unnamed(http.StatusOK, receiptOfLeft), holds: true},
 		"the first send is still in flight": {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "KEY_IN_FLIGHT")), holds: true},
 		"no login at Dispatch":              {answer: answers(http.StatusUnauthorized, fmt.Sprintf(refusedByDispatch, "UNAUTHORIZED")), holds: true},
+		"no such address":                   {answer: answers(http.StatusNotFound, fmt.Sprintf(refusedByDispatch, "NO_ROUTE")), holds: true, says: "404 NO_ROUTE: no"},
+		"no such address, and no key":       {answer: unnamed(http.StatusNotFound, fmt.Sprintf(refusedByDispatch, "NO_ROUTE")), holds: true, says: "404 NO_ROUTE: no"},
 		"a page of a proxy":                 {answer: unnamed(http.StatusForbidden, "<html>"), holds: true},
 		"Dispatch does not answer":          {answer: losesAnswers, holds: true},
 		"the login service is down":         {login: refusesLogin(http.StatusServiceUnavailable, "{}"), holds: true},
