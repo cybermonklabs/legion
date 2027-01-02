@@ -37,10 +37,10 @@ Tap the link to open the new address.
 
 ## The two columns
 
-From a window 1024 px wide or wider, the Inbox page is two columns when the page itself is at
-least 832 px wide. The left column lists everything waiting for you, each as a short row: what
-kind of row it is, what it is about, when it was last written in, and the issue or document it
-belongs to. The right column holds the row you selected, whole.
+From a window 1024 px wide or wider, the Inbox page is two columns. The left column lists
+everything waiting for you, each as a short row: what kind of row it is, what it is about, when
+it was last written in, and the issue or document it belongs to. The right column holds the row
+you selected, whole.
 
 An issue's row shows its approval state.
 If the issue has approval steps, the row shows the first step that does not have current approval.
@@ -93,8 +93,7 @@ stands rather than disappearing under you.
 
 ## Below 1024 px
 
-In a window narrower than 1024 px, or when the page is narrower than 832 px, the Inbox page
-lists the same short rows, and opens nothing by
+In a window narrower than 1024 px the Inbox page lists the same short rows, and opens nothing by
 itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
 place of the list. The card's head band holds the item's controls, with the rest under **More** (⋯).
 
@@ -104,7 +103,7 @@ list". The opened row has no checkbox. Press `x` to mark it, or use its checkbox
 Answering, snoozing or dismissing the row opens the next one, as the right column does.
 After the last one you are back at the list. If the agent withdraws an item or somebody answers
 it elsewhere while you read it, the list returns to where the row stood. It says "This item left
-your Inbox." until your next key or click, or until the page has two columns again.
+your Inbox." until your next key or click, or until the window is at least 1024 px wide.
 
 The row you opened is in the address, so a link or a reload opens it again. The first row the
 right column picks by itself at 1024 px is not one you opened: when the window narrows, the list
