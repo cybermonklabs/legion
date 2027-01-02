@@ -676,15 +676,18 @@ the members' readiness before its verdict. A red run's other verdicts (a member 
 runs again or splits, or the cause is unknown) need no readiness and go first.
 [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
-window began to read its facts at or after the run's completion, both in database time, or when
-the evaluation is of the window's recorded input. On a busy repository the window judges a new
-input every few seconds, on each replica in turn, so the first rule is the one that decides
-there. If this process has no judged evaluation yet, or it has only one read before the run's
-completion and the window's recorded input has moved past it, the verdict waits; the stall
-bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input is not ready. Once the
-evaluation can judge, a failed read of a member's issue facts, or a fact that is read and fails,
-is not ready.
+window began to read its facts at or after the run's completion, both in database time, and the
+window's decision journal (`merge_window_decisions`) still records of each member the head, the
+verdict and GitHub's conflict result that the evaluation decided; or when the evaluation is of the
+window's recorded input. On a busy repository the window judges a new input every few seconds, on
+each replica in turn, so the first rule is the one that decides there. The journal keeps the last
+decision of each pull request from either replica, so a later pass that decided a member otherwise
+makes the verdict wait for an evaluation that decides as the journal does. If this process has no
+judged evaluation yet, or it has only one read before the run's completion and the window's
+recorded input has moved past it, the verdict waits too; the stall bounds still apply.
+Outside-cancel recovery runs before this read and can restart the same staging without waiting
+for a judgement. A failed read of that input, or of the journal, is not ready. Once the evaluation
+can judge, a failed read of a member's issue facts, or a fact that is read and fails, is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at

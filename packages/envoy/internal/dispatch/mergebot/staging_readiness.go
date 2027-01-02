@@ -38,10 +38,15 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		return nil, false, false, false
 	}
 	afterEnd := readAfterRunEnd(seen.evaluation, push)
-	if !afterEnd {
-		if same, err := b.ofRecordedInput(ctx, s.Repo, seen.evaluation); err != nil || !same {
-			return nil, false, err != nil, false
-		}
+	var current bool
+	var err error
+	if afterEnd {
+		current, err = b.journalsAsSeen(ctx, s, seen)
+	} else {
+		current, err = b.ofRecordedInput(ctx, s.Repo, seen.evaluation)
+	}
+	if err != nil || !current {
+		return nil, false, err != nil, false
 	}
 	run := push.Run
 	bases := mergewindow.BaseHeads(seen.snapshot)
@@ -97,6 +102,19 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 func (b *Bot) ofRecordedInput(ctx context.Context, repo string, e mergewindow.Evaluation) (bool, error) {
 	input, err := b.Stagings.StagingWindowInput(ctx, repo)
 	return err == nil && input == e.InputFingerprint, err
+}
+
+func (b *Bot) journalsAsSeen(ctx context.Context, s Staging, seen evaluated) (bool, error) {
+	numbers := make([]int, len(s.Members))
+	for i, member := range s.Members {
+		numbers[i] = member.Number
+	}
+	recorded, err := b.Stagings.WindowDecisions(ctx, s.Repo, numbers)
+	if err != nil {
+		return false, err
+	}
+	judged := mergewindow.JournalDecisions(seen.snapshot, seen.evaluation)
+	return !slices.ContainsFunc(numbers, func(number int) bool { return recorded[number] != judged[number] }), nil
 }
 
 func readAfterRunEnd(e mergewindow.Evaluation, push StagingPush) bool {
