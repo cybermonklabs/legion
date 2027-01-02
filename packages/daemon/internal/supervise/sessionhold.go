@@ -149,7 +149,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		c.Abandoned.Released, released.Abandoned = m.deps.Clock.Now(), a.Session
 	}
 	if err = m.withheld(); err == nil {
-		releasing, cancel := m.bounded(ctx)
+		releasing, cancel := m.bounded(m.withOwedTaskStartRefusal(ctx))
 		var over bool
 		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
