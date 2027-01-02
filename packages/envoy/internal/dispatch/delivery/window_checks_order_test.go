@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -811,6 +812,7 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 	}
 	var inserts, firstReadInserts, firstReadUpdates, firstReadLocks int
 	var locks, freshness []int
+	var proposedJSON string
 	for i, exchange := range trips {
 		for _, statement := range exchange.Statements {
 			sql := strings.TrimSpace(statement.SQL)
@@ -821,6 +823,11 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 				firstReadInserts++
 			case strings.HasPrefix(sql, "update pull_request_window_check_first_reads"):
 				firstReadUpdates++
+				var bound bool
+				proposedJSON, bound = statement.Text(3)
+				if !bound {
+					t.Fatal("the first-read UPDATE has no fourth argument on the wire")
+				}
 			case strings.Contains(sql, "from pull_request_window_check_first_reads") && strings.Contains(sql, "for update"):
 				firstReadLocks++
 			case strings.Contains(sql, "from pull_request_event_window_checks") && strings.Contains(sql, "for update"):
@@ -845,6 +852,26 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 		t.Fatalf("unchanged first-read history locks=%d statement update triggers=%d, want one lock and no statement triggers", firstReadLocks, updateTriggers)
 	}
 	t.Logf("verified unchanged first-read history locks=%d statement_update_triggers=%d", firstReadLocks, updateTriggers)
+	if firstReadUpdates == 1 {
+		// A binary jsonb parameter starts with its wire version byte.
+		proposedJSON = strings.TrimPrefix(proposedJSON, "\x01")
+		if !json.Valid([]byte(proposedJSON)) {
+			t.Fatal("the first-read UPDATE has invalid JSON on the wire")
+		}
+		var stored string
+		var equal bool
+		if err := r.pool.QueryRow(ctx, `select records::text, records = $4::jsonb
+			from pull_request_window_check_first_reads where repo = $1 and number = $2 and head_sha = $3`,
+			repo.full, number, head, proposedJSON).Scan(&stored, &equal); err != nil {
+			t.Fatal(err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(stored)); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("first-read wire JSON equal in PostgreSQL=%t compact bytes equal=%t stored=%s proposed=%s",
+			equal, compact.String() == proposedJSON, compact.String(), proposedJSON)
+	}
 	if firstReadUpdates != 0 {
 		t.Errorf("unchanged first-read history sent %d no-op updates", firstReadUpdates)
 	}
