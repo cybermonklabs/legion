@@ -82,10 +82,11 @@ export function DecisionReadings({
   readonly entry: DecisionEntry;
 }): ReactNode {
   const readings = drawnReadings(entry);
+  const none = readings.length === 0;
   return (
-    <div className="min-w-0">
+    <div className={none ? "contents" : "min-w-0"}>
       {children}
-      {readings.length === 0 ? null : <ReadingList entry={entry} readings={readings} />}
+      {none ? null : <ReadingList entry={entry} readings={readings} />}
     </div>
   );
 }
