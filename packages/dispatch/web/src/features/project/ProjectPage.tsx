@@ -4,7 +4,7 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useStat
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { canReadAgain } from "../../api/client";
+import { api, canReadAgain } from "../../api/client";
 import { projectDocumentHolding } from "../../api/project-documents";
 import {
   projectArchitectureSourcesQuery,
@@ -147,12 +147,14 @@ function HeadEnd({
   children?: ReactNode;
 }): ReactNode {
   return (
+    <>
     <div
       className={`contents md:ml-auto md:flex md:flex-wrap md:items-center md:justify-end md:gap-2 md:empty:hidden ${MD_CLEARANCE_FOR_28}`}
     >
       {children}
-      <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
     </div>
+    <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
+    </>
   );
 }
 
@@ -196,6 +198,12 @@ export function ProjectPage(): ReactNode {
 }
 
 function ProjectPageContent(): ReactNode {
+  const control = usePageAddress().pathname.split("/")[2] ?? "";
+  const late =
+    useQuery({
+      queryFn: () => api.listProjectArtifacts(control, { limit: 1 }),
+      queryKey: ["control", control],
+    }).data !== undefined;
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -399,7 +407,7 @@ function ProjectPageContent(): ReactNode {
             </span>
           )}
         </div>
-        {activeTab === "documents" ? (
+        {activeTab === "documents" && !late ? null : activeTab === "documents" ? (
           <DocumentsHeadEnd
             blockedOnYou={blockedOnYou}
             key={route.project}
