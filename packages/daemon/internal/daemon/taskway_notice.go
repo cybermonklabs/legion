@@ -264,8 +264,6 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	return sendErrors
 }
 
-// taskwayTrees reads a claim and the tree its issue is placed in. The daemon's store is one: a notice then waits
-// while the claim runs in a tree its issue has left, as taskTreeHold holds a launch there.
 type taskwayTrees interface {
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssueTree(ctx context.Context, issue string) (string, error)

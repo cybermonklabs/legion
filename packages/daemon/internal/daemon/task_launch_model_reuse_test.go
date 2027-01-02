@@ -259,15 +259,9 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 	}
 }
 
-// An end lets a worker's process go and keeps its session and its role (supervise letGo, from ended): a stop on
-// request, the end_session row of an idle release (idle.go, leftPodStopRows) and a move's end (stopInLeftTree,
-// stopCarried) each leave the worker queued, with no process and no recorded end. The next task of the same agent that
-// needs another model or another role must not start in that kept session: the launch compares the kept session with
-// the task (taskSessionMismatch), as it does for a ready worker or one whose process ended, and starts a fresh process
-// of the task's model and role. Main and #18515 skipped the comparison for a queued worker with no process and no
-// recorded end, and resumed the old session under the old role (INFRA-9239 record 33f01ad1, gap 7). A claim whose
-// launch is unfinished is searched first (recoverUnfinishedTaskProcess): a process the search finds is adopted and is
-// not replaced as a kept session; a launch the search proves absent leaves a kept session, compared as above.
+// TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept gives an agent's next task another model or role
+// after an end that kept the worker's session. The task starts in a fresh session. A launch that did not finish is
+// searched for its process first.
 func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testing.T) {
 	t.Parallel()
 	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
@@ -319,8 +313,6 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 				Role: tc.firstRole, State: supervise.StateQueued}
 			lingering := tc.how == unfinished || tc.how == standing
 			if lingering {
-				// A start of this task resumed the session at generation 2, and the daemon lost it before the start
-				// recorded a process: the claim is launching with no locator, and the launch is bound to that generation.
 				admitted.State, admitted.Generation = supervise.StateLaunching, 2
 				admitted.Session, admitted.SessionFile = "ses-implementer", "/sessions/implementer.jsonl"
 				admitted.SessionRun = supervise.SessionRun{WorkerModel: firstModel, Backend: runtime.BackendOmp, Role: tc.firstRole}
@@ -433,13 +425,9 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 	}
 }
 
-// One agent works the tasks of two roles on one model (plan/validate.go refuses only two models). A session runs as
-// the role its claim had when it started, with that role's prompt and GitHub app. The launch compares that role,
-// cmp.Or(SessionRun.Role, Role), with the role that runSelectedTask resolves for the task, and a task of another role
-// starts in a fresh session of its own, for a ready worker as for one whose session an end kept. A joiner task runs
-// as an implementer, and an owner task of the architect as the architect, so those sessions take them. Before, the
-// launch compared only role types, backends and models, and the reviewer task ran in the implementer's session as the
-// implementer (INFRA-9239 record 33f01ad1, gap 7).
+// TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn gives one agent tasks of two roles on one model. A
+// session keeps the prompt and the GitHub App of the role that it started with, so a task of another role starts a
+// fresh one. A joiner task runs as an implementer, and an owner task of the architect runs as the architect.
 func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	implementing := roleSessionTask("previous", "implementer", "same-worker")
@@ -499,9 +487,8 @@ func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) 
 	}
 }
 
-// An agent of two roles that works an implementer task, a reviewer task and an implementer task again starts a fresh
-// session at each change of role, and each fresh session runs as its task's role: EndIncompatibleTaskSession gives the
-// claim the new role, so the next comparison holds and no pass replaces the new session again.
+// TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole runs an implementer task, a reviewer task and an
+// implementer task again on one agent. Each change of role starts one fresh session, and no later pass replaces it.
 func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
 	t.Parallel()
 	g := newRoleSessionRig(t, "same-worker", claim.RoleImplementer, roleSessionTask("previous", "implementer", "same-worker"))
@@ -524,7 +511,6 @@ func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
 			t.Fatalf("step %d, the %s task after the session %q of role %s, started %s and left the claim as role %s with session %q abandoned; want one fresh Spawn as role %s, the claim of that role, and the earlier session abandoned",
 				i+1, want, held.Session, held.Role, roleSessionStarts(starts), now.Role, now.Abandoned.Session, want)
 		}
-		// The fresh session registers, takes its task, ends its turn and reports, so the next task finds it ready.
 		fresh := now.Generation
 		for _, ev := range []supervise.Event{
 			supervise.RequestRegister{Claim: g.worker, Generation: fresh, Session: fmt.Sprintf("ses-step-%d", i+1),
@@ -582,7 +568,6 @@ func roleSessionStarts(starts []fake.Call) string {
 	return fmt.Sprintf("%v", described)
 }
 
-// roleSessionRig is a ready worker of agent key agent, which ran its first task as role.
 type roleSessionRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -647,7 +632,6 @@ func (g *roleSessionRig) take(task, attempt string) string {
 	return take.TeamRun
 }
 
-// pass runs one launch pass of the task's attempt, with Dispatch's launches of it and the issue's other attempts.
 func (g *roleSessionRig) pass(team, task, attempt string, definition dispatch.WorkflowTask, launches []dispatch.WorkflowLaunch, others ...dispatch.WorkflowAttempt) {
 	g.t.Helper()
 	current := dispatch.WorkflowAttempt{ID: attempt, TaskKey: task, TeamRun: team, Definition: definition, Current: true, Launches: launches}
@@ -660,7 +644,6 @@ func (g *roleSessionRig) pass(team, task, attempt string, definition dispatch.Wo
 	testwait.Returns(g.t, "the launch to settle", g.m.Wait)
 }
 
-// roleTaskConfirmation confirms each launch of the issue in the issue's own workspace.
 type roleTaskConfirmation struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -1083,7 +1066,6 @@ func (s reuseModelSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	}
 	role, err := s.resolveTaskRole(ctx, c, launch, repo, "")
 	spec := runtime.SpawnSpec{Model: role.def.Model, Backend: runtime.Backend(role.def.Backend), Repository: repo}
-	// As specs.workerSpawnSpec does, a repository role's start records its type, which the session keeps.
 	if !claim.IsBuiltin(c.Role) && launch.Definition.RolePrompt == nil {
 		spec.RoleType = string(role.def.Type)
 	}

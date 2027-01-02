@@ -124,15 +124,10 @@ func readsSoon(q *taskIssueQueue, issue string) bool {
 	return asked || q.issues[issue] != nil
 }
 
-// A child leaves its tree between two tasks of one agent key. The launch of the second task ends the ready worker in
-// the tree the child left (stopTaskIssueElsewhere), and that end lets the process go and keeps the session and the role
-// (supervise letGo): the worker is queued with no process and no recorded end. The next passes start the task in the
-// child's own tree as the task needs (INFRA-9239, the architect's orders A and B on #18515):
-//   - a task of another role starts in a fresh session of its own role. The kept session is compared with the task
-//     (keptSession, taskSessionMismatch), as after a stop on request; before, the worker resumed the old session as
-//     the old role;
-//   - a launch that Dispatch confirmed in the worker's session, whose answer was lost, resumes that session and
-//     records it on the launch. Before, each pass returned at the check that the binding carries Dispatch's session.
+// TestAChildThatLeavesItsTreeBetweenTwoTasksOfOneAgentStartsTheSecondAsItNeeds moves a child out of its tree
+// between two tasks of one agent. The launch of the second task ends the worker in the old tree and keeps its session.
+// A task of another role then starts in a fresh session. A launch that Dispatch confirmed in the kept session, with an
+// answer that never came back, resumes that session.
 func TestAChildThatLeavesItsTreeBetweenTwoTasksOfOneAgentStartsTheSecondAsItNeeds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

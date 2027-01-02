@@ -18,9 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A child's worker that its issue's move took to the new tree, and that then dies, starts again in
-// the new tree: the next pass of the task launch starts one worker there, and the launch check lets it
-// run. The old tree stays open. (From case (a) of the implementer's scratch row 98b69c31.)
+// TestAMovedChildsWorkerThatDiesStartsAgainInItsNewTree lets a worker die that its child's move took to the new tree.
+// The next launch pass starts one worker there, while the old tree stays open.
 func TestAMovedChildsWorkerThatDiesStartsAgainInItsNewTree(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
