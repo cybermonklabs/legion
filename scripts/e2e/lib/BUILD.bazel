@@ -401,6 +401,17 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_github_standin",
+    size = "medium",
+    srcs = ["github-standin.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-standin.test.ts"],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
+)
+
+bun_test(
     name = "bun_test_leftovers",
     size = "small",
     srcs = ["leftovers.test.ts"],
@@ -478,6 +489,16 @@ bun_test(
         "single-node-dispatch-github.ts",
         "//packages/test-fixtures:srcs",
     ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_scripted_model",
+    size = "small",
+    srcs = ["scripted-model.test.ts"],
+    bun_args = ["scripts/e2e/lib/scripted-model.test.ts"],
+    data = ["scripted-model.ts"],
     directory = "",
     script = None,
 )
