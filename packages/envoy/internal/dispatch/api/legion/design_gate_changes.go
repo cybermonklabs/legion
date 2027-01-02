@@ -8,7 +8,6 @@ import (
 	wire "github.com/sjawhar/envoy/dispatchwire/issuechanges"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,9 +32,6 @@ var designGateChanges = visibleDay[designGateChangeV2]{
 		change, err := pgx.RowToStructByPos[designGateChangeV2](row)
 		change.ChangedAt = change.ChangedAt.UTC()
 		return change, err
-	},
-	place: func(change designGateChangeV2) keyset.Place {
-		return keyset.Place{keyset.IntegerValue(change.ChangedAt.UnixMicro()), keyset.IntegerValue(change.ID)}
 	},
 }
 

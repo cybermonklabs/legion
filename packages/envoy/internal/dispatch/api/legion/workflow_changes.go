@@ -8,7 +8,6 @@ import (
 	wire "github.com/sjawhar/envoy/dispatchwire/issuechanges"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -36,9 +35,6 @@ var workflowChanges = visibleDay[workflowChangeV2]{
 		change, err := pgx.RowToStructByPos[workflowChangeV2](row)
 		change.ChangedAt = change.ChangedAt.UTC()
 		return change, err
-	},
-	place: func(change workflowChangeV2) keyset.Place {
-		return keyset.Place{keyset.IntegerValue(change.ChangedAt.UnixMicro()), keyset.TextValue(change.Kind), keyset.TextValue(change.Node)}
 	},
 }
 

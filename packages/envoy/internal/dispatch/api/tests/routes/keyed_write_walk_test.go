@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1285,6 +1286,38 @@ func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 	return change
 }
 
+// An entry of a person's list raises the row of its hour or opens it. The walk sends one write several
+// times, so an hour can end between them, and that is no difference. A second entry is one.
+func TestTheWalkCountsAnEntryOnceOnEitherSideOfAnHour(t *testing.T) {
+	t.Parallel()
+	hour := time.Date(2027, time.January, 2, 12, 0, 0, 0, time.UTC)
+	entriesAt := func(hours ...time.Time) keyedChange {
+		database := storetest.Open(t)
+		reads := &keyedReads{database: database}
+		enter := func(hours ...time.Time) keyedState {
+			for _, at := range hours {
+				if _, err := database.Pool.Exec(t.Context(), `
+					insert into person_node_hours as kept (login, project_key, hour, entries) values ('alice', 'TOUR1', $1, 1)
+					on conflict (login, project_key, hour) do update set entries = kept.entries + 1`, at); err != nil {
+					t.Fatalf("enter a comment of the hour %s: %v", at, err)
+				}
+			}
+			reads.refresh(t)
+			return keyedState{rows: maps.Clone(reads.rows), tables: maps.Clone(reads.digests), reads: reads}
+		}
+		return enter(hour).change(t, enter(hours...))
+	}
+	once, later, twice := entriesAt(hour), entriesAt(hour.Add(time.Hour)), entriesAt(hour, hour.Add(time.Hour))
+	varying := once.variesFrom(later)
+	of := func(change keyedChange) string { return change.tables[keyedHours].compared(keyedHours, varying) }
+	if of(once) != of(later) {
+		t.Errorf("one entry leaves %s in the hour of the entry before it and %s in the next hour, want the same", of(once), of(later))
+	}
+	if of(once) == of(twice) {
+		t.Errorf("one entry and two both leave %s, want a difference", of(once))
+	}
+}
+
 type keyedColumn struct{ table, name string }
 
 var keyedMeasured = []keyedColumn{
@@ -1378,6 +1411,9 @@ const (
 	keyedSlots    = "search_upkeep_window_slots"
 	keyedSlotRows = `(select to_jsonb(s) as written from search_upkeep_window_slots s where s.touched <> 0
 		union all select jsonb_build_object('slots', count(*)) from search_upkeep_window_slots) t`
+	keyedHours    = "person_node_hours"
+	keyedHourRows = `(select jsonb_build_object('login', login, 'project_key', project_key, 'entries', sum(entries)) as written
+		from person_node_hours group by login, project_key) t`
 )
 
 type keyedReads struct {
@@ -1408,6 +1444,8 @@ func (reads *keyedReads) refresh(t *testing.T) {
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows
+		case keyedHours:
+			value, from = "t.written", keyedHourRows
 		}
 		parts = append(parts, "select '"+table+"'::text, coalesce(array_agg(("+value+")::text order by ("+value+")::text), '{}'::text[]) from "+from)
 	}
