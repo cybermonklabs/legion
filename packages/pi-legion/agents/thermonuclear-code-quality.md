@@ -38,7 +38,7 @@ Report a blocking defect that you notice elsewhere, but do not search for one.
   Before each GitHub call, read the largest time in the files of `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, for the owner whose token sends the call (as **GitHub App budget** says), in lower case.
   While that time has not passed, wait in the shell until it, then read that directory again.
   If a file there holds anything other than a whole number of Unix seconds, report its path and text to your caller one time, when you first find it.
-  If an answer starts a wait under **GitHub App budget** in the pod role prompt, follow its wait and resend rules.
+  If an answer starts a wait under **GitHub App budget** in the issue role prompt, follow its wait and resend rules.
   Your caller gives you that section, or the exact path of a file that holds it.
   If `$LEGION_ISSUE` is set and you do not have it, make no GitHub call, and return each GitHub read you need to your caller.
   Give that section or its path with this block in each brief you write that can read GitHub.

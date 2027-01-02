@@ -26,7 +26,7 @@ A pull request review that requests changes only to merged work sends nothing ba
 State and issue records list each wait's id, task, attempt, claim, text and wake time.
 `legion state --json` includes those facts under the issue's `waits`.
 An ordinary reminder does not interrupt a standing wait, and the worker's plugin asks the daemon for no task while the wait stands.
-The same session retains its wait across a daemon restart, pod release and pod update.
+The same session retains its wait across a daemon restart and a suspend of its actor.
 New work, actual session news, the wake time, a fresh session or the run's end ends it.
 
 A declaration replaces the previous declaration on that run.

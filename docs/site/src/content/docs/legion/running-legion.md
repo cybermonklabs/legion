@@ -1111,10 +1111,7 @@ What each part is for:
 - Workflow limits, all optional: `linger_hours` (72),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
-  `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
-  `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
-  absent key is no limit at all and refused unless the runtime is `kubernetes`, the one runtime
-  with pods to replace, `controller_wake_interval_seconds` (3600), and the supervision
+  `controller_wake_interval_seconds` (3600), and the supervision
   budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
   For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
@@ -2144,7 +2141,7 @@ deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
 A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
-outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+outside its actor, where `acp_roles` names the controller. The architect of an issue hears this for an
 agent of the issue, and the controller has no architect. Its key names the agent and the first save
 that failed. An agent causes at most one such alert an hour.
 

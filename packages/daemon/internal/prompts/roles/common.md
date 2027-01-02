@@ -18,8 +18,8 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Restarting CI.**
   Never close and reopen a pull request, or flip it to draft and back, to start its CI again.
-  A pod role reruns a failure the code did not cause as the pod instructions say.
-  A pod role restarts another red run only when all of these hold.
+  An issue role reruns a failure the code did not cause as the issue instructions say.
+  An issue role restarts another red run only when all of these hold.
   The run is still at its first attempt.
   It tested an older base that lacks a fix now on the target branch.
   The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, for a test target, `"$LEGION_REMOTE_TEST" --ref <that commit> --bazel <label>`).
@@ -38,7 +38,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > Before each GitHub call, read the largest time in the files of `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, for the owner whose token sends the call (as **GitHub App budget** says), in lower case.
   > While that time has not passed, wait in the shell until it, then read that directory again.
   > If a file there holds anything other than a whole number of Unix seconds, report its path and text to your caller one time, when you first find it.
-  > If an answer starts a wait under **GitHub App budget** in the pod role prompt, follow its wait and resend rules.
+  > If an answer starts a wait under **GitHub App budget** in the issue role prompt, follow its wait and resend rules.
   > Your caller gives you that section, or the exact path of a file that holds it.
   > If `$LEGION_ISSUE` is set and you do not have it, make no GitHub call, and return each GitHub read you need to your caller.
   > Give that section or its path with this block in each brief you write that can read GitHub.

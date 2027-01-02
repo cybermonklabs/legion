@@ -23,7 +23,7 @@ A defect found after delivery goes into a new task on the same issue.
 
 Agents report their exact attempts and revision evidence in Dispatch.
 They run as [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) or, for supported roles, Claude Code sessions.
-On Kubernetes, the issue's workers run in its pod.
+Under the actors runtime, the issue's workers run in its Agent Substrate actor.
 
 The diagram follows the standard workflow.
 See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a custom plan with a join and separate check tasks.
@@ -34,7 +34,7 @@ flowchart LR
   admission --> architect["Architect<br/>writes the spec"]
   architect --> gate{"You approve<br/>the spec"}
   gate --> planner
-  subgraph pods["Task workers in the issue's Kubernetes pod"]
+  subgraph workers["Task workers in the issue's actor"]
     planner --> implementer
     implementer --> tester
     implementer --> reviewer

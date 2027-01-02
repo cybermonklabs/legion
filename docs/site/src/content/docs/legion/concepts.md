@@ -15,10 +15,10 @@ section can use the words without stopping to explain them.
   and starts and stops the agents that do the work. It keeps its own launch records in Postgres, so a
   restart can recover running work. Workers prepare and push branches for implementation and join tasks.
   The merger merges the pull request assigned to its task under the repository's rules. The architect decides whether to close obsolete pull requests. The daemon opens no pull request.
-- **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
-  runtime each issue runs in one pod of its own, from one published worker image: every agent of
-  the issue runs in that pod, each in Linux namespaces of its own, and talks to the daemon over a
-  connection the pod dials back. A phase worker of Legion's own may run on Claude Code instead, under either
+- **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the actors
+  runtime each issue runs in one Agent Substrate actor of its own, made from the actor template CI
+  wrote for the project: every agent of the issue runs in that actor, each in Linux namespaces of its
+  own, and talks to the daemon over a connection the actor's launcher dials back. A phase worker of Legion's own may run on Claude Code instead, under either
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
@@ -64,7 +64,7 @@ the implement App's write set for implementers, mergers and roles of the issue's
 bundle.
 The issue's repository chooses the default directory, including rename routing.
 The controller's bundle holds read-only tokens for the review App's installations.
-`legion gh`, the `gh` wrapper every pane and pod runs, reads the directory of the owner of the
+`legion gh`, the `gh` wrapper every pane and actor runs, reads the directory of the owner of the
 repository a command names, and `git` reaches the same bundle through a credential helper that
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
 refused there, not merely discouraged. The one exception is a `gh` read the wrapper knows (a
@@ -82,7 +82,7 @@ The controller is the one Legion agent a person talks to directly. By default (`
 operator`) the operator starts it with `legion controller start` in a terminal on their own machine,
 and it runs there as an interactive Oh My Pi session; closing that terminal leaves the project
 without a controller until someone runs the command again.
-Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
+Under `controller: daemon` the daemon launches it and relaunches it when it dies, as an actor in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
@@ -158,10 +158,10 @@ A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
 
-Under Kubernetes, the pod and the role's session have separate lifetimes.
-The daemon keeps an admitted issue's pod between turns and does not release it for idle time.
-A worker can keep its saved session across assignments and pod replacements: a later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
-Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
+Under the actors runtime, the actor and the role's session have separate lifetimes.
+The daemon suspends an issue's actor after 10 quiet minutes, and a wake resumes it with the same processes.
+A worker can keep its saved session across assignments: a later launch can resume the recorded session, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Durable work belongs in pushed commits or Dispatch.
 When a claim is over, it is `queued` and no longer holds its role.
 
 An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
@@ -208,9 +208,9 @@ Use `model` to select a model the deployment lists in `legion.yaml`. A task's mo
 A custom task role can come from a `plan_role` block or the repository's `.legion/roles/<role>.md`.
 A role block comes from the selected plan version. When that version gives no block for a
 custom role, the daemon resolves its repository file from the default branch at launch.
-The daemon puts the pod instructions first and the common instructions last. For `planning`,
+The daemon puts the issue instructions first and the common instructions last. For `planning`,
 `implementation`, `testing` and `review`, it puts Legion's instructions for the type just before
-the role's own text. For `design` and other custom types, the role's own text follows the pod instructions.
+the role's own text. For `design` and other custom types, the role's own text follows the issue instructions.
 See [Guides for your repository](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) for the file format.
 
 `merges="true"` gives a task its own merge. `merges="false"` keeps its output available for another task to deliver.
@@ -343,7 +343,7 @@ A start into `accepting`, `retro` or `merging` for an issue without a live bindi
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
-A wait ends no session: every worker of a waiting issue stays live in the issue's pod and answers
+A wait ends no session: every worker of a waiting issue keeps its session and answers
 questions until the issue closes.
 `legion state` lists an issue that keeps its slot through a `blocked_by` wait under `admission.active`.
 An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.
@@ -424,7 +424,7 @@ goes on.
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
 given, the root moves to `awaiting_person`, holding the row it took at its admission, so the
-project admits its next root only as a slot frees elsewhere. Its architect keeps its pod, reading
+project admits its next root only as a slot frees elsewhere. Its architect keeps its session, reading
 your comments and replies as they arrive.
 Its tree stays live for its children, and `waitingOn` in `legion state` names the question and when the
 wait began. Your act on any ask of the root answers it, whichever ask the wait names: your answer,
@@ -892,7 +892,7 @@ The tree's cleanup deletes the actor of each issue of the tree, and its volume, 
 
 Closing a root from the Dispatch dashboard starts the linger for the whole tree.
 The conversation and work pushed to the issue's branch survive a stop.
-The workspace lives as long as its pod, and the next pod provisions it from that branch.
+The workspace lives as long as its actor.
 Setting a `done` root back to `todo` starts a [next change](#the-next-change) if Dispatch closed it as verified.
 Otherwise Legion runs the tree again as a new generation, starting with the architect.
 
@@ -919,12 +919,12 @@ next change.
 The retro ends when its agent reports, its claim fails, or the issue moves to another run.
 Only a report rates the plan.
 The retro leaves the issue's closed status in place.
-A live retro that has yet to report can stay open indefinitely and keep its agent and pod.
+A live retro that has yet to report can stay open indefinitely and keep its agent and actor.
 `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
 with no retro: Legion hands over each child that waits and closes the rest of the tree.
-A retro that Legion opened itself after the close outlasts that: its agent and its pod stay. When the
+A retro that Legion opened itself after the close outlasts that: its agent and its actor stay. When the
 last such retro of a tree past its linger ends, the tree closes one hour later, so that a finding the
 retro sent at its end still wakes the root architect.
 A retro that is a task of the issue's workflow in Dispatch goes on after the close of its issue, and a

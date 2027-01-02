@@ -152,9 +152,9 @@ The architect can run the checks and record the results at each applicable deliv
 The pull request's **Checks** line gives the `dispatch results` command to read the results.
 See the [rules for results at delivery](/legion/legion/concepts/#the-close).
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
-resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
-a re-admission makes them afresh.
-An issue can keep its pod past verified close while its retro or a previously taken Dispatch production task finishes.
+resumes: its sessions are kept.
+The tree's cleanup deletes each issue's actor and its volume, unless the actor holds work, such as work its workspace has not pushed.
+An issue can keep its actor past verified close while its retro or a previously taken Dispatch production task finishes.
 
 ## Stop, park or rerun
 
