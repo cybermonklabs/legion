@@ -3,11 +3,12 @@
 --
 -- The row of a conversation holds the person's dismissal, with the replies that it leaves out (uncovered), and read_through,
 -- the time up to which they read the replies. For a copied dismissal that is the time of the first post. The release before
--- this one reads and writes the older table, and keeps each single reply that a person read in user_agent_reply_read. It can
--- run beside this one. So each dismissal and its end go to the other side, and a read_through that moves on puts the replies
--- up to it into user_agent_reply_read, under the agent of the conversation, also a reply that a second agent wrote: the
--- release before deletes what it lists under an agent when the person reads that agent's conversations. A trigger writes only
--- a row that differs, which ends the turn from one side to the other. No trigger fires for a key column alone, because the key fill of the release before can still walk both tables.
+-- this one reads and writes the older table, and keeps each single reply that a person read in user_agent_reply_read. It
+-- can run beside this one. So each dismissal and its end go to the other side, and a read_through that moves on puts the
+-- replies up to it into user_agent_reply_read, under the agent of the conversation, also a reply that a second agent
+-- wrote: the release before deletes what it lists under an agent when the person reads that agent's conversations. A
+-- trigger writes only a row that differs, which ends the turn from one side to the other. No trigger fires for a key
+-- column alone, because the key fill of the release before can still walk both tables.
 --
 -- A reply that is stored with a time at or before read_through moves it back, so the reply is unread. That holds for a
 -- comment that the message bridge makes too (dispatch.mirroring), whose dismissal the bridge ends itself.

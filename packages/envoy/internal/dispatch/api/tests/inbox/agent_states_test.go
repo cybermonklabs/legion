@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -191,6 +192,15 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 				t.Errorf("%s reads the unread replies %v in %s, and the access rule passes %v", who, counts, path, unread)
 			}
 		}
+		judgedAgent, readReply := regexp.MustCompile(`^party(_\d+)?$`), regexp.MustCompile(`^(written|own|alike)(_\d+)?$`)
+		ofReply := func(nodes []explaintest.Node, judged, relation int) bool {
+			for at := nodes[judged].Parent; at > relation; at = nodes[at].Parent {
+				if readReply.MatchString(nodes[at].Alias) {
+					return true
+				}
+			}
+			return false
+		}
 		for relation, statements := range map[string][]storetest.RecordedStatement{"marked": sent, "first_post_without_mark": recorder.Matching("first_post_without_mark")} {
 			if len(statements) == 0 {
 				t.Errorf("for %s, no statement holds the relation %s", who, relation)
@@ -205,7 +215,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 						continue
 					}
 					for _, below := range explaintest.Subtree(nodes, at) {
-						if nodes[below].Alias == "party" {
+						if judgedAgent.MatchString(nodes[below].Alias) && !ofReply(nodes, below, at) {
 							agents += nodes[below].Loops
 						}
 					}
