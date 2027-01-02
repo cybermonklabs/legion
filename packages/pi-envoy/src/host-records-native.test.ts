@@ -275,6 +275,63 @@ describe("the servers of each path", () => {
     })
   );
 
+  test(
+    "without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing",
+    inRow(async () => {
+      let { host } = await start("lost-path");
+      const told: number[] = [];
+      for (const label of ["lost-path-relay", "lost-path-again"]) {
+        const journal = host.journal().reopened("all");
+        await host.kill();
+        const answers = [{ envoy_path: "legacy", envoy_path_place: 0 }];
+        ({ host } = await released(label, answers, { journal }));
+        const open = host;
+        await until(
+          "the registration at the listener",
+          rowProbe(() => open.registrations.length > 0)
+        );
+        await settlement(open, open.relay(1, sessionMail(label)));
+        const saved = () => open.journal().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
+        await until(
+          "the number to be saved",
+          rowProbe(() =>
+            JSON.stringify(saved()).includes('"pathAnswer":{"path":"relay","place":0}')
+          )
+        );
+        told.push(open.shown("may be missing").length);
+      }
+      expect(told).toEqual([1, 0]);
+    })
+  );
+
+  test.each(["a start", "a switch"])(
+    "without one, a fork that opens by %s keeps its parent's topics where the sign-in's answer carries a number",
+    async (by) =>
+      inRow(async () => {
+        const numbered = { envoy_path: "legacy", envoy_path_place: 3 };
+        const parent = await released("fork-parent", [numbered, numbered]);
+        await parent.host.follow(TOPIC);
+        await settle();
+        const rows = structuredClone(parent.host.journal().reopened().rows);
+        const fork = new ConfirmedJournal(rows, NEXT_SESSION);
+        let { host } = parent;
+        if (by === "a switch") await host.switchTo(fork, "resume");
+        else {
+          await host.kill();
+          ({ host } = await released("fork", [numbered], { journal: fork }));
+        }
+        await settle();
+        await host.beat();
+        expect(host.listed(TOPIC)).toBe(true);
+        const saved = host
+          .journal()
+          .rows.flatMap((row) => hostRecordsFromEntry(row) ?? [])
+          .map((record) => JSON.stringify(record))
+          .filter((record) => record.includes(NEXT_SESSION));
+        expect(saved.join()).toContain('"pathAnswer":{"path":"relay","place":3}');
+      })()
+  );
+
   test.each(["the next start", "a /resume"])(
     "messages that the agent had no time to read wake it once at %s",
     async (back) =>
@@ -2707,6 +2764,68 @@ describe("a session on the native path whose messages envoy-agent brought before
         session: RECORDED_SESSION,
         taken_over: true,
       });
+    })
+  );
+});
+
+describe("a session whose way back to the relay no move has led", () => {
+  const LOST = "Messages to this session";
+
+  test.each([
+    { first: "native", later: [["legacy", 0]], lines: 1 },
+    { first: "native", later: [["legacy", 1]], lines: 1 },
+    { first: "native", later: [["legacy", 3]], lines: 0 },
+    { first: "native", later: [["legacy", null]], lines: 0 },
+    {
+      first: "native",
+      later: [
+        ["legacy", 3],
+        ["native", 1],
+      ],
+      lines: 1,
+    },
+    {
+      first: "native",
+      later: [
+        ["legacy", 3],
+        ["legacy", 0],
+      ],
+      lines: 0,
+    },
+    { first: "native", later: [["native", 1]], lines: 0 },
+    { first: "legacy", later: [["native", 1]], lines: 1 },
+  ] as const)(
+    "reads $lines times that messages may be missing, where it stood on $first with the number 2 and starts again with $later",
+    async ({ first, later, lines }) => {
+      await inRow(async () => {
+        const on = (path: "native" | "legacy", place: number | null): StandInEnvoy => {
+          const envoy = new StandInEnvoy(path);
+          envoy.place = place;
+          return envoy;
+        };
+        let { host } = await start("path-loss", on(first, 2));
+        for (const [path, place] of later)
+          ({ host } = await startAgain("path-loss-again", host, on(path, place)));
+        await until(
+          "the word about the lost mail",
+          rowProbe(() => host.shown(LOST).length >= lines)
+        );
+        await settle();
+        expect(host.shown(LOST)).toHaveLength(lines);
+      })();
+    }
+  );
+
+  test(
+    "reads it in a running program too",
+    inRow(async () => {
+      const { host, envoy } = await start("path-loss-running");
+      envoy.place = 0;
+      await envoy.moveToRelay();
+      await until(
+        "the word about the lost mail",
+        rowProbe(() => host.shown(LOST).length > 0)
+      );
     })
   );
 });
