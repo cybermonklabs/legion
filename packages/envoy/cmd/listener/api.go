@@ -1264,6 +1264,10 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 	}
 	record.item = &item
+	if takesRelayAnswerKey(item) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.RelayAnswerKeyPrefix, "dedupe_key")
+		return
+	}
 	if err := item.ValidateSend(); err != nil {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return

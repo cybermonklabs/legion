@@ -328,6 +328,7 @@ go_library(
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
+        "relay_answer_ledger.go",
         "relay_answered.go",
         "relay_ci_copy.go",
         "relay_lifecycle.go",
@@ -2545,7 +2546,7 @@ go_test_part(
         ),
         (
             "repeated_delivery",
-            ["TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered"],
+            ["TestTwoPodsRepeatNothingAKilledPodDeliveredAndItsSessionAnswered"],
         ),
         (
             "roll",

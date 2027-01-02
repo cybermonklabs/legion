@@ -136,7 +136,7 @@ func (m *sessionRelays) ackFrame(frame *relayFrame) {
 		held.identity = frame.relay.messageLocked(held.key)
 		m.framesMu.Unlock()
 	}
-	err := frame.acker.Ack()
+	err := ackAnswered(frame.acker)
 	if err == nil {
 		m.acknowledged(held)
 	}

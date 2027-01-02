@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const transcriptIssuedAt = 1798070400000
@@ -291,11 +292,24 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 			if _, ok := transcriptReceived(t, in, held.Held(), "the proxy", transcriptEnd(t)); !ok {
 				return
 			}
-			if _, ok := transcriptRedelivered(t, in, standIn, session, seq, true); !ok {
+			first, ok := transcriptFrame(t, in, standIn, session, transcriptEnd(t))
+			if !ok {
 				return
 			}
+			in.frame("frame", first, true)
+			testwait.Eventually(t, "the relay to take the server's redelivery as answered from the delivery ledger", func() bool {
+				logs, fields := rig.harness.logs.String(), map[string]any{"session_id": session, "stream_seq": float64(seq)}
+				return len(linesIn(logs, relayAnsweredBeforeLine, fields))+len(linesIn(logs, relayAnsweredBeforeUnacked, fields)) > 0
+			})
 			held.Release()
 			awaitAcked(t, rig.consumers, session, seq)
+			copies := 0
+			for len(standIn.frames) > 0 {
+				if frame := <-standIn.frames; frame.seq == seq {
+					copies++
+				}
+			}
+			in.add("the server's redelivery, acknowledged from the delivery ledger, reached the session %d more times", copies)
 		}},
 		{"a stored message that claims to be a notice", func(t *testing.T, in *transcriptInput) {
 			transcriptSilentRedelivery(t, in, "ses_corpus_claimed", func(rig *relayRig, own string) uint64 {

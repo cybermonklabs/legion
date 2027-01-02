@@ -66,11 +66,20 @@ func (r *UnansweredRelay) AnswerAhead(ahead time.Duration) {
 	r.answersAhead = ahead
 }
 
+// ShiftDeliveredTimes passes the stored time in the reply subject of each delivered message of a stream through at,
+// with the message's stream sequence, and leaves each answer about the stream as the server wrote it.
+func (r *UnansweredRelay) ShiftDeliveredTimes(at func(seq uint64, stored time.Time) time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.delivered = at
+}
+
 func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) {
 	r.mu.Lock()
-	at, buckets, ahead := r.shift, r.shiftsBuckets, r.answersAhead
+	at, buckets, ahead, delivered := r.shift, r.shiftsBuckets, r.answersAhead, r.delivered
 	r.mu.Unlock()
-	if at == nil && ahead == 0 {
+	answers := at != nil || ahead != 0
+	if !answers && delivered == nil {
 		return line, payload
 	}
 	if at == nil {
@@ -83,9 +92,14 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 		sizes = 2
 	}
 	if len(fields) == 4+sizes {
-		fields[3] = shiftDelivery(fields[3], at, buckets)
+		fields[3] = shiftDelivery(fields[3], func(seq uint64, stored time.Time) time.Time {
+			if stored = at(stored); delivered != nil {
+				stored = delivered(seq, stored)
+			}
+			return stored
+		}, buckets)
 	}
-	if data := payload[header : len(payload)-2]; isAnswer(data) && (buckets || !namesBucket(data)) {
+	if data := payload[header : len(payload)-2]; answers && isAnswer(data) && (buckets || !namesBucket(data)) {
 		data = shiftAnswer(data, at, ahead)
 		payload = slices.Concat(payload[:header], data, []byte("\r\n"))
 		fields[len(fields)-1] = strconv.Itoa(header + len(data))
@@ -95,7 +109,7 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 
 // shiftDelivery shifts the time in the reply subject of a delivered message. The server reads no time from the
 // acknowledgement that comes back on it.
-func shiftDelivery(reply string, at func(time.Time) time.Time, buckets bool) string {
+func shiftDelivery(reply string, at func(seq uint64, stored time.Time) time.Time, buckets bool) string {
 	tokens := strings.Split(reply, ".")
 	if len(tokens) < 9 || tokens[0] != "$JS" || tokens[1] != "ACK" {
 		return reply
@@ -105,10 +119,11 @@ func shiftDelivery(reply string, at func(time.Time) time.Time, buckets bool) str
 		stream, stored = 4, 9
 	}
 	nanos, err := strconv.ParseInt(tokens[stored], 10, 64)
-	if err != nil || !buckets && strings.HasPrefix(tokens[stream], "KV_") {
+	seq, seqErr := strconv.ParseUint(tokens[stored-2], 10, 64)
+	if err != nil || seqErr != nil || !buckets && strings.HasPrefix(tokens[stream], "KV_") {
 		return reply
 	}
-	tokens[stored] = strconv.FormatInt(at(time.Unix(0, nanos)).UnixNano(), 10)
+	tokens[stored] = strconv.FormatInt(at(seq, time.Unix(0, nanos)).UnixNano(), 10)
 	return strings.Join(tokens, ".")
 }
 

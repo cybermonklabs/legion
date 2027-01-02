@@ -49,6 +49,10 @@ func (j *Joining) Join(kv *KV) {
 	j.kv.Store(kv)
 }
 
+func (j *Joining) KV() *KV {
+	return j.kv.Load()
+}
+
 // Attempt is the Memory's before the join. After it, a pair the Memory still holds a record of is
 // answered from it (Delivered or InFlight), and any other pair is the KV ledger's.
 func (j *Joining) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {

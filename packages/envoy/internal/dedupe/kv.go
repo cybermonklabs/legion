@@ -22,7 +22,6 @@ const (
 type kvRecord struct {
 	State    string      `json:"state"`
 	Boot     string      `json:"boot"`
-	At       int64       `json:"at"`
 	Forwards []kvForward `json:"forwards,omitempty"`
 	Intended []kvForward `json:"intended,omitempty"`
 }
@@ -121,19 +120,24 @@ func (l *KV) Key(dedupeKey, sessionID string) string {
 }
 
 func (l *KV) value(state string, intended ...Forward) []byte {
-	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Intended: kvForwards(intended)})
+	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot, Intended: kvForwards(intended)})
 	return value
 }
 
 // Attempt writes an attempted record for the pair with Create. When the key holds a record it
 // reads it: delivered within DeliveredAge is Delivered; attempted by this boot is InFlight while
 // this process holds the attempt that wrote it (unsettled and younger than TakeoverAfter, or
-// kept and younger than AttemptedAge), and taken over otherwise; attempted by a boot GoneBoot
-// reports gone is taken over at once when that boot can settle nothing more, and Deferred for as
-// long as GoneBoot says it is still settling; attempted by another boot (or a record this build
-// cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older, or cleared, is taken over
-// with Update at its revision, which is Proceed. An attempted record names the forwards intended for the pair, and a take-over
-// answers those of the record it took over as InDoubt. Two Attempts of this process for one pair run one after the other.
+// kept and younger than AttemptedAge, aged on this process's clock from when it made the
+// attempt), and taken over otherwise; attempted by a boot GoneBoot reports gone is taken over at
+// once when that boot can settle nothing more, and Deferred for as long as GoneBoot says it is
+// still settling; attempted by another boot (or a record this build cannot read) younger than
+// TakeoverAfter is Deferred until it reaches that age; anything older, or cleared, is taken over
+// with Update at its revision, which is Proceed. An attempted record names the forwards intended
+// for the pair, and a take-over answers those of the record it took over as InDoubt. A delivered
+// record, another boot's attempt and a record this build cannot read are aged from the server's
+// timestamp of the record's last write (the entry's Created), on this process's clock; a cleared
+// record is taken over at any age. Two Attempts of this process for one pair run one after the
+// other.
 func (l *KV) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	writing := l.claim(pair)
@@ -175,16 +179,13 @@ func (l *KV) attempt(pair Key, key string, intended []Forward) (Attempt, error) 
 }
 
 func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, forwards, inDoubt []Forward, holds bool) {
-	age := l.cfg.Now().Sub(entry.Created())
+	age := l.age(entry)
 	var record kvRecord
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		record = kvRecord{}
 	}
 	switch {
 	case record.State == stateDelivered:
-		if record.At != 0 {
-			age = l.cfg.Now().Sub(time.UnixMilli(record.At))
-		}
 		return Delivered, 0, record.forwards(), nil, deliveredStops(age)
 	case record.State == stateCleared:
 		return Deferred, 0, nil, record.intended(), false
@@ -197,6 +198,10 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 		}
 	}
 	return Deferred, l.cfg.TakeoverAfter - age, nil, record.intended(), age < l.cfg.TakeoverAfter
+}
+
+func (l *KV) age(entry nats.KeyValueEntry) time.Duration {
+	return l.cfg.Now().Sub(entry.Created())
 }
 
 func (l *KV) claim(pair Key) chan struct{} {
@@ -274,7 +279,7 @@ func (l *KV) Record(attempt Attempt, forwards ...Forward) error {
 func (l *KV) recordDelivered(attempt Attempt, forwards []Forward) error {
 	revision, earlier := attempt.revision, []Forward(nil)
 	for range kvAttemptRaces {
-		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: kvForwards(withForward(earlier, forwards...))})
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, Forwards: kvForwards(withForward(earlier, forwards...))})
 		if err != nil {
 			return err
 		}
@@ -317,7 +322,7 @@ func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {
 		if json.Unmarshal(entry.Value(), &record) != nil || record.State != stateDelivered {
 			return nil
 		}
-		record.Forwards, record.At = kvForwards(withForward(record.forwards(), forward)), l.cfg.Now().UnixMilli()
+		record.Forwards = kvForwards(withForward(record.forwards(), forward))
 		value, err := json.Marshal(record)
 		if err != nil {
 			return fmt.Errorf("encode delivery record %s: %w", key, err)
@@ -364,4 +369,55 @@ func (l *KV) Keep(attempt Attempt) {
 		held.kept = true
 		l.held[attempt.pair] = held
 	}
+}
+
+func (l *KV) Answered(dedupeKey, sessionID string) error {
+	key := l.Key(dedupeKey, sessionID)
+	for range kvAttemptRaces {
+		_, err := l.bucket().Create(key, l.value(stateDelivered))
+		if err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record answer %s: %w", key, err)
+		}
+		entry, err := l.bucket().Get(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read delivery record %s: %w", key, err)
+		}
+		var held kvRecord
+		if json.Unmarshal(entry.Value(), &held) != nil {
+			held = kvRecord{}
+		}
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, Forwards: held.Forwards})
+		if err != nil {
+			return fmt.Errorf("encode delivery record %s: %w", key, err)
+		}
+		if _, err = l.bucket().Update(key, value, entry.Revision()); err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record answer %s: %w", key, err)
+		}
+	}
+	return fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
+}
+
+func (l *KV) WasAnswered(dedupeKey, sessionID string) (bool, error) {
+	key := l.Key(dedupeKey, sessionID)
+	entry, err := l.bucket().Get(key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read answer %s: %w", key, err)
+	}
+	var record kvRecord
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		return false, fmt.Errorf("decode answer %s: %w", key, err)
+	}
+	return record.State == stateDelivered && deliveredStops(l.age(entry)), nil
 }

@@ -18,6 +18,7 @@ type unfinishedRig struct {
 	sessionID, receiver string
 	opener              contracts.Envelope
 	openerSeq           uint64
+	answered            []relayedFrame
 }
 
 func newUnfinishedRig(t *testing.T, edge bool, credit int) *unfinishedRig {
@@ -56,9 +57,13 @@ func (r *unfinishedRig) registerAgain(t *testing.T) {
 
 // sendsAllAgain has the relay restart while another pull request waits and a message is unconfirmed,
 // which makes the consumer again: the server then delivers the acknowledged messages above the ack
-// floor again too. It answers the first count frames that the session then receives after its opener.
+// floor again too. First it takes the session's done answers out of the delivery ledger, as the ledger
+// lets them go once they are older than its delivered window, so that the copies reach the relay and the
+// session. It answers the first count frames that the session then receives after its opener.
 func (r *unfinishedRig) sendsAllAgain(t *testing.T, count int) []relayedFrame {
 	t.Helper()
+	forgetAnswers(t, r.relayRig, r.sessionID, r.answered...)
+	r.answered = nil
 	found := sessionConsumerInfo(t, r.harness.client, r.sessionID).Created
 	leavePullWaiting(t, r.harness.client.Conn, r.sessionID)
 	r.registerAgain(t)
@@ -76,6 +81,11 @@ func (r *unfinishedRig) storeOwed(t *testing.T, role, key string) (item contract
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, r.sessionID, key, true)
 	return item, storeOwed(t, r.relayRig, r.sessionID, item, header), receipt
+}
+
+func (r *unfinishedRig) done(frame relayedFrame) {
+	r.session.reply(frame, bus.RelayReplyDone)
+	r.answered = append(r.answered, frame)
 }
 
 type leftOpen struct {
@@ -122,7 +132,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 		r.session.reply(frames[i], bus.RelayReplyReceived)
 	}
 	for _, frame := range again[1:] {
-		r.session.reply(frame, bus.RelayReplyDone)
+		r.done(frame)
 	}
 	return &leftOpen{client: frames[0], unnaked: again[0], settle: func() {
 		t.Helper()
@@ -131,7 +141,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 		r.session.reply(third[len(before)], bus.RelayReplyReceived)
 		r.session.reply(frames[0], bus.RelayReplyNak)
 		r.session.reply(frames[0], bus.RelayReplyReceived)
-		r.session.reply(third[len(before)], bus.RelayReplyDone)
+		r.done(third[len(before)])
 	}}
 }
 

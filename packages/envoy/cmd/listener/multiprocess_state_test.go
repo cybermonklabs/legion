@@ -242,17 +242,17 @@ func mpNextException(t *testing.T, subscription *natsgo.Subscription, recipient 
 	}
 }
 
-// A frame a pod delivered and was killed before it could acknowledge reaches its session at most
-// twice, under its own event id, and the repeat comes inside the hard take-over bound. The
-// active pod relays a message to session S, S answers it, and the pod is SIGKILLed before the
-// acknowledgement reaches the server (the relay swallows it). The standby takes over, restarts
-// S's consumer at its ack floor and is handed that message again: nothing says S took it, since
-// the reply and the acknowledgement rode the one connection that died with the pod, so it is
-// sent once more under the same event id. A restart sends again every frame above the ack floor
-// (cmd/listener/README.md, "When a session can see a message twice"), and here that is this one
-// message; what this row refuses is a second repeat of it and a repeat of anything else.
-func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
-	// Not parallel: the repeat must reach its session within mpHardBound (15 s) of the kill.
+// A frame a pod delivered, which its session answered, and whose acknowledgement died with the
+// pod reaches its session once. The active pod relays a message to session S, S answers it
+// `done`, and the pod is SIGKILLed before the acknowledgement reaches the server (the relay
+// swallows it). The relay wrote S's answer to the machine's delivery ledger before it sent the
+// acknowledgement (sessionRelays.recordAnswer), so the standby, which takes over, restarts S's
+// consumer at its ack floor and is handed that message again, finds the answer there and
+// acknowledges the message instead of relaying it (sessionRelays.answeredBefore). A restart sends
+// again every frame above the ack floor (cmd/listener/README.md, "When a session can see a
+// message twice"); what this row refuses is any repeat of this message.
+func TestTwoPodsRepeatNothingAKilledPodDeliveredAndItsSessionAnswered(t *testing.T) {
+	// Not parallel: the standby must acknowledge the message within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -269,15 +269,28 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
-	serving.requireWithin(t, []mpMessage{m}, mpHardBound, killed)
-	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
-		return serving.framesTo(sessionID) > 2
-	}) {
-		t.Fatalf("%s took more than two frames across the kill", sessionID)
+	ledgerAcks := func() []map[string]any {
+		return linesIn(b.Output.String(), relayAnsweredBeforeLine, map[string]any{"session_id": sessionID})
 	}
-	took := serving.requireAtMostTwice(t, m, "the frame whose acknowledgement died with "+a.instance)
+	mpEventually(t, time.Until(killed.Add(mpHardBound)), b.instance+" to acknowledge from the delivery ledger the frame "+sessionID+" answered, or to hand it over again, within "+mpHardBound.String()+" of the kill", func() bool {
+		return len(ledgerAcks()) > 0 || serving.framesTo(sessionID) > 1
+	})
+	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
+		return serving.framesTo(sessionID) > 1
+	}) {
+		t.Fatalf("%s took %s %d times across the kill", sessionID, m.event, serving.framesTo(sessionID))
+	}
+	acked := ledgerAcks()
+	if len(acked) == 0 {
+		t.Fatalf("%s wrote no %q for %s", b.instance, relayAnsweredBeforeLine, sessionID)
+	}
+	serving.requireOnce(t, []mpMessage{m})
 	serving.requireKnown(t, []mpMessage{m})
-	t.Logf("%s took %s %d times across the kill", sessionID, m.event, took)
+	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(acked[0]["time"]))
+	if err != nil {
+		t.Fatalf("%s's line %v carries no time: %v", b.instance, acked[0], err)
+	}
+	t.Logf("%s acknowledged %s from the delivery ledger %s after the kill: %v", b.instance, m.event, at.Sub(killed).Round(time.Millisecond), acked[0])
 }
 
 // A held frame, then a crash: the active pod sends session S a frame through S's own consumer and

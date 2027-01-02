@@ -122,7 +122,7 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 		t.Fatalf("the consumer over the old end is %+v, %v; want the one created at %s", info, err, made.Created)
 	}
 
-	copies.StoreLaterFrom(seqs[0])
+	copies.StoreLaterFromEverywhere(seqs[0])
 	copies.NameEnd(seqs[0], testnats.PastServerClocks)
 	clk.askAgain(t)
 	again := standIn.receive(t, 4)
@@ -147,7 +147,7 @@ func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *te
 			func(copies *testnats.ThreeCopies, _ []uint64) { copies.NameTrueEnd() }, false},
 		{"new messages come and the stream grew past the position after a loss", true,
 			func(copies *testnats.ThreeCopies, seqs []uint64) {
-				copies.StoreLaterFrom(seqs[1])
+				copies.StoreLaterFromEverywhere(seqs[1])
 				copies.NameTrueEnd()
 			}, true},
 	} {
@@ -233,7 +233,7 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 			clk.awaitQuestionArmed(t)
 			relay()
 			if row.lost {
-				copies.StoreLaterFrom(seqs[1])
+				copies.StoreLaterFromEverywhere(seqs[1])
 			}
 			copies.NameTrueEnd()
 			clk.askAgain(t)
@@ -242,11 +242,13 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 				rig.noneThroughMarker(t, standIn, sessionID)
 				return
 			}
-			again := standIn.receive(t, len(sent))
-			requireFrames(t, again, sent...)
+			again := standIn.receive(t, len(sent)-1)
+			requireFrames(t, again, sent[1:]...)
 			for i, frame := range again {
 				requireFrameGap(t, frame, i == 0)
 			}
+			rig.requireOneLogLine(t, "INFO", relayAnsweredBeforeLine, sessionID, map[string]any{"stream_seq": seqs[0]})
+			rig.noneThroughMarker(t, standIn, sessionID)
 		})
 	}
 }

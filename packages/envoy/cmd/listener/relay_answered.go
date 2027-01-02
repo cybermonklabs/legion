@@ -80,6 +80,11 @@ func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 			return
 		}
 	}
+	m.recordAnswer(frame)
+	m.ackRecorded(frame)
+}
+
+func (m *sessionRelays) ackRecorded(frame *relayFrame) {
 	if m.shownSince(frame) {
 		m.logger.Info("session relay does not acknowledge a message that the host withheld from the session, since it has been shown again; the answer to its last delivery settles it",
 			slog.String("session_id", frame.run.sessionID), slog.Uint64("stream_seq", frame.streamSeq))

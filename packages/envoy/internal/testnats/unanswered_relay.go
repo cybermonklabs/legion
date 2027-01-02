@@ -107,6 +107,7 @@ type UnansweredRelay struct {
 	shift                     func(time.Time) time.Time
 	shiftsBuckets             bool
 	answersAhead              time.Duration
+	delivered                 func(seq uint64, stored time.Time) time.Time
 	overcounts                bool
 	overcounted               int
 }

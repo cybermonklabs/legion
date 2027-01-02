@@ -221,8 +221,16 @@ func (a termAcker) NakWithDelay(delay time.Duration) error {
 	return a.within(func() error { return a.SessionAcker.NakWithDelay(delay) })
 }
 
+func (a termAcker) AckSync() error {
+	return a.within(func() error { return ackAnswered(a.SessionAcker) })
+}
+
+func (a termAcker) holds() bool {
+	return a.bound == nil || a.bound() > 0
+}
+
 func (a termAcker) within(answer func() error) error {
-	if a.bound != nil && a.bound() <= 0 {
+	if !a.holds() {
 		return bus.ErrSessionConsumerBound
 	}
 	return answer()

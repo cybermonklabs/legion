@@ -41,6 +41,7 @@ const (
 	SessionPullDrainWait  = time.Second
 	sessionPullFlushBound = 10 * time.Second
 	sessionPullDrainPoll  = 10 * time.Millisecond
+	sessionAckSyncWait    = 2 * time.Second
 
 	sessionPullUntakenWait     = 50 * time.Millisecond
 	sessionPullUntakenWaitMax  = time.Second
@@ -696,6 +697,9 @@ type sessionAck struct{ msg *nats.Msg }
 
 func (a sessionAck) Ack() error        { return Reconnecting(a.msg.Ack()) }
 func (a sessionAck) InProgress() error { return Reconnecting(a.msg.InProgress()) }
+func (a sessionAck) AckSync() error {
+	return Reconnecting(a.msg.AckSync(nats.AckWait(sessionAckSyncWait)))
+}
 func (a sessionAck) NakWithDelay(delay time.Duration) error {
 	return Reconnecting(a.msg.NakWithDelay(delay))
 }

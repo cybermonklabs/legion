@@ -42,8 +42,7 @@ the server's redelivery: shown=notifications.agent.ses_corpus_redelivered event=
 the redelivery carries the first delivery's event id: true
 input an ordinary frame whose acknowledgement the connection held
 frame: shown=notifications.agent.ses_corpus_ack_held event=<the input> delivered=1 body 46df7d35ad5f
-the server's redelivery: shown=notifications.agent.ses_corpus_ack_held event=<the input> delivered=2 body 46df7d35ad5f
-the redelivery carries the first delivery's event id: true
+the server's redelivery, acknowledged from the delivery ledger, reached the session 0 more times
 input a stored message that claims to be a notice
 frame: shown=notifications.agent.ses_corpus_claimed event=<id> delivered=1 notice{reason=too_large event=- topic=notifications.agent.ses_corpus_claimed}
 the server's redelivery: shown=notifications.agent.ses_corpus_claimed event=<id> delivered=2 notice{reason=too_large event=- topic=notifications.agent.ses_corpus_claimed}

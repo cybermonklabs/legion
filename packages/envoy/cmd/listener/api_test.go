@@ -3251,33 +3251,97 @@ func TestPublishHandler_RejectsReservedDedupeKeyPrefix(t *testing.T) {
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-	for _, topic := range []string{
-		"notifications.team.example-team.reserved-prefix",
-		contracts.RoleTopicPrefix + "reserved-prefix-unheld",
+	for _, prefix := range []string{roleForwardDedupePrefix} {
+		for _, topic := range []string{
+			"notifications.team.example-team.reserved-prefix",
+			contracts.RoleTopicPrefix + "reserved-prefix-unheld",
+		} {
+			t.Run(prefix+topic, func(t *testing.T) {
+				probe, err := client.Conn.SubscribeSync(topic)
+				if err != nil {
+					t.Fatalf("subscribe topic probe: %v", err)
+				}
+				t.Cleanup(func() { _ = probe.Unsubscribe() })
+				if err := client.Conn.Flush(); err != nil {
+					t.Fatalf("flush: %v", err)
+				}
+				recorder := httptest.NewRecorder()
+				publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello","dedupe_key":"`+prefix+`publish.abc"}`)))
+				if recorder.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400; body = %s", recorder.Code, recorder.Body.String())
+				}
+				var response listenerwire.APIError
+				if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+					t.Fatalf("decode 400 body: %v", err)
+				}
+				if response.Error != "dedupe_key must not begin with the reserved prefix "+prefix || len(response.Expected) != 1 || response.Expected[0] != "dedupe_key" {
+					t.Fatalf("400 body = %+v", response)
+				}
+				nothingHeardBefore(t, probe, "the rejected publish")
+			})
+		}
+	}
+}
+
+func TestPublishHandlerTakesACallersKeyThatBeginsWithTheRelayPrefix(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	const topic = "notifications.team.example-team.relay-prefix"
+	probe, err := client.Conn.SubscribeSync(topic)
+	if err != nil {
+		t.Fatalf("subscribe topic probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello","dedupe_key":"`+contracts.RelayAnswerKeyPrefix+`publish.abc"}`)))
+	if recorder.Code/100 != 2 {
+		t.Fatalf("status = %d, want the publish taken: the ledger keys a caller's message under %s, so a key of %s cannot name a relay's answer; body = %s",
+			recorder.Code, contracts.CallerKeyPrefix, contracts.RelayAnswerKeyPrefix, recorder.Body.String())
+	}
+	if _, err := probe.NextMsg(5 * time.Second); err != nil {
+		t.Fatalf("the taken publish did not reach %s: %v", topic, err)
+	}
+}
+
+func TestOnlyAKeyTheLedgerKeepsAsItIsMayNotBeginWithTheRelayPrefix(t *testing.T) {
+	t.Parallel()
+	key := contracts.RelayAnswerKeyPrefix + "stream.1.2"
+	for _, row := range []struct {
+		item    contracts.Envelope
+		refused bool
+	}{
+		{contracts.Envelope{Source: "agent", Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Source: contracts.ProgramSource, Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Source: "github", Topic: "notifications.team.example", DedupeKey: key}, true},
+		{contracts.Envelope{Source: "dispatch", Topic: "notifications.team.example", DedupeKey: key}, true},
 	} {
-		t.Run(topic, func(t *testing.T) {
-			probe, err := client.Conn.SubscribeSync(topic)
-			if err != nil {
-				t.Fatalf("subscribe topic probe: %v", err)
-			}
-			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := client.Conn.Flush(); err != nil {
-				t.Fatalf("flush: %v", err)
-			}
-			recorder := httptest.NewRecorder()
-			publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello","dedupe_key":"`+roleForwardDedupePrefix+`publish.abc"}`)))
-			if recorder.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400; body = %s", recorder.Code, recorder.Body.String())
-			}
-			var response listenerwire.APIError
-			if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
-				t.Fatalf("decode 400 body: %v", err)
-			}
-			if response.Error != "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix || len(response.Expected) != 1 || response.Expected[0] != "dedupe_key" {
-				t.Fatalf("400 body = %+v", response)
-			}
-			nothingHeardBefore(t, probe, "the rejected publish")
-		})
+		if got := takesRelayAnswerKey(row.item); got != row.refused {
+			t.Errorf("source %q with dedupe_key %q: refused %t, want %t: the ledger keys it as %q", row.item.Source, key, got, row.refused, bus.MsgIDKey(row.item).String())
+		}
+	}
+}
+
+func TestAHandOverOfDispatchsUnderARelayKeyIsRefusedNamingItsDedupeKey(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	event := passEvent(passRole)
+	event.DedupeKey = contracts.RelayAnswerKeyPrefix + "stream.1.2"
+	answer := rig.send(t, passOf(t, passDispatch(), event)).require(t, "Dispatch's event under a relay answer's key", http.StatusBadRequest)
+	var named struct {
+		Error    string   `json:"error"`
+		Expected []string `json:"expected"`
+	}
+	if err := json.Unmarshal([]byte(answer.body), &named); err != nil || named.Error != "dedupe_key must not begin with the reserved prefix "+contracts.RelayAnswerKeyPrefix || !slices.Equal(named.Expected, []string{"dedupe_key"}) {
+		t.Fatalf("the hand-over was answered %s (%v), want the refusal of the reserved prefix %s naming dedupe_key: the ledger keeps Dispatch's key as it is", answer.body, err, contracts.RelayAnswerKeyPrefix)
+	}
+	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+		t.Fatalf("the role's kept lane holds %+v, want nothing", kept)
 	}
 }
 

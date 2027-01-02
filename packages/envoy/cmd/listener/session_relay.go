@@ -668,6 +668,7 @@ type relayRun struct {
 	filter            []string
 	unfollowed        bool
 	answered          atomic.Bool
+	ackEnded          chan struct{}
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
 	releaseCalls      func()
@@ -2728,9 +2729,14 @@ func (m *sessionRelays) settleProbe(ctx context.Context, run *relayRun, frame *r
 			return probeSettlement{}
 		}
 	}
+	settle := m.acknowledgeAnswered
+	if frame.write == nil && !m.owesRoleReceipt(frame) {
+		m.recordAnswer(frame)
+		settle = m.ackRecorded
+	}
 	m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
 		if receiptSettled(ctx) {
-			m.acknowledgeAnswered(frame)
+			settle(frame)
 		}
 	})
 	return probeSettlement{goesOn: true, nakUntil: nakUntil}
@@ -3137,7 +3143,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules), held)
 			return readyFrame{}, false
 		}
-		if m.answersRepeat(run, held, raw) {
+		if m.answersRepeat(run, held, raw) || m.answeredBefore(run, held, raw, start, bound) {
 			return readyFrame{}, false
 		}
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
@@ -3388,6 +3394,11 @@ func (m *sessionRelays) handOver(run *relayRun, pull relayHeldPull, reason relay
 	if pull.MayLeaveRequest() {
 		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 	}
+	acksCtx, acksEnd := clock.WithShownTimeout(m.clk(), m.handOverCtx, relayHandOverDoneAcksWait)
+	if !m.awaitDoneAcks(acksCtx, run) {
+		m.logger.Warn(relayHandOverDonesUnacked, slog.String("session_id", sessionID), slog.String("error", context.Cause(acksCtx).Error()))
+	}
+	acksEnd()
 	whole, failed := relayHandOverLines(reason)
 	fields := []slog.Attr{
 		slog.String("session_id", sessionID),
@@ -4175,6 +4186,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		notedAt      time.Time
 		owed         *relayRoleReceipt
 	)
+	var ackAfter, ackEnded chan struct{}
 	if acts {
 		switch reply {
 		case bus.RelayReplyNak:
@@ -4191,6 +4203,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			if !frame.probed {
 				owed = m.receiptInFrameLocked(frame)
 				m.lines.Add()
+				if owed == nil && write == nil {
+					ackAfter, ackEnded = frame.run.ackEnded, make(chan struct{})
+					frame.run.ackEnded = ackEnded
+				}
 			}
 		}
 	}
@@ -4240,8 +4256,14 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				m.acknowledgeAnswered(frame)
 			}()
 		default:
-			m.acknowledgeAnswered(frame)
-			m.lines.Done()
+			go func() {
+				defer m.lines.Done()
+				defer close(ackEnded)
+				if ackAfter != nil {
+					<-ackAfter
+				}
+				m.acknowledgeAnswered(frame)
+			}()
 		}
 	case reply == bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))

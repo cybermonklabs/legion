@@ -74,6 +74,7 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 		queued = receiptDrop{"a queued copy's done", func(c *cellRig) {
 			c.m.framePublished(c.framed(), true)
 			c.reply("F2", bus.RelayReplyDone, nil)
+			c.m.awaitDoneAcks(context.Background(), c.r.run)
 		}}
 		retired  = receiptDrop{"a read of another stream", (*cellRig).retire}
 		withheld = receiptDrop{"a copy the relay withholds", func(c *cellRig) { c.refuse(orderAcker{relay: c.r}) }}

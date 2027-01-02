@@ -15,6 +15,10 @@ const CallerKeyPrefix = "envoy.caller."
 // No publisher writes a dedupe key beginning with this prefix.
 const ProgramKeyPrefix = "envoy.program."
 
+// RelayAnswerKeyPrefix opens the delivery-ledger key of a session's answer to a relayed message.
+// No publisher writes a dedupe key beginning with this prefix.
+const RelayAnswerKeyPrefix = "relay."
+
 // ProgramSource is the source of a message that one of the deployment's programs publishes.
 const ProgramSource = "program"
 

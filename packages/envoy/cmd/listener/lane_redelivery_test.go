@@ -131,9 +131,15 @@ func TestAServerRedeliveryOfALaneMessageKeepsItsWritersEventID(t *testing.T) {
 			r.store(t, lane.subject(t, r.session), lane.form)
 			r.next(t)
 			testwait.Receive(t, "the relay's ack of the first delivery to stand behind the proxy", held.Held())
-			r.untilRedelivered(t)
+			testwait.Eventually(t, "the relay to take the server's redelivery as answered from the delivery ledger", func() bool {
+				logs, fields := r.rig.harness.logs.String(), map[string]any{"session_id": r.session, "stream_seq": float64(r.seq)}
+				return len(linesIn(logs, relayAnsweredBeforeLine, fields))+len(linesIn(logs, relayAnsweredBeforeUnacked, fields)) > 0
+			})
 			held.Release()
 			r.requireShownOnce(t)
+			if len(r.frames) != 1 {
+				t.Fatalf("%s was handed the message at %d %d times after its acknowledgement was lost, want once: the delivery ledger holds its answer", r.session, r.seq, len(r.frames))
+			}
 		})
 	}
 }
