@@ -76,13 +76,18 @@ func (r *unreadRemovalRig) read(reconcile *Reconcile) error {
 
 func (r *unreadRemovalRig) requireUnread(t *testing.T, when string, want bool) {
 	t.Helper()
-	var unread bool
-	if err := r.pool.QueryRow(r.ctx, `select own_claims_unread from pull_request_items where repo = $1 and number = $2`,
-		gadgetsRepo, unreadRemovalNumber).Scan(&unread); err != nil {
+	r.requireMark(t, "own_claims_unread", when, want)
+}
+
+func (r *unreadRemovalRig) requireMark(t *testing.T, mark, when string, want bool) {
+	t.Helper()
+	var set bool
+	if err := r.pool.QueryRow(r.ctx, `select `+mark+` is true from pull_request_items where repo = $1 and number = $2`,
+		gadgetsRepo, unreadRemovalNumber).Scan(&set); err != nil {
 		t.Fatal(err)
 	}
-	if unread != want {
-		t.Fatalf("%s, the retained words are unread: %t, want %t", when, unread, want)
+	if set != want {
+		t.Fatalf("%s, %s of the retained words is %t, want %t", when, mark, set, want)
 	}
 }
 

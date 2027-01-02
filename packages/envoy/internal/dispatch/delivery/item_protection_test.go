@@ -300,12 +300,12 @@ func TestAnItemKeepsTheClaimsOfItsWordsUntilAWholeRead(t *testing.T) {
 			rig.drain(t)
 			rig.requireHidden(t, "after drain", tc.hidden)
 			if tc.presentPull != nil {
-				rig.requireUnread(t, "before the read of a linked citation", true)
+				rig.requireMark(t, "own_words_unread", "before the read of a linked citation", true)
 				reconcile := rig.serve(t, tc.presentPull, nil)
 				if err := rig.read(reconcile); err != nil {
 					t.Fatalf("complete present-word read: %v", err)
 				}
-				rig.requireUnread(t, "after complete present-word read", false)
+				rig.requireMark(t, "own_words_unread", "after complete present-word read", false)
 				rig.requireHidden(t, "after complete present-word read", tc.hiddenAfterRead)
 			}
 		})
