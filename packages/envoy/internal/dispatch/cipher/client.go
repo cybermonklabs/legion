@@ -261,11 +261,21 @@ type brokerMetadata struct {
 	flight singleflight.Group
 }
 
+// Capabilities is ReadCapabilities, or unreadCapabilities for a broker that was never read.
 func (c *Client) Capabilities(ctx context.Context) Capabilities {
-	if served, fresh := c.metadata.fresh(); fresh {
+	if served, read := c.ReadCapabilities(ctx); read {
 		return served
 	}
-	answer, err, _ := c.metadata.flight.Do(metadataPath, func() (any, error) {
+	return unreadCapabilities
+}
+
+// ReadCapabilities is what the broker serves by its last answer, and whether it ever gave one. ctx bounds the wait for a
+// new answer alone: the read goes on without the caller, for the next one.
+func (c *Client) ReadCapabilities(ctx context.Context) (served Capabilities, read bool) {
+	if served, fresh := c.metadata.fresh(); fresh {
+		return served, true
+	}
+	flight := c.metadata.flight.DoChan(metadataPath, func() (any, error) {
 		if served, fresh := c.metadata.fresh(); fresh {
 			return served, nil
 		}
@@ -276,14 +286,18 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		c.metadata.keep(served)
 		return served, nil
 	})
-	if err != nil {
-		if served, read := c.metadata.last(); read {
-			return served
+	select {
+	case answer := <-flight:
+		if answer.Err == nil {
+			return answer.Val.(Capabilities), true
 		}
-		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
-		return unreadCapabilities
+		if served, read = c.metadata.last(); !read {
+			slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(answer.Err)...)
+		}
+		return served, read
+	case <-ctx.Done():
+		return c.metadata.last()
 	}
-	return answer.(Capabilities)
 }
 
 func (d *brokerMetadata) fresh() (served Capabilities, fresh bool) {
