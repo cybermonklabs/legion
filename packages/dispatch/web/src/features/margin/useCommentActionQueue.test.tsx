@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment } from "../../api/types";
 import { leftOpenBy } from "../writes/keyed-write";
 import {
   type CommentActionFailure,

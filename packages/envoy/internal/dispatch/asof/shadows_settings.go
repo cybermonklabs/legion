@@ -77,3 +77,7 @@ func projectsShadow(cut string) string {
 func priorityTuplesShadow(cut string) string {
 	return "select * from public.priority_tuples where at <= " + cut
 }
+
+func graphTuplesShadow(cut string) string {
+	return "select * from public.graph_tuples where at <= " + cut + " and (from_kind = 'priority' or to_kind = 'priority')"
+}

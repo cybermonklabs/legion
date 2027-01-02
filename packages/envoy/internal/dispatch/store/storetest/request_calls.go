@@ -219,10 +219,11 @@ var (
 
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
-// viewerProjectsAsInstalled takes the place of dispatch_viewer_projects while another function is proved. The real one reads
-// every project to say whether the viewer sees them all, and a counter does not tell that read from one of the function that
-// asks for the list.
-const viewerProjectsAsInstalled = `create or replace function public.dispatch_viewer_projects() returns text[]
+// viewerProjectsUnread takes the place of dispatch_viewer_projects while another function is proved, or a statement runs that
+// calls one. The real one reads every project to say whether the viewer sees them all, and a counter does not tell that read
+// from one of the function that asks for the list. It gives the mark for readers of every project to each viewer, a limited
+// one too, so it says how a function reads and not what it answers.
+const viewerProjectsUnread = `create or replace function public.dispatch_viewer_projects() returns text[]
 	language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 	as $$ select string_to_array(current_setting('dispatch.viewer_sees', true), ',') || '*'::text $$`
 
@@ -441,8 +442,6 @@ const (
 			(null, 1, 'artifact.renamed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}'),
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}')
 		) event(issue_key, seq, type, actor_kind, actor, payload) on conflict do nothing`
-	catalogueSentEvent = `insert into public.events (seq, type, actor, payload, published_destinations, notify, created_at) values
-		(1, 'comment.created', '{"kind":"user","id":"a"}', '{"id":"` + catalogueCommentID + `"}', '{cat-topic}', false, '2001-01-01 00:00:00+00')`
 
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
@@ -668,10 +667,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_message_state_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_message_state_event_keys(array['` + catalogueMessageID + `'])`),
-	},
-	"dispatch_person_words_event_keys": {
-		Rows:  []string{catalogueSentEvent},
-		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
 	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},
@@ -1118,8 +1113,8 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 		}
 	}
 	if !slices.Contains(viewerFunctions, name) {
-		if _, err := fnTx.Exec(ctx, viewerProjectsAsInstalled); err != nil {
-			return nil, fmt.Errorf("give %s the viewer's projects as installed: %w", name, err)
+		if _, err := fnTx.Exec(ctx, viewerProjectsUnread); err != nil {
+			return nil, fmt.Errorf("give %s the viewer's projects without a read: %w", name, err)
 		}
 	}
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {

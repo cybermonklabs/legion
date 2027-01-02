@@ -1,5 +1,5 @@
+import type { Actor, ArtifactWithTrees } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
-import type { Actor, ArtifactWithTrees } from "../../../web/src/api/types";
 import {
   answers,
   type Endpoint,
