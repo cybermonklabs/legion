@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -18,21 +17,14 @@ func TestTheSearchsPoolsAndBoundsKeepTheAnswerOfEachStandInRow(t *testing.T) {
 		}
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			live, err := Parse(test.live)
-			if err != nil {
-				t.Fatalf("parse the live document: %v", err)
-			}
+			live := recorded(t, test.live)
 			for block, path := range blockPaths(live) {
 				if slices.Contains(test.outside, path) {
 					block.Attrs.carried = carriedAttrs{"outside": "a browser's value"}
 				}
 			}
-			unstamped, err := parseUnstamped(test.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatalf("parse the upload: %v", err)
-			}
-			compared := asReadBack(live)
-			comparedNext := asReadBack(unstamped)
+			unstamped := recordedWithoutIDs(t, test.upload)
+			compared, comparedNext := StripAnchorMarks(live), StripAnchorMarks(unstamped)
 			written := writtenBlockIDs(unstamped)
 			if failure, _ := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
 				t.Errorf("the search's pools and bounds change its answer: %s", failure)
@@ -44,23 +36,14 @@ func TestTheSearchsPoolsAndBoundsKeepTheAnswerOfEachStandInRow(t *testing.T) {
 //nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestTheStandInsOfAnUploadGrowWithTheBlocksAMovePassesNotTheirSquare(t *testing.T) {
 	allocated := func(moved int) uint64 {
-		var liveText, nextText strings.Builder
-		liveText.WriteString("Same words.\n\nSame words.\n\n")
-		nextText.WriteString("Same words.\n\nMoved words.\n\nSame words.\n\n")
+		same, past := paragraph("Same words."), paragraph("Moved words.")
+		live, next := synthDoc(same, same), synthDoc(same, past, same)
 		for at := range moved {
-			fmt.Fprintf(&liveText, "Unique words %d.\n\n", at)
-			fmt.Fprintf(&nextText, "Unique words %d.\n\n", at)
+			unique := paragraph(fmt.Sprintf("Unique words %d.", at))
+			live.Children, next.Children = append(live.Children, unique), append(next.Children, unique)
 		}
-		liveText.WriteString("Moved words.\n\nSame words.\n\nSame words.\n")
-		nextText.WriteString("Same words.\n\nSame words.\n")
-		live, err := Parse(liveText.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, err := parseUnstamped(nextText.String(), NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
+		live, next = cloneNode(synthDoc(append(live.Children, past, same, same)...)), cloneNode(synthDoc(append(next.Children, same, same)...))
+		EnsureBlockIDs(live)
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)

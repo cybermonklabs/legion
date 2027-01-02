@@ -6,27 +6,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
 
-func tableOf(t *testing.T, rows, columns int) *Node {
-	t.Helper()
-	var markdown strings.Builder
-	markdown.WriteString("Intro.\n\n" + strings.Repeat("| head ", columns) + "|\n" + strings.Repeat("| --- ", columns) + "|\n")
-	for row := range rows {
-		for column := range columns {
-			fmt.Fprintf(&markdown, "| r%dc%d **bold** `code` ", row, column)
+func tableOf(rows, columns int) *Node {
+	drawn := make([][][]*Node, 1+rows)
+	for column := range columns {
+		drawn[0] = append(drawn[0], runs("head"))
+		for row := range rows {
+			drawn[1+row] = append(drawn[1+row], joinedRuns(" ", runs(fmt.Sprintf("r%dc%d", row, column)), runs("bold", strongMark()), runs("code", codeMark())))
 		}
-		markdown.WriteString("|\n")
 	}
-	markdown.WriteString("\nAfter.\n")
-	tree, err := Parse(markdown.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := synthDoc(paragraph("Intro."), tableOfRuns(drawn...), paragraph("After."))
+	EnsureBlockIDs(tree)
 	return tree
 }
 
@@ -66,7 +60,7 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
+	runs := blockRuns(before.Node().Children, edited.Children)
 	from := UpdateWork()
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		_, err := UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
@@ -81,11 +75,7 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 
 //nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
 func TestAWriteAnswersNoTreeThatHoldsBlocksReadUnderOtherRules(t *testing.T) {
-	tree, err := ParseWithBlockIDs("First.\n\nSecond.\n", counterBlockIDs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+	doc, fragment := writeTree(t, recordedWithIDs(t, "First.\n\nSecond.\n", counterBlockIDs()), crdt.WithClientID(1))
 	before, err := ReadUnshared(fragment)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +93,7 @@ func TestAWriteAnswersNoTreeThatHoldsBlocksReadUnderOtherRules(t *testing.T) {
 	useTestBlockSchema(t, older)
 
 	var written ValidDocument
-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
+	runs := blockRuns(before.Node().Children, edited.Children)
 	if err := doc.TransactE(func(txn *crdt.Transaction) (err error) {
 		written, err = UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
 		return err
@@ -122,7 +112,7 @@ func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
 	for name, harm := range harmedParagraphs {
 		for _, columns := range []int{2, 8} {
 			listed := func(rows int) uint64 {
-				tree := tableOf(t, rows, columns)
+				tree := tableOf(rows, columns)
 				doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
 				harm(t, doc, fragment, tree, 1, 1, 0, 0)
 				return childrenListedBy(t, doc, fragment, func(doc *Node) {
@@ -142,10 +132,12 @@ func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
 func TestAnEditOfOneBlockListsNothingInTheOthers(t *testing.T) {
 	for name, harm := range harmedParagraphs {
 		listed := func(items int) uint64 {
-			tree, err := Parse("Intro.\n\n" + strings.Repeat("- an item\n", items) + "\nAfter.\n")
-			if err != nil {
-				t.Fatal(err)
+			list := bulletList(false)
+			for range items {
+				list.Children = append(list.Children, listItem(false, paragraph("an item")))
 			}
+			tree := synthDoc(paragraph("Intro."), list, paragraph("After."))
+			EnsureBlockIDs(tree)
 			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
 			harm(t, doc, fragment, tree, 0)
 			return childrenListedBy(t, doc, fragment, func(doc *Node) {

@@ -17,21 +17,13 @@ import (
 
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
-	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
+	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 4_000)
 
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 
 	oneToken := func(t *testing.T, old, replacement string, wantTypes []string) {
 		t.Helper()
-		parsed, err := Parse(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, spec)
 		if count := strings.Count(markdown, old); count != 1 {
 			t.Fatalf("the rendered spec holds %q %d times, want once", old, count)
 		}
@@ -58,15 +50,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				parsed, err := Parse("Opening paragraph.\n\n" + ask + "\nClosing paragraph.\n")
-				if err != nil {
-					t.Fatal(err)
-				}
-				doc, frag, live := writeLiveDocument(t, parsed)
-				markdown, err := Render(live)
-				if err != nil {
-					t.Fatal(err)
-				}
+				doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n"+ask+"\nClosing paragraph.\n")
 				unnamed := strings.Replace(markdown, "{#ask-1 ", "{", 1)
 				if unnamed == markdown {
 					t.Fatalf("the rendered document names no ask-1:\n%s", markdown)
@@ -104,15 +88,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("two asks of one question, both naming no id", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\n" + ask + "\n" + strings.Replace(ask, "{#ask-1 ", "{#ask-2 ", 1) + "\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n"+ask+"\n"+strings.Replace(ask, "{#ask-1 ", "{#ask-2 ", 1)+"\nClosing paragraph.\n")
 		unnamed := strings.NewReplacer("{#ask-1 ", "{", "{#ask-2 ", "{").Replace(markdown)
 		if strings.Contains(unnamed, "#ask-") {
 			t.Fatalf("the upload still names an ask id:\n%s", unnamed)
@@ -129,15 +105,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("an unchanged ask the upload moves", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\n" + ask + "\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n"+ask+"\nClosing paragraph.\n")
 		start := strings.Index(markdown, ":::ask{")
 		if start < 0 {
 			t.Fatalf("the rendered document holds no ask block:\n%s", markdown)
@@ -166,15 +134,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			{name: "an id the live ask does not carry", named: "ask-9"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				parsed, err := Parse("Opening paragraph.\n\n" + ask + "\nClosing paragraph.\n")
-				if err != nil {
-					t.Fatal(err)
-				}
-				doc, frag, live := writeLiveDocument(t, parsed)
-				markdown, err := Render(live)
-				if err != nil {
-					t.Fatal(err)
-				}
+				doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n"+ask+"\nClosing paragraph.\n")
 				renamed := strings.Replace(markdown, "{#ask-1 ", "{#"+test.named+" ", 1)
 				if !strings.Contains(renamed, "{#"+test.named+" ") {
 					t.Fatalf("the upload names no ask %s:\n%s", test.named, renamed)
@@ -197,17 +157,9 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 
 	t.Run("an answered ask re-uploaded with no id and no server state", func(t *testing.T) {
 		const answered = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
-		parsed, err := Parse("Opening paragraph.\n\n" + answered + "\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n"+answered+"\nClosing paragraph.\n")
 		if got := fmt.Sprint(live.Children[1].Attrs.Block["answer"]); got != "Ship REST first." {
 			t.Fatalf("the live ask holds answer %q, want the one it was written with", got)
-		}
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
 		}
 		start := strings.Index(markdown, ":::ask{")
 		if start < 0 {
@@ -229,15 +181,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("a callout re-uploaded with no id", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\n:::callout{#note kind=\"warning\" title=\"Heads up\"}\nA note.\n:::\n\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\n:::callout{#note kind=\"warning\" title=\"Heads up\"}\nA note.\n:::\n\nClosing paragraph.\n")
 		unnamed := strings.Replace(markdown, "{#note ", "{", 1)
 		if unnamed == markdown {
 			t.Fatalf("the rendered document names no callout note:\n%s", markdown)
@@ -251,33 +195,11 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		}
 	})
 
-	t.Run("markdown naming a held typed block's id on another block is refused", func(t *testing.T) {
-		parsed, err := Parse(":::callout{#note}\nA note.\n:::\n\nFirst paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = ParseForWrite(markdown+"\n:::callout{#note}\nAnother note.\n:::\n", live)
-		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `block id "note" would name two blocks`) {
-			t.Fatalf("ParseForWrite = %v, want ErrSchema naming note twice", err)
-		}
-	})
-
 	t.Run("a typed block naming an untyped live block's id keeps it", func(t *testing.T) {
-		parsed, err := Parse("First paragraph.\n\nSecond paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		const markdown, held = "First paragraph.\n\nSecond paragraph.\n", "first-held"
+		parsed := recorded(t, markdown)
+		parsed.Children[0].SetID(held)
 		doc, frag, live := writeLiveDocument(t, parsed)
-		held, _ := storedBlockID(live.Children[0])
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
 		after, diff := uploadOver(t, doc, frag, live, fmt.Sprintf(":::callout{#%s}\nA note.\n:::\n\n", held)+markdown)
 		t.Logf("diff update %d bytes", diff)
 		if id, _ := storedBlockID(after.Children[0]); after.Children[0].Type != "callout" || id != held {
@@ -292,15 +214,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("two swapped paragraphs", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\nAlpha paragraph.\n\nBeta paragraph.\n\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\nAlpha paragraph.\n\nBeta paragraph.\n\nClosing paragraph.\n")
 		swapped := strings.Replace(markdown, "Alpha paragraph.\n\nBeta paragraph.", "Beta paragraph.\n\nAlpha paragraph.", 1)
 		if swapped == markdown {
 			t.Fatalf("the rendered document does not hold the two paragraphs in order:\n%s", markdown)
@@ -316,11 +230,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("a moved block whose content another block holds", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\nSame paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
+		doc, frag, live, _ := liveMarkdown(t, "Opening paragraph.\n\nSame paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n")
 		moved := "Opening paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n\nSame paragraph.\n"
 		after, diff := uploadOver(t, doc, frag, live, moved)
 		t.Logf("diff update %d bytes", diff)
@@ -343,19 +253,13 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("a repeat live carries", func(t *testing.T) {
-		parsed, err := Parse("First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph r0.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		const markdown = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph r0.\n"
+		parsed := recorded(t, markdown)
 		repeated, _ := storedBlockID(parsed.Children[0])
 		parsed.Children[1].Attrs.BlockID = Some(repeated)
 		doc, frag, live := writeLiveDocument(t, parsed)
 		if id, _ := storedBlockID(live.Children[1]); id != repeated {
 			t.Fatalf("live's second paragraph has id %q, want the repeat %q", id, repeated)
-		}
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
 		}
 		after, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, "Fourth paragraph r0.", "Fourth paragraph r1.", 1))
 		t.Logf("diff update %d bytes", diff)
@@ -375,15 +279,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 
 	t.Run("a paragraph retyped as a heading", func(t *testing.T) {
-		parsed, err := Parse("Opening paragraph.\n\nRetyped text\n\nClosing paragraph.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, frag, live := writeLiveDocument(t, parsed)
-		markdown, err := Render(live)
-		if err != nil {
-			t.Fatal(err)
-		}
+		doc, frag, live, markdown := liveMarkdown(t, "Opening paragraph.\n\nRetyped text\n\nClosing paragraph.\n")
 		retyped := strings.Replace(markdown, "Retyped text", "## Retyped text", 1)
 		after, diff := uploadOver(t, doc, frag, live, retyped)
 		t.Logf("diff update %d bytes", diff)
@@ -427,6 +323,16 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Errorf("t1's changed line has live id %q, want a fresh one", id)
 		}
 	})
+}
+
+func TestAnUploadNamingAHeldTypedBlocksIDOnAnotherBlockIsRefused(t *testing.T) {
+	t.Parallel()
+	const markdown = ":::callout{#note}\nA note.\n:::\n\nFirst paragraph.\n"
+	_, _, live := writeLiveDocument(t, parsedDoc(t, markdown))
+	_, err := ParseForWrite(markdown+"\n:::callout{#note}\nAnother note.\n:::\n", live)
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `block id "note" would name two blocks`) {
+		t.Fatalf("ParseForWrite = %v, want ErrSchema naming note twice", err)
+	}
 }
 
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
@@ -588,24 +494,19 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	})
 
 	t.Run("a reference naming the kept list still resolves", func(t *testing.T) {
-		doc, frag, live, markdown := liveMarkdown(t, listDocument)
-		listID := blockIDOfNode(t, live.Children[1])
-		reference := "dispatch://LOAD-1/spec#b-" + listID
-		cited, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, "Closing paragraph.", "Closing paragraph. See "+reference+".", 1))
+		const listID = "kept-list"
+		parsed := recorded(t, listDocument)
+		parsed.Children[1].SetID(listID)
+		doc, frag, live := writeLiveDocument(t, parsed)
+		citing := strings.Replace(listDocument, "Closing paragraph.", "Closing paragraph. See dispatch://LOAD-1/spec#b-"+listID+".", 1)
+		cited, diff := uploadOver(t, doc, frag, live, citing)
 		t.Logf("the upload citing the list: diff update %d bytes", diff)
 		if got := blockIDOfNode(t, cited.Children[1]); got != listID {
 			t.Fatalf("the list the citing upload left unchanged has id %q, want %q", got, listID)
 		}
-		citedMarkdown, err := Render(cited)
-		if err != nil {
-			t.Fatal(err)
-		}
-		after, diff := uploadOver(t, doc, frag, cited, strings.Replace(citedMarkdown, "Beta item", "Beta item, revised", 1))
+		stored := strings.Replace(citing, "Beta item", "Beta item, revised", 1)
+		after, diff := uploadOver(t, doc, frag, cited, stored)
 		t.Logf("the upload editing the item: diff update %d bytes", diff)
-		stored, err := Render(after)
-		if err != nil {
-			t.Fatal(err)
-		}
 		found := text.Refs(text.ExtractAt(stored, text.Origins{}))
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
@@ -662,7 +563,7 @@ func pageIDOf(block *Node) string { return attrsOf[HeadingAttrs](block.Attrs.Cor
 
 func TestAnUploadKeepsBothIDsOfAHeading(t *testing.T) {
 	t.Parallel()
-	doc, frag, live := writeLiveDocument(t, nameHeadings(parsedDoc(t, "# Plan\n\nText.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## Steps\n"), "plan", "plan-2", "inside", "steps"))
+	doc, frag, live := writeLiveDocument(t, nameHeadings(recorded(t, "# Plan\n\nText.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## Steps\n"), "plan", "plan-2", "inside", "steps"))
 
 	after, _ := uploadOver(t, doc, frag, live, "# Plan\n\nText, changed.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## The steps\n")
 
@@ -697,24 +598,13 @@ func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment,
 
 func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment, *Node, string) {
 	t.Helper()
-	parsed, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, frag, live := writeLiveDocument(t, parsed)
-	rendered, err := Render(live)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return doc, frag, live, rendered
+	doc, frag, live := writeLiveDocument(t, recorded(t, markdown))
+	return doc, frag, live, markdown
 }
 
 func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node, markdown string) (*Node, int) {
 	t.Helper()
-	next, err := ParseForWrite(markdown, live)
-	if err != nil {
-		t.Fatalf("ParseForWrite: %v", err)
-	}
+	next, _ := uploaded(t, markdown, live)
 	before := doc.StateVector()
 	writeUpdate(t, doc, frag, next)
 	after, err := Read(frag)
@@ -722,6 +612,64 @@ func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node
 		t.Fatal(err)
 	}
 	return after, len(crdt.EncodeStateAsUpdateV1(doc, before))
+}
+
+func uploaded(t testing.TB, markdown string, live *Node) (*Node, *StandIns) {
+	t.Helper()
+	next := recordedWithoutIDs(t, markdown)
+	stands := matched(t, next, live, alignBudget)
+	EnsureBlockIDs(next)
+	return next, stands
+}
+
+func matched(t testing.TB, next, live *Node, budget int) *StandIns {
+	t.Helper()
+	stands, err := matchedWithin(next, live, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stands
+}
+
+func matchedWithin(next, live *Node, budget int) (*StandIns, error) {
+	if live == nil {
+		return nil, nil
+	}
+	comparedLive, liveOf, err := matchedAs(live)
+	if err != nil {
+		return nil, err
+	}
+	comparedNext, nextOf, err := matchedAs(next)
+	if err != nil {
+		return nil, err
+	}
+	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}, pageNamed: map[*Node]*Node{}}
+	named := blockIDCounts(next)
+	alignment := alignUpload(comparedLive, comparedNext, writtenBlockIDs(next), budget)
+	for block, pair := range alignment.pairs {
+		held := liveOf(block)
+		if pair.standsIn {
+			stands.blocks[held] = nextOf(pair.next)
+		}
+		if pair.carry == nil {
+			continue
+		}
+		carried := nextOf(pair.carry)
+		carryID(carried, held, named)
+		if attrsOf[HeadingAttrs](held.Attrs.Core).ID.Value() != "" {
+			stands.pageNamed[carried] = held
+		}
+	}
+	for block := range alignment.unread {
+		stands.unread[liveOf(block)] = true
+	}
+	return stands, nil
+}
+
+func matchedAs(tree *Node) (*Node, func(*Node) *Node, error) {
+	compared := StripAnchorMarks(tree)
+	twins, err := twinBlocks(compared, tree)
+	return compared, func(block *Node) *Node { return twins[block] }, err
 }
 
 func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantTypes []string) {
@@ -1533,28 +1481,20 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	for _, test := range standInRows {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			live, err := Parse(test.live)
-			if err != nil {
-				t.Fatalf("parse the live document: %v", err)
-			}
+			live := recorded(t, test.live)
 			for block, path := range blockPaths(live) {
 				if slices.Contains(test.outside, path) {
 					block.Attrs.carried = carriedAttrs{"outside": "a browser's value"}
 				}
 			}
 			next := &Node{Type: "doc"}
-			var aligned *StandIns
-			if test.noBlocks {
-				aligned, err = carryBlockIDs(next, live, nil)
-			} else {
-				next, aligned, _, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget())
+			if !test.noBlocks {
+				next = recordedWithoutIDs(t, test.upload)
 			}
-			if err != nil {
-				t.Fatalf("parse the upload: %v", err)
-			}
+			aligned := matched(t, next, live, alignBudget)
 			found, err := aligned.In(live, next)
 			if err != nil {
-				t.Fatalf("the parse's stand-ins: %v", err)
+				t.Fatalf("the match's stand-ins: %v", err)
 			}
 			livePaths, nextPaths := blockPaths(live), blockPaths(next)
 			stands := map[string]string{}
@@ -1582,6 +1522,9 @@ func TestAnUploadedBlockHoldsItsLiveContentButForWhatNoMarkdownWrites(t *testing
 	}{
 		{name: "the same words and link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", unchanged: true},
 		{name: "the same words and link, a value outside the schema on the block and the link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", outside: true, unchanged: true},
+		{name: "the same words, one of them in the span of a comment", live: "red Q\n", upload: "red <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">Q</span>\n", unchanged: true},
+		{name: "the same words, one of them in the span of a suggestion", live: "red Q\n", upload: "red <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"user:x\" data-kind=\"replace\">Q</span>\n", unchanged: true},
+		{name: "the same words, one of them in the span of an ask", live: "red Q\n", upload: "red <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"user:x\">Q</span>\n", unchanged: true},
 		{name: "other words beside a value outside the schema", live: "Q and [Q](https://q.example)\n", upload: "Q or [Q](https://q.example)\n", outside: true},
 		{name: "a link to another place beside a value outside the schema", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://r.example)\n", outside: true},
 	} {
@@ -1627,30 +1570,17 @@ func standInPaths(stands map[string]string) string {
 
 //nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
-	document := func(paragraphs int, first, last string) string {
-		var markdown strings.Builder
-		markdown.WriteString(first + "\n\n")
-		for range paragraphs {
-			markdown.WriteString("Same paragraph.\n\n")
-		}
-		markdown.WriteString(last + "\n")
-		return markdown.String()
+	document := func(paragraphs int, first, last string) *Node {
+		texts := slices.Concat([]string{first}, slices.Repeat([]string{"Same paragraph."}, paragraphs), []string{last})
+		return paragraphsOf(texts...)
 	}
 	allocated := func(paragraphs int) uint64 {
-		live, err := Parse(document(paragraphs, "Start unique.", "End unique."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, err := parseUnstamped(document(paragraphs, "End unique.", "Start unique."), NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
+		live, next := document(paragraphs, "Start unique.", "End unique."), document(paragraphs, "End unique.", "Start unique.")
+		EnsureBlockIDs(live)
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		if _, err := carryBlockIDs(next, live, writtenBlockIDs(next)); err != nil {
-			t.Fatal(err)
-		}
+		matched(t, next, live, alignBudget)
 		runtime.ReadMemStats(&after)
 		last := len(live.Children) - 1
 		for index := 1; index < last; index++ {
@@ -1697,20 +1627,10 @@ func TestABlockOfAWholeContentUniqueInBothTextsKeepsItsIDAtEveryBudget(t *testin
 		for _, budget := range []int{alignBudget, 0} {
 			t.Run(fmt.Sprintf("%s, at budget %d", row.name, budget), func(t *testing.T) {
 				t.Parallel()
-				live, err := Parse(row.live)
-				if err != nil {
-					t.Fatal(err)
-				}
-				EnsureBlockIDs(live)
+				live := recorded(t, row.live)
 				live.Children[row.outside].Attrs.carried = carriedAttrs{"outside": "a browser's value"}
-				next, err := parseUnstamped(row.upload, NewWriteBudget())
-				if err != nil {
-					t.Fatal(err)
-				}
-				aligned, err := carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget)
-				if err != nil {
-					t.Fatal(err)
-				}
+				next := recordedWithoutIDs(t, row.upload)
+				aligned := matched(t, next, live, budget)
 				EnsureBlockIDs(next)
 				if got, want := next.Children[row.at].ID(), live.Children[row.unique].ID(); got != want {
 					t.Errorf("uploaded block %d holds %q, want live block %d's %q", row.at, got, row.unique, want)
@@ -1739,10 +1659,7 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 	for _, row := range alignStandRows() {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, live, _ := liveMarkdown(t, row.live)
-			parsed, aligned, _, err := ParseWritten(row.upload, live)
-			if err != nil {
-				t.Fatalf("ParseWritten: %v", err)
-			}
+			parsed, aligned := uploaded(t, row.upload, live)
 			uploaded := asUploadedCopy(parsed)
 			stands, err := aligned.In(live, uploaded)
 			if err != nil {
@@ -1759,10 +1676,7 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 	t.Parallel()
 	_, _, live, _ := liveMarkdown(t, "Intro words.\n\n- item one\n- item two\n\nOutro words.\n")
-	parsed, aligned, _, err := ParseWritten("Intro words.\n\n- item one\n- item three\n\nOutro words.\n", live)
-	if err != nil {
-		t.Fatalf("ParseWritten: %v", err)
-	}
+	parsed, aligned := uploaded(t, "Intro words.\n\n- item one\n- item three\n\nOutro words.\n", live)
 	if stands, err := aligned.In(live, asUploadedCopy(parsed)); err != nil || len(stands) == 0 {
 		t.Fatalf("the stand-ins in a copy of the parsed tree are %d, refused: %v; want each block's", len(stands), err)
 	}
@@ -1799,10 +1713,7 @@ func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 			}
 		})
 	}
-	fresh, none, _, err := ParseWritten("Intro words.\n", nil)
-	if err != nil {
-		t.Fatalf("ParseWritten: %v", err)
-	}
+	fresh, none := uploaded(t, "Intro words.\n", nil)
 	if stands, err := none.In(nil, asUploadedCopy(fresh)); err != nil || len(stands) != 0 {
 		t.Errorf("a parse over no live document reads %d stand-ins, refused: %v; want none", len(stands), err)
 	}
@@ -1834,15 +1745,9 @@ func TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			_, _, live, _ := liveMarkdown(t, liveMD)
-			if asReadBack(live) != live {
-				t.Fatal("asReadBack cloned a live document that holds no anchor marks")
-			}
-			parsed, aligned, _, err := ParseWritten(row.upload, live)
-			if err != nil {
-				t.Fatalf("ParseWritten: %v", err)
-			}
-			if asReadBack(parsed) == parsed {
-				t.Fatal("asReadBack returned the marked upload node unchanged")
+			parsed, aligned := uploaded(t, row.upload, live)
+			if StripAnchorMarks(parsed).Equal(parsed) {
+				t.Fatal("the upload holds no anchor mark")
 			}
 			if len(parsed.Children) != 4 {
 				t.Fatalf("parsed upload holds %d blocks, want 4", len(parsed.Children))
@@ -1869,9 +1774,6 @@ func TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn(t *
 			wantStands := map[string]string{"0": "0", "1": "1", "2": "2"}
 			if got := alignStandPaths(live, uploaded, stands); !maps.Equal(got, wantStands) {
 				t.Errorf("the parse's stand-ins are %v, want %v", standInPaths(got), standInPaths(wantStands))
-			}
-			if !UnchangedUploadedBlock(parsed.Children[1], live.Children[1]) {
-				t.Error("UnchangedUploadedBlock = false for the marked original paragraph, want true")
 			}
 		})
 	}

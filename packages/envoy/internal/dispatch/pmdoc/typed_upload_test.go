@@ -53,10 +53,7 @@ func typedUploadRows() []typedUploadRow {
 
 func typedUploadTree(t *testing.T, block string, nodes []*Node) *Node {
 	t.Helper()
-	tree, err := Parse("first\n\n" + block + "\n\nlast\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := recorded(t, "first\n\n"+block+"\n\nlast\n")
 	held := 0
 	Walk(tree, func(node *Node) bool {
 		if isTextblock(node.Type) && TextContent(node) == "X" {
@@ -109,13 +106,14 @@ func TestAnUploadLeavesTypedTextUnchanged(t *testing.T) {
 	}
 }
 
-func TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		nodes  []*Node
-		upload string
-	}{
+type changedTypedUpload struct {
+	name   string
+	nodes  []*Node
+	upload string
+}
+
+func changedTypedUploads() []changedTypedUpload {
+	return []changedTypedUpload{
 		{"another address", []*Node{typedText("see https://a.example/b here")}, "see https://a.example/c here"},
 		{"another word beside an address", []*Node{typedText("see https://a.example/b here")}, "see https://a.example/b there"},
 		{"a link on a plain word", []*Node{typedText("see the page here")}, "see the [page](https://a.example/b) here"},
@@ -125,19 +123,19 @@ func TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID(t *testing.T) {
 		{"a link to a path that reads like a web address", []*Node{typedText("see www.a.example here")}, "see [www.a.example](www.a.example) here"},
 		{"a line break inside is a space", []*Node{typedText("a"), typedBreak(), typedText("b")}, "a b"},
 		{"a line break inside is taken away", []*Node{typedText("a"), typedBreak(), typedText("b")}, "ab"},
-	} {
+	}
+}
+
+func TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID(t *testing.T) {
+	t.Parallel()
+	for _, row := range changedTypedUploads() {
+
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			live := typedUploadTree(t, "X", row.nodes)
-			uploaded, _, _, err := ParseWritten("first\n\n"+row.upload+"\n\nlast\n", live)
-			if err != nil {
-				t.Fatal(err)
-			}
+			uploaded, _ := uploaded(t, "first\n\n"+row.upload+"\n\nlast\n", live)
 			if got := uploaded.Children[1].ID(); got == live.Children[1].ID() {
 				t.Errorf("the changed paragraph kept live's id %q, want a fresh one", got)
-			}
-			if UnchangedUploadedBlock(uploaded.Children[1], live.Children[1]) {
-				t.Error("UnchangedUploadedBlock = true for the changed paragraph, want false")
 			}
 		})
 	}

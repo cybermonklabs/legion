@@ -394,10 +394,7 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 			}
 			markdown.WriteString("\n\n")
 		}
-		doc, err := Parse(markdown.String())
-		if err != nil {
-			t.Fatalf("Parse(%q): %v", markdown.String(), err)
-		}
+		doc := recorded(t, markdown.String())
 		for _, quote := range []string{"a", "ab", "\U0001f600", "**a**", "a a"} {
 			finder := NewQuoteFinder(doc)
 			matches, err := finder.matches(quote)

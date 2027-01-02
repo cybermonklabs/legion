@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -106,11 +105,11 @@ func readCommentTrials(t *testing.T, path, set string) commentTrials {
 func newCommentCase(t *testing.T, number int, set string, stored []byte) commentCase {
 	t.Helper()
 	random := rand.New(rand.NewPCG(uint64(number), commentTrialStream))
-	paragraphs := make([]string, 12)
+	paragraphs := make([]*Node, 12)
 	for index := range paragraphs {
 		paragraphs[index] = trialSentence(trialWords(random, 40))
 	}
-	first := parseTrialText(t, strings.Join(paragraphs, "\n\n"))
+	first := trialParagraphs(paragraphs...)
 	for index, paragraph := range first.Children {
 		letters := lettersOf(paragraph)
 		for comment := range 1 + random.IntN(3) {
@@ -153,8 +152,8 @@ func newCommentCase(t *testing.T, number int, set string, stored []byte) comment
 	}
 }
 
-func trialWords(random *rand.Rand, count int) []string {
-	words := make([]string, count)
+func trialWords(random *rand.Rand, count int) [][]*Node {
+	words := make([][]*Node, count)
 	for index := range words {
 		word := make([]byte, 3+random.IntN(7))
 		for at := range word {
@@ -162,29 +161,31 @@ func trialWords(random *rand.Rand, count int) []string {
 		}
 		switch form := random.IntN(24); {
 		case form < 3:
-			words[index] = "`" + string(word) + "`"
+			words[index] = runs(string(word), codeMark())
 		case form == 3:
-			words[index] = fmt.Sprintf("[%s](https://example.test/%[1]s)", word)
+			words[index] = runs(string(word), linkMark(fmt.Sprintf("https://example.test/%s", word), Null[string]()))
 		case form == 4:
-			words[index] = "**" + string(word) + "**"
+			words[index] = runs(string(word), strongMark())
 		default:
-			words[index] = string(word)
+			words[index] = runs(string(word))
 		}
 	}
 	return words
 }
 
-func trialSentence(words []string) string {
-	return "Part " + strings.Join(words, " ") + "."
+func trialSentence(words [][]*Node) *Node {
+	return synthParagraph(joinedRuns("", runs("Part "), joinedRuns(" ", words...), runs("."))...)
 }
 
 func parseTrialText(t *testing.T, markdown string) *Node {
 	t.Helper()
-	tree, err := ParseWithBlockIDs(markdown+"\n", counterBlockIDs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
+	return recordedWithIDs(t, markdown+"\n", counterBlockIDs())
+}
+
+func trialParagraphs(paragraphs ...*Node) *Node {
+	doc := synthDoc(paragraphs...)
+	ensureBlockIDs(doc, counterBlockIDs())
+	return doc
 }
 
 type trialLetter struct {
@@ -224,7 +225,7 @@ func rewritePlaces(t *testing.T, random *rand.Rand, tree *Node, atEdges bool) {
 			from, to := placeToRewrite(random, letters, atEdges)
 			comments := commentsOverAll(letters[from:to])
 			var next []trialLetter
-			for _, letter := range lettersOf(parseTrialText(t, trialSentence(trialWords(random, 1+random.IntN(10)))).Children[0]) {
+			for _, letter := range lettersOf(trialSentence(trialWords(random, 1+random.IntN(10)))) {
 				next = append(next, trialLetter{letter.letter, slices.Concat(letter.marks, comments)})
 			}
 			letters = slices.Concat(letters[:from], next, letters[to:])
@@ -275,7 +276,7 @@ func commentsOverAll(letters []trialLetter) []Mark {
 	}
 	return slices.DeleteFunc(slices.Clone(letters[0].marks), func(mark Mark) bool {
 		return mark.Type != "proofComment" || slices.ContainsFunc(letters, func(letter trialLetter) bool {
-			return !containsSameMark(letter.marks, mark)
+			return !slices.ContainsFunc(letter.marks, func(other Mark) bool { return marksEqual([]Mark{other}, []Mark{mark}) })
 		})
 	})
 }
@@ -333,16 +334,16 @@ func writeTrialTree(t *testing.T, state []byte, client crdt.ClientID, want *Node
 func rewriteFiftyTimes(t *testing.T, shape string) rewrittenState {
 	t.Helper()
 	random := rand.New(rand.NewPCG(commentTrialStream, 3))
-	paragraphs := make([][]string, 330)
+	paragraphs := make([][][]*Node, 330)
 	for index := range paragraphs {
 		paragraphs[index] = trialWords(random, 72)
 	}
 	tree := func() *Node {
-		sentences := make([]string, len(paragraphs))
+		sentences := make([]*Node, len(paragraphs))
 		for index, words := range paragraphs {
 			sentences[index] = trialSentence(words)
 		}
-		return parseTrialText(t, strings.Join(sentences, "\n\n"))
+		return trialParagraphs(sentences...)
 	}
 	state := crdt.EncodeStateAsUpdateV1(writeTrialTree(t, nil, 7, tree()), nil)
 	for rewrite := range 50 {

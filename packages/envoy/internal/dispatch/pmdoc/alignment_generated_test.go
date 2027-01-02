@@ -7,8 +7,8 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -420,17 +420,13 @@ func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheLastTenthOfTheDr
 func TestTheDrawnDocumentsReachTheMovesPathWithinCaps(t *testing.T) {
 	t.Parallel()
 	tally := map[string]int{}
-	align := func(draw alignGenDrawn, upload string) {
-		next, err := parseUnstamped(upload, NewWriteBudget())
-		if err != nil {
-			t.Fatalf("seed %d: parse the upload: %v\n%s", draw.seed, err, upload)
-		}
-		alignGenTallyCapped(tally, alignForTest(StripAnchorMarks(draw.live), next, writtenBlockIDs(next), alignBudget), "the code's budget")
+	align := func(draw alignGenDrawn, upload *Node) {
+		alignGenTallyCapped(tally, alignForTest(StripAnchorMarks(draw.live), upload, writtenBlockIDs(upload), alignBudget), "the code's budget")
 	}
 	for seed := range uint64(alignGenSeeds) {
 		draw := alignGenDrawLive(t, seed, alignGenCaps)
-		align(draw, draw.markdown)
-		_, _, _, upload := draw.edit(t)
+		align(draw, draw.written)
+		_, _, _, upload := draw.edit()
 		align(draw, upload)
 	}
 	alignGenCapsReached(t, tally)
@@ -469,9 +465,9 @@ func alignGenDrawSeeds(t *testing.T, capped alignGenCapped, from, to uint64) map
 					}
 				}
 			})
-			check := alignGenCheck{t: t, seed: seed, live: draw.live, liveMarkdown: draw.markdown, tally: tally}
-			check.upload(draw.markdown, nil, draw.live, alignGenOrigins(draw.live, draw.live))
-			edited, origins, edits, upload := draw.edit(t)
+			check := alignGenCheck{t: t, seed: seed, live: draw.live, liveWritten: draw.written, tally: tally}
+			check.upload(draw.written, nil, draw.live, alignGenOrigins(draw.live, draw.live))
+			edited, origins, edits, upload := draw.edit()
 			for _, edit := range edits {
 				tally["edit: "+edit.kind]++
 			}
@@ -516,7 +512,7 @@ type alignGenDrawn struct {
 	seed       uint64
 	cappedDraw bool
 	live       *Node
-	markdown   string
+	written    *Node
 }
 
 func alignGenDrawLive(t *testing.T, seed uint64, capped alignGenCapped) alignGenDrawn {
@@ -527,22 +523,14 @@ func alignGenDrawLive(t *testing.T, seed uint64, capped alignGenCapped) alignGen
 	if cappedDraw {
 		drawn = g.cappedDocument()
 	}
-	tree, err := Parse(drawn)
-	if err != nil {
-		t.Fatalf("seed %d: parse the drawn document: %v\n%s", seed, err, drawn)
-	}
-	g.decorate(tree)
-	g.objects(tree)
-	_, _, live := writeLiveDocument(t, tree)
-	rendered, err := Render(live)
-	if err != nil {
-		t.Fatalf("seed %d: render the live document: %v", seed, err)
-	}
-	return alignGenDrawn{g: g, seed: seed, cappedDraw: cappedDraw, live: live, markdown: rendered}
+	EnsureBlockIDs(drawn)
+	g.decorate(drawn)
+	g.objects(drawn)
+	_, _, live := writeLiveDocument(t, drawn)
+	return alignGenDrawn{g: g, seed: seed, cappedDraw: cappedDraw, live: live, written: uploadedBlocks(live)}
 }
 
-func (d alignGenDrawn) edit(t *testing.T) (*Node, map[*Node]*Node, []alignGenEdit, string) {
-	t.Helper()
+func (d alignGenDrawn) edit() (*Node, map[*Node]*Node, []alignGenEdit, *Node) {
 	edited := cloneNode(d.live)
 	origins := alignGenOrigins(d.live, edited)
 	var edits []alignGenEdit
@@ -551,47 +539,36 @@ func (d alignGenDrawn) edit(t *testing.T) (*Node, map[*Node]*Node, []alignGenEdi
 	} else {
 		edits = d.g.edit(edited)
 	}
-	rendered, err := Render(edited)
-	if err != nil {
-		t.Fatalf("seed %d: render the edited document (%v): %v", d.seed, edits, err)
-	}
-	return edited, origins, edits, alignGenUnnamed.ReplaceAllString(rendered, "")
+	return edited, origins, edits, uploadedBlocks(edited)
 }
 
 func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, live string
-		upload     func(rendered string) string
-		exception  bool
-		objects    []any
-		pageIDs    []string
-		classes    []string
+		name, live, upload string
+		exception          bool
+		objects            []any
+		pageIDs            []string
+		classes            []string
 	}{
 		{
-			name:   "a document with marks no markdown writes, uploaded again",
-			live:   "Plain words stand here.\n\n- item one here\n- item two here\n\n:::plan_task{#t1}\nStatus: open.\n\nDo the thing now.\n:::\n",
-			upload: func(rendered string) string { return rendered },
+			name: "a document with marks no markdown writes, uploaded again",
+			live: "Plain words stand here.\n\n- item one here\n- item two here\n\n:::plan_task{#t1}\nStatus: open.\n\nDo the thing now.\n:::\n",
 		},
 		{
-			name: "an answered ask uploaded with its server state reset",
-			live: ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich option now?\n\n- Opt A: first\n- Opt B: second\n:::\n",
-			upload: func(string) string {
-				return ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich option now?\n\n- Opt A: first\n- Opt B: second\n:::\n"
-			},
+			name:   "an answered ask uploaded with its server state reset",
+			live:   ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich option now?\n\n- Opt A: first\n- Opt B: second\n:::\n",
+			upload: ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich option now?\n\n- Opt A: first\n- Opt B: second\n:::\n",
 		},
 		{
-			name: "a callout whose id the upload names on another callout",
-			live: ":::callout{#k}\nBody words.\n:::\n\n:::callout{#m}\nOther words.\n:::\n",
-			upload: func(string) string {
-				return ":::callout{}\nBody words.\n:::\n\n:::callout{#k}\nOther words.\n:::\n"
-			},
+			name:      "a callout whose id the upload names on another callout",
+			live:      ":::callout{#k}\nBody words.\n:::\n\n:::callout{#m}\nOther words.\n:::\n",
+			upload:    ":::callout{}\nBody words.\n:::\n\n:::callout{#k}\nOther words.\n:::\n",
 			exception: true,
 		},
 		{
-			name:   "paragraphs of one text holding object- and list-valued attributes, equal and not",
-			live:   strings.Repeat("Same.\n\n", 16),
-			upload: func(rendered string) string { return rendered },
+			name: "paragraphs of one text holding object- and list-valued attributes, equal and not",
+			live: strings.Repeat("Same.\n\n", 16),
 			objects: []any{
 				map[string]any{"n": float64(1)}, map[string]any{"n": float64(1)},
 				map[string]any{"n": int64(1)},
@@ -606,9 +583,8 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 			classes: []string{"one", "one", "an int64 inside", "a nil inside", "zero", "zero", "a list", "a list", "two", "two", "NaN", "NaN", "none", "none", "nested", "nested"},
 		},
 		{
-			name:   "paragraphs of one text holding the integers and bytes a read from Yjs makes, equal and not",
-			live:   strings.Repeat("Same.\n\n", 12),
-			upload: func(rendered string) string { return rendered },
+			name: "paragraphs of one text holding the integers and bytes a read from Yjs makes, equal and not",
+			live: strings.Repeat("Same.\n\n", 12),
 			objects: []any{
 				map[string]any{"n": int64(1)}, map[string]any{"n": int64(1)},
 				map[string]any{"n": int64(2)},
@@ -624,16 +600,12 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 		{
 			name:    "headings that a page named, two of one text and one of them in a callout",
 			live:    "## Steps\n\n## Steps\n\n### Steps\n\n:::callout{#k}\n## Steps\n:::\n",
-			upload:  func(rendered string) string { return rendered },
 			pageIDs: []string{"steps", "steps-2", "steps-3", "steps-4"},
 			classes: []string{"two", "two", "three", "callout", "two"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			tree, err := Parse(row.live)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := recorded(t, row.live)
 			(&alignGen{rng: rand.New(rand.NewPCG(1, 2))}).decorate(tree)
 			for index, value := range row.objects {
 				tree.Children[index].Attrs.carried = nil
@@ -645,13 +617,9 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 				nameHeadings(tree, row.pageIDs...)
 			}
 			_, _, live := writeLiveDocument(t, tree)
-			rendered, err := Render(live)
-			if err != nil {
-				t.Fatal(err)
-			}
-			next, err := parseUnstamped(row.upload(rendered), NewWriteBudget())
-			if err != nil {
-				t.Fatal(err)
+			next := uploadedBlocks(live)
+			if row.upload != "" {
+				next = recordedWithoutIDs(t, row.upload)
 			}
 			compared, written := StripAnchorMarks(live), writtenBlockIDs(next)
 			ref := newAlignRef(compared, next, written)
@@ -714,27 +682,27 @@ func (g *alignGen) unique() int {
 	return g.serial
 }
 
-func (g *alignGen) document() string {
+func (g *alignGen) document() *Node {
 	g.budget = min(g.budget, 40)
-	var blocks []string
+	var blocks []*Node
 	for g.budget > 0 {
-		if block := g.block(0); block != "---" || len(blocks) > 0 {
+		if block := g.block(0); block.Type != "hr" || len(blocks) > 0 {
 			blocks = append(blocks, block)
 		}
 	}
-	return strings.Join(blocks, "\n\n") + "\n"
+	return synthDoc(joinedAsRead(blocks)...)
 }
 
-func (g *alignGen) block(depth int) string {
+func (g *alignGen) block(depth int) *Node {
 	switch roll := g.rng.IntN(26); {
 	case roll < 7:
 		return g.paragraph()
 	case roll < 10:
 		g.budget--
 		if g.rng.IntN(3) == 0 {
-			return "## Notes"
+			return heading(2, "Notes")
 		}
-		return fmt.Sprintf("%s Section %d", strings.Repeat("#", 2+g.rng.IntN(2)), g.unique())
+		return heading(2+g.rng.IntN(2), fmt.Sprintf("Section %d", g.unique()))
 	case roll < 12:
 		return g.list(depth, false)
 	case roll < 13:
@@ -743,7 +711,7 @@ func (g *alignGen) block(depth int) string {
 		return g.code()
 	case roll < 16:
 		g.budget--
-		return "---"
+		return rule()
 	case roll < 17 && depth == 0:
 		return g.table()
 	case roll < 19:
@@ -755,109 +723,119 @@ func (g *alignGen) block(depth int) string {
 	default:
 		if g.rng.IntN(2) == 0 {
 			g.budget -= 3
-			return "> " + g.line() + "\n>\n> " + g.line()
+			return blockquote(g.line(), g.line())
 		}
 		g.budget -= 2
-		return "> " + g.line()
+		return blockquote(g.line())
 	}
 }
 
-func (g *alignGen) line() string {
+func (g *alignGen) line() *Node {
 	switch roll := g.rng.IntN(10); {
 	case roll < 2:
-		return "TBD."
+		return paragraph("TBD.")
 	case roll < 3:
-		return "Status: open."
+		return paragraph("Status: open.")
 	case roll < 4:
-		return "Same words here."
+		return paragraph("Same words here.")
 	case roll < 6:
 		n := g.unique()
-		return fmt.Sprintf("See [note %d](https://notes.example/%d \"Note %d\") before the change.", n, n, n)
+		return linkedParagraph("See ", fmt.Sprintf("note %d", n), fmt.Sprintf("https://notes.example/%d", n), fmt.Sprintf("Note %d", n), " before the change.")
 	default:
-		return fmt.Sprintf("Unique words %d stand here.", g.unique())
+		return g.uniqueParagraph()
 	}
 }
 
-func (g *alignGen) paragraph() string {
+func (g *alignGen) uniqueParagraph() *Node {
+	return paragraph(fmt.Sprintf("Unique words %d stand here.", g.unique()))
+}
+
+func (g *alignGen) count() *Node {
+	return paragraph(alignGenCounts[g.rng.IntN(len(alignGenCounts))])
+}
+
+func (g *alignGen) paragraph() *Node {
 	g.budget--
 	return g.line()
 }
 
-func (g *alignGen) list(depth int, ordered bool) string {
+func (g *alignGen) list(depth int, ordered bool) *Node {
 	if !ordered && g.rng.IntN(3) == 0 {
 		g.budget -= 5
-		return "- TBD\n- Same words here."
+		return bulletListAsRead(false, []*Node{paragraph("TBD")}, []*Node{paragraph("Same words here.")})
 	}
+	var items [][]*Node
 	if !ordered && g.rng.IntN(4) == 0 {
 		g.budget--
-		var items []string
 		for range 2 + g.rng.IntN(2) {
 			g.budget -= 3
-			items = append(items, "- "+alignGenCounts[g.rng.IntN(len(alignGenCounts))]+"\n\n  "+alignGenCounts[g.rng.IntN(len(alignGenCounts))])
+			items = append(items, []*Node{g.count(), g.count()})
 		}
-		return strings.Join(items, "\n")
+		return bulletListAsRead(true, items...)
 	}
 	g.budget--
-	var lines []string
-	for item := range 2 + g.rng.IntN(3) {
+	loose := false
+	for range 2 + g.rng.IntN(3) {
 		g.budget -= 2
 		if ordered {
-			lines = append(lines, fmt.Sprintf("%d. %s", item+1, g.line()))
+			items = append(items, []*Node{g.line()})
 			continue
 		}
-		line := g.line()
-		lines = append(lines, "- "+line)
+		item := []*Node{g.line()}
 		switch roll := g.rng.IntN(5); {
 		case roll == 0 && depth < 2:
 			g.budget -= 5
-			sub, serial := "TBD", g.unique()
+			sub, serial := paragraph("TBD"), g.unique()
 			if serial%2 == 0 {
-				sub = line
+				sub = cloneNode(item[0])
 			}
-			lines = append(lines, fmt.Sprintf("  - Sub item %d\n  - %s", serial, sub))
+			item = append(item, bulletListAsRead(false, []*Node{paragraph(fmt.Sprintf("Sub item %d", serial))}, []*Node{sub}))
 		case roll == 1:
 			g.budget--
-			lines = append(lines, "\n  "+g.line())
+			item, loose = append(item, g.line()), true
 		}
+		items = append(items, item)
 	}
-	return strings.Join(lines, "\n")
+	if ordered {
+		return orderedListAsRead(false, items...)
+	}
+	return bulletListAsRead(loose, items...)
 }
 
 var alignGenLanguages = []string{"go", "py", "sh", "ts", "rb"}
 
-func (g *alignGen) code() string {
+func (g *alignGen) code() *Node {
 	g.budget--
 	body := "same()"
 	if g.rng.IntN(3) == 0 {
 		body = fmt.Sprintf("call(%d)", g.unique())
 	}
-	return "```" + alignGenLanguages[g.rng.IntN(len(alignGenLanguages))] + "\n" + body + "\n```"
+	return codeBlock(alignGenLanguages[g.rng.IntN(len(alignGenLanguages))], body)
 }
 
 var alignGenCounts = []string{"0", "1", "2"}
 
-func (g *alignGen) table() string {
+func (g *alignGen) table() *Node {
 	if g.rng.IntN(2) == 0 {
 		return g.countTable(3)
 	}
-	rows := []string{"| Name | Value |", "| --- | --- |"}
+	rows := [][]string{{"Name", "Value"}}
 	g.budget -= 6
 	for range 1 + g.rng.IntN(2) {
 		g.budget -= 5
 		if g.rng.IntN(2) == 0 {
-			rows = append(rows, "| TBD | TBD |")
+			rows = append(rows, []string{"TBD", "TBD"})
 			continue
 		}
 		n := g.unique()
-		rows = append(rows, fmt.Sprintf("| row %d | value %d |", n, n))
+		rows = append(rows, []string{fmt.Sprintf("row %d", n), fmt.Sprintf("value %d", n)})
 	}
-	return strings.Join(rows, "\n")
+	return table(rows...)
 }
 
-func (g *alignGen) countTable(rows int) string {
+func (g *alignGen) countTable(rows int) *Node {
 	columns := 2 + g.rng.IntN(2)
-	header := []string{"A", "B", "C"}[:columns]
-	lines := []string{"| " + strings.Join(header, " | ") + " |", "|" + strings.Repeat(" --- |", columns)}
+	drawn := [][]string{[]string{"A", "B", "C"}[:columns]}
 	g.budget -= 2 * (columns + 1)
 	for range 1 + g.rng.IntN(rows) {
 		g.budget -= 2*columns + 1
@@ -865,22 +843,22 @@ func (g *alignGen) countTable(rows int) string {
 		for at := range cells {
 			cells[at] = alignGenCounts[g.rng.IntN(len(alignGenCounts))]
 		}
-		lines = append(lines, "| "+strings.Join(cells, " | ")+" |")
+		drawn = append(drawn, cells)
 	}
-	return strings.Join(lines, "\n")
+	return table(drawn...)
 }
 
-func (g *alignGen) countList(items int) string {
-	var drawn []string
+func (g *alignGen) countList(items int) *Node {
+	var drawn [][]*Node
 	for range 1 + g.rng.IntN(items) {
 		g.budget -= 3
-		drawn = append(drawn, fmt.Sprintf("- %s\n\n  Unique words %d stand here.", alignGenCounts[g.rng.IntN(len(alignGenCounts))], g.unique()))
+		drawn = append(drawn, []*Node{g.count(), g.uniqueParagraph()})
 	}
-	return strings.Join(drawn, "\n")
+	return bulletListAsRead(true, drawn...)
 }
 
-func (g *alignGen) cappedDocument() string {
-	blocks := []string{fmt.Sprintf("Unique words %d stand here.", g.unique())}
+func (g *alignGen) cappedDocument() *Node {
+	blocks := []*Node{g.uniqueParagraph()}
 	for range 2 + g.rng.IntN(g.capped.places-1) {
 		if g.rng.IntN(2) == 0 {
 			blocks = append(blocks, g.countTable(g.capped.rows))
@@ -888,8 +866,8 @@ func (g *alignGen) cappedDocument() string {
 			blocks = append(blocks, g.countList(g.capped.rows))
 		}
 	}
-	blocks = append(blocks, fmt.Sprintf("Unique words %d stand here.", g.unique()))
-	return strings.Join(blocks, "\n\n") + "\n"
+	blocks = append(blocks, g.uniqueParagraph())
+	return synthDoc(joinedAsRead(blocks)...)
 }
 
 func (g *alignGen) cappedEdit(tree *Node) []alignGenEdit {
@@ -920,13 +898,13 @@ func (g *alignGen) cappedEdit(tree *Node) []alignGenEdit {
 	return made
 }
 
-func (g *alignGen) callout(depth int) string {
+func (g *alignGen) callout(depth int) *Node {
 	g.budget--
-	open := ":::callout{}"
+	id := ""
 	if g.rng.IntN(2) == 0 {
-		open = fmt.Sprintf(":::callout{#c%d}", g.unique())
+		id = fmt.Sprintf("c%d", g.unique())
 	}
-	var body []string
+	var body []*Node
 	for range 1 + g.rng.IntN(3) {
 		switch roll := g.rng.IntN(6); {
 		case roll < 2 && depth < 2:
@@ -937,23 +915,24 @@ func (g *alignGen) callout(depth int) string {
 			body = append(body, g.paragraph())
 		}
 	}
-	return open + "\n" + strings.Join(body, "\n\n") + "\n:::"
+	return drawnTyped("callout", id, nil, joinedAsRead(body)...)
 }
 
-func (g *alignGen) planTask() string {
+func (g *alignGen) planTask() *Node {
 	n := g.unique()
-	lines := []string{"Status: open.", fmt.Sprintf("Do thing %d.", n)}
+	lines := []*Node{paragraph("Status: open."), paragraph(fmt.Sprintf("Do thing %d.", n))}
 	if g.rng.IntN(2) == 0 {
-		lines = append(lines, "Verify: run the tests.")
+		lines = append(lines, paragraph("Verify: run the tests."))
 	}
 	g.budget -= 1 + len(lines)
-	return fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", n, strings.Join(lines, "\n\n"))
+	return drawnTyped("plan_task", fmt.Sprintf("t%d", n), nil, lines...)
 }
 
-func (g *alignGen) ask() string {
+func (g *alignGen) ask() *Node {
 	n := g.unique()
 	g.budget -= 7
-	return fmt.Sprintf(":::ask{#a%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich option %d?\n\n- Opt A: first\n- Opt B: second\n:::", n, n)
+	return drawnTyped("ask", fmt.Sprintf("a%d", n), BlockValues{"urgency": "med", "multiple": false, "state": "open"}, paragraph(fmt.Sprintf("Which option %d?", n)),
+		bulletListAsRead(false, []*Node{paragraph("Opt A: first")}, []*Node{paragraph("Opt B: second")}))
 }
 
 func (g *alignGen) decorate(tree *Node) {
@@ -1078,7 +1057,57 @@ type alignGenEdit struct{ kind, what string }
 
 func (e alignGenEdit) String() string { return e.kind + ": " + e.what }
 
-var alignGenUnnamed = regexp.MustCompile(`#unnamed-[0-9]+ ?`)
+const alignGenUnnamed = "unnamed-"
+
+func uploadedBlocks(tree *Node) *Node {
+	read := StripAnchorMarks(tree)
+	Walk(read, func(node *Node) bool {
+		node.Attrs.carried = nil
+		for at := range node.Marks {
+			node.Marks[at].Attrs.carried = nil
+		}
+		typ, typed := typedBlock(node.Type)
+		switch {
+		case typed:
+			values := defaultAttributes(typ)
+			for _, attribute := range typ.Attributes {
+				if value, held := node.Attrs.Block[attribute.Name]; held && value != nil && attribute.InMarkdown() {
+					values[attribute.Name] = value
+				}
+			}
+			node.Attrs.Block = values
+			if strings.HasPrefix(node.ID(), alignGenUnnamed) {
+				node.SetID("")
+			}
+		case node.Type == "heading":
+			core := attrsOf[HeadingAttrs](node.Attrs.Core)
+			core.ID = Some("")
+			node.Attrs.Core = core
+			node.SetID("")
+		case isListBlock(node):
+			setSpreadAsRead(node, writtenLoose(node))
+			fallthrough
+		default:
+			node.SetID("")
+		}
+		return true
+	})
+	return read
+}
+
+func writtenLoose(list *Node) bool {
+	if len(list.Children) > 1 && listSpread(list).Value() {
+		return true
+	}
+	for _, item := range list.Children {
+		for at := 1; at < len(item.Children); at++ {
+			if listSpread(item).Value() || item.Children[at].Type == "paragraph" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (g *alignGen) edit(tree *Node) []alignGenEdit {
 	edits := []struct {
@@ -1419,7 +1448,7 @@ func (g *alignGen) renameTyped(tree *Node) (string, bool) {
 	block := spot.block()
 	what := fmt.Sprintf("the %s %q", block.Type, block.ID())
 	if g.rng.IntN(3) == 0 {
-		block.SetID(fmt.Sprintf("unnamed-%d", g.unique()))
+		block.SetID(alignGenUnnamed + strconv.Itoa(g.unique()))
 		what += " to no id"
 	} else {
 		block.SetID(fmt.Sprintf("renamed-%d", g.unique()))
@@ -1714,7 +1743,7 @@ func (g *alignGen) copied(block *Node) *Node {
 	pasted := cloneNode(block)
 	alignRefWalk(pasted, func(node *Node) {
 		if IsTypedBlock(node.Type) {
-			node.SetID(fmt.Sprintf("unnamed-%d", g.unique()))
+			node.SetID(alignGenUnnamed + strconv.Itoa(g.unique()))
 		}
 	})
 	return pasted
@@ -1806,28 +1835,23 @@ func alignGenText(block *Node) string {
 }
 
 type alignGenCheck struct {
-	t            *testing.T
-	seed         uint64
-	live         *Node
-	liveMarkdown string
-	tally        map[string]int
+	t                 *testing.T
+	seed              uint64
+	live, liveWritten *Node
+	tally             map[string]int
 }
 
-func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, origins map[*Node]*Node) {
+func (c alignGenCheck) upload(next *Node, edits []alignGenEdit, tree *Node, origins map[*Node]*Node) {
 	t := c.t
 	t.Helper()
 	compared := StripAnchorMarks(c.live)
-	next, err := parseUnstamped(upload, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("seed %d: parse the upload: %v\n%s", c.seed, err, upload)
-	}
 	written := writtenBlockIDs(next)
 	ref := newAlignRef(compared, next, written)
 	full := alignProbedForTest(compared, next, written, alignBudget, alignOptions{owners: true})
 	inOrder := ref.inOrder()
 	sources, known := alignGenSources(ref, c.live, tree, origins)
 	if !known {
-		t.Errorf("seed %d: the upload parses to other blocks than the tree it was rendered from, so its stand-ins cannot be held to the edits (%v)", c.seed, edits)
+		t.Errorf("seed %d: the upload holds other blocks than the tree it was made from, so its stand-ins cannot be held to the edits (%v)", c.seed, edits)
 	}
 	logged := false
 	for _, budget := range []struct {
@@ -1841,7 +1865,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 				return
 			}
 			if !logged {
-				t.Logf("seed %d, edits %v\nlive markdown:\n%s\nuploaded markdown:\n%s", c.seed, edits, c.liveMarkdown, upload)
+				t.Logf("seed %d, edits %v\nlive blocks:\n%s\nuploaded blocks:\n%s", c.seed, edits, described(c.liveWritten), described(next))
 				logged = true
 			}
 			reported[check] = true
@@ -1888,7 +1912,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 				c.tally["uploads whose readings fell back at "+budget.name+" after parts within it"]++
 			}
 		}
-		c.atBudget(ref, got, inOrder, budget.amount, upload, edits, written, fail)
+		c.atBudget(ref, got, inOrder, budget.amount, next, edits, written, fail)
 		if known {
 			c.heldToTheEdits(ref, got, sources, fail)
 		}
@@ -1910,7 +1934,7 @@ func alignGenDescribePair(ref *alignRef, paired alignedPair, held bool) string {
 	return fmt.Sprintf("uploaded %s, standsIn %t, carrying its id to %s", alignGenDescribe(ref, paired.next), paired.standsIn, carry)
 }
 
-func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*Node]*Node, budget int, upload string, edits []alignGenEdit, written map[string]string, fail func(check, format string, args ...any)) {
+func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*Node]*Node, budget int, upload *Node, edits []alignGenEdit, written map[string]string, fail func(check, format string, args ...any)) {
 	if budget == alignBudget {
 		for _, paired := range got.pairs {
 			c.tally[fmt.Sprintf("pairs that stand in %t and carry %t", paired.standsIn, paired.carry != nil)]++
@@ -1919,35 +1943,16 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 	describe := func(block *Node) string { return alignGenDescribe(ref, block) }
 	describePair := func(paired alignedPair, held bool) string { return alignGenDescribePair(ref, paired, held) }
 
-	var result *Node
-	var stands map[*Node]*Node
+	result := cloneNode(upload)
+	aligned := matched(c.t, result, c.live, budget)
+	EnsureBlockIDs(result)
 	if budget == alignBudget {
-		parsed, aligned, _, err := ParseWritten(upload, c.live)
-		if err != nil {
-			fail("parse", "ParseWritten refused the upload: %v", err)
-			return
-		}
-		result = asUploadedCopy(parsed)
-		if stands, err = aligned.In(c.live, result); err != nil {
-			fail("parse", "the parse's stand-ins in a copy of its tree: %v", err)
-			return
-		}
-	} else {
-		parsed, err := parseUnstamped(upload, NewWriteBudget())
-		if err != nil {
-			fail("parse", "parse the upload: %v", err)
-			return
-		}
-		aligned, err := carryBlockIDsWithin(parsed, c.live, writtenBlockIDs(parsed), budget)
-		if err == nil {
-			EnsureBlockIDs(parsed)
-			stands, err = aligned.In(c.live, parsed)
-		}
-		if err != nil {
-			fail("parse", "the carry within the budget: %v", err)
-			return
-		}
-		result = parsed
+		result = asUploadedCopy(result)
+	}
+	stands, err := aligned.In(c.live, result)
+	if err != nil {
+		fail("match", "the match's stand-ins: %v", err)
+		return
 	}
 	resultPaths := blockPaths(result)
 	resultAt := make(map[string]*Node, len(resultPaths))
@@ -1955,12 +1960,12 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 		resultAt[path] = node
 	}
 	if len(resultAt) != len(ref.nextBlocks) {
-		fail("shape", "the parse holds %d blocks, parseUnstamped %d", len(resultAt), len(ref.nextBlocks))
+		fail("shape", "the match left %d blocks of the %d uploaded", len(resultAt), len(ref.nextBlocks))
 		return
 	}
 	for _, uploaded := range ref.nextBlocks {
 		if block := resultAt[ref.path[uploaded]]; block == nil || block.Type != uploaded.Type {
-			fail("shape", "the parse and parseUnstamped disagree at %s", describe(uploaded))
+			fail("shape", "the matched upload and the upload disagree at %s", describe(uploaded))
 			return
 		}
 	}
@@ -2007,7 +2012,7 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 	}
 
 	var oracleWant map[string]string
-	input, oracleFits := oracleIDInput(c.liveMarkdown, upload, got.live, got.next)
+	input, oracleFits := oracleIDInput(c.liveWritten, upload, got.live, got.next)
 	if oracleFits {
 		want, failure := oracleIDExpected(input, got.parts)
 		if failure != "" {
@@ -2034,7 +2039,7 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 		}
 	}
 	if oracleFits && carriedGot != len(oracleWant) {
-		fail("carried count", "the parse carries %d live ids, the independent readings %d", carriedGot, len(oracleWant))
+		fail("carried count", "the match carries %d live ids, the independent readings %d", carriedGot, len(oracleWant))
 	}
 
 	carriedTo := map[string]string{}
@@ -2138,11 +2143,11 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 		}
 	}
 	if !maps.Equal(gotStands, pairStands) {
-		fail("stand-ins", "the parse's stand-ins %s are not the settled pairs' %s", standInPaths(gotStands), standInPaths(pairStands))
+		fail("stand-ins", "the match's stand-ins %s are not the settled pairs' %s", standInPaths(gotStands), standInPaths(pairStands))
 	}
 	asked := func(livePath, nextPath string) bool { return liveAt[livePath] != nil && resultAt[nextPath] != nil }
 	exempt := func(livePath string) bool { return got.unread[ref.liveAt[livePath]] }
-	if failure, fits := oracleStands(c.liveMarkdown, upload, gotStands, asked, exempt); fits {
+	if failure, fits := oracleStands(c.liveWritten, upload, gotStands, asked, exempt); fits {
 		c.tally["uploads whose stand-ins the oracle read at "+fmt.Sprint(budget == alignBudget)]++
 		if failure != "" {
 			fail("readings", "%s", failure)

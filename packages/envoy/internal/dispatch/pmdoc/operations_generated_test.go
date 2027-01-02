@@ -43,6 +43,15 @@ func (g *operationGen) document() *Node {
 	if err != nil {
 		panic(err)
 	}
+	return g.disturbed(doc)
+}
+
+func (g *operationGen) recordedDocument(t testing.TB) *Node {
+	t.Helper()
+	return g.disturbed(recordedWithIDs(t, g.markdown(3+g.IntN(8)), g.mint))
+}
+
+func (g *operationGen) disturbed(doc *Node) *Node {
 	Walk(doc, func(node *Node) bool {
 		if last := len(node.Children) - 1; (node.Type == "paragraph" || node.Type == "heading") && last >= 0 && node.Children[last].Type == "text" && g.IntN(6) == 0 {
 			node.Children = append(node.Children, []*Node{

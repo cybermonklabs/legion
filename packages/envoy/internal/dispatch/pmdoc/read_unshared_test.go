@@ -450,10 +450,7 @@ func TestReadUnsharedReadsWhatReadReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tree, err := Parse(string(source))
-			if err != nil {
-				t.Skipf("Parse refuses it: %v", err)
-			}
+			tree := recorded(t, string(source))
 			readersAgreeOn(t, updatedDoc(t, tree))
 		})
 	}

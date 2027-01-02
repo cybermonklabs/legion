@@ -5,14 +5,13 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 )
 
-func oracleIDInput(liveText, uploadText string, live, next *Node) (*readingIDChoiceInput, bool) {
-	liveTree, nextTree, sets, fits := oracleReadTexts(liveText, uploadText)
+func oracleIDInput(liveWritten, upload, live, next *Node) (*readingIDChoiceInput, bool) {
+	liveTree, nextTree, sets, fits := oracleReadTrees(liveWritten, upload)
 	if !fits {
 		return nil, false
 	}
@@ -192,7 +191,7 @@ func oracleIDMismatch(got, want map[string]string) string {
 
 func TestPhaseIDOracleFallbackDiffersFromStrictBest(t *testing.T) {
 	t.Parallel()
-	test := readingIDChoiceCase{name: "original paragraph ends", live: "A\n\nS\n\nS\n", upload: "S\n\nS\n\nA\n"}
+	test := readingIDChoiceCase{name: "original paragraph ends", live: recordedWithoutIDs(t, "A\n\nS\n\nS\n"), upload: recordedWithoutIDs(t, "S\n\nS\n\nA\n")}
 	input, reason := readingIDChoiceRead(t, test)
 	if reason != "" {
 		t.Fatal(reason)
@@ -223,7 +222,7 @@ func TestPhaseIDOracleFallbackDiffersFromStrictBest(t *testing.T) {
 
 func TestPhaseIDOracleKeepsCompletedTiesBesideFallbackAndDegradation(t *testing.T) {
 	t.Parallel()
-	test := readingIDChoiceCase{live: "x\n\nx\n\nEnd.\n\n***\n\n***\n", upload: "x\n\ny\n\nx\n\nx\n\nEnd.\n\n***\n"}
+	test := readingIDChoiceCase{live: recordedWithoutIDs(t, "x\n\nx\n\nEnd.\n\n***\n\n***\n"), upload: recordedWithoutIDs(t, "x\n\ny\n\nx\n\nx\n\nEnd.\n\n***\n")}
 	input, reason := readingIDChoiceRead(t, test)
 	if reason != "" {
 		t.Fatal(reason)
@@ -251,37 +250,11 @@ func TestPhaseIDOracleRetainsOriginalDrawnFallbackTrees(t *testing.T) {
 	t.Parallel()
 	for _, seed := range []uint64{23, 52, 59, 71, 75} {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-			g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%37), capped: alignGenCapped{places: 3, rows: 2}}
-			drawn := g.document()
-			if seed%4 == 3 {
-				drawn = g.cappedDocument()
-			}
-			tree, err := Parse(drawn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			g.decorate(tree)
-			g.objects(tree)
-			_, _, live := writeLiveDocument(t, tree)
-			rendered, err := Render(live)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := alignGenCheck{t: t, seed: seed, live: live, liveMarkdown: rendered, tally: map[string]int{}}
-			check.upload(rendered, nil, live, alignGenOrigins(live, live))
-			edited := cloneNode(live)
-			origins := alignGenOrigins(live, edited)
-			var edits []alignGenEdit
-			if seed%4 == 3 {
-				edits = g.cappedEdit(edited)
-			} else {
-				edits = g.edit(edited)
-			}
-			rendered, err = Render(edited)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check.upload(alignGenUnnamed.ReplaceAllString(rendered, ""), edits, edited, origins)
+			draw := alignGenDrawLive(t, seed, alignGenCaps)
+			check := alignGenCheck{t: t, seed: seed, live: draw.live, liveWritten: draw.written, tally: map[string]int{}}
+			check.upload(draw.written, nil, draw.live, alignGenOrigins(draw.live, draw.live))
+			edited, origins, edits, upload := draw.edit()
+			check.upload(upload, edits, edited, origins)
 		})
 	}
 }

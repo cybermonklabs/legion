@@ -4,37 +4,43 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 func TestATableCellsColspanHasOneTypeInEveryTree(t *testing.T) {
 	t.Parallel()
-	parsed, decoded := parsedAndDecodedTable(t)
-	a := cellColspan(t, firstTableCell(parsed))
+	read, decoded := readAndDecodedTable(t)
+	a := cellColspan(t, firstTableCell(read))
 	b := cellColspan(t, firstTableCell(decoded))
 	if reflect.TypeOf(a) != reflect.TypeOf(b) {
-		t.Errorf("colspan types: parsed %T, decoded %T; want the same Go type", a, b)
+		t.Errorf("colspan types: read %T, decoded %T; want the same Go type", a, b)
 	}
 	if number := reflect.TypeFor[float64](); !reflect.TypeOf(a).ConvertibleTo(number) || !reflect.TypeOf(b).ConvertibleTo(number) ||
 		reflect.ValueOf(a).Convert(number).Float() != 1 || reflect.ValueOf(b).Convert(number).Float() != 1 {
-		t.Errorf("colspan values: parsed %v, decoded %v; want 1 in both trees", a, b)
+		t.Errorf("colspan values: read %v, decoded %v; want 1 in both trees", a, b)
 	}
 }
 
 func TestTheParsedAndTheDecodedTableTreesAreEqual(t *testing.T) {
 	t.Parallel()
-	parsed, decoded := parsedAndDecodedTable(t)
-	if !parsed.Equal(decoded) {
-		t.Error("Equal: parsed and decoded table trees differ")
+	read, decoded := readAndDecodedTable(t)
+	if !read.Equal(decoded) {
+		t.Error("Equal: read and decoded table trees differ")
 	}
-	if !parsed.EqualWithBlockIDs(decoded) {
-		t.Error("EqualWithBlockIDs: parsed and decoded table trees differ")
+	if !read.EqualWithBlockIDs(decoded) {
+		t.Error("EqualWithBlockIDs: read and decoded table trees differ")
 	}
 }
 
-func parsedAndDecodedTable(t *testing.T) (*Node, *Node) {
+func readAndDecodedTable(t *testing.T) (*Node, *Node) {
 	t.Helper()
-	parsed := ReadForDisplay("| a | b |\n| - | - |\n| 1 | 2 |\n", DisplayLatest)
-	wire, err := json.Marshal(parsed.toDisplayJSON())
+	_, fragment := writeTree(t, recorded(t, "| a | b |\n| - | - |\n| 1 | 2 |\n"), crdt.WithClientID(1))
+	read, err := Read(fragment)
+	if err != nil {
+		t.Fatalf("read the tree from Yjs: %v", err)
+	}
+	wire, err := json.Marshal(read.toDisplayJSON())
 	if err != nil {
 		t.Fatalf("encode the display tree: %v", err)
 	}
@@ -43,7 +49,7 @@ func parsedAndDecodedTable(t *testing.T) (*Node, *Node) {
 		t.Fatalf("decode the display tree: %v", err)
 	}
 	fillSchemaDefaults(decoded)
-	return parsed, decoded
+	return read, decoded
 }
 
 func firstTableCell(node *Node) *Node {

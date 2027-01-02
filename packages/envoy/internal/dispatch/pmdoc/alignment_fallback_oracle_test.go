@@ -510,14 +510,7 @@ func TestFallbackOracleOriginalContextFixtures(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			live, err := parseUnstamped(test.live, NewWriteBudget())
-			if err != nil {
-				t.Fatalf("parse live fixture: %v", err)
-			}
-			next, err := parseUnstamped(test.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatalf("parse uploaded fixture: %v", err)
-			}
+			live, next := recordedWithoutIDs(t, test.live), recordedWithoutIDs(t, test.upload)
 			liveAt, nextAt := oracleFallbackAt(live), oracleFallbackAt(next)
 			for path, node := range liveAt {
 				if node.ID() == "" {
@@ -622,10 +615,7 @@ func oracleFallbackProduction(t *testing.T, live, next *Node, fallback, fixed ma
 		}
 	}
 	written := writtenBlockIDs(next)
-	_, err := carryBlockIDsWithin(next, live, written, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	matched(t, next, live, 0)
 	minted := 0
 	ensureBlockIDs(next, func() string {
 		minted++
