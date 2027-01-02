@@ -22,6 +22,7 @@ depends_on:
   dispatch-loadtest: runtime
   dispatch-model: runtime
   dispatch-platform: build
+  dispatch-projects: build
   dispatch-store: runtime
   dispatch-telemetry: build
   dispatch-web: runtime
