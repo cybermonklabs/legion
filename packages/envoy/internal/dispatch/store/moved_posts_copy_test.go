@@ -311,8 +311,8 @@ type movedBatch struct {
 // comment, and the probe waits for the copy's record, which that batch holds: a lock cycle, which
 // the batch's lock_timeout ends as a lock timeout (55P03) before either deadlock_timeout runs out.
 // The probe then commits, and the batch runs again from the copy's last commit and commits:
-// AfterBatch receives 2 attempts for that batch and 1 for every other, and the comment holds the
-// probe's text. Production change that fails it: a batch whose lock timeout or deadlock fails the
+// AfterBatch receives 2 attempts for that batch, and the comment holds the probe's text. A later
+// batch may run again too, where a busy machine holds it past its own bound. Production change that fails it: a batch whose lock timeout or deadlock fails the
 // copy instead of running the batch again.
 func TestACopyBatchRetriesALockCycle(t *testing.T) {
 	t.Parallel()

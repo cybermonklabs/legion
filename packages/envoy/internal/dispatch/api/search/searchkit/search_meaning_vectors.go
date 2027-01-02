@@ -96,20 +96,6 @@ func meaningVectorCommentLive(seen string) string {
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
-func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
-	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
-	notStatus := ""
-	if own.kind == SearchCommentKind {
-		notStatus = `
-                              and not (v.author_kind = 'system' and ` + refs.StatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
-	}
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
-                            where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
-                              and v.kind = '` + own.windowKind + `'
-                              and v.owner_id = l.id and v.model = $11` + notStatus + `
-                              and ` + own.blocksSeen("e", own.blockRow, credential)
-}
-
 func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
 	return `with v as materialized (
   select v.project_key, v.kind, v.id, v.owner_id, v.model from meaning_vectors v
