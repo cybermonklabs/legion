@@ -207,6 +207,15 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 	return blocks, err
 }
 
+// BlocksToWrite takes the document's one writer for the joined transaction and reads the blocks that
+// the transaction's next write to it starts from.
+func (s *Service) BlocksToWrite(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return nil, err
+	}
+	return s.Blocks(ctx, artifactID)
+}
+
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	text, err := s.renderedRead(ctx, artifactID, readRendered, renderDocumentTree)
 	if text == nil {

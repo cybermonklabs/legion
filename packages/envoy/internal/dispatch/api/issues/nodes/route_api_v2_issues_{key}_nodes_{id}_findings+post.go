@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/findings", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Add one finding to the lens {id} names {text, visibility?}, after every finding the lens holds: a " +
-			"block node under the lens, addressed dispatch://lens/<uuid>#b-<id>. " + nodeIDText +
+			"block node under the lens, addressed dispatch://lens/<uuid>#b-<id>. " + NodeIDText +
 			"A node the caller may not see under the issue is 404 NOT_FOUND, as one that does not exist, a gone one 409 " +
 			"NODE_GONE, naming it, and a node that is no lens 400 INVALID_POINTER. An empty text is 400 FINDING_INPUT. A " +
 			"visibility other than project and author is 400 INVALID_ATTRIBUTE_VALUE, and author is 403 AUTHOR_NAMES_NOBODY " +
@@ -34,11 +34,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredFinding(s, r, stored)
 		},
-		IDs: &nodeIDRoute,
+		IDs: &NodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.FindingInputInvalid, Code: apicode.FindingInput},
-			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
+			NodeMissingRefusal, WrittenNodeGoneRefusal, NodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			visibilityWiderRefusal, nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
 	}

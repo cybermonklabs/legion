@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
+		Description: "Write the node state of the node {id} names {state, actor?}. " + NodeIDText +
 			"settled settles a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so a settle sent twice is " +
 			"refused the second time unless both carry one Idempotency-Key. A person settles any proposal, and any other " +
 			"caller only one whose recorded author is the author its credential proves; else 403 SETTLE_NOT_PERMITTED, naming " +
@@ -43,10 +43,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredNodeState(s, r, stored)
 		},
-		IDs: &nodeIDRoute,
+		IDs: &NodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
-			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal,
+			nodeAttributeInvalidRefusal, NodeMissingRefusal, WrittenNodeGoneRefusal, NodeBlockIndexOwedRefusal,
 			{Condition: apicode.NodeNotAtProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.SettleByOther, Code: apicode.SettleNotPermitted},
 			{Condition: apicode.StateMoveByOther, Code: apicode.StateNotPermitted},

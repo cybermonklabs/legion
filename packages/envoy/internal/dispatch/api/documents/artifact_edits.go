@@ -78,7 +78,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	documentkit.Of(s.Server).PauseContentWrite(r.Context(), artifact.ID)
 	onLine := accesslog.StartEdit(r.Context())
 	onLine.AskOperations(len(input.Ops))
-	eventOwner := core.OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
 		ctx, load := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, *store.OwnerOf(artifact.IssueKey, &artifact.ID))
@@ -90,16 +89,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	documentkit.Of(s.Server).NoteStoredHistory(r.Context(), onLine, artifact.ID)
 	var status *string
 	tx, err := begin(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if status, err = s.RequireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
-			return err
-		}
-		if err := documentkit.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
-			return err
-		}
-		if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
-			return err
-		}
-		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+		status, err = s.admitDocumentEdit(ctx, r, tx, artifact, actor)
+		return err
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -130,38 +121,13 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	var written *docs.VersionResult
 	var published []*model.Event
 	if edit.Changed {
-		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
-		if summary != "" {
-			namedVersion, err := s.Deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			written = &namedVersion
-		} else {
-			snapshot, err := s.Deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if snapshot.Wrote {
-				written = &snapshot
-			}
+		var event *model.Event
+		written, event, err = s.saveEdit(documentCtx, tx, ledger, artifact, input.Summary, actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
-		if written != nil {
-			var diff *string
-			if written.Version.Named {
-				diff, err = s.NamedVersionDiff(r.Context(), tx, ledger, artifact.ID, written.Version)
-				if err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
-				}
-			}
-			event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, *written, diff)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
+		if event != nil {
 			published = append(published, event)
 		}
 	}
@@ -239,6 +205,44 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
+}
+
+func (s *Server) admitDocumentEdit(ctx context.Context, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) (*string, error) {
+	status, err := s.RequireOpenOwnerStatus(ctx, tx, core.OwnerForArtifact(artifact))
+	if err != nil {
+		return nil, err
+	}
+	if err := documentkit.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+		return nil, err
+	}
+	if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
+		return nil, err
+	}
+	return status, documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+}
+
+func (s *Server) saveEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, summary string, actor model.Actor) (*docs.VersionResult, *model.Event, error) {
+	var written docs.VersionResult
+	var err error
+	if summary = strings.TrimSpace(pmdoc.LineFeeds(summary)); summary != "" {
+		written, err = s.Deps.Docs.NamedVersion(ctx, artifact.ID, summary, actor)
+	} else {
+		written, err = s.Deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
+	}
+	if err != nil || summary == "" && !written.Wrote {
+		return nil, nil, err
+	}
+	var diff *string
+	if written.Version.Named {
+		if diff, err = s.NamedVersionDiff(ctx, tx, ledger, artifact.ID, written.Version); err != nil {
+			return nil, nil, err
+		}
+	}
+	event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, diff)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &written, event, nil
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {

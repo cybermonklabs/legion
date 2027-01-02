@@ -197,6 +197,20 @@ func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node
 	return beneath, nil
 }
 
+// StandingOn reads the nodes of kinds that are not gone and stand right under one of the nodes ids
+// of onKind.
+func StandingOn(ctx context.Context, q store.Queryer, onKind string, ids, kinds []string) ([]Node, error) {
+	rows, err := q.Query(ctx, standingOnStatement, onKind, ids, kinds, StateGone)
+	if err != nil {
+		return nil, fmt.Errorf("read the nodes that stand on %d %s nodes: %w", len(ids), onKind, err)
+	}
+	standing, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the nodes that stand on %d %s nodes: %w", len(ids), onKind, err)
+	}
+	return standing, nil
+}
+
 func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
 	var nodes []Node
 	taken := map[[2]string]bool{}
@@ -286,6 +300,17 @@ var nodesBeneathStatement = `
 		from walked
 		join graph_nodes held on held.kind = walked.node_kind and held.id = walked.node_id
 		where held.state <> $3 and not (held.kind = $1 and held.id = $2)
+		order by held.kind, held.id`
+
+var standingOnStatement = `
+		select ` + nodeColumns + `
+		from (
+			` + CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = $1 and t.to_id = any($2::text[]) and t.from_kind = any($3::text[])
+				and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		) placed
+		join graph_nodes held on held.kind = placed.from_kind and held.id = placed.from_id
+		where placed.asserted and held.state <> $4
 		order by held.kind, held.id`
 
 func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool) ([]Node, error) {

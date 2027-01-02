@@ -95,6 +95,13 @@ var goneNodeUnderIssueQuery = `
 	  and ` + refs.GoneStandingIssueSQL(`held.kind`, `held.id`, `$5`) + ` = $3
 	  and ` + refs.VisibleGoneRow("held", "$4")
 
+// FindWrittenNode is the node under the issue that a write names by id. A gone one is refused
+// NODE_GONE, and one that who does not read as no node.
+func FindWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
+	node, _, err := findWrittenNode(ctx, q, who, key, id)
+	return node, err
+}
+
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, graphkit.StoredEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apicode.Refused

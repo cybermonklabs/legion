@@ -95,3 +95,10 @@ var (
 	AskBlockState           = Condition{"state of an ask block held by its ask"}
 	NodeListStateUnnamed    = Condition{"node list without its state"}
 )
+
+// Conditions specific to the move and the delete of a node by its id (PATCH and DELETE
+// /api/v2/issues/{key}/nodes/{id}).
+var (
+	NodeKindNotEditable = Condition{"node of a kind not moved or deleted by its id"}
+	NodeResultRecorded  = Condition{"result recorded on a deleted check"}
+)

@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"has_kind (a lens to its lens_kind, to and a retarget's from being lens_kind ids), triggered_by (a lens to a lens " +
 			"of the issue invoked before it), constrained_by (a requirement block to a constraint of the issue or of the " +
 			"catalogue) or prevented_by (a risk to a check block of any issue of the issue's project). append asserts a " +
-			"pointer at to, retract retracts the one at to, and retarget moves the one at from to to in one write. " + nodeIDText +
+			"pointer at to, retract retracts the one at to, and retarget moves the one at from to to in one write. " + NodeIDText +
 			"A far end of a type its kind does not allow, a prevented_by at a check of another project or of a retired " +
 			"document, a triggered_by at the lens itself or at a lens not invoked before it, a has_kind at an id no lens_kind " +
 			"node holds, and a write that leaves a lens with no kind are 400 INVALID_POINTER. A second has_kind, and a " +
@@ -39,11 +39,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredPointer(s, r, stored)
 		},
-		IDs: &nodeIDRoute,
+		IDs: &NodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.PointerInputInvalid, Code: apicode.PointerInput},
-			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
+			NodeMissingRefusal, WrittenNodeGoneRefusal, NodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},
 		},
 	}

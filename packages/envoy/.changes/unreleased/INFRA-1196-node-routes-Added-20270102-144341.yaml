@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `PATCH` and `DELETE /api/v2/issues/{key}/nodes/{id}` move and delete a node of an issue's tree by
+  its id. The node is a block of a document, or a requirement or a check of the conversation.
+  `PATCH` takes `parent` and `after`: without `after` the node goes first under `parent`. `DELETE`
+  takes everything that stands under the node in the same write, also the checks that serve a
+  deleted requirement alone in another document. A block keeps its id, and each changed document
+  saves a version, so an approval of it reads changed since. Two codes are new, both 409:
+  `NODE_NOT_EDITABLE` for a node of another kind, such as an ask, a comment or a result, and
+  `NODE_HAS_RESULT` where the delete would take a check with a recorded result.
+time: 2027-01-02T14:43:41Z
+custom:
+  Issue: INFRA-1196

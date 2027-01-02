@@ -343,12 +343,15 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 		select from placed where kind='issue' and id=` + issue + `)`
 }
 
-var selectedRequirementParent = `(select min(eligible.node_id)
+var selectedRequirementParent = soleServedRequirement(`d.type='check' and d.parent_block_id is null
+		and `)
+
+func soleServedRequirement(drawn string) string {
+	return `(select min(eligible.node_id)
 	from block_refs same
 	join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
 	join artifacts governing on governing.id=eligible.artifact_id
-	where d.type='check' and d.parent_block_id is null
-		and same.artifact_id=d.artifact_id and same.block_id=d.block_id
+	where ` + drawn + `same.artifact_id=d.artifact_id and same.block_id=d.block_id
 		and same.kind='serves' and same.to_kind='block'
 		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
 		and ` + eligibleBlock("eligible", "$4") + `
@@ -364,6 +367,7 @@ var selectedRequirementParent = `(select min(eligible.node_id)
 			select from chain where parent_block_id is null
 		)
 	having count(distinct eligible.node_id)=1)`
+}
 
 var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `

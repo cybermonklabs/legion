@@ -64,3 +64,10 @@ var (
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
 	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest, "informed_by names an ask, comment, message or constraint that is not of this issue, or that the writer cannot read; the error names that address; name only nodes of the issue that you can read.")
 )
+
+var (
+	// The refusals of PATCH and DELETE /api/v2/issues/{key}/nodes/{id}, which move and delete a node of
+	// the issue's tree.
+	NodeNotEditable = v2Only("NODE_NOT_EDITABLE", http.StatusConflict, "The node is of a kind that is not moved or deleted by its id, such as an ask, a comment or a result; the error names it. A block of a document and a requirement or a check of the conversation are.")
+	NodeHasResult   = v2Only("NODE_HAS_RESULT", http.StatusConflict, "The node is a check with a recorded result, or one stands under it, and a result is never deleted; the error names each such check, and nothing is deleted.")
+)

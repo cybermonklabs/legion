@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const nodeIDText = "{id} is the node's store address under the issue (`<ref_key>#<block id>` for a block of a document, " +
+const NodeIDText = "{id} is the node's store address under the issue (`<ref_key>#<block id>` for a block of a document, " +
 	"`lens/<uuid>`) or its whole dispatch:// address, percent-encoded as one path segment. "
 
-var nodeIDRoute = routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"}
+var NodeIDRoute = routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"}
 
 var (
-	nodeMissingRefusal          = apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}
-	writtenNodeGoneRefusal      = apicode.Refusal{Condition: apicode.WrittenNodeGone, Code: apicode.NodeGone}
-	nodeBlockIndexOwedRefusal   = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
+	NodeMissingRefusal          = apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}
+	WrittenNodeGoneRefusal      = apicode.Refusal{Condition: apicode.WrittenNodeGone, Code: apicode.NodeGone}
+	NodeBlockIndexOwedRefusal   = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 	pointerRuleRefusal          = apicode.Refusal{Condition: apicode.PointerRuleBroken, Code: apicode.InvalidPointer}
 	visibilityWiderRefusal      = apicode.Refusal{Condition: apicode.VisibilityWiderThanLens, Code: apicode.VisibilityWiderThanParent}
 	nodeAttributeInvalidRefusal = apicode.Refusal{Condition: apicode.NodeAttributeInvalid, Code: apicode.InvalidAttributeValue}

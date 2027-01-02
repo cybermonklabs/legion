@@ -142,52 +142,82 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, rec
 		return
 	}
 	input := core.V2Body[requestkit.NodeOperationsInput](r)
+	var answer core.NodeOperationsWritten
+	if _, ok := s.WriteNodes(w, r, NodesWrite{
+		Issue: key, Actor: input.Actor,
+		Ops: func(context.Context, pgx.Tx) ([]conversationnodes.NodeOperation, error) { return input.Ops, nil },
+		Keep: func(ctx context.Context, tx pgx.Tx, written []conversationnodes.Written) error {
+			answer.Nodes = make([]core.NodeOperationWritten, len(written))
+			for index, node := range written {
+				answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+			}
+			return recovery.Bind(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer})
+		},
+	}); ok {
+		routing.WriteJSON(w, http.StatusOK, answer)
+	}
+}
+
+// NodesWrite is one write of the issue's requirement and check nodes. Ops and Keep run in its
+// transaction, under the issue's lock: Ops before the nodes are written and Keep after it.
+type NodesWrite struct {
+	Issue string
+	Actor *model.Actor
+	Ops   func(ctx context.Context, tx pgx.Tx) ([]conversationnodes.NodeOperation, error)
+	Keep  func(ctx context.Context, tx pgx.Tx, written []conversationnodes.Written) error
+}
+
+// WriteNodes writes write as the caller of r, publishes what it changed and reports whether it
+// changed anything. Where ok is false it has answered the refusal.
+func (s *Server) WriteNodes(w http.ResponseWriter, r *http.Request, write NodesWrite) (changed, ok bool) {
 	proving, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return
+		return false, false
 	}
 	var writer model.Actor
 	if proving.Credential.Holds(model.ScopePerson) {
 		writer, ok = s.ActingPerson(w, r)
 	} else {
-		writer, ok = s.RequireActor(w, r, input.Actor)
+		writer, ok = s.RequireActor(w, r, write.Actor)
 	}
 	if !ok {
-		return
+		return false, false
 	}
 	writer.Credential = proving.Credential
-	if err := conversationnodes.CheckSize(input.Ops); err != nil {
+	events, err := s.writeNodesAs(r.Context(), writer, write)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false, false
 	}
-	ctx := r.Context()
+	s.Publish(r.Context(), events...)
+	return len(events) > 0, true
+}
+
+func (s *Server) writeNodesAs(ctx context.Context, writer model.Actor, write NodesWrite) ([]model.Event, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(key))
+		return store.LockOwner(ctx, tx, store.IssueOwner(write.Issue))
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := (&Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
+	ops, err := write.Ops(ctx, tx)
+	if err == nil {
+		err = conversationnodes.CheckSize(ops)
+	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	answer := core.NodeOperationsWritten{Nodes: make([]core.NodeOperationWritten, len(written))}
-	for index, node := range written {
-		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+	written, changed, err := s.ApplyNodeOperations(ctx, tx, writer, write.Issue, ops)
+	if err != nil {
+		return nil, err
 	}
-	if err := recovery.Bind(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if write.Keep != nil {
+		if err := write.Keep(ctx, tx, written); err != nil {
+			return nil, err
+		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, changed...)
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return changed, tx.Commit(ctx)
 }
 
 func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {

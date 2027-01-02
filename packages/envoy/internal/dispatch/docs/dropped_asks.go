@@ -2,7 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -129,11 +131,17 @@ type ErrAnsweredAskKept struct {
 
 type KeptAsk struct {
 	Ask, Question, Block, RetypedTo string
+	Moved                           bool
 }
 
 func (e *ErrAnsweredAskKept) Error() string {
 	refusals := make([]string, len(e.Asks))
 	for index, ask := range e.Asks {
+		if ask.Moved {
+			refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot move its ask block %s",
+				ask.Ask, ask.Question, ask.Block)
+			continue
+		}
 		if ask.RetypedTo != "" {
 			refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot retype its ask block %s to %s",
 				ask.Ask, ask.Question, ask.Block, ask.RetypedTo)
@@ -143,6 +151,24 @@ func (e *ErrAnsweredAskKept) Error() string {
 			ask.Ask, ask.Question, ask.Block)
 	}
 	return strings.Join(refusals, ". ")
+}
+
+// RefuseMovedAnsweredAsks refuses an agent's move of blocks that hold an answered ask, as an edit
+// refuses an agent that removes one.
+func (s *Service) RefuseMovedAnsweredAsks(ctx context.Context, artifactID string, moved []string, actor model.Actor) error {
+	if dropperOf(ctx, actor).person {
+		return nil
+	}
+	err := refuseDroppedAnsweredAsks(ctx, s.queryFrom(ctx), artifactID, nil, func(blockID string) bool {
+		return slices.Contains(moved, blockID)
+	}, false)
+	var kept *ErrAnsweredAskKept
+	if errors.As(err, &kept) {
+		for index := range kept.Asks {
+			kept.Asks[index].Moved = true
+		}
+	}
+	return err
 }
 
 func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, standing bool) error {
