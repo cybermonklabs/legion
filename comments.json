@@ -1,0 +1,44 @@
+[
+ {
+  "path": "packages/envoy/internal/dispatch/reviewer/record.go",
+  "line": 326,
+  "side": "RIGHT",
+  "body": "**Smaller.** This reads the spec's text also when `record.Document` is already set, and then drops it. Skip the read in that case."
+ },
+ {
+  "path": "packages/envoy/internal/dispatch/inbox/inboxsql/gates.go",
+  "line": 15,
+  "side": "RIGHT",
+  "body": "**Smaller.** This constant and `core.GatedStepsWithout` now serve only the API's two writes, so they do not belong in the Inbox's SQL. They can move, or go with `steps-write-admits`."
+ },
+ {
+  "path": "packages/envoy/internal/dispatch/inbox/inboxsql/gates.go",
+  "line": 51,
+  "side": "RIGHT",
+  "body": "**Smaller.** A read of a past time can take a project's steps from an old project event. If such an event names `decisions`, this list now keeps it, and the gate of the spec that stood for it is missing. Production has no such event: 0 of 338."
+ },
+ {
+  "path": "packages/contracts/src/dispatch-api-documents.ts",
+  "line": 24,
+  "side": "RIGHT",
+  "body": "**Smaller.** No code parses a value with `DocumentRoleSchema` any more, since the field `role` is now a plain string. Only its type is left. A plain type would say the same."
+ },
+ {
+  "path": "packages/contracts/src/legion-api.ts",
+  "line": 417,
+  "side": "RIGHT",
+  "body": "**Smaller.** This repeats `legionDesignStep`, which takes the same two names. Use that one here."
+ },
+ {
+  "path": "packages/envoy/internal/dispatch/store/migrations/20270101052003_artifacts_decisions_role_cleared.up.sql",
+  "line": 31,
+  "side": "RIGHT",
+  "body": "**Smaller.** The migrate step prints the ids of the documents, but not this hint. So an operator finds the repair only through the name of the file. Please change nothing in this file now: that would void the runs at this head."
+ },
+ {
+  "path": "packages/envoy/internal/dispatch/api/tests/projects/project_gated_steps_test.go",
+  "line": 187,
+  "side": "RIGHT",
+  "body": "**Smaller, two points.**\n\n- The comment above tells history (\"is gone\", \"the release before\"). Say what is true now. The title \"Gated before the release\" in `issue_design_gate_publish_test.go` misleads in the same way.\n- The deleted test also showed that a PATCH of `proven_sessions` or `default_repository` keeps the project's `gated_steps`. No other test does. One short case here would bring that back."
+ }
+]
