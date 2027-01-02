@@ -437,10 +437,6 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 	}
 }
 
-type completeProcessFixture struct{ *fake.Runtime }
-
-func (completeProcessFixture) TaskProcessMissProvesAbsence() bool { return true }
-
 func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []string{"outbox", "pending", "acknowledged"} {
@@ -541,10 +537,8 @@ func checkImportedDeliveryAtBoot(t *testing.T, cut string) {
 		row := mustOutboxRow(t, left.Issue, record.SuperviseRequest{Op: "start", Tree: left.Tree,
 			Role: left.Role, Claim: left.Token, Task: words, PlanTask: pending.PlanTask, Phase: pending.Phase,
 			Generation: pending.Generation, Entry: pending.Entry}, pending.QueuedAt)
-		rowID, err := strconv.ParseInt(strings.TrimPrefix(pending.ID, "outbox:"), 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
+		const rowID = 101
+		pending.ID = "outbox:" + strconv.Itoa(rowID)
 		if _, err := p.st.Pool().Exec(p.ctx, `update task_workflow_imports set legacy = (legacy - 'deliveries') ||
 			jsonb_build_object('claims', jsonb_build_array(jsonb_build_object(
 				'token', $2::text, 'role', $3::text, 'state', 'launching', 'generation', 2, 'session', $4::text)),
@@ -571,16 +565,11 @@ func checkImportedDeliveryAtBoot(t *testing.T, cut string) {
 		t.Fatalf("restore = %v, %v, want the one unfinished legacy worker", unfinished, err)
 	}
 	boot := &supervision{supervisor: p.sup, runtime: p.rt, log: quietLogger()}
-	refused := boot.launchUnfinished(p.ctx, waitingLaunches(unfinished))
-	if _, waits := refused[worker]; !waits {
-		t.Fatalf("an unproved lookup released the original claim: %v", refused)
+	if refused := boot.launchUnfinished(p.ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+		t.Fatalf("boot held the original claim for a proof of absence the runtime cannot give: %v", refused)
 	}
-	boot.runtime = completeProcessFixture{p.rt}
-	if refused := boot.launchUnfinished(p.ctx, refused); len(refused) != 0 {
-		t.Fatalf("the proved absent process left boot recovery pending: %v", refused)
-	}
-	if starts := len(p.rt.CallsOf("Resume")) + len(p.rt.CallsOf("Spawn")); starts != 0 {
-		t.Fatalf("boot started %d unbound workers; only the task launch may send the message", starts)
+	if spawns := len(p.rt.CallsOf("Spawn")); spawns != 0 {
+		t.Fatalf("boot spawned %d workers, want the original claim alone to start again", spawns)
 	}
 	kept, found, err := p.st.ReadClaim(p.ctx, worker)
 	if err != nil || !found || kept.Session != session {

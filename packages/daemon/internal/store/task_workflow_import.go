@@ -1670,7 +1670,7 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		} else if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
 			where issue = $1 and claim_token = $2 and process_generation = $3
 			and ((ended_at is null and (attempt <> $4::uuid or (not $6 and launch <> $3) or session not in ('', $5)))
-				or (ended_at is not null and attempt = $4::uuid and ($6 or launch = $3)))`, issue, token, int64(generation), attempt, session, retainedQueue).Scan(&replaced); err != nil {
+				or (ended_at is not null and attempt = $4::uuid and ($6 or launch = $3))))`, issue, token, int64(generation), attempt, session, retainedQueue).Scan(&replaced); err != nil {
 			return err
 		}
 		if replaced {
