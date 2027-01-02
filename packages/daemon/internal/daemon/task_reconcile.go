@@ -251,28 +251,94 @@ func (e workflowBehindError) Error() string {
 	return fmt.Sprintf("workflow of %s is at revision %d, need at least %d", e.issue, e.shown, e.need)
 }
 
-// reconcile reads hint's issue and applies what Dispatch shows. A workflow read behind a numbered
-// notification for this project lets intake check the event once the notification is old.
+const dispatchNoticeSource = "dispatch-notice"
+
+type notifiedEvent struct {
+	hint     intake.IssueHint
+	numbered bool
+	absent   bool
+	settled  bool
+}
+
+func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (notifiedEvent, error) {
+	if hint.Event <= 0 || hint.Revision <= 0 || hint.Kind == report.TaskDependencyChangedEvent ||
+		!claim.KeyOfProject(q.work.dispatchProject, hint.Issue) || q.work.dispatch == nil {
+		return notifiedEvent{hint: hint}, nil
+	}
+	if q.work.pool != nil {
+		id := intake.DispatchEventID(hint.Event)
+		sources, err := store.ReadOnly(ctx, q.work.pool, "read the receipts of "+id, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select source from processed_events where source = any($1) and event_id = $2`,
+				[]string{"dispatch", dispatchNoticeSource}, id)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+		switch {
+		case err != nil:
+			return notifiedEvent{}, err
+		case slices.Contains(sources, dispatchNoticeSource):
+			return notifiedEvent{settled: true}, nil
+		case len(sources) != 0:
+			return notifiedEvent{hint: intake.IssueHint{Issue: hint.Issue, Reload: true}, numbered: true}, nil
+		}
+	}
+	raw, found, err := events.read(ctx, hint.Issue, hint.Event)
+	if err != nil {
+		return notifiedEvent{}, err
+	}
+	if found {
+		stored, matched, err := intake.StoredIssueHint(hint.Issue, hint.Event, raw)
+		if err != nil {
+			return notifiedEvent{}, err
+		}
+		if matched {
+			return notifiedEvent{hint: stored, numbered: true}, nil
+		}
+	}
+	return notifiedEvent{hint: hint, absent: true}, nil
+}
+
+func (q *taskIssueQueue) settleNotice(ctx context.Context, event int64) error {
+	if q.work.pool == nil {
+		return nil
+	}
+	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`,
+			dispatchNoticeSource, intake.DispatchEventID(event))
+		return err
+	})
+}
+
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
-	err := q.reconcileWith(ctx, hint, q.reconcileEventReader())
+	events := q.reconcileEventReader()
+	notified, err := q.readNotifiedEvent(ctx, hint, events)
+	if err != nil || notified.settled {
+		return err
+	}
+	err = q.reconcileWith(ctx, notified.hint, events, notified.absent)
 	if ctx.Err() == nil && errors.Is(err, runtime.ErrAwaitingPodRound) && onlyTaskStartWait(err) {
-		q.deferRead(hint)
+		q.deferRead(notified.hint)
 		return nil
 	}
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
 	}
+	if err == nil && notified.numbered && ctx.Err() == nil {
+		return q.settleNotice(ctx, hint.Event)
+	}
 	return err
 }
 
-func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
+func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, absent bool) (err error) {
 	defer func() {
 		if err == nil {
 			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
 		}
 	}()
-	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+	if q.prepare != nil && !absent && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
 		}
@@ -289,6 +355,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	}
 	if snapshot.Revision < hint.Revision {
 		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
+	}
+	if absent {
+		return &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
