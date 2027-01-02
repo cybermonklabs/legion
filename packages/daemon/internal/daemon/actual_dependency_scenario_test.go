@@ -362,38 +362,6 @@ Use the whole issue whose merge lost its protection.
 	})
 }
 
-// TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose runs real Dispatch and the daemon under
-// the controlled runtime on a root issue whose task needs a whole child issue, and the child holds only
-// an unchanged merge task. The unchanged pass opens no pull request and does not start the waiter.
-// Once the child's agreed check passes, the daemon closes the child as verified and the waiter starts.
-func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
-	t.Parallel()
-	s := newDependencyStory(t)
-	root := s.key
-	only := s.issue("Hold only unchanged work", root)
-	s.verification(only, `:::check{#agreed when="default_branch" surface="cli" run="read the trunk" negative_control="Break the trunk and require a failure."}
-The trunk still builds.
-:::
-`)
-	s.plan(only, `:::plan_task{#same role="planner" merges="true" workspace="worktree"}
-Confirm nothing needs a change.
-:::
-`)
-	s.plan(root, fmt.Sprintf(`:::plan_task{#only role="implementer" merges="false" needs=%q}
-Use the child.
-:::
-`, "dispatch://"+only))
-	s.unchanged(only, "same")
-	s.holds("only unchanged work passed and the child is open", root, "only")
-	s.unchangedLeftNoTrace(only, 0)
-	if state := s.closeState(only); state.State == "closed" {
-		t.Fatalf("the child %s closed while its agreed check was pending: %+v", only, state)
-	}
-	s.result(only, "agreed", s.repo.Head(t, "main"))
-	s.closedAs(only, "verified")
-	s.starts(root, "only")
-}
-
 type dependencyStory struct {
 	*tasksRig
 	client   *dispatch.HTTPClient

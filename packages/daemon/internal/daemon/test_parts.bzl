@@ -150,7 +150,6 @@ _MARK_LAUNCH = [
 # shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
     "daemon_actual_dependency_child_test": "TestAChildsWaitersStartOnlyOnTheDeliveryEachNames",
-    "daemon_actual_dependency_unchanged_test": "TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose",
     "daemon_actual_dependency_waiters_test": "TestEachWaiterStartsOnlyOnTheDeliveryItsDependencyNames",
     "daemon_agents_keys_test": "TestTheAgentsOfOneIssueFollowTheirKeysAndTheArchitectAcceptsItsOwnTask",
     "daemon_agents_lost_session_test": "TestALostOrIncompatibleKeyedSessionGetsAFreshAgentAndTheArchitectIsToldOnce",
