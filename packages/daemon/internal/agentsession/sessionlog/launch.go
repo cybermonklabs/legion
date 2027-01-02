@@ -256,14 +256,19 @@ func launchError(err error) error {
 	return appendCallError(err)
 }
 
-// OpenGenerationTickets counts the launch rights of one generation of an incarnation that are not
-// closed: reserved, or consumed and not yet handed off or aborted. A generation with any of them
-// may still have a fork the log cannot account for, so it is never recorded lost.
+// OpenGenerationTickets counts the launch rights of one generation of an incarnation that can
+// still fork a process the log cannot account for: reserved, or consumed and not yet handed off or
+// aborted. A consumed call right whose call has its tool_result is not counted: a call's fork
+// carries its own start record, the right was taken once, and a call with a result admits no other
+// attempt. A generation with any counted right is never recorded lost.
 func (l *PG) OpenGenerationTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error) {
 	var open int
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.launch_tickets
-			where session_id = $1 and incarnation = $2 and generation = $3 and state <> 'closed'`,
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.launch_tickets t
+			where t.session_id = $1 and t.incarnation = $2 and t.generation = $3 and t.state <> 'closed'
+				and not (t.launch_kind = 'call' and t.state = 'consumed' and exists (
+					select 1 from public.events e where e.session_id = t.session_id
+						and e.call_id = t.call_id and e.kind = 'tool_result'))`,
 			sid, incarnation, generation)).Scan(&open)
 	})
 	if err != nil {
