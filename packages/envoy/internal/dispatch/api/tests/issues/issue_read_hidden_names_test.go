@@ -5,6 +5,7 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +16,20 @@ import (
 )
 
 // TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject: a design gate of a visible issue can rest on a
-// document, and its start can wait for an issue, of a project that the reader does not see.
+// document, and its start can wait for an issue, of a project that the reader does not see. A hold is told only where the
+// reader sees an issue that it rests on.
 func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 	t.Parallel()
 	serving := testserver.TestServerOptions{}
 	serving.ParentStatusRuleProjects = []string{apitest.SightSeen}
 	rig := testserver.NewBrokerTokenRigOn(t, serving)
-	var child, own string
+	var parent, child, own string
 	fixture := testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
 		file := func(title string, body map[string]any) string {
 			body["project"], body["title"], body["force"] = apitest.SightSeen, title, true
 			return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 		}
-		parent := file("Legion runs this tree", map[string]any{"labels": []string{"legion"}})
+		parent = file("Legion runs this tree", map[string]any{"labels": []string{"legion"}})
 		child = file("Waits for its start", map[string]any{"parent": parent})
 		apitest.RequireTaken(t, "set the child todo", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}), http.StatusOK)
 		own = testserver.CreateIssueDocument(t, rig.Handler, child, "criteria.md", "What it must do.\n").ID
@@ -42,7 +44,8 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 		DesignGates []struct {
 			Step string `json:"step"`
 		} `json:"design_gates"`
-		StartWait string `json:"start_wait"`
+		StartWait       string `json:"start_wait"`
+		StartHoldReason string `json:"start_hold_reason"`
 	}
 	for _, recorded := range []bool{false, true} {
 		if recorded {
@@ -68,6 +71,61 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 				}
 				if body := response.Body.String(); reader.login == apitest.SightOutsider && (strings.Contains(body, hidden) || strings.Contains(body, fixture.Hidden.Issue)) {
 					t.Errorf("%s as %s names what rests on HIDDEN: %s", path, reader.login, body)
+				}
+			}
+		}
+	}
+
+	observed := time.Now()
+	observe := func(issue, field, value string) {
+		observed = observed.Add(time.Second)
+		apitest.SeedLegionObservation(t, rig.Database, apitest.SightSeen, issue, field, value, observed)
+	}
+	patch := func(issue string, body map[string]any) {
+		apitest.RequireTaken(t, "patch "+issue, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue, body), http.StatusOK)
+	}
+	file := func(project, title string, body map[string]any) string {
+		body["project"], body["title"], body["force"] = project, title, true
+		return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
+	}
+	reasons := []string{"task_stopped", "design_gate", "tree_parked", "dispatch_blocker", "children_first", "awaiting_children", "a_word_of_tomorrow"}
+	for _, round := range []struct {
+		around string
+		change func()
+		told   string
+	}{
+		{"its blocker and its child are of HIDDEN", func() {
+			file(apitest.SightHidden, "Under a visible issue", map[string]any{"parent": child})
+			patch(child, map[string]any{"needs_add": []string{fixture.Hidden.Issue}})
+		}, "task_stopped design_gate tree_parked"},
+		{"one blocker and one child are visible", func() {
+			file(apitest.SightSeen, "Another child of the issue", map[string]any{"parent": child})
+			patch(child, map[string]any{"needs_add": []string{file(apitest.SightSeen, "Holds the issue", map[string]any{})}})
+		}, "task_stopped design_gate tree_parked dispatch_blocker children_first awaiting_children"},
+		{"its tree stands under HIDDEN", func() {
+			patch(parent, map[string]any{"parent": fixture.Hidden.Issue})
+		}, "task_stopped dispatch_blocker children_first awaiting_children"},
+	} {
+		round.change()
+		for phase, unheld := range map[string]string{"unrecorded": "awaiting_daemon", "held": "held"} {
+			observe(child, legion.FieldPhase, fmt.Sprintf("%q", phase))
+			for _, reason := range reasons {
+				observe(legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"held":[{"issue":%q,"reason":%q}]}`, child, reason))
+				whole := "held " + reason
+				if reason == legion.HoldDesignGate {
+					whole = "approval " + reason
+				}
+				for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+					want := whole
+					if reader == apitest.SightOutsider && !slices.Contains(strings.Fields(round.told), reason) {
+						want = unheld + " "
+					}
+					response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+child+"?include=legion", nil, reader)
+					apitest.RequireTaken(t, "read the issue", response, http.StatusOK)
+					read := apitest.DecodeBody[issueRead](t, response)
+					if got := read.StartWait + " " + read.StartHoldReason; got != want {
+						t.Errorf("%s, phase %s, held for %s, as %s: the wait is %q, want %q", round.around, phase, reason, reader, got, want)
+					}
 				}
 			}
 		}
