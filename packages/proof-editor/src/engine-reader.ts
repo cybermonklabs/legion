@@ -55,6 +55,12 @@ function inItsBlock(written: string, node: TreeNode, parent: TreeNode | undefine
   return item.replace(/^\* {1,3}/, `$&[${parent.checked ? "x" : " "}] `);
 }
 
+const BYTE_ORDER_MARK = "\ufeff";
+
+function behindAFilesStart(text: string): string {
+  return text.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK + text : text;
+}
+
 function withoutPositions(node: TreeNode): TreeNode {
   const { position: _, children, ...own } = node as TreeNode & { position?: unknown };
   if (children === undefined) return own;
@@ -76,7 +82,8 @@ export function readInPlace(
   parent: TreeNode | undefined,
   state: State
 ): string {
-  const text = [inItsBlock(written, node, parent), ...namedFootnotes(written, state)].join("\n\n");
+  const block = behindAFilesStart(inItsBlock(written, node, parent));
+  const text = [block, ...namedFootnotes(written, state)].join("\n\n");
   const tree = engineReader.runSync(engineReader.parse(text), text);
   return JSON.stringify(withoutPositions(tree as TreeNode));
 }

@@ -40,6 +40,8 @@ const LOSES_ITS_ESCAPES = [
   "[^b]: k\n\na \\[^b] **c** [^b]",
   "# a \\[b](c) **d**",
   "> 1. \\# a **b**",
+  "\\---&#x20;\n\nb: c\n\n\\---&#x20;",
+  "\\[b]: <https://x.test/>\n\na [b] **c**",
 ];
 
 test.each(LOSES_ITS_ESCAPES)("the page writes %j so that it reads back", async (text) => {
@@ -64,6 +66,7 @@ const READS_BACK_PLAIN = [
   "a [^b] **c**",
   "| a ~b **c** |\n| ---------- |",
   "# a [b] **c**",
+  "# H\n\n\ufeff- [x] a **b**",
 ];
 
 function besideAnEmptyParagraph(text: string): DocumentJSON {
