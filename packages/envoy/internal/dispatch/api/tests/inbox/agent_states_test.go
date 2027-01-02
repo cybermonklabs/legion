@@ -59,10 +59,6 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 	}
 }
 
-// TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
-// access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
-// mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
-// two that nobody wrote to, and answered by each agent. An agent began others under its own name, with each agent acting for it.
 func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
 	t.Parallel()
 	const pinned = 20
@@ -91,16 +87,33 @@ func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
 	if len(counts) != pinned || unread != pinned {
 		t.Errorf("the state of %d pinned agents with an unread reply each holds %v", pinned, counts)
 	}
-	for _, statement := range recorder.Matching("user_agent_reply_read")[before:] {
-		plan, raw := apitest.AnalyzePlan(t, rig.database, statement.SQL, statement.Args...)
-		for _, node := range plan.EveryNode() {
-			if strings.HasPrefix(node.Alias, "party") && node.Loops > 0 {
-				t.Errorf("the access rule is asked %.0f times for one writer alone: %s", node.Loops, raw)
+	statements := recorder.Matching("user_agent_reply_read")[before:]
+	if len(statements) == 0 {
+		t.Fatal("no statement of the agents' state holds user_agent_reply_read")
+	}
+	for _, statement := range statements {
+		judgedAlone := func(sql string) (writers float64, raw string) {
+			plan, raw := apitest.AnalyzePlan(t, rig.database, sql, statement.Args...)
+			for _, node := range plan.EveryNode() {
+				if strings.HasPrefix(node.Alias, "party") {
+					writers += node.Loops
+				}
 			}
+			return writers, raw
+		}
+		if alone, raw := judgedAlone(statement.SQL); alone > 0 {
+			t.Errorf("the access rule judges %.0f writers one by one, want all asked at once: %s", alone, raw)
+		}
+		if alone, raw := judgedAlone(strings.Replace(statement.SQL, "where asked.id is not null", "where false", 1)); alone == 0 {
+			t.Errorf("no writer counts as judged alone where the statement asks about none at once: %s", raw)
 		}
 	}
 }
 
+// TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
+// access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
+// mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
+// two that nobody wrote to, and answered by each agent. An agent began others under its own name, with each agent acting for it.
 func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
