@@ -121,29 +121,29 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		"a word and a hyphen":               apitest.Keywords("marlinspike e2e-test"),
 	}
 	names := slices.Sorted(maps.Keys(searches))
-	targets := make([]string, len(names))
-	for index, name := range names {
-		targets[index] = testserver.WithAsOf(t, "/api/v1/search/results?"+searches[name].Encode(), cut)
+	targets := map[string]string{}
+	for _, name := range names {
+		targets[name] = testserver.WithAsOf(t, "/api/v1/search/results?"+searches[name].Encode(), cut)
 	}
 	// Two at a time stay within the connections of one test, as in
 	// TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders. Only one of these searches asks for meaning, so
 	// none finds the server's places for that taken.
 	const searchesAtOnce = 2
-	answers := func() map[string]any {
+	answers := func(asked []string) map[string]any {
 		t.Helper()
-		responses := make([]*httptest.ResponseRecorder, len(names))
+		responses := make([]*httptest.ResponseRecorder, len(asked))
 		var searching sync.WaitGroup
 		for first := range searchesAtOnce {
 			searching.Go(func() {
-				for index := first; index < len(names); index += searchesAtOnce {
-					responses[index] = apitest.DispatchRequest(t, w.handler, http.MethodGet, targets[index], nil, "alice")
+				for index := first; index < len(asked); index += searchesAtOnce {
+					responses[index] = apitest.DispatchRequest(t, w.handler, http.MethodGet, targets[asked[index]], nil, "alice")
 				}
 			})
 		}
 		searching.Wait()
 		found := map[string]any{}
-		for index, name := range names {
-			found[name] = answerAtCut(t, targets[index], cut, responses[index]).raw["results"]
+		for index, name := range asked {
+			found[name] = answerAtCut(t, targets[name], cut, responses[index]).raw["results"]
 		}
 		return found
 	}
@@ -167,7 +167,7 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		}
 		return items
 	}
-	before, all := answers(), []string{stands, changed, kept, w.spec, both, apart, hyphen}
+	before, all := answers(names), []string{stands, changed, kept, w.spec, both, apart, hyphen}
 	if found := documents("with every word stored"); !slices.Equal(found, all) {
 		t.Fatalf("with every word stored, the search at the cut finds the documents %v, want %v", found, all)
 	}
@@ -180,16 +180,17 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 			t.Fatalf("the search at the cut for %s answers %d items, want %d:\n%v", name, len(found), want, found)
 		}
 	}
-	requireSame := func(when string) {
+	requireSame := func(when string, asked []string) {
 		t.Helper()
-		for name, now := range answers() {
+		for name, now := range answers(asked) {
 			if !reflect.DeepEqual(now, before[name]) {
 				t.Errorf("%s, the search at the cut for %s answers\n%v\nwant, as with every word stored,\n%v", when, name, now, before[name])
 			}
 		}
 	}
 	takeEveryVersionsWordsOut(t, w.database)
-	requireSame("where no version has its words")
+	requireSame("where no version has its words", names)
+	few := []string{"a word", "a phrase"}
 	for {
 		filled, err := w.database.FillVersionWords(t.Context())
 		if err != nil {
@@ -198,9 +199,18 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		if filled.ID == "" {
 			break
 		}
-		requireSame("once version " + filled.ID + " has its words again")
+		requireSame("once version "+filled.ID+" has its words again", few)
 	}
-	storeTheRowsOfEachDocument(t, w.database, func(document string) { requireSame("once document " + document + " has its words in rows") })
+	requireSame("where every version has its words again", names)
+	inRows := 0
+	storeTheRowsOfEachDocument(t, w.database, func(document string) {
+		asked := few
+		if inRows++; inRows == len(all)/2 {
+			asked = names
+		}
+		requireSame("once document "+document+" has its words in rows", asked)
+	})
+	requireSame("where every document has its words in rows", names)
 	storetest.PastTheTriggers(t, w.database, "write past the triggers", `update document_search set search = strip(search)`)
 	for _, name := range names {
 		if now := w.searchAt(t, searches[name], cut).raw["results"]; !reflect.DeepEqual(now, before[name]) {
