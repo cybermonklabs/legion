@@ -265,10 +265,28 @@ func (a asker) ask(question *http.Request) (status int, header http.Header, body
 	return response.StatusCode, response.Header, body, nil
 }
 
-func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, time.Duration, error) {
+var errMayNotServe = fmt.Errorf("%w: this account may not say that it serves a session", ErrBrokerUnreachable)
+
+func (v *Verifier) introspect(ctx context.Context, token string, serves bool) (Introspection, time.Duration, error) {
+	ctx, cancel := v.arm(ctx, introspectTimeout)
+	defer cancel()
+	answer, sent, err := v.introspectOnce(ctx, token, serves)
+	if !errors.Is(err, errMayNotServe) {
+		return answer, sent, err
+	}
+	if answer, sent, err = v.introspectOnce(ctx, token, false); err == nil && v.servesUntold != nil {
+		v.servesUntold()
+	}
+	return answer, sent, err
+}
+
+func (v *Verifier) introspectOnce(ctx context.Context, token string, serves bool) (Introspection, time.Duration, error) {
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	if serves {
+		form.Set(oauthwire.FormServes, oauthwire.FormServesLegacy)
 	}
 	if v.asksCurrentProjects {
 		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
@@ -277,14 +295,18 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, err
 	}
-	ctx, cancel := v.arm(ctx, introspectTimeout)
-	defer cancel()
 	sent := v.elapsed()
-	status, header, body, err := v.ask(question.WithContext(ctx))
+	status, header, body, err := v.ask(question)
 	if err != nil {
 		return Introspection{}, 0, err
 	}
 	if status != http.StatusOK {
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if serves && status == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
+			return Introspection{}, 0, errMayNotServe
+		}
 		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, status)
 		if status == http.StatusServiceUnavailable {
 			if wait, _ := serverwait.Read(header, time.Now()); wait > 0 {
