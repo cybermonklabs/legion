@@ -947,6 +947,9 @@ The six share one module, which pins their dependency versions, and one image; t
   One that a request, a page's first edit or a shutdown waits for stores no reading, so where none stands the next edit of that document reads the whole text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
 
+- A step that decides what an edit answers, and that asks no database, stands in a function of its own, which `docs.AnswerEditForTest` also calls in the order of a write.
+  Through it `internal/dispatch/docs/editcompare` answers generated edits two times, by two copies of the rules of an edit or by one, and judges whether the two answers are one.
+
 - An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
   An edit keeps what it has read until that is longer than the document, so the check of the whole edit, or an operation that brings a text back, does not read it again.
