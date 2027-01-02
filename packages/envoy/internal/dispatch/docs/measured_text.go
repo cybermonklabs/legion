@@ -6,10 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (r *roomRendering) textAround(view *crdt.ApplyView, gone map[crdt.SharedType]struct{}) (textBefore, textAfter int) {
+func (r *roomRendering) textAround(view *crdt.ApplyView, edit *insertedIDs) (textBefore, textAfter int) {
 	r.paths.limitBlocks.Add(uint64(r.fragment.Len()))
 	before := r.measuredBefore()
-	after, _ := before.after(view, r.fragment, gone)
+	after, _ := before.after(view, r.fragment, edit.gone)
 	if len(after.broken) == 0 && (r.rendering != nil || after.rendering != nil) {
 		return before.size, after.size
 	}
@@ -24,17 +24,18 @@ func (r *roomRendering) textAround(view *crdt.ApplyView, gone map[crdt.SharedTyp
 		}
 		return true
 	})
-	return before.size, max(after.size, before.size+r.messages.shown-deleted)
+	return before.size, max(after.size, before.size+together(edit.clients).visible-deleted)
 }
 
 func (r *roomRendering) noteText(view *crdt.ApplyView) {
+	r.noteShownMarks(view)
 	before, content, valid, known := r.messages.last, r.messages.content, r.messages.valid, r.messages.known
 	measured := 0
 	switch {
 	case r.rendering != nil:
 		r.limit = nil
 	case r.limit == nil:
-		r.limit, measured = measureText(view, r.fragment), r.fragment.Len()
+		r.limit, measured = measureText(view, r.fragment, nil), r.fragment.Len()
 	default:
 		r.limit, measured = r.limit.after(view, r.fragment, nil)
 	}
@@ -48,6 +49,9 @@ func (r *roomRendering) noteText(view *crdt.ApplyView) {
 	inserted := 0
 	if known && !(valid && renders) {
 		inserted, r.messages.growth = r.committedBytes(view)
+		if r.messages.checked {
+			inserted += int(r.messages.bound.later)
+		}
 	}
 	switch {
 	case renders:
@@ -127,15 +131,17 @@ func (m *measuredText) sized() *measuredText {
 	return m
 }
 
-func measureText(view *crdt.ApplyView, fragment *crdt.YXmlFragment) *measuredText {
+func measureText(view *crdt.ApplyView, fragment *crdt.YXmlFragment, gone map[crdt.SharedType]struct{}) *measuredText {
 	m := &measuredText{broken: make(map[crdt.SharedType]int)}
 	var children []crdt.SharedType
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		block, _ := child.(crdt.SharedType)
-		children = append(children, block)
+		if _, absent := gone[block]; !absent {
+			children = append(children, block)
+		}
 		return true
 	})
-	if tree, err := pmdoc.ReadInView(view, fragment); err == nil {
+	if tree, err := pmdoc.ReadInView(view, fragment); err == nil && len(children) == fragment.Len() {
 		if m.rendering = renderMeasured(tree); m.rendering != nil {
 			m.blocks = children
 			return m.sized()
@@ -172,7 +178,7 @@ func (m *measuredText) after(view *crdt.ApplyView, fragment *crdt.YXmlFragment, 
 
 func (m *measuredText) afterChanges(view *crdt.ApplyView, fragment *crdt.YXmlFragment, gone map[crdt.SharedType]struct{}, scratch *noteScratch) (*measuredText, int) {
 	if m.rendering == nil {
-		return measureText(view, fragment), fragment.Len()
+		return measureText(view, fragment, gone), fragment.Len()
 	}
 	place := make(map[crdt.SharedType]int, len(m.blocks))
 	for index, block := range m.blocks {
@@ -233,7 +239,7 @@ func (m *measuredText) afterChanges(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		return pmdoc.ReadBlockForRenderingInView(view, element)
 	}, nil)
 	if !spliced {
-		return measureText(view, fragment), fragment.Len()
+		return measureText(view, fragment, gone), fragment.Len()
 	}
 	next.rendering = layoutRenderingWith(m.rendering.schema, markdown, offsets, layout)
 	return next.sized(), read
