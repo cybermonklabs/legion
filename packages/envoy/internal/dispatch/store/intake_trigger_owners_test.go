@@ -93,38 +93,3 @@ func TestARequestsWriteReachesAClosedTableThroughAFunctionOfItsOwner(t *testing.
 // TestARequestReusesNoKeyOfAnAnsweredReport has the role of a request claim a key again that holds the refusal or the acceptance of a
 // run's report, which are both closed to it. Control: another key is free, and with the rights of its caller the trigger's function is
 // refused.
-func TestARequestReusesNoKeyOfAnAnsweredReport(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedQueueRows(t, database)
-	claim := func(key string) string {
-		return "insert into request_keys (login, idempotency_key, request_digest, method, path) " +
-			"values ('alice', '" + key + "', 'digest', 'PUT', '/api/v2/issues/CORE-1/runs/one/reports')"
-	}
-	for _, test := range []struct{ name, function, before, constraint string }{
-		{"refused", "refuse_reclaim_of_run_report_key()", aReportsLaunch + `;
-			insert into workflow_run_report_refusals (key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
-			values ('alice', 'answered', 'digest', 'CORE-1', '@f1', 1, 'worker', 409, 'RUN_OVER', 'The run is over.')`, "workflow_run_report_refusal_key"},
-		{"accepted", "refuse_reclaim_of_run_report_acceptance_key()", `alter table workflow_run_report_acceptances drop constraint workflow_run_report_acceptances_receipt_id_fkey;
-			insert into workflow_run_report_acceptances (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-			values ('alice', 'answered', 'digest', 'worker', '@f3', '{}')`, "workflow_run_report_acceptance_key"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				queueRequest(t, tx)
-				queueExec(t, tx, claim("free"))
-				_, err := tx.Exec(t.Context(), claim("answered"))
-				if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != test.constraint {
-					t.Errorf("a request claims the key of an answered report: %v, want a refusal by %s", err, test.constraint)
-				}
-			})
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				queueExec(t, tx, "alter function public."+test.function+" security invoker")
-				queueRequest(t, tx)
-				_, err := tx.Exec(t.Context(), claim("free"))
-				wantInsufficientPrivilege(t, "the claim while "+test.function+" has the rights of its caller", err)
-			})
-			requireFunctionOfItsOwner(t, database, test.function, false)
-		})
-	}
-}

@@ -162,8 +162,14 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				closeDeliveryRankTables(t, tx)
 				asOutsiderOfThePrivateProject(t, tx)
 				deliveryRankExec(t, tx, test.write, "set constraints all immediate")
-				if visible := deliveryRankRows(t, tx); visible != "" {
-					t.Errorf("the request reads %q itself, want nothing", visible)
+				read, err := tx.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, refused := read.Exec(t.Context(), deliveryRankRowsSQL)
+				wantInsufficientPrivilege(t, "the request's own read of the orders", refused)
+				if err := read.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
 				}
 				deliveryRankExec(t, tx, "reset role")
 				if stored := deliveryRankRows(t, tx); stored != test.stored {

@@ -3,17 +3,13 @@
 -- rights and asks itself what its reader sees. The change that has such a route run as the role of a request gives the table
 -- a row rule first, or reads it for that route as the owner.
 --
--- A request still writes issues, request keys, launches and attempts, whose triggers write or ask one of these tables. Those
+-- A request still writes issues, launches and attempts, whose triggers write or ask one of these tables. Those
 -- triggers run as that owner, and only they call their functions.
 alter function public.issues_issue_list_times() security definer set search_path = pg_catalog, public, pg_temp;
 alter function public.record_launch_team_lifecycle() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.refuse_reclaim_of_run_report_acceptance_key() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.refuse_reclaim_of_run_report_key() security definer set search_path = pg_catalog, public, pg_temp;
 revoke all on function
   public.issues_issue_list_times(),
-  public.record_launch_team_lifecycle(),
-  public.refuse_reclaim_of_run_report_acceptance_key(),
-  public.refuse_reclaim_of_run_report_key()
+  public.record_launch_team_lifecycle()
   from public;
 
 revoke select, insert, update, delete on
