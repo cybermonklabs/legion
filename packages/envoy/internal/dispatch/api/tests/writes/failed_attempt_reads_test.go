@@ -255,8 +255,10 @@ func TestTheAnswerToADirectMessageTellsALimitedMemberNothingOfSomebodyElsesAgent
 		for delivery, reason := range attemptFailures {
 			send := func(login, agent, key string) *httptest.ResponseRecorder {
 				t.Helper()
-				answer := rig.Request(t, http.MethodPost, fmt.Sprintf(route, agent), map[string]any{"body": "A direct message", "delivery": delivery},
-					identity.UserHeader, login, "Idempotency-Key", key)
+				request := apitest.RigRequest(t, http.MethodPost, fmt.Sprintf(route, agent), map[string]any{"body": "A direct message", "delivery": delivery}, identity.UserHeader, login)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				answer := httptest.NewRecorder()
+				rig.dispatch.ServeHTTP(answer, request)
 				apitest.RequireTaken(t, "write to "+agent, answer, http.StatusCreated)
 				return answer
 			}
