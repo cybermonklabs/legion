@@ -129,7 +129,7 @@ type storedRosterRead func(context.Context) (roster RouteRoster, left time.Durat
 // ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
 // not wait for that storage uses ReadRouteRosterOnArrival. Both mark the sessions that the caller
 // whom ctx names may not see, which Reach and ClaimLiveness then hide; Sessions still holds every
-// one.
+// one, but for those that a limited member only named (ListenerVisibleSessions), which then read as sessions that do not run.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	return s.sendRouteRoster(ctx).Finish(ctx, s, true)
 }
@@ -359,9 +359,14 @@ func (s *Server) hideUnseenSessions(ctx context.Context, roster RouteRoster) (Ro
 	if !held || access.SeesEveryRow(viewer) || len(roster.Sessions) == 0 {
 		return roster, nil
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), roster.byID, viewer)
+	seen, named, err := s.ListenerVisibleSessions(ctx, s.Database(), roster.byID, viewer)
 	if err != nil {
 		return RouteRoster{}, err
+	}
+	if len(named) != 0 {
+		sent := roster.sent
+		roster = buildRouteRoster(slices.DeleteFunc(slices.Clone(roster.Sessions), func(session envoy.Session) bool { return named[session.SessionID] }))
+		roster.sent = sent
 	}
 	roster.hidden = make(map[string]bool, len(roster.byID)-len(seen))
 	for _, id := range roster.byID {

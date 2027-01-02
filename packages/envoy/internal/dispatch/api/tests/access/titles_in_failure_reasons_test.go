@@ -143,7 +143,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
 		apitest.SeedExec(t, rig.Database, "the open agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
 			on conflict (id) do update set person = excluded.person`, reasonOpenAgent, apitest.SightRestricted)
-		apitest.SeedExec(t, rig.Database, "tie the open agent to a person", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightOutsider)
+		apitest.SeedExec(t, rig.Database, "the limited member signed in to the open agent", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightRestricted)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		}
