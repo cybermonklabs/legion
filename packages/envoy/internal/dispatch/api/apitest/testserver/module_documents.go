@@ -36,4 +36,14 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		const list = "/api/v2/artifacts?"
+		return []apitest.AsOfRead{
+			{Target: list + "issue=" + w.Parent}, {Target: list + "issue=" + w.Parent + "&include=blocks"},
+			{Target: list + "project=" + apitest.AsOfProject}, {Target: list + "project=" + apitest.AsOfProject + "&issue_specs=false&include_deleted=true"},
+			{Target: list + "project=" + apitest.AsOfProject + "&issue=none&slug=" + w.handbookSlug},
+			{Target: list + "agent=" + apitest.AsOfAgentSession + "&slug=" + w.uploadSlug},
+			{Target: list + "ids=" + w.notes + "," + w.handbook + "," + w.Removed},
+		}
+	}, Window: apitest.WholeListWindow},
 })

@@ -1,6 +1,6 @@
-// Package absent holds the one as-of fact that a route's policy names: a member that a past-time
-// answer can leave out. It imports nothing, so the policy names it without reaching asof's store
-// reads, and asof keeps its lists of fields as values of this type.
+// Package absent holds the as-of facts that a route's policy names: the members that a past-time
+// answer can leave out, with those of a document and of a block as lists. It imports nothing, so a
+// policy names them without reaching asof's store reads, and asof's own lists are values of Field.
 package absent
 
 // Field is one member that a past-time answer of a route can leave out, because the records at

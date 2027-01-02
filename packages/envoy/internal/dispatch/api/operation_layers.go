@@ -7,6 +7,7 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -31,7 +32,7 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if check := route.Hooks.AuthorizeRequestKey; check != nil {
 		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
-			return humaserve.Authorize(s.Server, w, r, check, s.answersBrokerLookup)
+			return humaserve.Authorize(s.Server, w, r, check, s.errorWriters()...)
 		}
 	}
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
@@ -39,7 +40,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 				answer, err = check(ctx, request, stored)
 				return err
-			}, s.answersBrokerLookup)
+			}, s.errorWriters()...)
 			return answer, allowed
 		}
 	}
@@ -54,11 +55,13 @@ func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 }
 
 func (s *server) requestValue(r *http.Request) *routing.Request {
-	return humaserve.NewRequest(s.Server, r, s.answersBrokerLookup)
+	return humaserve.NewRequest(s.Server, r, s.errorWriters()...)
 }
 
-func (s *server) answersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {
-	return (&apiaccess.Server{Server: s.Server}).AnswersBrokerLookup(w, r, err)
+func (s *server) errorWriters() []humaserve.OwnWriter {
+	return []humaserve.OwnWriter{
+		(&apiaccess.Server{Server: s.Server}).AnswersBrokerLookup, (&apidocuments.Server{Server: s.Server}).AnswersOutsideSchema,
+	}
 }
 
 func (s *server) withRequestValue(handler http.HandlerFunc) http.HandlerFunc {
