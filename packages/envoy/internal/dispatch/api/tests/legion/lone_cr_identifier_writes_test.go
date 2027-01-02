@@ -433,7 +433,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			for _, sent := range identifierForms("item-marker") {
 				response := apitest.DispatchRequest(t, handler, method, path, map[string]any{field: []string{sent}}, "alice")
 				apitest.WantStatus(t, "write marker", response, http.StatusOK)
-				if got := stored(t, "the marker", `select dismissed->>0 from user_issue_state where issue_key = $1`, key); got != sent {
+				if got := stored(t, "the marker", `select pinned_items->>0 from user_issue_state where issue_key = $1`, key); got != sent {
 					t.Errorf("marker = %q, want %q", got, sent)
 				}
 				if got := stored(t, "the event marker", `select payload->'state'->'dismissed'->>0 from events where type = 'user_state.updated' and project_key = $1 order by id desc limit 1`, strings.Split(key, "-")[0]); got != sent {
