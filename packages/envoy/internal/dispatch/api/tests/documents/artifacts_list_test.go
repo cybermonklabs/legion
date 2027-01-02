@@ -244,7 +244,6 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"source=artifact:" + world.guide + "&slug=guide-md", http.StatusBadRequest, "INVALID_INPUT", []string{"slug", "source"}},
 		{"source=artifact:" + world.guide + "&limit=21&include=text,questions", http.StatusBadRequest, "INVALID_INPUT", []string{"20"}},
 		{"ids=" + world.guide + "&include=questions", http.StatusBadRequest, "INVALID_INPUT", []string{"include=questions", "ids", "source"}},
-		{"source=artifact:" + world.guide + "&as_of=2030-01-01T00:00:00Z", http.StatusBadRequest, "AS_OF_NOT_SERVED", []string{"source"}},
 		{ids(257), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "257", "256"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
@@ -396,6 +395,7 @@ func TestTheListOfArtifactsAtAPastTime(t *testing.T) {
 	}
 	for _, query := range []string{
 		"issue=" + world.issue + "&include=text", "project=TEST&reference=guide.md", "ids=" + world.guide + "&include=text", "agent=" + artifactsSession,
+		"source=artifact:" + world.guide, "source=artifact:" + world.guide + "&include=questions", "ids=" + world.guide + "&include=questions",
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+query+"&as_of="+cut, nil, "alice")
 		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "AS_OF_NOT_SERVED" {

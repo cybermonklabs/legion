@@ -413,7 +413,8 @@ func TestTheDocumentsOfTextsHideAnAgentThatAnyReadHides(t *testing.T) {
 }
 
 // TestTheQuestionsOfATextAreThoseOfTheReadOfOneText compares the answer with that of GET
-// /api/v1/references/questions, for a member who sees every project and for a token that lists one.
+// /api/v1/references/questions, which sorts by block id, for a member who sees every project and for a token
+// that lists one of two.
 func TestTheQuestionsOfATextAreThoseOfTheReadOfOneText(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -426,6 +427,7 @@ func TestTheQuestionsOfATextAreThoseOfTheReadOfOneText(t *testing.T) {
 		return []string{"artifact:" + spec, "ask:" + asks[0], "message:" + texts.message(t, issue), "comment:" + texts.comment(t, issue), "artifact:" + empty, "artifact:" + copied}
 	}
 	listed, other := textsOf(apitest.BrokerTestProject), textsOf(apitest.PrivateTestProject)
+	rig.MakePrivate(t)
 	member := func(path string) *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodGet, path, nil) }
 	token := func(path string) *httptest.ResponseRecorder {
 		return rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
@@ -462,6 +464,9 @@ func TestTheQuestionsOfATextAreThoseOfTheReadOfOneText(t *testing.T) {
 				}
 				got = append(got, displaymodel.ReferenceQuestion{BlockID: question.BlockID, Ask: question.ID, Reference: *question.Ref})
 			}
+			slices.SortFunc(got, func(left, right displaymodel.ReferenceQuestion) int {
+				return strings.Compare(left.BlockID, right.BlockID)
+			})
 			if !slices.Equal(got, want.Questions) {
 				t.Errorf("%s: %s has the questions %+v, want %+v", caller.name, name, got, want.Questions)
 			}
@@ -649,9 +654,9 @@ func TestALimitedMemberReadsTheQuestionsOfTheirOwnProject(t *testing.T) {
 	own, spec, _ := rig.document(t, "OWN", "q1", "q2")
 	other, hidden, source := rig.document(t, "OTHER", "origin")
 	apitest.SeedExec(t, rig.database, "the other project's ask at q2", `update asks set issue_key = $2 where block_artifact_id = $1::uuid and block_id = 'q2'`, spec, other)
-	testserver.SeedMember(t, rig.database, rig.deps, "carol", "restricted", "OWN")
+	testserver.SeedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", "OWN")
 	named := []string{"artifact:" + spec, "message:" + rig.message(t, own), "artifact:" + hidden, "ask:" + source[0], "message:" + rig.message(t, other)}
-	seen := rig.questions(t, "carol", named...)
+	seen := rig.questions(t, "carol@example.com", named...)
 	if !slices.Equal(seen.places(), []string{spec, spec, noDocument, noDocument, noDocument}) || seen.Total != 1 || !slices.Equal(seen.blocks(t, spec), []string{"q1"}) {
 		t.Errorf("the limited member is answered %+v, want the document of their project with q1 alone", seen)
 	}
