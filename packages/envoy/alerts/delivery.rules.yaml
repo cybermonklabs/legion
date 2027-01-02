@@ -82,12 +82,12 @@ rules:
 
   - name: envoy_probe_stopped
     summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
+    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
     for: 0s
     params:
       seconds:
         value: 120
-        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too. A probe without a third session serves no native_session series, so that path neither fires nor counts as absent. With one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire.
 
   - name: envoy_probe_native_heartbeat_unanswered
     summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
