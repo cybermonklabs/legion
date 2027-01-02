@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { receiptSchema, timestampSchema } from "../../../shared/contract";
 import { claimsSchema } from "./figures";
-import { workSchema } from "./work/contract";
 
 export const overviewSchema = z.strictObject({
   receipt: receiptSchema,
@@ -13,7 +12,6 @@ export const overviewSchema = z.strictObject({
     /** Null when its claim is unknown. */
     linkedSessions: z.int().nonnegative().nullable(),
   }),
-  work: workSchema,
 });
 
 export type Overview = z.infer<typeof overviewSchema>;

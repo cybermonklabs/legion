@@ -300,7 +300,6 @@ test(
         doneByIssue: {
           total: 5,
           rows: [issue("DEMO-3", true), issue("DEMO-4", false), issue("DEMO-5", true)],
-          next: "more",
         },
       }),
     });

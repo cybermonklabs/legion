@@ -35,7 +35,8 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
     ...(typeof scope === "string" ? { root: scope } : { root: null, ...scope }),
     since: fixtureSince,
   };
-  const overviewResponse = await f.get("/api/overview", query);
+  const { since: _since, ...overviewQuery } = query;
+  const overviewResponse = await f.get("/api/overview", overviewQuery);
   expect(overviewResponse.status).toBe(200);
   const overview = overviewSchema.parse(overviewResponse.body);
   const checkinResponse = await f.get("/api/overview/checkin", query, {
@@ -43,7 +44,6 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
   });
   expect(checkinResponse.status).toBe(200);
   const checkin = checkinSchema.parse(checkinResponse.body);
-  const { work } = overview;
   return {
     receipt: overview.receipt.coverage
       .filter(({ source }) => source === "issue snapshots")
@@ -51,11 +51,6 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
     sources: overview.receipt.coverage.map(({ source }) => source),
     values: {
       issues: overview.activity.issues,
-      open: work.counts?.open ?? null,
-      blocked: work.counts === null ? null : work.counts.blocked,
-      shouldMove: work.shouldMove.count,
-      unclaimed: work.shouldMove.unclaimed,
-      done: work.history === null ? null : (work.history.points.at(-1)?.done ?? 0),
       finished: checkin.counts?.finished ?? null,
       linkedSessions: overview.activity.linkedSessions,
       changes: checkin.counts?.changes ?? null,
@@ -67,17 +62,12 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
     },
     claims: {
       issues: overview.claims.issues,
-      counts: work.claims.counts,
-      shouldMove: work.claims.shouldMove,
-      series: work.claims.series,
       finished: checkin.claims.finished,
       sessions: overview.claims.sessions,
       records: checkin.claims.records,
     } satisfies Record<string, Coverage>,
     // The hours of each row's tree: no count, so the gap makes the claim partial.
     agentHours: checkin.claims.agentHours,
-    history: work.history,
-    shouldMoveRows: work.shouldMove.rows.map(({ key }) => key),
     changeRows: checkin.changes.rows.length,
   };
 }
@@ -87,11 +77,6 @@ type Figures = Awaited<ReturnType<typeof figures>>;
 /** The claim that states each figure. */
 const claimOf = {
   issues: "issues",
-  open: "counts",
-  blocked: "counts",
-  shouldMove: "shouldMove",
-  unclaimed: "shouldMove",
-  done: "series",
   finished: "finished",
   linkedSessions: "sessions",
   changes: "records",
@@ -126,8 +111,6 @@ function expectUnknown(page: Figures, reason: string) {
   for (const claim of Object.values(page.claims))
     expect(claim).toMatchObject({ state: "unknown", through: null, detail: reason });
   expect(page.agentHours).toMatchObject({ state: "partial", detail: reason });
-  expect(page.history).toBeNull();
-  expect(page.shouldMoveRows).toEqual([]);
   expect(page.changeRows).toBe(0);
 }
 
@@ -150,11 +133,6 @@ describe("Overview issue figures", () => {
     expect(page.receipt).toEqual([{ state: "complete", detail: null }]);
     expect(page.values).toEqual({
       issues: 5,
-      open: 3,
-      blocked: 1,
-      shouldMove: 1,
-      unclaimed: 1,
-      done: 1,
       finished: 1,
       linkedSessions: 2,
       changes: 4,
@@ -167,12 +145,6 @@ describe("Overview issue figures", () => {
     });
     for (const claim of Object.values(page.claims)) expect(claim.state).toBe("complete");
     expect(page.agentHours.state).toBe("complete");
-    expect(page.shouldMoveRows).toEqual(["DEMO-6"]);
-    // A complete receipt proves each point, so the series keeps its 0 points before the finish.
-    const points = page.history?.points ?? [];
-    expect(points.at(-1)).toMatchObject({ done: 1, total: 5 });
-    expect(points.some(({ done }) => done === 0)).toBe(true);
-    expect(points.filter(({ done, total }) => done === null || total === null)).toEqual([]);
   });
 
   test("proved empty: a complete receipt proves each 0", async () => {
@@ -180,11 +152,6 @@ describe("Overview issue figures", () => {
     expect(page.receipt).toEqual([{ state: "complete", detail: null }]);
     expect(page.values).toEqual({
       issues: 0,
-      open: 0,
-      blocked: 0,
-      shouldMove: 0,
-      unclaimed: 0,
-      done: 0,
       finished: 0,
       linkedSessions: 0,
       changes: 0,
@@ -197,7 +164,6 @@ describe("Overview issue figures", () => {
     for (const claim of Object.values(page.claims))
       expect(claim).toMatchObject({ state: "complete", detail: null });
     expect(page.agentHours).toMatchObject({ state: "complete", detail: null });
-    expect(page.history).toEqual({ basis: "scope-at-end", points: [] });
   });
 
   test("absent receipt: no figure of an empty root is a 0", async () => {
@@ -215,11 +181,6 @@ describe("Overview issue figures", () => {
       const populated = await figures(base, "DEMO-1");
       expect(populated.values).toEqual({
         issues: 5,
-        open: 3,
-        blocked: 1,
-        shouldMove: 1,
-        unclaimed: 1,
-        done: 1,
         finished: 1,
         linkedSessions: 2,
         changes: 4,
@@ -245,7 +206,7 @@ describe("Overview issue figures", () => {
     }
   });
 
-  test("partial receipt: no figure of an empty root is a 0, and a recorded open issue leaves blocked unknown", async () => {
+  test("partial receipt: no figure of an empty root is a 0, and a recorded issue count stays a lower bound", async () => {
     base.db.run(
       `UPDATE coverage SET state = 'partial', through = NULL, complete_through = NULL, detail = ?
         WHERE source = 'issue snapshots'`,
@@ -255,11 +216,10 @@ describe("Overview issue figures", () => {
       const page = await figures(base, "DEMO-99");
       expect(page.receipt).toEqual([{ state: "partial", detail: partialReason }]);
       expectUnknown(page, partialReason);
-      // DEMO-6 is one recorded open issue that waits on nothing: the open count stays 1, with a
-      // partial claim, and its blocked 0 is unknown.
+      // DEMO-6 is one recorded issue: the issue count stays 1, with a partial claim.
       const open = await figures(base, "DEMO-6");
-      expect(open.values).toMatchObject({ issues: 1, open: 1, blocked: null });
-      expect(open.claims.counts).toMatchObject({ state: "partial", detail: partialReason });
+      expect(open.values).toMatchObject({ issues: 1 });
+      expect(open.claims.issues).toMatchObject({ state: "partial", detail: partialReason });
     } finally {
       base.db.run(
         `UPDATE coverage SET state = 'complete', through = ?1, complete_through = ?1, detail = NULL
@@ -267,10 +227,10 @@ describe("Overview issue figures", () => {
         [fixtureCut.to]
       );
     }
-    // Proved, the same issue's blocked count is a 0.
+    // Proved, the same issue's count is complete.
     const proved = await figures(base, "DEMO-6");
-    expect(proved.values).toMatchObject({ issues: 1, open: 1, blocked: 0 });
-    expect(proved.claims.counts.state).toBe("complete");
+    expect(proved.values).toMatchObject({ issues: 1 });
+    expect(proved.claims.issues.state).toBe("complete");
   });
 
   test("missing snapshot: an issue whose parent is unknown leaves no 0 behind", async () => {
@@ -296,27 +256,16 @@ describe("Overview issue figures", () => {
     ).toEqual({ n: 0 });
     const page = await figures(missingLinks, "DEMO-1");
     expect(page.receipt).toEqual([{ state: "partial", detail: missingLinksReason }]);
-    // The recorded issue and open counts are lower bounds, so they stay with partial claims.
+    // The recorded issue count is a lower bound, so it stays with a partial claim.
     expect(page.values.issues).toBe(2);
-    expect(page.values.open).toBe(1);
     expect(page.claims.issues).toMatchObject({ state: "partial", detail: missingLinksReason });
-    expect(page.claims.counts).toMatchObject({ state: "partial", detail: missingLinksReason });
     // Each figure that the populated control holds at 1 drops to unknown, never to 0.
-    expect(page.values).toMatchObject({
-      blocked: null,
-      shouldMove: null,
-      unclaimed: null,
-      done: null,
-      finished: null,
+    expect(page.values).toMatchObject({ finished: null });
+    expect(page.claims.finished).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: missingLinksReason,
     });
-    for (const figure of ["shouldMove", "series", "finished"] as const)
-      expect(page.claims[figure]).toMatchObject({
-        state: "unknown",
-        through: null,
-        detail: missingLinksReason,
-      });
-    expect(page.history).toBeNull();
-    expect(page.shouldMoveRows).toEqual([]);
     expectNoBareZero(page, missingLinksReason);
   });
 });
@@ -366,37 +315,6 @@ describe("Overview issue figures without the ancestor links their parents imply"
     expect(page.claims.issues).toMatchObject({ state: "partial", detail: unplacedReason });
   });
 
-  test("Open work: the recorded open count is a lower bound with the reason", () => {
-    expect(page.values.open).toBe(1);
-    expect(page.claims.counts).toMatchObject({ state: "partial", detail: unplacedReason });
-  });
-
-  test("blocked: the detached blocked issue leaves the blocked count unknown, not 0", () => {
-    expect(page.values.blocked).toBeNull();
-    expect(page.claims.counts.detail).toBe(unplacedReason);
-  });
-
-  test("Should move: the detached urgent issue leaves the count unknown, not 0", () => {
-    expect(page.values.shouldMove).toBeNull();
-    expect(page.values.unclaimed).toBeNull();
-    expect(page.shouldMoveRows).toEqual([]);
-    expect(page.claims.shouldMove).toMatchObject({
-      state: "unknown",
-      through: null,
-      detail: unplacedReason,
-    });
-  });
-
-  test("completion history: the detached done issue leaves the history unknown, not 0", () => {
-    expect(page.values.done).toBeNull();
-    expect(page.history).toBeNull();
-    expect(page.claims.series).toMatchObject({
-      state: "unknown",
-      through: null,
-      detail: unplacedReason,
-    });
-  });
-
   test("Check-in issues done: the detached done issue leaves the count unknown, not 0", () => {
     expect(page.values.finished).toBeNull();
     expect(page.claims.finished).toMatchObject({
@@ -434,26 +352,23 @@ describe.each([
     // DEMO-2 (blocked, with session-one) and DEMO-3 (done, with session-two) name each other.
     parents: { "DEMO-2": ["DEMO-3", "DEMO-2", "DEMO-3"], "DEMO-3": ["DEMO-2", "DEMO-3", "DEMO-2"] },
     unplaced: 2,
-    unknown: ["blocked", "done", "finished", "linkedSessions"],
-    series: "unknown",
+    unknown: ["finished", "linkedSessions"],
   },
   {
     loop: "a parent cycle that leaves the done issue",
     // DEMO-2 (blocked) and DEMO-6 (should move) name each other; DEMO-3 stays done under DEMO-1.
     parents: { "DEMO-2": ["DEMO-6", "DEMO-2", "DEMO-6"], "DEMO-6": ["DEMO-2", "DEMO-6", "DEMO-2"] },
     unplaced: 2,
-    unknown: ["blocked", "shouldMove", "unclaimed"],
-    series: "lower bound",
+    unknown: [],
   },
   {
     loop: "an issue that names itself as parent",
     // DEMO-6 is the one issue that should move.
     parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
     unplaced: 1,
-    unknown: ["shouldMove", "unclaimed"],
-    series: "lower bound",
+    unknown: [],
   },
-] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown, series }) => {
+] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown }) => {
   let looped: Fixture;
   let page: Figures;
 
@@ -484,17 +399,6 @@ describe.each([
     expectNoBareZero(page, loopReason(unplaced));
   });
 
-  test("each completion point is unknown or a lower bound, never 0", () => {
-    if (series === "unknown") expect(page.history).toBeNull();
-    else {
-      const points = page.history?.points ?? [];
-      expect(points.at(-1)?.done).toBe(1);
-      expect(points.filter(({ done, total }) => done === 0 || total === 0)).toEqual([]);
-      expect(points.some(({ done }) => done === null)).toBe(true);
-      expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(unplaced) });
-    }
-  });
-
   test("an empty root under the same receipt shows each figure as unknown", async () => {
     expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
   });
@@ -518,32 +422,6 @@ describe.each([
       ]);
     }
   });
-});
-
-test("a completion point before any issue of the selection is unknown under the gap, never 0 in scope", async () => {
-  // DEMO-3 is created 6 hours before the cut, so the series has earlier points with nothing in
-  // scope; DEMO-6 names itself, so no receipt proves those 0s.
-  const late = await overviewFixture(":memory:", { urgent, late: ["DEMO-3"] });
-  const looped = await overviewFixture(":memory:", {
-    urgent,
-    late: ["DEMO-3"],
-    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
-  });
-  try {
-    const proved = (await figures(late, "DEMO-3")).history?.points ?? [];
-    expect(proved.some(({ total }) => total === 0)).toBe(true);
-    const page = await figures(looped, "DEMO-3");
-    const points = page.history?.points ?? [];
-    expect(points.at(-1)).toMatchObject({ total: 1, done: 1 });
-    expect(points.filter(({ total }) => total === 0)).toEqual([]);
-    expect(points.filter(({ total }) => total === null).length).toBe(
-      proved.filter(({ total }) => total === 0).length
-    );
-    expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(1) });
-  } finally {
-    late.close();
-    looped.close();
-  }
 });
 
 test("a project or all projects whose read model holds no walk receipt reads its tree hours as partial with that reason", async () => {

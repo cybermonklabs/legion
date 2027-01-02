@@ -9,19 +9,13 @@ import { gitEnvironment } from "../change-effect";
 import { systemGit } from "../change-effect/mirror";
 import { readPullHolds } from "../pulls/holds";
 import { readActivitySummary, selectionMembers } from "./activity";
-import {
-  checkinMigrations,
-  checkinRefresh,
-  checkinRoutes,
-  defaultCheckpoint,
-  readIssueHours,
-} from "./checkin";
-import { claimContext, claimsFor, readOverviewSources, tablesObserved } from "./claims";
+import { checkinMigrations, checkinRefresh, checkinRoutes, readIssueHours } from "./checkin";
+import { claimContext, claimsFor, readOverviewSources } from "./claims";
 import { overviewSchema } from "./contract";
 import { deploysMigrations, deploysStep } from "./deploys";
 import { githubRepository } from "./deploys-github";
 import { stuckRoutes } from "./stuck";
-import { readWork, workMigrations, workRefresh, workRoutes } from "./work";
+import { workMigrations, workRefresh } from "./work";
 
 export const migrations = [...checkinMigrations, ...workMigrations, ...deploysMigrations];
 
@@ -56,19 +50,13 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
       schema: overviewSchema,
       experiments: true,
       summary:
-        "Read open work and linked sessions for the selection. Read changes since a checkpoint from /api/overview/checkin.",
+        "Read the issue count and the linked sessions of the selection. Read changes since a checkpoint from /api/overview/checkin.",
       parameters: [
-        {
-          name: "since",
-          description:
-            "Optional UTC checkpoint, as on /api/overview/checkin. The should-move card reads staleness from it; without it, the same default the check-in resolves.",
-        },
         { name: "observedAt", description: "Optional UTC cutoff for source receipts." },
         { name: "generation", description: "Require the named read model generation." },
       ],
-      handle({ selection, url, caller }) {
+      handle({ selection, url }) {
         const observation = param(url, "observedAt", timestampSchema);
-        const since = param(url, "since", timestampSchema);
         const generation = param(url, "generation", identifier);
         return withSelection(
           model,
@@ -92,29 +80,11 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               claims,
               observedAt,
             });
-            // The card reads the checkpoint the page was asked for: the reader's own `since`,
-            // else the default the check-in resolves, so both show one period.
-            const checkpoint =
-              since ??
-              defaultCheckpoint(
-                model.db,
-                read,
-                sources,
-                caller,
-                tablesObserved(sources, observedAt),
-                dispatchOrigin
-              ).at;
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
               claims: { issues: issuesClaim, sessions: sessionsClaim },
               activity,
-              work: readWork(model.db, read, {
-                observedAt,
-                dispatchOrigin,
-                sources,
-                since: checkpoint,
-              }),
             };
           },
           generation
@@ -122,7 +92,6 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
       },
     }),
     ...checkinRoutes({ model, dispatchOrigin, pulls: readPullHolds, hours: readIssueHours }),
-    ...workRoutes({ model, dispatchOrigin }),
     ...stuckRoutes({ model, dispatchOrigin }),
   ];
 }

@@ -20,7 +20,7 @@ import {
   stuckOverviewPath,
   stuckOverviewSchema,
 } from "./stuck-contract";
-import { openPrerequisites } from "./work/read";
+import { openPrerequisites } from "./work/prerequisites";
 
 export { type StuckOverview, stuckOverviewSchema } from "./stuck-contract";
 

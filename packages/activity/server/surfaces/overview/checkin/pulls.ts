@@ -3,7 +3,7 @@ import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import type { MergedPull, OpenPull, PullHolds, readPullHolds } from "../../pulls/holds";
 import { type Production, readProduction } from "../deploys";
-import { openPrerequisites } from "../work/read";
+import { openPrerequisites } from "../work/prerequisites";
 import type { CheckinMerged, CheckinOpenPull, NotMergedReason, PullHold } from "./contract";
 import { dispatchLink } from "./links";
 

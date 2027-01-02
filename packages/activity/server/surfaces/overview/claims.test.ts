@@ -21,10 +21,27 @@ const { from, to, observedAt } = fixtureCut;
 
 const figures = claimsSchema.keyof().options;
 type Figure = (typeof figures)[number];
-type States = Record<Figure, Coverage["state"]>;
+/** The figures the Overview routes state. The open-work figures have no route of their own. */
+const routeFigures = [
+  "issues",
+  "sessions",
+  "hosts",
+  "merged",
+  "production",
+  "finished",
+  "doneThrough",
+  "agentHours",
+  "openPulls",
+  "notMergedThrough",
+  "records",
+  "recordsThrough",
+  "checkpoint",
+] as const satisfies readonly Figure[];
+type RouteFigure = (typeof routeFigures)[number];
+type States = Record<RouteFigure, Coverage["state"]>;
 
 const every = (state: Coverage["state"]) =>
-  Object.fromEntries(figures.map((figure) => [figure, state])) as States;
+  Object.fromEntries(routeFigures.map((figure) => [figure, state])) as States;
 const readyStates: States = {
   ...every("complete"),
   merged: "partial",
@@ -35,23 +52,17 @@ const readyStates: States = {
 };
 const creditReason = /every pull request credit/i;
 
-function claimsOf(overview: Overview, checkin: Checkin): Record<Figure, Coverage> {
-  return { ...overview.claims, ...overview.work.claims, ...checkin.claims };
+function claimsOf(overview: Overview, checkin: Checkin): Record<RouteFigure, Coverage> {
+  return { ...overview.claims, ...checkin.claims };
 }
 
 function valuesOf(overview: Overview, checkin: Checkin) {
-  const point = overview.work.history?.points.at(-1);
   return {
     issues: overview.activity.issues,
     sessions: overview.activity.linkedSessions,
     receiptHosts: overview.receipt.coverage
       .filter(({ source, host }) => source === "transcripts" && host !== null)
       .map(({ host, through }) => [host, through]),
-    work: overview.work.counts,
-    workRows: overview.work.issues.rows.map(({ key }) => key),
-    chain: overview.work.prerequisiteChain.map(({ key }) => key),
-    series: point ? { total: point.total, done: point.done, unknown: point.unknown } : null,
-    forecast: overview.work.forecast?.status ?? null,
     pulls: checkin.pullCounts,
     merged: (checkin.doneByIssue?.rows ?? []).flatMap(({ pulls }) =>
       pulls.map(({ number, creditAtMerge }) => [number, creditAtMerge])
@@ -80,11 +91,6 @@ const baseline: Values = {
     ["alpha", iso(to)],
     ["beta", iso(to)],
   ],
-  work: { total: 5, open: 3, done: 1, closedOther: 0, unknown: 1, blocked: 1, unresolved: 0 },
-  workRows: ["DEMO-2", "DEMO-1", "DEMO-6"],
-  chain: ["DEMO-2", "DEMO-6"],
-  series: { total: 5, done: 1, unknown: 1 },
-  forecast: "unavailable",
   pulls: { open: 1, merged: 1, unknown: 0 },
   merged: [[11, "DEMO-3"]],
   open: [[12, "dependency"]],
@@ -130,14 +136,14 @@ async function read(
     overview: o,
     checkin: c,
     claims,
-    states: Object.fromEntries(figures.map((figure) => [figure, claims[figure]?.state])),
-    throughs: Object.fromEntries(figures.map((figure) => [figure, claims[figure]?.through])),
+    states: Object.fromEntries(routeFigures.map((figure) => [figure, claims[figure]?.state])),
+    throughs: Object.fromEntries(routeFigures.map((figure) => [figure, claims[figure]?.through])),
     values: valuesOf(o, c),
   };
 }
 
 const allThrough = (at: string | null) => ({
-  ...Object.fromEntries(figures.map((figure) => [figure, at])),
+  ...Object.fromEntries(routeFigures.map((figure) => [figure, at])),
   production: null,
 });
 
@@ -145,10 +151,13 @@ async function withFixture(use: (f: Fixture) => Promise<void>) {
   const f = await overviewFixture();
   try {
     const ready = await read(f);
+    // The control: the routes state these figures and no other, so a figure added to a route
+    // without its row here fails instead of passing unread.
+    expect(Object.keys(ready.claims).toSorted()).toEqual([...routeFigures].toSorted());
     expect(ready.states).toEqual(readyStates);
     expect(ready.values).toEqual(baseline);
     expect(ready.throughs).toEqual(allThrough(iso(to)));
-    for (const figure of figures) {
+    for (const figure of routeFigures) {
       if (figure === "production")
         expect(ready.claims[figure].detail).toContain("could not verify the current deployments");
       else if (readyStates[figure] === "partial")
@@ -175,40 +184,6 @@ async function recovers(f: Fixture) {
   return after;
 }
 
-test("the should-move card reads the same default checkpoint the check-in resolves, not the window start", async () => {
-  const f = await overviewFixture();
-  try {
-    const overview = overviewSchema.parse((await f.get("/api/overview")).body);
-    const checkin = checkinSchema.parse((await f.get("/api/overview/checkin")).body);
-    // The default checkpoint is the reader's last comment, so it is not the window start.
-    expect(checkin.checkpoint.at).toBe(iso(to - 16 * hour));
-    expect(checkin.checkpoint.at).not.toBe(iso(from));
-    expect(overview.work.shouldMove.checkpoint).toBe(checkin.checkpoint.at);
-  } finally {
-    f.close();
-  }
-});
-
-test("the should-move card reads the reader's own checkpoint when the page asks for one", async () => {
-  const f = await overviewFixture();
-  try {
-    const overview = overviewSchema.parse(
-      (await f.get("/api/overview", { since: fixtureSince })).body
-    );
-    const checkin = checkinSchema.parse(
-      (await f.get("/api/overview/checkin", { since: fixtureSince })).body
-    );
-    // The explicit checkpoint is not the default the reader's last comment gives, so a card that
-    // drops `since` reads a different period from Done and the check-in on the same page.
-    expect(fixtureSince).not.toBe(iso(to - 16 * hour));
-    expect(checkin.checkpoint.at).toBe(fixtureSince);
-    expect(overview.work.shouldMove.checkpoint).toBe(fixtureSince);
-    expect(overview.work.shouldMove.checkpoint).toBe(checkin.checkpoint.at);
-  } finally {
-    f.close();
-  }
-});
-
 for (const [name, flip] of [
   ["stamped to another generation", "staleSessions"],
   ["with no periods at all", "noSessions"],
@@ -232,7 +207,7 @@ for (const [name, flip] of [
       await recovers(f);
     }));
 
-test("S3+S4 behind: check-in and work figures have the older time, while Pulls keeps positive counts without credit at merge or the prerequisite fallback", () =>
+test("S3+S4 behind: the check-in figures have the older time, while Pulls keeps positive counts without credit at merge or the prerequisite fallback", () =>
   withFixture(async (f) => {
     const older = to - 30 * minute;
     const restore = f.flip.overviewBehind(older);
@@ -247,9 +222,6 @@ test("S3+S4 behind: check-in and work figures have the older time, while Pulls k
     expect(behind.values).toEqual({
       ...baseline,
       issues: 6,
-      work: { total: 6, open: 3, done: 1, closedOther: 0, unknown: 2, blocked: 1, unresolved: 0 },
-      workRows: ["DEMO-2", "DEMO-1", "DEMO-6"],
-      series: { total: 6, done: 1, unknown: 2 },
       merged: [[11, null]],
       open: [[12, null]],
     });
@@ -264,7 +236,7 @@ test("S3+S4 behind: check-in and work figures have the older time, while Pulls k
       doneThrough: iso(to),
       notMergedThrough: iso(to),
     });
-    for (const figure of figures)
+    for (const figure of routeFigures)
       if (behind.states[figure] === "partial") expect(behind.claims[figure].detail).not.toBeNull();
     restore();
     await recovers(f);
@@ -279,10 +251,6 @@ test("S3+S4 behind after a real failed refresh: the core keeps the earlier prepa
       "finished",
       "records",
       "checkpoint",
-      "counts",
-      "series",
-      "forecast",
-      "workThrough",
       "recordsThrough",
       "openPulls",
     ] as const)
@@ -295,7 +263,7 @@ test("S3+S4 behind after a real failed refresh: the core keeps the earlier prepa
     await recovers(f);
   }));
 
-test("S3+S4 never prepared, with its earlier rows left in its tables: no check-in or work figure shows a number, the header counts every scoped issue as partial", () =>
+test("S3+S4 never prepared, with its earlier rows left in its tables: no check-in figure shows a number, the header counts every scoped issue as partial", () =>
   withFixture(async (f) => {
     const restore = f.flip.overviewMissing();
     const missing = await read(f);
@@ -313,17 +281,12 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
     expect(missing.values).toEqual({
       ...baseline,
       issues: 6,
-      work: null,
-      workRows: [],
-      chain: [],
-      series: null,
-      forecast: null,
       merged: [[11, null]],
       open: [[12, null]],
       checkin: null,
       lists: { finished: 0, changes: 0, decisions: 0, summaries: 0 },
     });
-    for (const figure of figures)
+    for (const figure of routeFigures)
       if (missing.states[figure] === "unknown") {
         expect([figure, missing.claims[figure].through]).toEqual([figure, null]);
         expect(missing.claims[figure].detail).not.toBeNull();
@@ -343,25 +306,7 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
     await recovers(f);
   }));
 
-test("S3+S4 never prepared: the work figures share one reason and the check-in figures another, so each names its own block's data", () =>
-  withFixture(async (f) => {
-    const restore = f.flip.overviewMissing();
-    const missing = await read(f);
-    const reasons = (figures: readonly Figure[]) =>
-      new Set(figures.map((figure) => missing.claims[figure].detail));
-    const work = reasons(["counts", "series", "forecast", "workThrough"]);
-    const checkin = reasons(["finished", "records", "recordsThrough"]);
-    expect([work.size, checkin.size]).toEqual([1, 1]);
-    const [workReason] = work;
-    const [checkinReason] = checkin;
-    expect(workReason).toBeTruthy();
-    expect(checkinReason).toBeTruthy();
-    expect(workReason).not.toBe(checkinReason);
-    restore();
-    await recovers(f);
-  }));
-
-test("S3+S4 complete only from a day before the check-in lists start: the check-in figures stay complete, and the work figures, which read every earlier record, are partial", () =>
+test("S3+S4 complete only from a day before the check-in lists start: the check-in figures stay complete", () =>
   withFixture(async (f) => {
     const completeFrom = Date.parse("2026-12-22T00:00:00.000Z");
     expect(completeFrom).toBeLessThan(Date.parse(fixtureQuery.from));
@@ -372,16 +317,12 @@ test("S3+S4 complete only from a day before the check-in lists start: the check-
       records: "complete",
       recordsThrough: "complete",
       checkpoint: "complete",
-      counts: "partial",
-      series: "partial",
-      forecast: "partial",
-      workThrough: "partial",
     });
     restore();
     await recovers(f);
   }));
 
-test("S3+S4 still loading earlier days: every check-in and work figure is partial and keeps its numbers", () =>
+test("S3+S4 still loading earlier days: every check-in figure is partial and keeps its numbers", () =>
   withFixture(async (f) => {
     const restore = f.flip.overviewLoading(Date.parse("2026-12-23T00:00:00.000Z"));
     const loading = await read(f);
@@ -753,7 +694,7 @@ test("the Overview API keeps counted sessions when the membership evidence is in
     }
   }));
 
-test("the Overview API refuses an empty issue count and open list when issue snapshots were unreadable", () =>
+test("the Overview API refuses an empty issue count when issue snapshots were unreadable", () =>
   withFixture(async (f) => {
     const reason = "Issue snapshots could not be read from the store.";
     f.db.run(
@@ -771,19 +712,9 @@ test("the Overview API refuses an empty issue count and open list when issue sna
     });
     expect(empty.claims.issues).toMatchObject({ state: "unknown", through: null, detail: reason });
     expect(empty.overview.activity.issues).toBeNull();
-    expect(empty.overview.work.claims.counts).toMatchObject({
-      state: "unknown",
-      through: null,
-      detail: reason,
-    });
-    expect(empty.overview.work.counts).toBeNull();
-    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: null });
-    expect(empty.overview.work.claims.series).toMatchObject({ state: "unknown", detail: reason });
-    expect(empty.overview.work.history).toBeNull();
-    expect(empty.overview.work.forecast?.status).toBe("unavailable");
   }));
 
-test("the Overview API keeps recorded issues and open rows when issue snapshots are incomplete", () =>
+test("the Overview API keeps the recorded issue count when issue snapshots are incomplete", () =>
   withFixture(async (f) => {
     f.db.run(
       `INSERT INTO coverage (source, host, through, state, detail, complete_through)
@@ -792,37 +723,9 @@ test("the Overview API keeps recorded issues and open rows when issue snapshots 
     const page = await read(f);
     expect(page.overview.activity.issues).toBe(5);
     expect(page.claims.issues.state).not.toBe("unknown");
-    expect(page.overview.work.counts?.open).toBe(3);
-    expect(page.overview.work.issues.rows.map(({ key }) => key)).toEqual([
-      "DEMO-2",
-      "DEMO-1",
-      "DEMO-6",
-    ]);
   }));
 
-test("the Overview API qualifies an empty open list even when issue snapshots include a closed issue", () =>
-  withFixture(async (f) => {
-    const root = "DEMO-3";
-    const complete = await read(f, { root });
-    expect(complete.overview.activity.issues).toBe(1);
-    expect(complete.overview.work.counts?.done).toBe(1);
-    expect(complete.overview.work.issues.total).toBe(0);
-    const reason = "Issue snapshots could not be read from the store.";
-    f.db.run(
-      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
-        VALUES ('issue snapshots', NULL, NULL, 'partial', ?, NULL)`,
-      [reason]
-    );
-    const incomplete = await read(f, { root });
-    expect(incomplete.overview.activity.issues).toBe(1);
-    expect(incomplete.overview.work.claims.counts).toMatchObject({
-      state: "unknown",
-      detail: reason,
-    });
-    expect(incomplete.overview.work.issues).toEqual({ rows: [], next: null, total: null });
-  }));
-
-test("the Overview API keeps a proved zero and empty open list when issue snapshots were read", () =>
+test("the Overview API keeps a proved zero issue count when issue snapshots were read", () =>
   withFixture(async (f) => {
     f.db.run(
       `INSERT INTO coverage (source, host, through, state, detail, complete_through)
@@ -832,9 +735,6 @@ test("the Overview API keeps a proved zero and empty open list when issue snapsh
     const empty = await read(f, { root: "DEMO-99" });
     expect(empty.overview.activity.issues).toBe(0);
     expect(empty.claims.issues.state).toBe("complete");
-    expect(empty.overview.work.claims.counts.state).toBe("complete");
-    expect(empty.overview.work.counts?.open).toBe(0);
-    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: 0 });
   }));
 
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
@@ -894,14 +794,10 @@ test("S8 a failed latest refresh keeps the last good values and adds the failure
   withFixture(async (f) => {
     const restore = f.flip.refreshFailed();
     const failed = await read(f);
-    expect(failed.states).toEqual({
-      ...readyStates,
-      recordsThrough: "partial",
-      workThrough: "partial",
-    });
+    expect(failed.states).toEqual({ ...readyStates, recordsThrough: "partial" });
     expect(failed.values).toEqual(baseline);
     expect(failed.throughs).toEqual(allThrough(iso(to)));
-    const lines = ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"] as const;
+    const lines = ["doneThrough", "notMergedThrough", "recordsThrough"] as const;
     const notice = failed.claims.recordsThrough.detail ?? expect.unreachable();
     expect(notice).toMatch(/latest data refresh failed/i);
     for (const line of lines) expect(failed.claims[line].detail).toContain(notice);
@@ -915,10 +811,9 @@ test("S8 with every source of a block missing: the unknown block's reason keeps 
     const notice = (await read(f)).claims.recordsThrough.detail ?? expect.unreachable();
     const missing = f.flip.overviewMissing();
     const both = await read(f);
-    for (const line of ["recordsThrough", "workThrough"] as const) {
-      expect([line, both.states[line]]).toEqual([line, "unknown"]);
-      expect([line, both.claims[line].detail?.includes(notice)]).toEqual([line, true]);
-    }
+    const line = "recordsThrough";
+    expect([line, both.states[line]]).toEqual([line, "unknown"]);
+    expect([line, both.claims[line].detail?.includes(notice)]).toEqual([line, true]);
     missing();
     failedOnly();
     await recovers(f);
@@ -947,8 +842,8 @@ test("an experiment selection: every issue-record figure is unknown with one rea
     const experiments = await read(f, { root: null, experiment: "case-one" }, null);
     // Every figure of the schema except the three that read no issue record, so a figure added
     // later is covered here without anyone remembering to list it.
-    const readsNoIssueRecord: readonly Figure[] = ["issues", "sessions", "hosts"];
-    const issueRecords = figures.filter((figure) => !readsNoIssueRecord.includes(figure));
+    const readsNoIssueRecord: readonly RouteFigure[] = ["issues", "sessions", "hosts"];
+    const issueRecords = routeFigures.filter((figure) => !readsNoIssueRecord.includes(figure));
     expect(issueRecords.length).toBeGreaterThan(readsNoIssueRecord.length);
     for (const figure of issueRecords)
       expect([figure, experiments.states[figure]]).toEqual([figure, "unknown"]);
@@ -956,12 +851,8 @@ test("an experiment selection: every issue-record figure is unknown with one rea
     expect(reasons.size).toBe(1);
     expect([...reasons][0]).toBeTruthy();
     expect(experiments.values).toMatchObject({
-      work: null,
-      forecast: null,
-      series: null,
       pulls: null,
       checkin: null,
-      workRows: [],
       merged: [],
       open: [],
     });
@@ -975,14 +866,12 @@ test("a ready cohort with no sessions, pull requests or changes keeps the indepe
     expect(empty.values).toMatchObject({
       issues: 1,
       sessions: 0,
-      work: { total: 1, open: 1, done: 0, unknown: 0 },
       pulls: null,
       checkin: { changes: 0, finished: 0, decisions: 0, summaries: 0 },
     });
     const none = await read(f, { root: "DEMO-99" });
     expect(none.states).toEqual(emptyStates);
-    expect(none.values).toMatchObject({ issues: 0, work: { total: 0 }, workRows: [] });
-    expect(none.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
+    expect(none.values).toMatchObject({ issues: 0 });
   }));
 
 const reason = "its refresh failed: the read failed";
