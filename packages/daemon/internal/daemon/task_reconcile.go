@@ -2087,6 +2087,12 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		return err
 	}
 	snapshot = workflowReadmissionForIssue(snapshot, local)
+	var agents []claim.Token
+	for _, machine := range q.work.outbox.claimsOfIssue(snapshot.Issue) {
+		agents = append(agents, machine.View().Claim.Token)
+	}
+	q.work.readTotals(ctx, agents, factTotalsObserver{issue: snapshot.Issue, started: func(record.LaunchKey) {},
+		observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} }})
 	if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
 		if snapshot.Parent != nil && snapshot.Open && through == snapshot.Revision &&
 			!snapshotSupersedesChildTodo(snapshot, scan.parentNotice) {
