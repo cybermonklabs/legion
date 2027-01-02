@@ -13,21 +13,21 @@ export async function themeGround(page: Page, token: string): Promise<string> {
   }, token);
 }
 
-export async function rowGround(row: Locator): Promise<string> {
-  return row.evaluate((element) => getComputedStyle(element).backgroundColor);
+export function groundOf(part: Locator): Promise<string> {
+  return part.evaluate((element) => getComputedStyle(element).backgroundColor);
 }
 
-export async function pinnedGrounds(row: Locator): Promise<string[]> {
-  return row.evaluate((element) => {
-    const pinned = [...element.querySelectorAll("td")].filter(
-      (cell) => getComputedStyle(cell).position === "sticky"
-    );
-    return [...new Set(pinned.map((cell) => getComputedStyle(cell).backgroundColor))];
-  });
+export function pinnedGrounds(row: Locator): Promise<string[]> {
+  return row.locator("td").evaluateAll((cells) =>
+    cells
+      .map((cell) => getComputedStyle(cell))
+      .filter(({ position }) => position === "sticky")
+      .map(({ backgroundColor }) => backgroundColor)
+  );
 }
 
 export async function expectClear(row: Locator, where: string): Promise<void> {
-  expect(await rowGround(row), where).toBe(CLEAR);
+  expect(await groundOf(row), where).toBe(CLEAR);
 }
 
 export async function expectClearByTouch(row: Locator, where: string): Promise<void> {

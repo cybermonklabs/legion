@@ -1,5 +1,11 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { ChipText, DisclosureButton } from "@legion/design/ui";
+import {
+  APP_FLOOR_OFF,
+  ChipText,
+  CONTROL_TARGET,
+  CONTROL_WRAP,
+  DisclosureButton,
+} from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -65,7 +71,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   useKeymapScope("project");
-  const workRows = work.allIn ? work.data : undefined;
+  const workRows = work.data;
   const byProject = useMemo(() => {
     if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
@@ -225,28 +231,35 @@ const PriorityShown = memo(function PriorityShown({
         <section aria-label="Work advancing this priority" className="space-y-2">
           {}
           <p
-            className={`flex h-5 min-w-0 items-center gap-x-3 text-sm touch-floor:h-11 ${textSecondaryOnCanvas}`}
+            aria-hidden={work.allIn ? undefined : true}
+            className={`${CONTROL_WRAP} min-h-5 gap-x-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:py-3 ${textSecondaryOnCanvas} ${work.allIn ? "" : "invisible"}`}
             data-testid="priority-work-links"
           >
-            {byProject === undefined ? null : byProject.size === 0 ? (
-              <span className="truncate">No open issue advances this priority.</span>
-            ) : (
-              [...byProject.entries()]
-                .sort((a, b) => a[0].localeCompare(b[0]))
-                .map(([project, keys]) => (
-                  <Link
-                    className={`flex min-w-0 ${linkText} ${linkHoverText}`}
-                    key={project}
-                    title={`Open in ${project}`}
-                    to={addressPath(
-                      buildProjectPath({ kind: "issues", project }),
-                      selectIssues(copyAddress(), keys, title)
-                    )}
-                  >
-                    <span className="truncate">Open in {project}</span>
-                  </Link>
-                ))
-            )}
+            {byProject === undefined
+              ? null
+              : byProject.size === 0
+                ? "No open issue advances this priority."
+                : [...byProject.entries()]
+                    .sort((a, b) => a[0].localeCompare(b[0]))
+                    .map(([project, keys]) => {
+                      const face = `${CONTROL_TARGET} ${APP_FLOOR_OFF} ${linkText} ${linkHoverText}`;
+                      return work.allIn ? (
+                        <Link
+                          className={face}
+                          key={project}
+                          to={addressPath(
+                            buildProjectPath({ kind: "issues", project }),
+                            selectIssues(copyAddress(), keys, title)
+                          )}
+                        >
+                          Open in {project}
+                        </Link>
+                      ) : (
+                        <span className={face} key={project}>
+                          Open in {project}
+                        </span>
+                      );
+                    })}
           </p>
           <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
             <PriorityIssuesTable

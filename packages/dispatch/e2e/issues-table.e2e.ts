@@ -90,8 +90,8 @@ import { highlightedRow, refPicker } from "./ref-picker";
 import {
   expectClear,
   expectClearByTouch,
+  groundOf,
   pinnedGrounds,
-  rowGround,
   themeGround,
 } from "./row-grounds";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -2006,6 +2006,12 @@ async function seedTableRows(): Promise<string> {
   const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
   await patchIssue(ranked.key, { status: "in_progress" });
   await createIssue({ parent: ranked.key, project: "CORE", title: "Issue that inherits" });
+  const closed = await createIssue({
+    parent: ranked.key,
+    project: "CORE",
+    title: "Closed issue that inherits",
+  });
+  await patchIssue(closed.key, { status: "done" });
   await createPriority({ owner: "alice", title: "First item" });
   await createPriority({
     description:
@@ -2017,8 +2023,8 @@ async function seedTableRows(): Promise<string> {
 }
 
 const TABLES = [
-  { count: 3, path: "/projects/CORE/issues?nofilter=1", rows: "[data-issue-row]" },
-  { count: 2, path: "/priorities", rows: "[data-priority-row]" },
+  { count: 4, path: "/projects/CORE/issues?nofilter=1", pins: 4, rows: "[data-issue-row]" },
+  { count: 2, path: "/priorities", pins: 2, rows: "[data-priority-row]" },
 ] as const;
 
 // SLOW(>=2s): load the issues table and the Priorities table in light and in dark.
@@ -2031,7 +2037,7 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
     const page = await context.newPage();
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-      for (const { count, path, rows } of TABLES) {
+      for (const { count, path, pins, rows } of TABLES) {
         await page.goto(path);
         const lines = page.locator(rows);
         await expect(lines).toHaveCount(count);
@@ -2039,7 +2045,7 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const white = await themeGround(page, "--color-surface");
         const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
         if (path !== "/priorities")
-          await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
+          await expect(lines.locator("[data-priority-source]")).toHaveCount(2);
         for (let at = 0; at < count; at += 1) {
           const where = `${path} in ${colorScheme}, row ${at + 1}`;
           const line = lines.nth(at);
@@ -2051,12 +2057,15 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
           }
           await page.mouse.move(0, 0);
           await expectClear(line, `${where} at rest`);
-          expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual([white]);
+          expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual(
+            Array(pins).fill(white)
+          );
+          await expectReadable(line, `at rest, ${where}`);
           await line.hover({ position: { x: 4, y: 4 } });
-          expect(await rowGround(line), `${where} under the mouse`).toBe(grey);
-          expect(await pinnedGrounds(line), `${where}, pinned cells under the mouse`).toEqual([
-            grey,
-          ]);
+          expect(await groundOf(line), `${where} under the mouse`).toBe(grey);
+          expect(await pinnedGrounds(line), `${where}, pinned cells under the mouse`).toEqual(
+            Array(pins).fill(grey)
+          );
           await expectReadable(line, `under the mouse, ${where}`);
         }
         if (path === "/priorities") {
@@ -2071,7 +2080,7 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         for (const triangle of await triangles.all()) {
           await triangle.hover();
           await expect
-            .poll(() => rowGround(triangle), { message: `${colorScheme}: a pointed button` })
+            .poll(() => groundOf(triangle), { message: `${colorScheme}: a pointed button` })
             .toBe(pressed);
         }
       }
@@ -2099,8 +2108,8 @@ test("in dark the # list that opens in a priority's row keeps its own grey under
     const references = refPicker(page);
     const marked = highlightedRow(references);
     await expect(marked).toContainText("Ranked issue");
-    expect(await rowGround(line), "the row under the mouse").toBe(grey);
-    await expect.poll(() => rowGround(marked), { message: "the marked reference" }).toBe(grey);
+    expect(await groundOf(line), "the row under the mouse").toBe(grey);
+    await expect.poll(() => groundOf(marked), { message: "the marked reference" }).toBe(grey);
     await expectReadable(references, "in the # list");
   } finally {
     await context.close();
@@ -2119,14 +2128,14 @@ test("by touch a table's row takes no grey, and its pinned cells hide what scrol
   });
   try {
     const page = await context.newPage();
-    for (const { count, path, rows } of TABLES) {
+    for (const { count, path, pins, rows } of TABLES) {
       await page.goto(path);
       await expect(page.locator(rows)).toHaveCount(count);
       const line = page.locator(rows).first();
       await expectClearByTouch(line, `${path}: a row that is pointed at on a touch screen`);
-      expect(await pinnedGrounds(line), `${path}: its pinned cells`).toEqual([
-        await themeGround(page, "--color-surface"),
-      ]);
+      expect(await pinnedGrounds(line), `${path}: its pinned cells`).toEqual(
+        Array(pins).fill(await themeGround(page, "--color-surface"))
+      );
     }
   } finally {
     await context.close();
