@@ -30,7 +30,11 @@ import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
-import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
+import {
+  AGENT_STREAM_HELD_ROW_MS,
+  AGENT_STREAM_SEEN_ROWS_MAX,
+  ClaudePlacement,
+} from "../src/claude-placement"
 import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
@@ -1726,6 +1730,94 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
         live.mod.close()
       }
     })
+  })
+}
+
+const HELD_PROMPT_LINES = {
+  "Claude Code writes its line late": {
+    lines: journalLine(SESSION, "late", 1_001, {
+      message: { content: "The prompt late.", role: "user" },
+      parentUuid: "ready",
+      type: "user",
+    }),
+    parent: "late",
+    prompt: [1_003, 1_001],
+    shown: [
+      { at: 1_000, id: "e:ready" },
+      { at: 1_001, id: "u:late" },
+    ],
+  },
+  "a compaction drops its line": {
+    lines:
+      journalLine(SESSION, "compact", 1_200, {
+        compactMetadata: { trigger: "auto" },
+        parentUuid: "ready",
+        subtype: "compact_boundary",
+        type: "system",
+      }) +
+      journalLine(SESSION, "compact-summary", 1_200, {
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: { content: "The summary.", role: "user" },
+        parentUuid: "compact",
+        type: "user",
+      }),
+    parent: "compact-summary",
+    prompt: [1_003],
+    shown: [
+      { at: 1_000, id: "e:ready" },
+      { at: 1_003, id: "u:late" },
+      { at: 1_200, id: "e:compact" },
+    ],
+  },
+} as const
+
+for (const [how, { lines, parent, prompt, shown }] of Object.entries(HELD_PROMPT_LINES)) {
+  test(`a reported prompt shows after a short wait, above the reply that came meanwhile, when ${how}`, async () => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      jest.useFakeTimers()
+      try {
+        live.mod.push(
+          reportedPrompt("late", 1_003),
+          stepAt("turn", "The answer.", 1_500, true),
+          responseRow("answer-row", "The answer."),
+        )
+        await turnsUntil("the reply", () => placesById(live.frames(SESSION)).has("a:turn:0"))
+        expect(placesById(live.frames(SESSION)).has("u:late")).toBe(false)
+        jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+        await settle()
+        expect(placesById(live.frames(SESSION)).get("u:late")).toEqual([1_003])
+      } finally {
+        jest.useRealTimers()
+      }
+      await appendFile(
+        path,
+        lines +
+          responseLine("answer-row", parent, 1_500, "The answer.") +
+          contextLine("after", "answer-row", 1_600),
+      )
+      await waitFor(
+        async () => placesById(live.frames(SESSION)).has("e:after"),
+        "the row after the reply",
+      )
+      const expected = [...shown, { at: 1_500, id: "a:turn:0" }, { at: 1_600, id: "e:after" }]
+      const places = placesById(live.frames(SESSION))
+      expect(places.get("u:late")).toEqual([...prompt])
+      expect(expected.map(({ id }) => places.get(id)?.at(-1))).toEqual(expected.map(({ at }) => at))
+      expect(idsAndPlaces((await replayOf(live, "_INBOX.after")).frames)).toEqual(expected)
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
   })
 }
 
@@ -4535,7 +4627,7 @@ async function identityPlaces(
   })
 }
 
-test("a reported row whose transcript line the follower reads long after the report goes out once, at the follower's place, below the step that answers it", async () => {
+test("a reported row whose transcript line the follower reads long after the report goes out after a short wait and moves once to the follower's place, below the step that answers it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
@@ -4592,7 +4684,7 @@ test("a reported row whose transcript line the follower reads long after the rep
       ["answer-row", 1_500],
     ])
     const places = placesById(live.frames(SESSION))
-    expect(places.get("e:note")).toEqual([1_101])
+    expect(places.get("e:note")).toEqual([1_099, 1_101])
     expect(places.get("a:turn:0")).toEqual([1_500])
     expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(expected)
   } finally {
