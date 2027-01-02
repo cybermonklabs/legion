@@ -1,5 +1,5 @@
 diff --git a/.legion/roles/merger.md b/.legion/roles/merger.md
-index f6f5fb21b84be..e4c53510764e2 100644
+index 41377e0d68c9a..0c38e7fbdef0a 100644
 --- a/.legion/roles/merger.md
 +++ b/.legion/roles/merger.md
 @@ -2,7 +2,7 @@
@@ -23,27 +23,9 @@ index f6f5fb21b84be..e4c53510764e2 100644
 +- **A base merge into an accepted pull request, on every route below.**
 +  Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
 +  Check any approval GitHub requires at the new head separately.
-
- - **Choose the route from those rules before handling an open pull request, including one from a fork.**
-   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
-@@ -39,14 +37,15 @@
-
- - **If you selected the train, send it accepted heads.**
-   Submit the accepted head to the train in place of merging or enqueuing it yourself.
--  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
-+  Read the issue’s comments for the architect’s recorded acceptance in Dispatch.
-+  Use a record from before a base merge only when the conflict worker's classification carries it to the current head.
-   If the acceptance is missing, ask the architect once to record it and wait as below.
-   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
-   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
-   If the handoff or send fails, tell the architect with the failure and end the turn.
-   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
-   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
--  A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
-+  If the conflict worker's classification carries the earlier acceptance through a base merge made by the train, keep the existing submission and wait for the train.
-   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
-   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
-   For a named failed check, follow “Diagnosis” in the merger prompt.
+   On the train route and the merge bot's route, wait for no review of a join by hand.
+   If it changes program code in a way you are not sure of, send the architect its head for a comment-only review beside the landing (`COMMENT`, never `REQUEST_CHANGES`), so that nothing of that review holds the head.
+   Repair what that review finds, after the landing if it landed first.
 diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
 index 9f9a16f4cce4c..8a83b6df69f2b 100644
 --- a/packages/daemon/internal/prompts/roles/implementer.md
@@ -133,7 +115,7 @@ index 32288546db803..ce96d965c1087 100644
 
  ## Working with Legion
 diff --git a/packages/daemon/internal/prompts/roles/reviewer.md b/packages/daemon/internal/prompts/roles/reviewer.md
-index 939234851aa60..070f36210ed22 100644
+index 59a26413b9cef..bee83b6651a5c 100644
 --- a/packages/daemon/internal/prompts/roles/reviewer.md
 +++ b/packages/daemon/internal/prompts/roles/reviewer.md
 @@ -54,11 +54,19 @@ Review the pull requests your task names, except those marked as blocking only i
@@ -151,24 +133,24 @@ index 939234851aa60..070f36210ed22 100644
 +  When it confirms only two-parent merges of the actual base, the planned review stands, including after a hand-resolved conflict.
 +  When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
 +  Follow the current submission instructions for a review that GitHub requires separately.
-+  If GitHub still counts the earlier approval and requires a review, post one `COMMENT` at the current head that names the merge.
++  If GitHub requires a review at the current head and still counts the earlier one, post one `COMMENT` there that names the merge.
 +
 +  If the merge introduces a defect or loses required work from either parent, report the fault.
-+  Post `REQUEST_CHANGES` at the current head if your submission instructions allow it.
++  Post a failing review at the current head, with the event your submission instructions give for it.
 +  If they allow only `COMMENT`, record the fault in that `COMMENT` at the current head.
 +  Then report a failed verdict for a bound task as “One completion” says.
 +  If you were only asked to read the merge, send the review link to the architect and the current worker.
 +  Send no new completion for that read.
  - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
- - Before approval, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
+ - Before you pass the head, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
 diff --git a/packages/daemon/internal/prompts/roles/tester.md b/packages/daemon/internal/prompts/roles/tester.md
-index 3ded4295f60c4..6c69e457de146 100644
+index e371fb1fab7ad..5a69fc0bf89f6 100644
 --- a/packages/daemon/internal/prompts/roles/tester.md
 +++ b/packages/daemon/internal/prompts/roles/tester.md
 @@ -22,7 +22,10 @@ Plant no fault beside a check that runs code: its test failed before the code ex
 
  1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
- 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
+ 2. **First head.** At the first head you assess, before you record their first results, tell the architect which applicable non-CI `before_merge` checks a CI job could run. Then run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
 -3. **Later heads.** Rerun a check only when its inputs changed or no pass stands. At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how. Give a fresh reader the diff and check to challenge any pass you carry.
 +
 +3. **Later heads.**
@@ -178,7 +160,7 @@ index 3ded4295f60c4..6c69e457de146 100644
     Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
     Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
-index e86eae07aadd8..6876204082e6a 100644
+index 9f4ff1d7efd67..d3d5dd03cf31d 100644
 --- a/skills/legion-retro/SKILL.md
 +++ b/skills/legion-retro/SKILL.md
 @@ -7,7 +7,8 @@ metadata:
@@ -193,7 +175,7 @@ index e86eae07aadd8..6876204082e6a 100644
 
 @@ -15,12 +16,11 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
  - One issue comment records step 7's entries, if any.
- - `handoff_complete` accepts the summary and rating.
+ - Your completion is accepted with the summary and rating.
 
 -Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
 -Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
@@ -208,7 +190,7 @@ index e86eae07aadd8..6876204082e6a 100644
 
  ## Steps
 
-@@ -29,29 +29,47 @@ Outside the retro, a worker can save its own work on a new recovery branch from
+@@ -38,29 +38,47 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
     - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
     - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
  2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
@@ -266,11 +248,13 @@ index e86eae07aadd8..6876204082e6a 100644
  7. **Post one comment with the lessons and other findings.** Use `dispatch comment --help` for the write. If the deployment names another destination for lessons, send them there too. If there is nothing to record, skip the comment. Use the form below for each lesson. Add only the headings with entries: `## Declined threads`, `## Runs still going` and `## Smaller findings`.
 
     ```md
-@@ -74,5 +92,6 @@ Outside the retro, a worker can save its own work on a new recovery branch from
+@@ -80,7 +98,8 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
 
  ## When the retro stops
 
 -If a read fails or Dispatch or GitHub refuses a write, stop before completion. The close race in step 6 uses that step's alternate route.
 +If a read fails or Dispatch or GitHub refuses a write, stop before completion.
 +For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
- Send the command and its output to the architect's topic on your `Legion addressing` line.
+
+ Before you send anything, ask `envoy_role_get` who holds the architect's role.
+ `<role>` is the part of the architect's topic on your `Legion addressing` line after `notifications.role.`.
