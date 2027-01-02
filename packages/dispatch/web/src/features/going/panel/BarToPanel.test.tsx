@@ -159,8 +159,6 @@ function pageField(): HTMLInputElement {
   return found;
 }
 
-// The person works in a field on the page, then opens the bar from there, as Ctrl-K does: the
-// field stays the focused element the bar gives the focus back to when it closes.
 async function openBarFromThePageField(shell: Shell): Promise<void> {
   await shell.user.click(pageField());
   act(() => screen.getByRole("button", { name: "Open the bar" }).click());
