@@ -71,8 +71,11 @@ const socketPrefix = "cx-relay-"
 export function nativeRelayFixture() {
   const nativeBinary = process.env["LEGION_TEST_CODEX"]
   const scratch = temporaryDirectories(socketPrefix, {
-    root: socketRoot("the native relay fixture's socket", (root) =>
-      socketPathRefusal(join(root, `${socketPrefix}XXXXXX`, "second.sock")),
+    root: socketRoot(
+      "the native relay fixture's sockets",
+      (root) =>
+        socketPathRefusal(join(root, `${socketPrefix}XXXXXX`, "second.sock")) ??
+        socketPathRefusal(join(root, `${socketPrefix}XXXXXX`, "codex-envoy-tools-XXXXXX", "sock")),
     ),
   })
   return {
@@ -811,6 +814,7 @@ async function checkManagedLifecycle(
       CODEX_HOME: home,
       PLUGIN_DATA: state,
       XDG_RUNTIME_DIR: root,
+      TMPDIR: root,
       LEGION_BOOT_TOKEN_FILE: bootFile,
       LEGION_CODEX_THREAD_FILE: marker,
       LEGION_CODEX_CLAIM_FILE: join(privateDir, "claim.json"),
