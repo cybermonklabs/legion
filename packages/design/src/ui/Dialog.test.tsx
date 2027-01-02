@@ -129,7 +129,8 @@ test("a dialog whose owner draws again keeps its popup's ref", () => {
 test("a press beside a dialog takes its focus only where the press closes it", () => {
   const pressTakesFocus = (dialog: ReactNode) => {
     const view = render(dialog);
-    const [backdrop] = document.getElementsByClassName(dialogBackdropLook(undefined));
+    const look = dialogBackdropLook(undefined);
+    const backdrop = [...document.querySelectorAll("div")].find((drawn) => drawn.className === look);
     if (backdrop === undefined) throw new Error("The dialog drew no backdrop");
     const taken = fireEvent.mouseDown(backdrop);
     view.unmount();
