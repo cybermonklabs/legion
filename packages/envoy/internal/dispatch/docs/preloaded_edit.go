@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type preloadedEdit struct {
@@ -25,6 +26,7 @@ type preloadedEdit struct {
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
 	unstored   roomPoint
+	names      mentions.Names
 	foldFirst  bool
 	again      accesslog.EditCase
 }
@@ -63,9 +65,9 @@ type preloadedEditKey struct{}
 // (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds it. The edit
 // locks owner. The document that is open in this process takes the rows stored after its own, and
 // the edit copies it; without an open one that reaches the stored head, the edit loads and renders
-// the stored document. It then reads the document's tree. An open document that holds an update which
-// waits for a missing one is copied under the lock. Where the edit's own load finds no document that
-// an edit can own, the edit folds the stored history instead.
+// the stored document. It then reads the document's tree, and searches its text for references. An
+// open document that holds an update which waits for a missing one is copied under the lock. Where the
+// edit's own load finds no document that an edit can own, the edit folds the stored history instead.
 //
 // An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
 // ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
@@ -188,6 +190,9 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		edit.rendered = rendered
 	}
+	if edit.rendered != nil {
+		edit.names = s.searchNames(edit.rendered)
+	}
 	return true
 }
 
@@ -206,8 +211,15 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
-		edit.rendered = rendered
+		edit.rendered, edit.names = rendered, s.searchNames(rendered)
 	}
+}
+
+func (s *Service) searchNames(rendered *pmdoc.RenderedDocument) mentions.Names {
+	if rendered.Layout.BlockEnds() == nil {
+		return mentions.Names{}
+	}
+	return mentions.SearchNames(rendered.Markdown, s.origins)
 }
 
 func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (bool, error) {

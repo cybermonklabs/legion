@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type liveWrite struct {
@@ -42,6 +43,7 @@ type liveWrite struct {
 	rendered           *pmdoc.RenderedDocument
 	renderingStored    bool
 	prepared           markedTree
+	names              mentions.Names
 	forkRendering      *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
@@ -527,7 +529,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 		write.generation = point.cursor.historyGeneration()
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkRendering = read.mark, read.rendering
+	write.forkRead, write.forkRendering, write.names = read.mark, read.rendering, copied.names
 	var rendered *pmdoc.RenderedDocument
 	if write.prepared, rendered = copied.prepared(); write.forkRendering == nil {
 		write.rendered = rendered
@@ -612,6 +614,7 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 	w.fork, w.point, w.forkSeq, w.cold = edit.loaded.Doc, roomPoint{}, 0, true
 	w.forkRead, w.forkRendering = forkReadMark{}, nil
 	w.prepared, w.rendered = edit.prepared()
+	w.names = edit.names
 	w.forkHold = &roomHold{loaded: edit.loaded.Stamp.Version}
 	w.generation = edit.loaded.Generation
 	w.holdCopy(edit)

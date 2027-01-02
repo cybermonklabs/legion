@@ -1411,6 +1411,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
   The edit loads and renders the stored document, or copies the open one, and reads its tree.
+  It also searches the text for the names that a reference can lead to, where the text is known to read back as its document.
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
   While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
@@ -1432,6 +1433,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It reads the whole tree again only after an install of another block schema, and where it copies the open document there.
   After its write it reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
   It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this copy, what the write left breaks a rule, or another change came with the write.
+  Of its text it searches for names only from the first changed block to the last, and asks the store where all the names of the text lead, as its writer sees them.
   A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
   Where the open document has changed or closed by the end of that check, the edit takes the same copy up again and brings it up to date a second time (`returnCopy`).
   It does so too with a copy that came from the store, where an open document now holds all that the store holds, because a page can have typed there since.
