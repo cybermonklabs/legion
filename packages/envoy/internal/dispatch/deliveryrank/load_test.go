@@ -369,6 +369,163 @@ func TestLoadEach(t *testing.T) {
 	})
 }
 
+func TestReadOpenRanks(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee, visibility, last_seq) values
+		  ('PP', 'P', 'alice', 'public', 50), ('QQ', 'Q', 'alice', 'public', 60), ('HH', 'Hidden', 'alice', 'private', 70),
+		  ('MANY', 'Many', 'alice', 'public', 80), ('NONE', 'None', 'alice', 'public', 90);
+		insert into issues (key, project_key, number, title, created_by, rank, status, closed_at, last_seq) values
+		  ('PP-1', 'PP', 1, 'two links down', '{"kind":"user","id":"alice"}', 'y', 'todo', null, 11),
+		  ('PP-2', 'PP', 2, 'one link down', '{"kind":"user","id":"alice"}', 'x', 'backlog', null, 12),
+		  ('PP-3', 'PP', 3, 'top', '{"kind":"user","id":"alice"}', 'b', 'triage', null, 13),
+		  ('PP-4', 'PP', 4, 'blocks a hidden issue', '{"kind":"user","id":"alice"}', 'm', 'icebox', null, 14),
+		  ('PP-5', 'PP', 5, 'done', '{"kind":"user","id":"alice"}', 'a', 'done', now(), 15),
+		  ('PP-6', 'PP', 6, 'cycle', '{"kind":"user","id":"alice"}', 'c', 'todo', null, 16),
+		  ('QQ-1', 'QQ', 1, 'cycle', '{"kind":"user","id":"alice"}', 'd', 'todo', null, 21),
+		  ('HH-1', 'HH', 1, 'hidden', '{"kind":"user","id":"alice"}', 'a', 'todo', null, 31);
+		insert into issue_links (issue_key, kind, target_key) values
+		  ('PP-2', 'blocked_by', 'PP-1'), ('PP-3', 'blocked_by', 'PP-2'), ('HH-1', 'blocked_by', 'PP-4'),
+		  ('PP-6', 'blocked_by', 'QQ-1'), ('QQ-1', 'blocked_by', 'PP-6');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'MANY-' || n, 'MANY', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad((9000 - n)::text, 8, '0')
+		from generate_series(1, 2001) n;
+	`)
+	outside := ReadableBy([]string{"PP", "QQ", "MANY", "NONE"})
+	for _, tc := range []struct {
+		name     string
+		readable Readable
+		limit    int
+		order    []issues.PlacedIssue
+		unread   []issues.UnreadIssue
+		readSet  issues.RankReadSet
+	}{
+		{"each open issue, and no rank of a hidden one", outside, MaxClosure,
+			[]issues.PlacedIssue{{Issue: "PP-3", Rank: 1}, {Issue: "PP-2", Rank: 2}, {Issue: "PP-1", Rank: 3}, {Issue: "PP-4", Rank: 4}},
+			[]issues.UnreadIssue{{Issue: "PP-6", RankUnread: issues.RankUnread{Code: RankBound, Reason: cycleReason}}},
+			issues.RankReadSet{Issues: map[string]int64{"PP-1": 11, "PP-2": 12, "PP-3": 13, "PP-4": 14, "PP-6": 16, "QQ-1": 21},
+				Projects: map[string]int64{"PP": 50, "QQ": 60}}},
+		{"a hidden issue that the caller reads lends its rank", ReadableBy([]string{"PP", "QQ", "HH"}), MaxClosure,
+			[]issues.PlacedIssue{{Issue: "PP-4", Rank: 1}, {Issue: "PP-3", Rank: 2}, {Issue: "PP-2", Rank: 3}, {Issue: "PP-1", Rank: 4}},
+			[]issues.UnreadIssue{{Issue: "PP-6", RankUnread: issues.RankUnread{Code: RankBound, Reason: cycleReason}}},
+			issues.RankReadSet{Issues: map[string]int64{"PP-1": 11, "PP-2": 12, "PP-3": 13, "PP-4": 14, "PP-6": 16, "QQ-1": 21, "HH-1": 31},
+				Projects: map[string]int64{"PP": 50, "QQ": 60, "HH": 70}}},
+		{"a closure past the bound leaves only its own issue unread", outside, 1,
+			[]issues.PlacedIssue{{Issue: "PP-3", Rank: 1}, {Issue: "PP-2", Rank: 2}, {Issue: "PP-4", Rank: 3}},
+			[]issues.UnreadIssue{{Issue: "PP-1", RankUnread: issues.RankUnread{Code: RankBound, Reason: closureBoundReason}}, {Issue: "PP-6", RankUnread: issues.RankUnread{Code: RankBound, Reason: closureBoundReason}}},
+			issues.RankReadSet{Issues: map[string]int64{"PP-2": 12, "PP-3": 13, "PP-4": 14}, Projects: map[string]int64{"PP": 50}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open, err := readOpenRanks(t.Context(), snapshot(t, db), "PP", tc.readable, tc.limit, MaxOpenRankReads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(open.Order, tc.order) || !slices.Equal(open.Unread, tc.unread) {
+				t.Errorf("the open ranks are %+v with %+v unread, want %+v with %+v", open.Order, open.Unread, tc.order, tc.unread)
+			}
+			if !reflect.DeepEqual(open.ReadSet, tc.readSet) {
+				t.Errorf("the open ranks read %+v, want %+v", open.ReadSet, tc.readSet)
+			}
+		})
+	}
+	t.Run("more open issues than one request for ranks may name", func(t *testing.T) {
+		open, err := ReadOpenRanks(t.Context(), snapshot(t, db), "MANY", outside)
+		if err != nil || len(open.Order) != MaxCandidates+1 || len(open.Unread) != 0 {
+			t.Fatalf("%d ranks and %d unread, error %v, want %d ranks", len(open.Order), len(open.Unread), err, MaxCandidates+1)
+		}
+		if first := open.Order[0]; first != (issues.PlacedIssue{Issue: "MANY-2001", Rank: 1}) {
+			t.Errorf("the first is %+v, want MANY-2001", first)
+		}
+	})
+	t.Run("a project with no open issue", func(t *testing.T) {
+		open, err := ReadOpenRanks(t.Context(), snapshot(t, db), "NONE", outside)
+		if err != nil || open.Order == nil || len(open.Order) != 0 || open.Unread == nil || len(open.Unread) != 0 {
+			t.Fatalf("the open ranks are %+v, error %v, want two empty lists", open, err)
+		}
+	})
+}
+
+type closureReads struct {
+	pgx.Tx
+	made int
+}
+
+func (tx *closureReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "closure(key)") {
+		tx.made++
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+func TestReadOpenRanksStopsAtItsReadsAndNamesEveryOpenIssue(t *testing.T) {
+	db := storetest.Open(t)
+	const (
+		first   = 1000
+		refused = 1100
+		past    = 1200
+	)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee) values ('WIDE', 'Wide', 'alice'), ('TREE', 'Tree', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'TREE-' || n, 'TREE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', n::text from generate_series(1, 2) n;
+		insert into issue_links (issue_key, kind, target_key) values ('TREE-2', 'blocked_by', 'TREE-1');
+	`)
+	seed(t, db, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'WIDE-' || n, 'WIDE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series($1::int, $2::int - 1) n
+	`, first, past)
+	seed(t, db, `
+		insert into issue_links (issue_key, kind, target_key)
+		select 'TREE-1', 'blocked_by', 'WIDE-' || n from generate_series($1::int, $2::int - 1, 2) n
+	`, refused, past)
+	readable := ReadableBy([]string{"WIDE", "TREE"})
+	for _, tc := range []struct {
+		name               string
+		reads, made        int
+		ordered, notRanked int
+	}{
+		{"every refused issue is found", 1000, 200, 150, 50},
+		{"the reads end first", MaxOpenRankReads, MaxOpenRankReads, 100, 100},
+		{"no read but the first", 1, 1, 0, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := &closureReads{Tx: snapshot(t, db)}
+			open, err := readOpenRanks(t.Context(), tx, "WIDE", readable, 1, tc.reads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tx.made > tc.reads || tx.made < tc.made {
+				t.Errorf("%d reads were made, want at least %d and at most %d", tx.made, tc.made, tc.reads)
+			}
+			if len(open.Order) < tc.ordered || len(open.Unread) < tc.notRanked {
+				t.Errorf("%d issues have a rank and %d have none, want at least %d and %d", len(open.Order), len(open.Unread), tc.ordered, tc.notRanked)
+			}
+			named := map[string]int{}
+			for at, placed := range open.Order {
+				named[placed.Issue]++
+				if placed.Rank != at+1 || at > 0 && placed.Issue <= open.Order[at-1].Issue {
+					t.Errorf("%+v stands at place %d after %+v", placed, at+1, open.Order[max(at-1, 0)])
+				}
+			}
+			for _, unread := range open.Unread {
+				named[unread.Issue]++
+				if want := (issues.RankUnread{Code: RankBound, Reason: closureBoundReason}); unread.RankUnread != want {
+					t.Errorf("%s is unread for %+v, want %+v", unread.Issue, unread.RankUnread, want)
+				}
+			}
+			for n := first; n < past; n++ {
+				if key := fmt.Sprintf("WIDE-%d", n); named[key] != 1 {
+					t.Errorf("%s is named %d times, want once", key, named[key])
+				}
+			}
+			if len(named) != past-first {
+				t.Errorf("%d issues are named, want the %d of the project", len(named), past-first)
+			}
+		})
+	}
+}
+
 func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	const links = 40
 	db := storetest.Open(t)

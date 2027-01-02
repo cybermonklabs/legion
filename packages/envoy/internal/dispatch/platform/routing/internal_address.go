@@ -17,6 +17,7 @@ const (
 	LegionWorker         Program = "the dispatch command of a Legion worker"
 	MergeBotCheck        Program = "merge-bot-check"
 	PrivacyStore         Program = "a store that holds a copy"
+	RankReaders          Program = "legion rank-readers"
 	SearchMeasure        Program = "scripts/search-measure"
 	SecretsBroker        Program = "the secrets broker"
 	SessionDatabaseGuard Program = "the guard of the session databases"

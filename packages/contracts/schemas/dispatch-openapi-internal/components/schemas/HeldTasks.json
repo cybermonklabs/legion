@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "held_tasks": {
+      "items": {
+        "$ref": "#/components/schemas/OutsideTaskGrant"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "held_tasks"
+  ],
+  "type": "object"
+}

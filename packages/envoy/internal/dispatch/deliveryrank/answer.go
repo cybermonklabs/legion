@@ -2,7 +2,9 @@ package deliveryrank
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -115,6 +117,83 @@ func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOr
 		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
 	}
 	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
+}
+
+// MaxOpenRankReads is how many reads of ranks ReadOpenRanks makes at most, which keeps many refused
+// issues inside the time that Dispatch gives a read. One refused issue among 1,500 takes about 22.
+const MaxOpenRankReads = 64
+
+// ReadOpenRanks reads project's OpenRanks from tx: all its open issues at once, and each list that is
+// refused again in two halves. The issues of a list that is still refused after MaxOpenRankReads stay
+// unread, with the refusal of that list. An issue of a project that readable leaves out lends no rank.
+func ReadOpenRanks(ctx context.Context, tx pgx.Tx, project string, readable Readable) (issues.OpenRanks, error) {
+	return readOpenRanks(ctx, tx, project, readable, MaxClosure, MaxOpenRankReads)
+}
+
+type refusedPart struct {
+	keys    []string
+	refusal issues.RankUnread
+}
+
+func readOpenRanks(ctx context.Context, tx pgx.Tx, project string, readable Readable, closureLimit, readLimit int) (issues.OpenRanks, error) {
+	var keys []string
+	if err := tx.QueryRow(ctx, `
+		select array(select key from issues where project_key = $1 and status <> 'done' order by key)`, project).Scan(&keys); err != nil {
+		return issues.OpenRanks{}, readFailure(ctx, "read the open issues of the project", err)
+	}
+	data := newLoaded()
+	data.ranked, data.standing = make(map[string]Ranked, len(keys)), make(map[string]Standing, len(keys))
+	open := issues.OpenRanks{Unread: []issues.UnreadIssue{}, ReadSet: data.readSet, Revisions: data.revisions}
+	ordered := make([]string, 0, len(keys))
+	leaveUnread := func(refusal issues.RankUnread, keys ...string) {
+		for _, key := range keys {
+			open.Unread = append(open.Unread, issues.UnreadIssue{Issue: key, RankUnread: refusal})
+		}
+	}
+	reads := 0
+	for parts := []refusedPart{{keys: keys}}; len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		if reads == readLimit {
+			leaveUnread(part.refusal, part.keys...)
+			continue
+		}
+		reads++
+		read := Loaded{readSet: data.readSet, revisions: data.revisions}
+		ranked, refusal, err := read.resolveRanks(ctx, tx, part.keys, readable, closureLimit)
+		switch half := len(part.keys) / 2; {
+		case err != nil:
+			return issues.OpenRanks{}, err
+		case refusal != nil && half > 0:
+			parts = append(parts, refusedPart{part.keys[:half], *refusal}, refusedPart{part.keys[half:], *refusal})
+			continue
+		case refusal != nil:
+			leaveUnread(*refusal, part.keys...)
+			continue
+		}
+		maps.Copy(data.ranked, ranked)
+		maps.Copy(data.standing, read.standing)
+		for _, key := range part.keys {
+			if _, found := ranked[key]; found {
+				ordered = append(ordered, key)
+			} else {
+				leaveUnread(issues.RankUnread{Code: RankBound, Reason: cycleReason}, key)
+			}
+		}
+	}
+	slices.SortFunc(open.Unread, func(a, b issues.UnreadIssue) int { return strings.Compare(a.Issue, b.Issue) })
+	ordered = data.inRankOrder(ordered)
+	byRank := slices.Clone(ordered)
+	slices.SortFunc(byRank, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	places := make(map[string]int, len(byRank))
+	for at, key := range byRank {
+		places[key] = at + 1
+	}
+	open.Order = make([]issues.PlacedIssue, len(ordered))
+	for at, key := range ordered {
+		open.Order[at] = issues.PlacedIssue{Issue: key, Rank: places[key]}
+	}
+	return open, nil
 }
 
 type RankLink struct {

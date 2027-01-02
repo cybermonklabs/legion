@@ -1015,6 +1015,7 @@ var ownStructs = map[string][]string{
 		"unnamed BlockAttributeValue",
 	},
 	exportedUnused: {
+		"dispatch.OutsideTaskGrant",
 		"dispatch.PlanAttemptSummary",
 		"dispatch.TaskCapability",
 		"dispatch.TaskGrant",
@@ -1053,7 +1054,6 @@ var ownStructs = map[string][]string{
 		"dispatch.CloseVerification",
 		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
-		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
 		"dispatch.PreparedPullAnswer",
 		"dispatch.PreparedPullCheck",

@@ -55,6 +55,8 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
 	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
 	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
+
+	"GET /api/internal/projects/{key}/admission-block": sightWholeDeployments,
 }
 
 var sightScopedByTheHandler = map[string]string{

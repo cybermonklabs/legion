@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "blocked": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectIssueBlocked"
+      },
+      "type": "array"
+    },
+    "cap": {
+      "type": "integer"
+    },
+    "p0Holders": {
+      "type": "integer"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/ProjectAdmissionOrder"
+    },
+    "trees": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waiting": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}
