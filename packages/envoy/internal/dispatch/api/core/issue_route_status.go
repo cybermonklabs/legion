@@ -732,9 +732,7 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	}
 	judged := JudgeClaim(state, lastSeen, now)
 	if r.hides(claim.Actor.ID) {
-		// A roster asks who is only named of the sessions that it lists alone, so while no absence is known,
-		// gone would tell a listed one from one that is not listed.
-		if !judged.Takeable && (!r.onlyNamed(claim.Actor.ID) || r.AbsenceUnknown()) {
+		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}
 		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
