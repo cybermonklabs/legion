@@ -1242,3 +1242,86 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
+
+test("PROBE3 old a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
+  const thread = await seedCommentThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),
+          contentType: "application/json",
+          status: 500,
+        })
+      : route.fallback()
+  );
+  await page.clock.install();
+  await page.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      console.log(`PROBE3 held ${new URL(route.request().url()).pathname} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+  await page.goto("/");
+  await selectRow(page, replyRowId(thread));
+  const pane = inboxPane(page);
+  const field = pane.getByRole("textbox", { name: "Reply" });
+  await field.fill(CHANGED_WORDS);
+  const send = pane.getByRole("button", { exact: true, name: "Send" });
+  await send.press("Enter");
+  const stop = pane.getByRole("button", { exact: true, name: "Stop trying" });
+  await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+  await stop.press("Enter");
+  const discard = pane.getByRole("button", { exact: true, name: "Discard draft" });
+  const { before, connected } = await pressAndRead(discard);
+
+  await expect(field).toHaveValue("");
+  expect(await connected()).toBe(false);
+  await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
+  await expectHandoffInPlace(page, before, field, "the thread box's field");
+});
+
+test("PROBE3 new a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
+  const thread = await seedCommentThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),
+          contentType: "application/json",
+          status: 500,
+        })
+      : route.fallback()
+  );
+  await page.clock.install();
+  await page.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      console.log(`PROBE3 held ${new URL(route.request().url()).pathname} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+  await page.goto("/");
+  await selectRow(page, replyRowId(thread));
+  const pane = inboxPane(page);
+  const field = pane.getByRole("textbox", { name: "Reply" });
+  await field.fill(CHANGED_WORDS);
+  const send = pane.getByRole("button", { exact: true, name: "Send" });
+  await expect(send).not.toHaveAttribute("aria-disabled", "true");
+  await send.press("Enter");
+  const stop = pane.getByRole("button", { exact: true, name: "Stop trying" });
+  await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+  await stop.press("Enter");
+  const discard = pane.getByRole("button", { exact: true, name: "Discard draft" });
+  const { before, connected } = await pressAndRead(discard);
+
+  await expect(field).toHaveValue("");
+  expect(await connected()).toBe(false);
+  await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
+  await expectHandoffInPlace(page, before, field, "the thread box's field");
+});
