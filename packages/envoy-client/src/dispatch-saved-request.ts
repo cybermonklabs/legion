@@ -208,7 +208,7 @@ function validRequest(parsed: unknown): SavedRequest {
   const olderPath = isReport
     ? `/api/v2/issues/${request.issue}/runs/${request.attempt}/reports`
     : `/api/v2/issues/${request.issue}/workflow/waits/${request.key}`;
-  if (request.method === "PUT" && request.path === olderPath) return { ...request, method, path };
+  if (request.method === "PUT" && request.path === olderPath) return request;
   if (request.method !== method) throw new Error("invalid saved request method");
   if (request.path !== path) throw new Error("invalid saved request path");
   return request;

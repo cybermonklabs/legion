@@ -43,8 +43,11 @@ const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
-const savedRoute =
-  /^\/api\/v2\/issues\/([^/?]+)\/(?:runs\/([^/?]+)\/reports|workflow\/waits\/[^/?]+)(?:\?|$)/;
+const savedRoutes = [
+  /^(?:PUT \/api\/v2|POST \/api\/internal)\/issues\/([^/?]+)\/runs\/([^/?]+)\/reports(?:\?|$)/,
+  /^PUT \/api\/v2\/issues\/([^/?]+)\/workflow\/waits\/[^/?]+(?:\?|$)/,
+  /^PUT \/api\/internal\/issues\/([^/?]+)\/waits\/[^/?]+(?:\?|$)/,
+];
 const brokerKeys = "/var/run/legion/roles/.broker-keys";
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
@@ -140,6 +143,10 @@ function recordOf(text: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+function savedRoute({ method, url }: http.IncomingMessage) {
+  return savedRoutes.map((route) => route.exec(`${method} ${url}`)).find((found) => found !== null);
 }
 
 function runOf(proof: string): string | null {
@@ -269,9 +276,11 @@ class PassThrough {
     return one;
   }
 
-  private send({ headers, socket, url }: http.IncomingMessage, body: string): Sent | undefined {
-    const [, issue, attempt] = savedRoute.exec(url ?? "") ?? [];
-    if (!issue) return;
+  private send(
+    { headers, socket }: http.IncomingMessage,
+    [, issue, attempt]: RegExpExecArray,
+    body: string
+  ): Sent {
     const said = recordOf(body);
     const about = (attempt ? said : said?.task_wait) as Record<string, unknown> | undefined;
     const one = this.keep<Sent>(this.sent, {
@@ -376,8 +385,7 @@ class PassThrough {
       const chunks: Buffer[] = [];
       let fault: Fault | undefined;
       let record: Published | Sent | undefined;
-      const saved =
-        door === "dispatch" && request.method === "PUT" && savedRoute.test(request.url ?? "");
+      const saved = door === "dispatch" ? savedRoute(request) : undefined;
       if (door === "envoy" || saved || this.faults.some((one) => one.door === door)) {
         try {
           let size = 0;
@@ -388,7 +396,7 @@ class PassThrough {
           }
           const body = Buffer.concat(chunks).toString("utf8");
           if (door === "envoy") record = this.publish(body);
-          if (saved) record = this.send(request, body);
+          if (saved) record = this.send(request, saved, body);
           if (this.faults.some((one) => one.door === door))
             fault = this.meet(
               {
@@ -2024,18 +2032,29 @@ async function selfTest() {
   same("a fault before this one", through.faults.length, 1);
   await turn(through, { verb: "off", issue: "T-1", before: "127.0.0.1" });
 
-  const jwk = { kty: "EC", x: "0123456789abcdef" };
-  const proof = `${Buffer.from(JSON.stringify({ jwk })).toString("base64url")}.e30.x`;
-  const put = (path: string, key: string, body: unknown, headers: Record<string, string> = {}) =>
-    fetch(`http://127.0.0.1:${dispatchPort}/api/v2/issues/${path}`, {
-      method: "PUT",
+  const proofOf = (x: string) =>
+    `${Buffer.from(JSON.stringify({ jwk: { kty: "EC", x } })).toString("base64url")}.e30.x`;
+  const proof = proofOf("0123456789abcdef");
+  const commandProof = proofOf("fedcba9876543210");
+  type Given = [key: string, body: unknown, headers?: Record<string, string>];
+  const give = (method: string, path: string, ...[key, body, headers]: Given) =>
+    fetch(`http://127.0.0.1:${dispatchPort}${path}`, {
+      method,
       body: JSON.stringify(body),
       headers: { "idempotency-key": key, ...headers },
     }).then(
       (answer) => answer.text(),
       () => "no answer"
     );
+  const put = (path: string, ...given: Given) => give("PUT", `/api/v2/issues/${path}`, ...given);
+  const internal = "/api/internal/issues/T-1";
   const waiting = { task_wait: { attempt: "a", launch: 2 } };
+  same(
+    "a report at the address for our own programs goes on as it came",
+    await give("POST", `${internal}/runs/a/reports`, "r", { launch: 1 }, { dpop: commandProof }),
+    'POST /api/internal/issues/T-1/runs/a/reports {"launch":1}'
+  );
+  await give("PUT", `${internal}/waits/v`, "v", waiting, { dpop: proof });
   same(
     "a report goes on as it came",
     await put("T-1/runs/a/reports", "r", { launch: 1 }, { dpop: proof }),
@@ -2048,6 +2067,8 @@ async function selfTest() {
   await put("T-1/runs/a/launches/1", "x", { launch: 1 });
   await put("T-1/workflow/waits/w/end", "y", waiting);
   await send(dispatchPort, "/api/v2/issues/T-1/runs/a/reports", '{"launch":1}', "z");
+  await give("PUT", `${internal}/runs/a/reports`, "p", { launch: 1 });
+  await give("PUT", `${internal}/workflow/waits/q`, "q", waiting);
   const settled = async () => {
     for (let n = 0; n < 200 && through.sent.some((one) => one.own === null); n++)
       await Bun.sleep(5);
@@ -2058,6 +2079,14 @@ async function selfTest() {
     "what was sent",
     through.sent.map(({ at: _at, ...one }) => one),
     [
+      {
+        ...{ issue: "T-1", kind: "report", key: "r", attempt: "a", launch: 1 },
+        ...{ run: "fedcba987654", ...pod1, status: 200 },
+      },
+      {
+        ...{ issue: "T-1", kind: "wait", key: "v", attempt: "a", launch: 2 },
+        ...{ run: "0123456789ab", ...pod1, status: 200 },
+      },
       {
         ...{ issue: "T-1", kind: "report", key: "r", attempt: "a", launch: 1 },
         ...{ run: "0123456789ab", ...pod1, status: 200 },
