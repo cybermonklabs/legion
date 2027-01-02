@@ -55,6 +55,7 @@ export function listPaneActions(
       label: "Scroll to the end of the reading pane",
       keys: ["Shift+G"],
       palette: false,
+      repeats: true,
       surface,
     },
     "open-row": {
