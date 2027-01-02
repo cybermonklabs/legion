@@ -4,6 +4,7 @@ go_library(
     name = "conversationkit",
     srcs = [
         "anchors.go",
+        "ask_compare.go",
         "ask_kit.go",
         "ask_rewrite.go",
         "ask_rewrite_stream.go",
@@ -17,7 +18,6 @@ go_library(
         "bridge_inbox_testhooks.go",
         "bridge_legion_testhooks.go",
         "bridge_rest_testhooks.go",
-        "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
         "broadcasts.go",
         "comment_actions.go",
@@ -75,8 +75,10 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/wirekit",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/compare",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
@@ -114,5 +116,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@org_golang_x_sync//semaphore",
     ],
 )

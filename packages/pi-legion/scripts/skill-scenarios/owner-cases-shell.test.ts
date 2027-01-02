@@ -236,7 +236,7 @@ test(
         uncaptured: reads.filter((each) => !each.captured),
       }).toEqual({ code: 0, stderr: "", uncaptured: [] });
       expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
-        expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
+        expect.arrayContaining(["/api/v1/whoami", `/api/v2/issues/${kase.owner}`])
       );
     } finally {
       server.stop(true);

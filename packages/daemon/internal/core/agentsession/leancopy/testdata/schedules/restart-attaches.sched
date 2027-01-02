@@ -3,7 +3,7 @@
 # again, and a planned call that never started runs.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor "call-2" executor "call-3" executor
+reply 3 1 1 2 more none "call-1" executor "call-2" executor "call-3" executor
 tool_planned 4 "call-1"
 tool_planned 5 "call-2"
 tool_planned 6 "call-3"
@@ -14,5 +14,5 @@ tool_result 9 "call-2" ok
 tool_started 10 "call-3"
 tool_result 11 "call-3" ok
 tool_result 12 "call-1" ok
-reply 13 1 2 final none
+reply 13 1 2 12 final none
 turn_ended 14 1 done
