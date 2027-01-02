@@ -19,9 +19,8 @@
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
-// records that the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431), and each heartbeat records in it whether the process
-// admits other services (AnyAdmitsServices, migration 20270102041100). These registration tables hold
+// records, with each heartbeat, whether the process admits other services (AnyAdmitsServices,
+// migration 20270102133200). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -173,13 +172,6 @@ const selectLive = `
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
-
-// LegionStateIntake is the Legion state intake this build registers in server_processes
-// (legion_state_intake, migration 20261118212431_legion_events; admit): 1, a build that writes the
-// Legion observations from each daemon's state events (legion.Intake) and reads a daemon's state
-// whole only for a reason it logs. This build does not read it: an earlier release that runs beside
-// this one takes no starting point while a process is registered at 0, the column's default.
-const LegionStateIntake = 1
 
 // VersionForms is the highest version form this build reads, which admit registers in
 // server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
@@ -571,21 +563,21 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape, admits_services)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0), $16)
+				going_run_shape, admits_services)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($13::integer, 0), $15)
 			on conflict (instance) do update set heartbeat_at = now(), admits_services = excluded.admits_services
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
+			select instance, $12::integer from registered
 			on conflict (instance) do nothing
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording)
-			select instance, $15::bigint from registered
+			select instance, $14::bigint from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
+			select instance, $10::integer from registered
 			on conflict (instance) do nothing
 		), upkeep as (
 			insert into server_process_search_upkeep (instance)
@@ -593,7 +585,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			on conflict (instance) do nothing
 		), forms as (
 			insert into server_process_version_forms (instance, version_forms)
-			select instance, $12::integer from registered
+			select instance, $11::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
@@ -601,7 +593,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording,
+		store.OwnerLockProtocol, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording,
 		instance.admitsServices()); err != nil {
 		return nil, err
 	}

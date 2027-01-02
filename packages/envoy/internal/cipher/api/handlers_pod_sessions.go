@@ -451,7 +451,7 @@ type podSessionReleaseResponse struct {
 // the names are released, and anything else is "not released, try again".
 //
 // It revokes no access token: one minted before the release commits, or by an exchange that read
-// the registration just before, lives to its own expiry, at most BROKER_ACCESS_TOKEN_SECONDS (900
+// the registration just before, lives to its own expiry, at most BROKER_ACCESS_TOKEN_SECONDS (540
 // seconds by default) after the release.
 //
 // Each release is logged at Info, naming the service, the registrar, the number of names asked
