@@ -276,7 +276,7 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-var v2RoutesWithAPast = []string{v2AskRoute, apitest.V2AsksRoute}
+var v2RoutesWithAPast = []string{v2AskRoute, apitest.V2AsksRoute, apitest.V2IssueAsksRoute, v2ArtifactAsksRoute}
 
 func (r roundTripRoute) refusesACut() bool {
 	return strings.HasPrefix(r.pattern, "/api/v2/") && !slices.Contains(v2RoutesWithAPast, r.pattern)
@@ -311,14 +311,14 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	switch r.pattern {
 	case apitest.SingleAskRoute, v2AskRoute:
 		stages[0] = append(stages[0], askAbsences...)
-	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute, apitest.V2AsksRoute:
+	case apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute, apitest.InboxRoute, apitest.V2AsksRoute:
 		details := 1
 		if r.pattern == apitest.InboxRoute || r.pattern == apitest.V2AsksRoute {
 			details = 2
 		}
 		stages[details] = append(stages[details], askAbsences...)
 	}
-	if r.pattern == apitest.IssueAsksRoute || r.pattern == artifactAsksRoute {
+	if slices.Contains([]string{apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute}, r.pattern) {
 		for i := range stages {
 			stages[i] = slices.DeleteFunc(stages[i], func(statement string) bool {
 				return statement == apitest.BeginSnapshot || statement == apitest.CommitRead

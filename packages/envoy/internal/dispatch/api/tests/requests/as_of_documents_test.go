@@ -404,11 +404,13 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 	rig := testserver.NewAsOfRig(t)
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASDF", "Documents listed at a cut", "The spec.\n").Key
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
+	handbook := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/ASDF", "handbook.md", "# Handbook\n").Artifact.ID
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	reader, token := rig.Callers(t)[0], rig.CutCaller(t, cut)
 	ofIssue, ofProject := "/api/v2/issues/"+issue+"/artifacts", "/api/v2/projects/ASDF/artifacts"
+	asks := "/api/v2/artifacts/" + handbook + "/asks"
 	for _, form := range []struct{ target, named string }{
 		{ofIssue + "?include=text", "include=text"},
 		{ofIssue + "?include=text,blocks", "include=text"},
@@ -416,6 +418,8 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 		{ofProject + "?include=text", "include=text"},
 		{ofProject + "?issue=" + issue, "issue=<key>"},
 		{ofProject + "?reference=notes.md", "reference"},
+		{asks + "?include=mark", "include=mark"},
+		{asks + "?include=thread,mark", "include=mark"},
 	} {
 		refusalsAtCut(t, rig, reader, token, cut, form.target, form.named)
 	}
@@ -454,7 +458,7 @@ func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *
 	whilePrivate := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, whilePrivate.Time())
 	for when, cut := range map[string]asof.Cut{"while the project was public": whilePublic, "while the project was private": whilePrivate} {
-		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
+		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/artifacts/{id}/asks", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
 			target := testserver.WithAsOf(t, rig.Private.Path(pattern), cut)
 			for person, want := range map[string]int{apitest.BrokerTestPerson: http.StatusOK, apitest.UnlistedPerson: http.StatusNotFound} {
 				answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
