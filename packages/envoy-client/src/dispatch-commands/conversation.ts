@@ -132,12 +132,15 @@ export async function resolveMessageArgument(
   const ref = named.ref;
   if (ref === undefined) return named.id;
   const issueKey = ref.owner.issue;
-  const id = await resolveIdPrefix(tool, "message", named.id, issueKey, async () =>
-    (await client.issueMessages(issueKey, read)).flatMap((thread) => [
-      thread.message,
-      ...(thread.replies ?? []),
-    ])
-  );
+  const id = await resolveIdPrefix(tool, "message", named.id, issueKey, async () => {
+    const [threads, comments] = await Promise.all([
+      client.issueMessages(issueKey, read),
+      client.getComments(issueKey, read),
+    ]);
+    const messages = threads.flatMap((thread) => [thread.message, ...(thread.replies ?? [])]);
+    const ids = new Set([...messages, ...comments].map((post) => post.id));
+    return Array.from(ids, (post) => ({ id: post }));
+  });
   const thread = await client
     .getMessageThread(id, session === "" ? undefined : session, read)
     .catch(async (error: unknown) => {

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Where an event is too large and leaves out parts of a comment, its `left_out` names
+  `GET /api/v2/comments/{id}` to read the comment whole. It named the address under `/api/v1`, which stops
+  answering.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-10465

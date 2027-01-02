@@ -39,7 +39,7 @@ import {
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
-import { issueAskRow, repliesOf } from "./threads";
+import { askActivityPage, issueAskRow, repliesOf, threadPageProblem } from "./threads";
 
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
 
@@ -125,7 +125,7 @@ function sharedFields(world: World, issue: Issue, state: IssueState) {
     created_by: signedIn(world),
     due_date: null,
     key: issue.key,
-    labels: [],
+    labels: [...(issue.labels ?? [])],
     last_seq: state.lastSeq,
     needs: [],
     parent: null,
@@ -260,11 +260,18 @@ const issueRead: Endpoint = {
 const issueCheckIn: Endpoint = getEndpoint(
   "/api/v2/issues/{key}",
   (world, ask) => {
-    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
-      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    const include = singleQuery(ask, "include");
+    if (
+      (include !== "check_in" && include !== "check_in_reminders") ||
+      singleQuery(ask, "exclude") !== "artifacts"
+    ) {
+      throw new UnmodelledQuery(
+        "expected include=check_in or include=check_in_reminders, and exclude=artifacts"
+      );
     }
     const issue = heldIssue(world, named(issueCheckIn, ask).key);
-    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+    const part = include === "check_in" ? { check_in: null } : { check_in_reminders: [] };
+    return { ...patchAnswer(world, issue, stateOf(world, issue)), ...part };
   },
   ["include", "exclude"]
 );
@@ -492,7 +499,7 @@ const myIssueMark: Endpoint = {
 const ASK_STATES = ["all", "answered", "open"];
 
 export function issueAsksRead(
-  asksOf: (world: World, key: string) => readonly IssueAskRow[] | undefined
+  asksOf: (world: World, key: string, includeThread: boolean) => readonly IssueAskRow[] | undefined
 ): Endpoint {
   const endpoint: Endpoint = {
     answer: (world, ask) => {
@@ -500,9 +507,20 @@ export function issueAsksRead(
       if (!ASK_STATES.includes(state)) {
         return refusal("INVALID_ASK_STATE", "state must be all, open, or answered", 400);
       }
+      const threads = ask.query.getAll("thread");
+      const includeThread = threads[0] === "1";
+      if (threads.length > 1 || (threads[0] && !includeThread)) {
+        return refusal("INVALID_ASK_THREAD", "thread must be 1 or absent", 400);
+      }
+      const pageProblem = threadPageProblem(ask.query);
+      if (pageProblem !== undefined) return refusal("INVALID_QUERY", pageProblem, 400);
+      const activity = ask.query.has("order");
       const documents = ask.query.getAll("document");
       const [document] = documents;
-      if (documents.length > 1 || (document !== undefined && !CANONICAL_UUID.test(document))) {
+      if (
+        documents.length > 1 ||
+        (document !== undefined && (!CANONICAL_UUID.test(document) || activity))
+      ) {
         return refusal(
           "INVALID_QUERY",
           "document must be one full document ID without thread pagination",
@@ -525,36 +543,52 @@ export function issueAsksRead(
         );
       }
       const key = named(endpoint, ask).key ?? "";
-      const rows = asksOf(world, key);
+      const rows = asksOf(world, key, includeThread || activity);
       if (rows === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+      if ((includeThread || activity) && rows.some((row) => row.thread == null)) {
+        throw new UnmodelledRequest("the fixture does not model ask threads for this issue");
+      }
       const held =
         document === undefined ||
         issuesOf(world).find((issue) => issue.key === key)?.spec?.id === document;
+      const selected = rows
+        .filter(
+          (row) =>
+            document === undefined ||
+            (held && (row.artifact_id === document || (withOpen && row.state === "open")))
+        )
+        .filter((row) => state === "all" || row.state === state);
+      if (activity) return answers(askActivityPage(selected, ask.query, includeThread));
       return answers(
-        [...rows]
-          .filter(
-            (row) =>
-              document === undefined ||
-              (held && (row.artifact_id === document || (withOpen && row.state === "open")))
-          )
-          .filter((row) => state === "all" || row.state === state)
-          .sort(oldestFirst) satisfies Result<"/api/v1/issues/{key}/asks", "get">
+        selected.sort(oldestFirst) satisfies Result<"/api/v1/issues/{key}/asks", "get">
       );
     },
     method: "GET",
     path: "/api/v1/issues/{key}/asks",
-    queries: ["document", "include_issue_open", "state"],
+    queries: [
+      "author",
+      "before",
+      "document",
+      "include_issue_open",
+      "limit",
+      "order",
+      "state",
+      "thread",
+    ],
   };
   return endpoint;
 }
 
-const threadAsks = issueAsksRead((world, key) =>
-  scenarioIssue(world, key) === undefined
-    ? undefined
-    : world.threads
-        .filter((thread) => thread.issue.key === key)
-        .map((thread) => issueAskRow(thread, world))
-);
+const threadAsks = issueAsksRead((world, key, includeThread) => {
+  const issue = scenarioIssue(world, key);
+  if (issue === undefined) return undefined;
+  if (includeThread && stateOf(world, issue).conversationNodes) {
+    throw new UnmodelledRequest("the fixture does not model ask threads for this issue");
+  }
+  return world.threads
+    .filter((thread) => thread.issue.key === key)
+    .map((thread) => issueAskRow(thread, world, includeThread));
+});
 
 const issueSubscribers: Endpoint = getEndpoint(
   "/api/v2/issues/{key}/subscribers",

@@ -313,6 +313,7 @@ export interface PiEventContract {
   readonly session_before_branch: { readonly event: unknown; readonly result: undefined };
   readonly session_start: { readonly event: unknown; readonly result: undefined };
   readonly session_switch: { readonly event: SessionSwitchEvent; readonly result: undefined };
+  readonly session_clear: { readonly event: unknown; readonly result: undefined };
   readonly session_branch: { readonly event: unknown; readonly result: undefined };
   readonly session_tree: { readonly event: unknown; readonly result: undefined };
   readonly session_shutdown: { readonly event: unknown; readonly result: undefined };

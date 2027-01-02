@@ -101,7 +101,11 @@ func newPrivateFixture(t *testing.T) *store.Store {
 	database := newFixture(t)
 	seed(t, database,
 		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
-		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`,
+		`insert into agent_sessions (id, project_key, target_project_keys) values
+			('listed-session', 'MORE', '{MORE,SHUT}'), ('listed-open-session', 'MORE', '{MORE,OPEN}'), ('listed-gone-session', 'MORE', '{GONE,MORE}'), ('placed-session', 'MORE', '{MORE}'), ('reached-session', null, '{}')`,
+		`insert into session_projects (session_id, project_key) values ('placed-session', 'SHUT')`,
+		`insert into session_reached_projects (session_id, project_key) values ('reached-session', 'SHUT')`)
 	return database
 }
 
@@ -463,6 +467,31 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			actor:  `{"kind":"session","id":"more-session"}`,
 		},
 		{
+			name: "an issue that a session with a login for a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session with logins for visible projects moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-open-session"}`,
+		},
+		{
+			name: "an issue that a session with a login for a project that is gone moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-gone-session"}`,
+		},
+		{
+			name: "an issue that a session placed in a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"placed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session that reached a hidden project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"reached-session"}`, hiddenActor: dispatch,
+		},
+		{
 			name: "an issue that a session of no project moved", eventType: "issue.updated",
 			stored: `{"key":"OPEN-2","status":"todo"}`,
 			actor:  `{"kind":"session","id":"unplaced-session"}`,
@@ -766,8 +795,8 @@ func TestAnEditedPostsEventsCarryItsLastEdit(t *testing.T) {
 	seed(t, database,
 		`insert into comments (id, issue_key, author, body, edited_at) values
 			('`+editedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second words.', '2026-12-17T11:00:00Z')`,
-		`insert into messages (id, issue_key, author, body, edited_at) values
-			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z')`,
+		`insert into comments (id, issue_key, author, body, edited_at, moved) values
+			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedComment+`","body":"First words.","edited_at":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedMessage+`","body":"First note.","edited_at":null}', false, '2026-12-17T10:10:00Z')`)
@@ -805,8 +834,8 @@ func TestADeletedPostsWordsAreInNoLine(t *testing.T) {
 		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by) values
 			('`+deletedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:30:00Z', '{"kind":"user","id":"alice"}'),
 			('`+standingComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Standing words.', null, null)`,
-		`insert into messages (id, issue_key, author, body, deleted_at, deleted_by) values
-			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}')`,
+		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by, moved) values
+			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedComment+`","body":"pasted by mistake: zarquon-comment","body_truncated":false,"deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedMessage+`","body":"pasted by mistake: zarquon-message","deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:10:00Z'),

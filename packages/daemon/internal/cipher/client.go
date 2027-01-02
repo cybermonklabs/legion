@@ -806,6 +806,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	if client == nil {
 		client = http.DefaultClient
 	}
+	// arch: sends id=daemon-broker-worker-enrollment in="Legion daemon" to="Secrets broker" via="HTTP or HTTPS broker API" crosses="pod enrollment and revocation, plus registration and release of pod and tmux pane session names" direction="two-way" when="runtime.kubernetes.agent_secrets or dispatch_token_broker=true"
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, nil, false, fmt.Errorf("broker %s %s: %w", method, path, err)

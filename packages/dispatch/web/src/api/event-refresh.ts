@@ -17,6 +17,7 @@ import type {
   MyReplyRow,
   ReferenceQuestions,
 } from "@legion/contracts";
+import { isLegionDaemonSession } from "@legion/contracts/actor-label";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -1337,6 +1338,12 @@ function timelinesListing(keys: readonly string[]): RefreshTarget {
   };
 }
 
+// The timeline counts the writes of sessions that Legion did not launch, and the server counts
+// nearly every kind a session writes on an issue (timeline_write_types.go), so each reads again.
+function writtenBySession(event: DispatchEvent): boolean {
+  return event.actor.kind === "session" && !isLegionDaemonSession(event.actor.id);
+}
+
 function changesTimeline(event: DispatchEvent): boolean {
   if (movesChild(event)) return true;
   switch (event.type) {
@@ -1739,11 +1746,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
-  if (changesTimeline(event)) {
+  const written = writtenBySession(event);
+  if (changesTimeline(event) || written) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
-  else if (changesListedTimeline(event)) targets.push(timelinesListing([key]));
+  else if (changesListedTimeline(event) || written) targets.push(timelinesListing([key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -1910,6 +1918,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] }, conversationTree(key));
+    const thread = payloadString(event, "reply_to");
+    if (thread !== undefined) {
+      targets.push({
+        exact: true,
+        queryKey: issueCheckInQuery(key).queryKey,
+        when: (data) => field(field(data, "check_in"), "thread_id") === thread,
+      });
+    }
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);

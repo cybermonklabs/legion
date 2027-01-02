@@ -9,7 +9,10 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/dispatchwire/events",
@@ -72,7 +75,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/node-changed.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
-        "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ] + glob(["testdata/event_payloads/*.json"]),  # keep
@@ -91,6 +93,7 @@ go_test(
 exports_files(
     ["testdata/cases/ask-answer-lines.json"],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
@@ -101,12 +104,15 @@ exports_files(
 filegroup(
     name = "event_payload_recordings",
     srcs = glob(["testdata/event_payloads/*.json"]),
-    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    visibility = [
+        "//dispatch/internal:__subpackages__",
+        "//packages/envoy/internal/dispatch:__subpackages__",
+    ],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
-# model_test skips them. Its data is the check.state_changed contract, the two files model_test
-# names, so a change to the contract selects it.
+# model_test skips them. Its data is the fixture of check.state_changed, which model_test names too,
+# so a change to the fixture selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",
@@ -115,7 +121,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = ["//packages/contracts:check_state_contract"],
+    data = ["//packages/contracts:fixtures/dispatch-events/check-state-changed.json"],
 )
 
 filegroup(

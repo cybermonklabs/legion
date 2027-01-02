@@ -26,6 +26,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -57,7 +58,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	store, err := Open(ctx, isolatedDatabase(t, adminURL, ""))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -726,6 +727,28 @@ func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	}
 }
 
+// A new baseline covers files that the set still holds, and the first-lock check reads those too: it starts from the
+// baseline that covers the missing files alone.
+func TestTheFirstLockCheckReadsAFileThatANewerBaselineCovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	const first, things, others = "migrations/0001_first.up.sql", "create table things (id integer);\n", "create table others (id integer);\n"
+	set := fstest.MapFS{first: {Data: []byte(things)}, "migrations/0002_second.up.sql": {Data: []byte(others + "reindex table things;\n")}}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	delete(set, first)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers[:1], things))}
+	set["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, things+others))}
+	err = pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
+	if want := "migration 0002_second.up.sql locks things in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckFirstLocksAgainstLocks = %v, want an error that starts with %q", err, want)
+	}
+}
+
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
 // and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
@@ -894,7 +917,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"), configure)
+	return storeWithPool(t, isolatedDatabase(t, admin, ""), configure)
 }
 
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
@@ -905,7 +928,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	databaseURL := copyOfTemplate(t, admin, template)
+	databaseURL := isolatedDatabase(t, admin, template)
 	if withoutOwableIndexes {
 		checked, err := Open(context.Background(), databaseURL)
 		if err != nil {
@@ -1469,7 +1492,11 @@ func migrateHeadTemplate(databaseURL string) error {
 }
 
 func migrateHeadOn(ctx context.Context, database *Store) error {
-	if err := database.Migrate(ctx); err != nil {
+	return migrateHeadSetOn(ctx, database, database.migrationSet)
+}
+
+func migrateHeadSetOn(ctx context.Context, database *Store, load func() ([]pgmigrate.Migration, error)) error {
+	if _, err := database.MigrateLoaded(ctx, load, pgmigrate.Through(latestVersion)); err != nil {
 		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -1526,8 +1553,8 @@ func execScript(t *testing.T, ctx context.Context, database *Store, what, script
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
 // template ladder (execOnAdmin), and each pool a template opens on a URL built from it
 // (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
-// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
-// way.
+// testdb.DatabaseOn, which makes each test's database (isolatedDatabase), bounds the connects to
+// that database the same way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1685,10 +1712,10 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 }
 
 // openTemplateCopy is a store on a copy of template under a name of the test's own,
-// dispatch_test_<random> (copyOfTemplate).
+// dispatch_test_<random> (isolatedDatabase).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
+	store, err := Open(context.Background(), isolatedDatabase(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1699,11 +1726,15 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
-// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
+// isolatedDatabase creates a database with JIT off, a copy of template's files or an empty one where
+// template is "", and returns its URL. When the test ends, it reads the kinds that the test left
+// (kindstest.Check) and drops the database.
+// testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func isolatedDatabase(t testing.TB, admin url.URL, template string) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	kindstest.Check(t, databaseURL)
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.

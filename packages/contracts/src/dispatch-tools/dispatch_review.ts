@@ -11,7 +11,7 @@ export function dispatch_review() {
     order: 3100,
     example: { issue: "DSP-1", version: 2, verdict: "approved" },
     description:
-      "Record a person's approval or request for changes. If an approval ask is open, read every document version on it before submitting a verdict. " +
+      "Record a person's approval of a document or their request for changes. If an approval ask is open, read every document version on it before submitting a verdict. " +
       "That verdict answers the ask and applies to every document version it names. The result shows only the selected document's review. " +
       "Read the result for the recorded verdict. Use dispatch doc-read to check whether an approval still applies to the current text.\n\n" +
       "Use a person's credential with approve permission. For SIGN_IN_REQUIRED or OAUTH_SCOPE_REQUIRED, sign in with the required permission. " +

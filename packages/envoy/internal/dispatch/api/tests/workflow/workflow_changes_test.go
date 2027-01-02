@@ -261,7 +261,7 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		where kind = 'result' and source_id = any($1) order by changed_at, id`); !slices.Equal(pending, written) {
 		t.Fatalf("the writes recorded the pending changes of %v, want one for each write of the plan and the acceptance run: %v", pending, written)
 	}
-	apitest.SeedExec(t, database, "the journal's pass over the pending changes", `select merge_window_journal_dispatch_changes()`)
+	apitest.SeedExec(t, database, "the journal's pass over the pending changes", `select merge_window_journal_claimed_dispatch_changes('{}'::text[])`)
 	var left int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_window_dispatch_changes`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d pending changes are left after the journal's pass (%v), want none", left, err)

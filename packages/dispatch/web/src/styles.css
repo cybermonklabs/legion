@@ -388,7 +388,7 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: fine) {
-  input:is(.ds-control, .bar-control, .bar-search-input) {
+  input.ds-control {
     font-size: revert-layer;
   }
 }
@@ -444,7 +444,7 @@ html[data-issue-page-drawn] {
   }
 }
 
-:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+[data-control="control-row"] :is(button, a[href]):not([hidden]) {
   --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
@@ -452,18 +452,6 @@ html[data-issue-page-drawn] {
   min-width: 0;
   padding-block: 0;
   position: relative;
-}
-
-.bar-control > input.bar-search-input {
-  position: absolute;
-  inset-inline: -1px;
-  top: 50%;
-  translate: 0 -50%;
-  width: calc(100% + 2px);
-  height: var(--bar-control-target);
-  min-height: 0;
-  min-width: 0;
-  padding-block: 0;
 }
 
 [data-inbox-head]
@@ -478,17 +466,16 @@ html[data-issue-page-drawn] {
   gap: 4px;
 }
 
-[data-inbox-head]
-  :is([data-control="segmented-control"] button .rounded-full, [data-row-search] span:has(> kbd)) {
+[data-inbox-head] [data-control="segmented-control"] button .rounded-full {
   padding-inline: 4px;
 }
 
-[data-inbox-head] .bar-search-input {
+[data-inbox-head] [data-control="search-box"] {
   font-size: 0.875rem;
 }
 
 @media (pointer: coarse) {
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  [data-control="control-row"] :is(button, a[href]):not([hidden]) {
     --bar-control-height: 2.25rem;
   }
 }
@@ -499,10 +486,9 @@ html[data-issue-page-drawn] {
     margin-inline: 0;
     border-width: 0;
     background: linear-gradient(var(--color-line), var(--color-line)) center / 1px 100% no-repeat;
-    touch-action: none;
   }
 
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  [data-control="control-row"] :is(button, a[href]):not([hidden]) {
     --bar-control-target: 44px;
 
     min-width: var(--bar-control-target);
@@ -807,6 +793,11 @@ html[data-issue-page-drawn]
 
 .dispatch-doc .milkdown [data-markdown-table-resting]:not([hidden]) {
   flex-wrap: wrap;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-columns]:empty,
+.dispatch-doc .milkdown [data-markdown-table-resize] {
+  display: none;
 }
 
 .dispatch-doc .milkdown [data-markdown-table-count] {
