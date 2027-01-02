@@ -4,3 +4,7 @@ aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//package
 aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/daemon:daemon_test_shard_100	TestAReadyWorkerKeepsItsTaskWhileDispatchRefusesItsSession	-	treatment	-	-
 aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestNoMinuteHoldsMoreThanRatePlusBurst	-	treatment	-	-
 aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestBurstLetsItsFirstWakesGoAtOnce	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestNoMinuteHoldsMoreThanRatePlusBurst	-	control	1	tests/census/infra-3570/faults/v-wake-first-start/1.patch
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	a_wrong_session	control	7	tests/census/infra-3570/faults/v-wake-first-start/7.patch
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	a_wrong_secret	control	9	tests/census/infra-3570/faults/v-wake-first-start/9.patch

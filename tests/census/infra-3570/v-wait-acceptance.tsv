@@ -6,4 +6,5 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/api:api_test_shard_7	TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait	-	treatment	-	-
 02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/api:api_test_shard_5	TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken	-	treatment	-	-
 02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/daemon:daemon_retro_wait_test	TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun	-	treatment	-	-
-02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/api:api_retained_wait_test	TestNewsOfARetainedWaitWhoseIDHoldsASlashEndsOnlyThatWaitOnce	-	treatment	-	-
+02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/api:api_test_shard_6	TestNewsOfARetainedWaitWhoseIDHoldsASlashEndsOnlyThatWaitOnce	-	treatment	-	-
+02fb31a79051fe3f1e83277973302605b9556e4ad3e3c738be16a0ca7f4f018f	bazel	//packages/daemon/internal/api:api_test_shard_5	TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken	thirty_seconds_ahead,a_minute_past	control	1	tests/census/infra-3570/faults/v-wait-acceptance/1.patch

@@ -1,0 +1,12 @@
+Fault: a caller with a stale secret (an earlier launch of the claim, same session) is permitted to fetch the claim's assignment
+Expect: status = 200, want 403
+diff --git a/packages/daemon/internal/api/owed.go b/packages/daemon/internal/api/owed.go
+index 8505a039ba3..ffbb39cde14 100644
+--- a/packages/daemon/internal/api/owed.go
++++ b/packages/daemon/internal/api/owed.go
+@@ -118,2 +118,5 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
+ 	m, c, ok := s.authenticated(token, secret)
++	if stale, found := s.supervisor.Machine(token); !ok && found && stale.Claim().HoldsSession(session) {
++		m, c, ok = stale, stale.Claim(), true
++	}
+ 	if !ok {

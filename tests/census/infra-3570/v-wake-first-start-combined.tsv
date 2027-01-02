@@ -3,3 +3,7 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker	-	treatment	-	-
 5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery	-	treatment	-	-
 5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	-	treatment	-	-
+5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestNoMinuteHoldsMoreThanRatePlusBurst	-	control	1	tests/census/infra-3570/faults/v-wake-first-start/1.patch
+5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestNoMinuteHoldsMoreThanRatePlusBurst	-	treatment	-	-
+5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	a_wrong_session	control	7	tests/census/infra-3570/faults/v-wake-first-start/7.patch
+5b640eef6fb5657bd54ae9ca4e5ac86327b5d836ef77c539f3dc35a301c27377	bazel	//packages/daemon/internal/api:api_test_shard_6	TestClaimTaskRefusesACallerThatCannotProveItsClaim	a_wrong_secret	control	9	tests/census/infra-3570/faults/v-wake-first-start/9.patch

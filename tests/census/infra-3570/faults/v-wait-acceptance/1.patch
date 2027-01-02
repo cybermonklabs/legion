@@ -1,0 +1,11 @@
+Fault: the wait declaration refuses a wake time under one minute ahead again (WAIT_TOO_SOON), so the 30-second wait and the overdue wait are not taken
+Expect: a wait until .* = 400: \{"code":"WAIT_TOO_SOON"
+diff --git a/packages/daemon/internal/workflow/wait.go b/packages/daemon/internal/workflow/wait.go
+--- a/packages/daemon/internal/workflow/wait.go
++++ b/packages/daemon/internal/workflow/wait.go
+@@ -58,2 +58,5 @@
+ 	}
++	if fact.WakeAt.Sub(fact.At) < time.Minute {
++		return refused("WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration")
++	}
+ 	if fact.WakeAt.Sub(fact.At) > wait.MaxWaitAhead {

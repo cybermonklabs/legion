@@ -1,0 +1,11 @@
+Fault: the claim task route answers a caller whose session is not the one the claim registered, so work goes to a different session after a valid start
+Expect: status = 200, want 403
+diff --git a/packages/daemon/internal/api/owed.go b/packages/daemon/internal/api/owed.go
+index 8505a039ba3..796a07f6135 100644
+--- a/packages/daemon/internal/api/owed.go
++++ b/packages/daemon/internal/api/owed.go
+@@ -132,3 +132,3 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
+ 	}
+-	if c.Session != "" && !c.HoldsSession(session) {
++	if false && c.Session != "" && !c.HoldsSession(session) {
+ 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
