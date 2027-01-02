@@ -794,7 +794,7 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 // project release no agent hears of its task, so that hold would never end.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
-	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
+	turnOpen := !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
 	t.mu.RLock()
 	started, held := t.started[c.Token]
 	t.mu.RUnlock()
