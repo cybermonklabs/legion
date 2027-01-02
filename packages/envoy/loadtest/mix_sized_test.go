@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 func (c targetCopy) answerBytes(t *testing.T, path string) int64 {
@@ -85,6 +87,49 @@ func TestAReadWithoutGzipTakesTheQueryWhoseAnswerHasProductionsSizeWithoutIt(t *
 		if got := nearestAnswers(answers, 9000, plain); len(got) != 1 || got[0].query != want {
 			t.Errorf("for 9,000 bytes as sent, without gzip %t, the draw takes %+v, want %s alone", plain, got, want)
 		}
+	}
+}
+
+func TestAnAgentsReadOfAPersonsOwnHistoryIsOfAPersonWithTheLongest(t *testing.T) {
+	t.Parallel()
+	const answers, reviews = "GET /api/v1/me/answers", "GET /api/v1/me/reviews"
+	c := writeTargetCopy(t)
+	c.exec(t, `insert into people (email) values ('alice'), ('aaron') on conflict do nothing`)
+	doc := itemsMix(answers, reviews)
+	for i := range doc.Routes {
+		doc.Routes[i].Peers.Credentials = map[string]mixCount{accesslog.KindBrokerToken: {Requests: 1, Callers: 1}}
+	}
+	_, d := c.drawerWith(t, itemsOptions(nil), doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}})
+	if people := d.s.pools.sized[answers]; !slices.Equal(people, []string{"alice"}) {
+		t.Errorf("the people who answered are %q, want alice, whose answer the copy holds", people)
+	}
+	if people, listed := d.s.pools.sized[reviews]; !listed || len(people) > 0 {
+		t.Errorf("the people who reviewed are %q (listed %t), and the copy holds no review", people, listed)
+	}
+
+	read, alice := d.s.mountEntry(answers), mixAuthor{session: mixBrokerSession, person: "alice"}
+	for credential, want := range map[string][]mixAuthor{accesslog.KindBrokerToken: {{}, alice}, accesslog.KindSharedToken: {{}}} {
+		if got := d.s.sizedAuthors(mixRequest{entry: read, credential: credential}); !slices.Equal(got, want) {
+			t.Errorf("before the load a read with the %s is asked for %+v, want %+v", credential, got, want)
+		}
+	}
+	d.s.sized = map[string]*mixSizedDraw{read.Name: {read: mixSizedReads[answers], production: mixSizes{P50: 100},
+		answers: map[string][]mixSizedAnswer{mountPath(answers) + " " + accesslog.KindBrokerToken: {{query: "limit=200&offset=0", person: "alice", bytes: 100}}}}}
+	_, requests := requestsOf(t, d, answers, 200)
+	if len(requests) == 0 {
+		t.Fatal("the replay drew no read of a person's answers")
+	}
+	for path, req := range requests {
+		if path != mountPath(answers)+"?limit=200&offset=0" || req.author.person != alice.person || !strings.HasPrefix(req.author.session, mixBrokerSession+"_history_1_") {
+			t.Errorf("the replay sends %s as %+v, want the query whose answer was measured, from a session of %s", path, req.author, alice.person)
+		}
+	}
+	readers, r := map[string]bool{}, rand.New(rand.NewPCG(3, 17))
+	for range 1000 {
+		readers[d.s.sizedReader(r, read, "alice").session] = true
+	}
+	if len(readers) != mixSizedReaders {
+		t.Errorf("%d sessions read alice's answers, want %d", len(readers), mixSizedReaders)
 	}
 }
 
