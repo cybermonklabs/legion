@@ -92,7 +92,7 @@ func expand(value string, environment []string) (string, error) {
 		if name == "$" {
 			return name
 		}
-		if !slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }) {
+		if shimwire.EnvValue(environment, name) == "" {
 			missing = append(missing, name)
 		}
 		return shimwire.EnvValue(environment, name)

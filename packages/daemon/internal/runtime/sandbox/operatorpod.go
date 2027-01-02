@@ -243,7 +243,7 @@ func CheckProgramFile(file shimwire.LauncherProgramFile, providerKeys map[string
 			return fmt.Errorf("sets %s, which %s", name, s.who)
 		}
 	}
-	given := append([]string{"$"}, runtime.RoleDirectories...)
+	given := append([]string{"$", "PI_CODING_AGENT_DIR", "OPERATOR_URL", "HELPER_MODELS"}, runtime.RoleDirectories...)
 	if slices.Contains(launchSecrets, runtime.ClaudeModelKeyCommandSecret) {
 		given = append(given, runtime.ClaudeModelKeyCommandFileVariable)
 	}

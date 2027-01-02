@@ -31,7 +31,7 @@ const (
 
 var (
 	keySafe     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	harnessName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+	harnessName = regexp.MustCompile(`^(omp|claude|codex)$`)
 )
 
 type Entry = listenerwire.LegionAgentEntry
