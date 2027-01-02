@@ -1200,6 +1200,8 @@ export const QUESTION_MAP_RULES: Record<
   "document.retired": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
+  "issue.claim_plan_changed": "none",
+  "issue.claim_step_changed": "none",
   "issue.claimed": "none",
   "issue.closed": "none",
   "issue.created": "none",
@@ -1343,6 +1345,8 @@ function changesCollaborators(event: DispatchEvent): boolean {
 function changesSteps(event: DispatchEvent): boolean {
   switch (event.type) {
     case "handoff.recorded":
+    case "issue.claim_plan_changed":
+    case "issue.claim_step_changed":
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
@@ -1410,6 +1414,8 @@ function changesListedTimeline(event: DispatchEvent): boolean {
     case "artifact.restored":
     case "artifact.version":
     case "document.retired":
+    case "issue.claim_plan_changed":
+    case "issue.claim_step_changed":
     case "issue.closed":
     case "workflow.report.accepted":
     case "workflow.task.changed":
@@ -2015,6 +2021,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (
     event.type === "child.status" ||
+    event.type === "issue.claim_plan_changed" ||
+    event.type === "issue.claim_step_changed" ||
     event.type === "workflow.report.accepted" ||
     event.type === "issue.eligibility_changed" ||
     event.type === "workflow.task.changed" ||

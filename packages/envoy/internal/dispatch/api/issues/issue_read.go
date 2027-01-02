@@ -174,6 +174,9 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		read.Issue, read.Progress = issue, progress
 		return err
 	})
+	if parts.Progress && !atCut {
+		workflowstore.QueueClaimProgress(first, key, &read.Progress)
+	}
 	first.Queue(issuekit.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := issuekit.ScanExternalLinks(rows)
 		links = scanned

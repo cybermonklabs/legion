@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { components as V2Components } from "./dispatch-api-v2.generated";
 import type { Actor, AskResolution, Deploy, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
@@ -468,6 +469,14 @@ export type DispatchEvent =
           readonly trunk: string;
         }[];
       };
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.claim_plan_changed";
+      readonly payload: Record<string, never>;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.claim_step_changed";
+      readonly payload: Omit<V2Components["schemas"]["ClaimStepChange"], "write_recipients">;
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";

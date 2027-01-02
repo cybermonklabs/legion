@@ -92,6 +92,10 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 			selected[issue] = plan
 		}
 	}
+	claims, err := workflowstore.ReadActiveClaimPlans(ctx, q, keys)
+	if err != nil {
+		return err
+	}
 	documents, err := readTimelineChildPlanDocuments(ctx, q, actor, keys, selected)
 	if err != nil {
 		return err
@@ -117,7 +121,12 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	}
 	for i := range children {
 		child := &children[i]
-		tasks := timelineChildPlanTasks(*child, plans[child.Key], selected[child.Key], documents[child.Key], excluded, generated[child.Key])
+		var tasks []timelineTask
+		if plan, present := claims[child.Key]; present {
+			tasks = timelineClaimPlanTasks(plan)
+		} else {
+			tasks = timelineChildPlanTasks(*child, plans[child.Key], selected[child.Key], documents[child.Key], excluded, generated[child.Key])
+		}
 		child.Tasks = len(tasks)
 		for _, task := range tasks {
 			if len(answer.Tasks) >= timelineTaskLimit {
@@ -125,7 +134,9 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 				continue
 			}
 			task.IssueKey, task.IssueStatus = child.Key, child.Status
-			task.TaskStateKnown = new(false)
+			if task.Claim == nil {
+				task.TaskStateKnown = new(false)
+			}
 			if child.Status == "done" {
 				task.IssueClosedAt = child.ClosedAt
 			}

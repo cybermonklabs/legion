@@ -39,6 +39,7 @@ var oldRecords = []string{
 		('step', 's3', '{"issue": "CORE-1"}'), ('plan', 'plan1', '{"issue": "CORE-1", "tasks": [{"id": "one"}]}'),
 		('attestation', 'a1', '{"issue": "CORE-2"}'), ('attestation_run', 'r1', '{"issue": "CORE-2"}'),
 		('pull_request_attestation', 'w1', '{"issue": "CORE-2"}'), ('step', 'without-an-issue', '{}'),
+		('claim_plan', 'CORE-1', '{"issue": "CORE-1", "claim_plan": {"id": "47f266ed-00a4-4668-862f-684f76426562", "version": 1, "tasks": [{"id": "prepare"}]}}'),
 		('milestone', 'CORE-1/m1', '{"issue": "CORE-1", "name": "Again", "order": 0, "tasks": ["one"], "done_at": null, "due_date": null, "removed": false}')) as held(kind, id, attributes)`,
 	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 	select n.kind, n.id, 'part_of', 'issue', n.attributes->>'issue', '2026-12-03Z', ` + copyMaker + `, 0, true
@@ -54,11 +55,11 @@ var oldRecords = []string{
 }
 
 const (
-	oldNodeCount = 11
+	oldNodeCount = 12
 	oldNodesSQL  = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from priority_nodes
 		union all select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from workflow_nodes`
 	movedNodesSQL = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from graph_nodes
-		where kind in ('priority', 'step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
+		where kind in ('priority', 'step', 'plan', 'claim_plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
 	oldTuplesSQL = `select seq + 1000000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from priority_tuples
 		union all select seq + 1500000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from workflow_tuples`
 	movedTuplesSQL = `select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from graph_tuples

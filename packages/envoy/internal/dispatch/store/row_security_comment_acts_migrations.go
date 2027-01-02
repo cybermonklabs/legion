@@ -15,7 +15,6 @@ var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cu
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	earlier := cloneRowSecurityClasses(classes)
 	events := earlier["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	for index, target := range events.Targets {
 		if target.Table == "comment_deliveries" {
 			events.Targets[index].On = commentDeliveryOf("t.type = 'comment.delivery'").On
@@ -25,7 +24,7 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	for _, name := range commentActTables {
 		earlier[name] = RowSecurityTable{Class: RowSecurityOpen, Surface: "content"}
 	}
-	return earlier
+	return beforeEventTypes(earlier)
 }
 
 func contentBeforeCommentActs() RowSecurityList {
@@ -46,7 +45,7 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentNewestRegistry()
+	classes := contentBeforeClaimPlanEvents()
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err

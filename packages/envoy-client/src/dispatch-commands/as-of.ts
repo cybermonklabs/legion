@@ -63,6 +63,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   plan_needs: "what the issue's plan needs of other issues",
   "children/*/plan_needs": "what each child's plan needs of other issues",
   plan_needed_by: "the tasks of other issues that need the issue",
+  "/claim_tasks": "the claim plan tasks",
   "/holders": "the role holders",
   "/holders_revision": "the revision of the role holders",
   "runs/*/agent": "the agent of each run",

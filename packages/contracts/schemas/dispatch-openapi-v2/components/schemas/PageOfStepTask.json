@@ -1,6 +1,13 @@
 {
   "additionalProperties": false,
   "properties": {
+    "claim_tasks": {
+      "description": "The current ordinary claim outline on the first page, on issues without a Legion plan.",
+      "items": {
+        "$ref": "#/components/schemas/StepTask"
+      },
+      "type": "array"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/StepTask"

@@ -385,15 +385,20 @@ test("a plan that marks no tasks says so", async () => {
   expect(names).not.toHaveBeenCalled();
 });
 
-test("an issue with no plan document shows the command that makes one", () => {
-  const { getArtifactBlocks, names } = renderTab(undefined);
-
-  const empty = screen.getByTestId("plan-empty");
-  expect(empty.textContent).toContain("CORE-1 has no plan document.");
-  expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name plan.md");
-  expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
-  expect(getArtifactBlocks).not.toHaveBeenCalled();
-  expect(names).not.toHaveBeenCalled();
+test("an issue with no plan shows the command that makes a plan document", async () => {
+  const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+  try {
+    const { getArtifactBlocks, names } = renderTab(undefined);
+    await waitFor(() => expect(steps).toHaveBeenCalledWith("CORE-1"));
+    const empty = screen.getByTestId("plan-empty");
+    expect(empty.textContent).toContain("CORE-1 has no plan document.");
+    expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name plan.md");
+    expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
+    expect(getArtifactBlocks).not.toHaveBeenCalled();
+    expect(names).not.toHaveBeenCalled();
+  } finally {
+    steps.mockRestore();
+  }
 });
 
 test("a Plan with 300 distinct pointers reads two bounded batches", async () => {

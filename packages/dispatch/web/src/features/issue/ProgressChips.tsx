@@ -4,12 +4,18 @@ import { pillClassName } from "../../components/Pill";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
-function countNoun(total: number, noun: "tasks" | "children"): string {
+type ProgressNoun = "tasks" | "children" | "claim-steps";
+
+function countNoun(total: number, noun: ProgressNoun): string {
+  if (noun === "claim-steps") return total === 1 ? "claim step" : "claim steps";
   if (total === 1) return noun === "tasks" ? "task" : "child";
   return noun;
 }
 
-function countTitle(count: ProgressCount, noun: "tasks" | "children"): string {
+function countTitle(count: ProgressCount, noun: ProgressNoun): string {
+  if (noun === "claim-steps") {
+    return `${count.done} of ${count.total} ${countNoun(count.total, noun)} ${count.total === 1 ? "is" : "are"} done.`;
+  }
   const one = count.total === 1;
   const what =
     noun === "tasks"
@@ -28,9 +34,11 @@ export function ProgressChips({
   if (progress === undefined) {
     return null;
   }
-  const counts: { noun: "tasks" | "children"; count: ProgressCount }[] = [];
+  const counts: { noun: ProgressNoun; count: ProgressCount }[] = [];
   if (progress.tasks !== null) counts.push({ noun: "tasks", count: progress.tasks });
   if (progress.children !== null) counts.push({ noun: "children", count: progress.children });
+  if (progress.claim_steps != null)
+    counts.push({ noun: "claim-steps", count: progress.claim_steps });
   if (counts.length === 0) {
     return null;
   }

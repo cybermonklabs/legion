@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "step": {
+      "$ref": "#/components/schemas/ClaimStep"
+    },
+    "task": {
+      "type": "string"
+    },
+    "unfinished_needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "task",
+    "step",
+    "unfinished_needs"
+  ],
+  "type": "object"
+}

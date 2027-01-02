@@ -255,6 +255,16 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),
   handoff: (client) => client.handoff("handoff-1"),
   listSteps: (client) => client.listSteps("DSP-1"),
+  changeClaimStep: (client) =>
+    client.changeClaimStep("DSP-1", "prepare", { actor, action: "start" }),
+  saveClaimPlan: (client) =>
+    client.saveClaimPlan("DSP-1", {
+      id: "3f0c8a52-6d1e-5b7a-9c2d-4e8f1a6b7c90",
+      actor,
+      previous_version: 0,
+      version: 1,
+      tasks: [{ id: "prepare", needs: [], steps: [] }],
+    }),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listFinishedIssues: (client) =>
     client.listFinishedIssues("DSP", {

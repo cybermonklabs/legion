@@ -478,6 +478,22 @@ interface Rule {
   readonly spares: readonly ReadName[];
 }
 
+const claimStepChanged = event(
+  "issue.claim_step_changed",
+  {
+    task: "prepare",
+    step: {
+      step: 1,
+      name: "prepare",
+      state: "done",
+      started_at: null,
+      ended_at: "2027-01-02T04:58:45Z",
+    },
+    unfinished_needs: [],
+  },
+  { notify: false }
+);
+
 const rules: Record<string, Rule> = {
   "a retitle refreshes the issue, its summary, the lists and pages showing its title, and every ancestor's children":
     {
@@ -879,6 +895,16 @@ const rules: Record<string, Rule> = {
     event: event("child.added", { child_key: "CORE-1" }, { issue_key: "CORE-0" }),
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
+  },
+  "a claim plan write refreshes the issue and its steps without moving the inbox": {
+    event: event("issue.claim_plan_changed", {}, { notify: false }),
+    refreshes: ["detail", "log", "projectList", "steps"],
+    spares: ["otherSteps", "inbox"],
+  },
+  "a claim step change refreshes its issue and steps without moving the inbox": {
+    event: claimStepChanged,
+    refreshes: ["detail", "log", "projectList", "steps"],
+    spares: ["otherSteps", "inbox"],
   },
   "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
     {
@@ -2626,7 +2652,13 @@ test.each([
   expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
 });
 
-test.each(["child.added", "child.removed", "child.status"] as const)(
+test.each([
+  "child.added",
+  "child.removed",
+  "child.status",
+  "issue.claim_plan_changed",
+  "issue.claim_step_changed",
+] as const)(
   "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
   (type) => {
     const targets = eventRefreshTargets(eventsByType[type], "alice");
@@ -3002,6 +3034,8 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     phase: "implement",
     version: 2,
   }),
+  "issue.claim_plan_changed": event("issue.claim_plan_changed", {}, { notify: false }),
+  "issue.claim_step_changed": claimStepChanged,
   "issue.claimed": event("issue.claimed", { key: "CORE-1" }),
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
@@ -3255,6 +3289,8 @@ test.each([
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.claim_plan_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "issue.claim_step_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],

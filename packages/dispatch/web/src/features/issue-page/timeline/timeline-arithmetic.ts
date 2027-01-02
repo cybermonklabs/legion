@@ -391,6 +391,7 @@ export function idleSince(task: TimelineTask, now: number): number | undefined {
 
 export function taskState(task: TimelineTask, now: number): TaskState {
   if (isDone(task)) return "done";
+  if (task.claim?.state === "under_way") return "under_way";
   return task.runs.some((run) => run.role !== "plan" && (instant(run.started_at) ?? now) <= now)
     ? "under_way"
     : "not_started";

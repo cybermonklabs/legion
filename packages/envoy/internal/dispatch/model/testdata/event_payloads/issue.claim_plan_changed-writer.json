@@ -1,0 +1,4 @@
+{
+  "type": "issue.claim_plan_changed",
+  "payload": {}
+}

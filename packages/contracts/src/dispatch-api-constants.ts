@@ -538,6 +538,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
 export const UNKEYED_V2_ROUTES: readonly string[] = [
+  "/api/v2/issues/{key}/claim-steps/{task}/state",
   "/api/v2/issues/{key}/runs/{run}/launches/{number}",
   "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
   "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
