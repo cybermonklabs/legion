@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's reference graph gives each of these links one name: an issue `needs` the issue that it waits for and is `part_of` its parent, a document is `part_of` its issue, and a component `needs` another.
+  On `/api/v2`, a request for links that names no `kind` now answers `needs` and `part_of` where it answered `blocked_by`, `depends_on`, `child_of` and `attached_to`. A request by an older name still gets its links under that name, and `/api/v1` keeps the older names.
+  Legion's state of an issue, Legion's board and the live view no longer hold a `needs` beside their `blocked_by`, which is only what still holds the work, and a new event of an issue holds `blocked_by` alone. An issue on `/api/v2` keeps both fields for now.
+  The command bar writes `needs` into the fields and the values of a new plan. A plan kept before reads as it was written.
+  Dispatch writes no `page` node for a role or for a session any more, and `census --store` no longer counts them.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10503
