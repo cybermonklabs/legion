@@ -105,11 +105,11 @@ func (s settings) opened() (settings, error) {
 
 func (s settings) mirrored(api, deliver string) settings {
 	next := s.withMetadata(func(metadata map[string]any) { metadata[heldEntry] = fillingMirror })
-	for _, key := range []string{"subjects", "duplicate_window", "subject_delete_marker_ttl", "first_seq"} {
+	for _, key := range []string{"subjects", "duplicate_window", "subject_delete_marker_ttl", "first_seq", takesBatches, "allow_atomic"} {
 		delete(next, key)
 	}
 	next["max_msgs"], next["max_bytes"], next["num_replicas"] = -1, -1, 1
-	next["discard_new_per_subject"], next["deny_delete"], next["deny_purge"] = false, false, false
+	next["discard_new_per_subject"] = false
 	next["mirror"] = settings{"name": s.text("name"), "external": settings{"api": api, "deliver": deliver}}
 	return next
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
@@ -229,7 +230,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 			}
 			sides[account] = to
 		}
-		m.Stores = append(m.Stores, Store{Stream: stream, To: to, MaxBytes: o.maxBytes[stream]})
+		m.Stores = append(m.Stores, Store{Stream: stream, To: to, MaxBytes: o.maxBytes[stream], Log: stream == bus.Stream})
 	}
 	switch word {
 	case "copy":

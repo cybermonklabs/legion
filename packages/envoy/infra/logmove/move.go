@@ -22,11 +22,13 @@ const (
 )
 
 // Store is a stream that goes over. To is the new servers, in the account where it stands there, and MaxBytes
-// its byte limit on them, 0 for the one of the old servers.
+// its byte limit on them, 0 for the one of the old servers. Log says that it is the message log: on the new servers
+// that one takes batches, and nobody can delete or purge a message of it.
 type Store struct {
 	Stream   string
 	To       Asker
 	MaxBytes int64
+	Log      bool
 }
 
 // World is what the move turns outside the stores. Each of them can be called again. Healthy refuses where one
@@ -52,6 +54,14 @@ type Move struct {
 	Limit   time.Duration
 	Say     func(format string, args ...any)
 }
+
+const (
+	takesBatches = "allow_batched"
+	noDelete     = "deny_delete"
+	noPurge      = "deny_purge"
+)
+
+var logTerms = []string{takesBatches, noDelete, noPurge}
 
 type place int
 
@@ -135,7 +145,20 @@ func (p *pair) theirs() (settings, error) {
 	if p.MaxBytes > 0 {
 		next["max_bytes"] = p.MaxBytes
 	}
+	if p.Log {
+		for _, term := range logTerms {
+			next[term] = true
+		}
+	}
 	return next, nil
+}
+
+func (p *pair) mirror(api, deliver string) settings {
+	next := p.old.Config.mirrored(api, deliver)
+	if p.Log {
+		next[noDelete], next[noPurge] = true, true
+	}
+	return next
 }
 
 func (p *pair) copies() int { return int(p.old.Config.number("num_replicas")) }
@@ -170,7 +193,7 @@ func (m *Move) Copy(ctx context.Context, again string) error {
 
 func (m *Move) fill(ctx context.Context, p *pair) error {
 	if p.new == nil {
-		if err := createStream(ctx, p.To, p.old.Config.mirrored(m.API, m.Deliver(p.Stream))); err != nil {
+		if err := createStream(ctx, p.To, p.mirror(m.API, m.Deliver(p.Stream))); err != nil {
 			return err
 		}
 		m.Say("%s: the mirror is made", p.Stream)
@@ -473,6 +496,13 @@ func (m *Move) promote(ctx context.Context, p *pair) error {
 	for ; ; _ = pause(ctx, readPause) {
 		if err := m.read(ctx, p); err != nil {
 			return err
+		}
+		if p.Log && p.at() == held {
+			for _, term := range logTerms {
+				if on, _ := p.new.Config[term].(bool); !on {
+					return fmt.Errorf("the new servers did not take %s", term)
+				}
+			}
 		}
 		if p.at() == held && p.new.Cluster.whole(p.copies()) {
 			return nil

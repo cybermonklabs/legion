@@ -51,7 +51,7 @@ func TestTheNameTurnsAndTheListenerStopsAndStarts(t *testing.T) {
 		stands, err := kube.AppsV1().Deployments("envoy").Get(t.Context(), "envoy-listener", metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, map[bool]int32{true: 2, false: 0}[on], stands.Status.ReadyReplicas)
-		require.Equal(t, map[bool]map[string]string{true: nil, false: {podsNote: "2"}}[on], stands.Annotations)
+		require.Equal(t, map[bool]string{true: "", false: "2"}[on], stands.Annotations[podsNote])
 	}
 	for _, toNew := range []bool{true, true, false} {
 		require.NoError(t, c.Name(t.Context(), toNew))

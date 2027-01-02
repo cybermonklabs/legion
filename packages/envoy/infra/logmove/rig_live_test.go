@@ -229,7 +229,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 	s.listener.Store(true)
 	t.Cleanup(s.drop)
 	day := int64(24 * time.Hour)
-	log := settings{"subjects": []string{"log." + s.tag + ".>"}, "max_bytes": 4 << 30, "max_age": 3 * day, "duplicate_window": 3 * day, "deny_delete": true, "deny_purge": true}
+	log := settings{"subjects": []string{"log." + s.tag + ".>"}, "max_bytes": 4 << 30, "max_age": 3 * day, "duplicate_window": 3 * day}
 	copies := settings{"subjects": []string{"copies." + s.tag + ".>"}, "max_bytes": 1 << 30, "max_age": day / 2, "duplicate_window": day / 2, "deny_delete": true}
 	values := func(store string, age time.Duration) settings {
 		return settings{"subjects": []string{"$KV." + s.name(store) + ".>"}, "max_msgs_per_subject": 1, "max_age": int64(age), "deny_delete": true, "allow_rollup_hdrs": true, "allow_direct": true, "max_bytes": 1 << 30}
@@ -245,7 +245,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 		config["name"], config["storage"], config["num_replicas"], config["discard"], config["retention"] = s.name(store.name), "file", 3, "new", "limits"
 		config["max_msgs"] = -1
 		require.NoError(t, createStream(t.Context(), h.oldAt, config))
-		s.stores = append(s.stores, Store{Stream: s.name(store.name), To: h.target, MaxBytes: store.room})
+		s.stores = append(s.stores, Store{Stream: s.name(store.name), To: h.target, MaxBytes: store.room, Log: store.name == "LOG"})
 	}
 	s.reader("LOG", "all", "all", "")
 	s.reader("LOG", "newest", "new", "")

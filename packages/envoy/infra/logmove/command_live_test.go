@@ -109,7 +109,11 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		after, err := readStream(t.Context(), at, name)
 		require.NoError(t, err)
 		require.NotNil(t, after, name)
-		require.Equal(t, fmt.Sprint(before[name].Config), fmt.Sprint(after.Config), name)
+		stands := before[name].Config
+		if name == bus.Stream {
+			stands[takesBatches], stands[noDelete], stands[noPurge] = true, true, true
+		}
+		require.Equal(t, fmt.Sprint(stands), fmt.Sprint(after.Config), name)
 		require.Equal(t, before[name].State.LastSeq, after.State.LastSeq, name)
 		require.Equal(t, before[name].State.Messages, after.State.Messages, name)
 		moved, err := readers(t.Context(), at, name)
