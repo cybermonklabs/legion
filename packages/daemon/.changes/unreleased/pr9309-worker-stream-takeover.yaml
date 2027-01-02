@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Replacement launches reclaim their worker streams from older processes, which are told to stop.
+  Silent older connections close, and a persistent lock-out writes one claim-labelled alert without spending the replacement launch budget.
+  Earlier boot-token hashes survive daemon restarts so stale shims stop on reconnect.
+time: 2026-12-12T21:29:40Z
+custom:
+    Issue: pr9309

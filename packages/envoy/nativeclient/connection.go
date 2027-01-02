@@ -36,7 +36,7 @@ type Pending interface {
 // on the session's live subject that comes from no stream, and Live one that a stream has stored, with its headers.
 // Live is nil for a session without mail of its own. Lost says once that the connection has broken. Failed is an
 // error that ends neither the connection nor a request, such as a subject that the rights do not allow: its request
-// only gets no answer.
+// only gets no answer. Failed also says nats.ErrAuthExpired, just before Lost: a sign-in lasts for a time.
 type Events struct {
 	Push   func(body []byte)
 	Live   func(header nats.Header, body []byte)

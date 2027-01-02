@@ -3,9 +3,9 @@ package access
 import (
 	"net/http"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).getPersonAccessAnswer,
 		Read:    core.ReadNoHistory,
 		Query:   personAccessAnswerQuery{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PersonAnswer{},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: projectswire.PersonAnswer{},
 			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
 		Resource: "person", Kind: routing.KindSingleton,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},

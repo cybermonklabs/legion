@@ -519,7 +519,7 @@ func walkShortfall(walk walkResult) string {
 	}
 	fmt.Fprintf(&line, "measured %d sizes", len(walk.Sizes)+walk.SizesOmitted)
 	if partlyAll > 0 {
-		fmt.Fprintf(&line, ", %d of them only in part, a read under each refused by the kernel, deeper than the walk descends or not made in its time", partlyAll)
+		fmt.Fprintf(&line, ", %d of them only in part because of failed reads, unavailable allocation metadata, the depth limit or the time limit", partlyAll)
 		if len(partly) > 0 {
 			fmt.Fprintf(&line, " (%s", strings.Join(partly, ", "))
 			if walk.PartlyOmitted > 0 {

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch milestone set` accepts `--status` with `--status-note` for a blocked milestone,
+  or `--clear-status` to clear it. `dispatch milestone list` shows the explicit status and reason.
+time: 2027-01-02T01:58:24Z
+custom:
+  Issue: INFRA-10248

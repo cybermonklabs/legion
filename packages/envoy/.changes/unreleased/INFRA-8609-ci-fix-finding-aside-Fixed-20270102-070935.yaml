@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch sends a new finding for a CI fix, and the note that a CI fix reported no change, as an aside, so the
+  agent's own model reads it at its next request. As a side question, only a copy of the conversation read it.
+time: 2027-01-02T07:09:35Z
+custom:
+    Issue: INFRA-8609
