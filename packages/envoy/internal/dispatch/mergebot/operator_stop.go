@@ -128,3 +128,10 @@ func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {
 	b.log().Warn("dispatch: merge bot posts no merge-bot success and sends no merge: an operator stopped its landings",
 		"repo", repo, "stopped_by", stop.By.ID, "reason", stop.Reason, "stopped_at", stop.At)
 }
+
+func (b *Bot) noteRefusedCall(id int64, reason string) {
+	if b.refusedCalls == nil {
+		b.refusedCalls = map[int64]string{}
+	}
+	b.refusedCalls[id] = reason
+}

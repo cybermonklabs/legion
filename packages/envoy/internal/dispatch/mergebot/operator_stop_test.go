@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -667,6 +668,99 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 				t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, row.landed, r.first(t), r.logs.String())
 			}
 		})
+	}
+}
+
+type markKeptStore struct {
+	*mergebotstore.Store
+	failing atomic.Bool
+}
+
+func (s *markKeptStore) MarkStackCall(ctx context.Context, id int64, call bool) error {
+	if !call && s.failing.Load() {
+		return errors.New("the journal's database is unreachable")
+	}
+	return s.Store.MarkStackCall(ctx, id, call)
+}
+
+func (s *markKeptStore) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+	if s.failing.Load() {
+		return mergebot.MergeAction{}, errors.New("the journal's database is unreachable")
+	}
+	return s.Store.PlanFailure(ctx, id, layers, reason)
+}
+
+// TestMergeBotTakesBackARefusedStackMergeWhoseMarkItCouldNotClear commits the stop right before the
+// writer sends the stack merge of #2 and #3, so the gate refuses it, while the journal's database
+// refuses both the clear of the merge call's mark and the plan of the failure that takes back the
+// stack's successes. The mark stays and the successes stand. Once the database answers again, the
+// bot's next step under the stop clears the mark, takes back both successes with the stop's reason,
+// and keeps the staging in flight; after the resume the stack lands.
+//
+// Fails where only the journal tells a later step of the refusal, so that a refused stack call whose
+// mark stayed reads as a call that GitHub may still run: the landing ends in doubt and its
+// successes stand.
+func TestMergeBotTakesBackARefusedStackMergeWhoseMarkItCouldNotClear(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	journal := &markKeptStore{Store: r.s}
+	r.b.Stagings = journal
+	waiting := make(chan struct{})
+	var once sync.Once
+	stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{Waits: func([]string, int) { once.Do(func() { close(waiting) }) }})
+	var stopped <-chan error
+	g.mu.Lock()
+	g.beforeGate = func(number int, post *githubapp.CheckRunPost) {
+		if post != nil || number != 3 || stopped != nil {
+			return
+		}
+		stopped = setStopAside(t, stopper, "a bad change landed")
+		testwait.UntilBeforeAnswer(t, "the stop to commit and wait out the stack merge", "SetOperatorStop", stopped, func() (bool, bool) {
+			select {
+			case <-waiting:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		journal.failing.Store(true)
+	}
+	g.mu.Unlock()
+	r.landSteps(t, g, 3)
+	if stopped == nil {
+		t.Fatalf("the landing never reached the stack merge of #3: calls=%v", g.calls)
+	}
+	if err := testwait.Receive(t, "the stop to answer once the refused stack merge returned", stopped); err != nil {
+		t.Fatalf("the stop committed before the stack merge's gate failed: %v", err)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("a stop committed before the stack merge's gate let the bot merge %v, want only #1: calls=%v", got, g.calls)
+	}
+	for _, head := range []string{"head-2", "head-3"} {
+		if check := g.check(head); check != "success" {
+			t.Fatalf("control: while the database refused the plan of the failure, the check on %s is %q, want the success standing: posts=%v", head, check, g.posts())
+		}
+	}
+	if a := journalRow(t, r, 2); !a.StackCall {
+		t.Fatalf("control: while the database refused the clear, the journal holds %+v, want the stack call marked", a)
+	}
+	journal.failing.Store(false)
+	r.landSteps(t, g, 1)
+	for _, head := range []string{"head-2", "head-3"} {
+		if check := g.check(head); check == "success" {
+			t.Fatalf("the success on %s of the refused stack merge stands after the database answered again: posts=%v logs=%s", head, g.posts(), r.logs.String())
+		}
+	}
+	if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") {
+		t.Fatalf("the post on head-2 does not name the stop: %q", text)
+	}
+	if a := journalRow(t, r, 2); a.StackCall {
+		t.Fatalf("the journal still marks the refused stack merge as sent: %+v", a)
+	}
+	inFlight(t, r)
+	resumeLandings(t, r)
+	r.landSteps(t, g, 4)
+	if got, want := g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}; !slices.Equal(got, want) || !landed(t, r) {
+		t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
 	}
 }
 

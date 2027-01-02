@@ -310,6 +310,72 @@ func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
 	requireStopSettings(t, apitest.ServedBy(handler, request(uuid.NewString())), "a stop under a fresh key", stopRepo)
 }
 
+// TestAStopChangeUnderOneKeyIsMadeOnce sends a stop under a key, then a resume under another key,
+// then the stop again under the first key, as a client does that lost the stop's reply. The repeat
+// answers the first answer again, marked Idempotency-Replayed, and changes nothing: the resume
+// stands and the record holds one stop. Then a stop whose transaction Postgres ends with a
+// serialization failure at each try saves nothing and answers a 5xx; once the failure is gone, its
+// repeat under the same key makes the stop once. The control sends the first stop under a new key,
+// which stops the landings again.
+//
+// Fails where a repeat under the key of a change that committed makes the change again, so that a
+// client that lost the reply of a stop undoes a later resume, or where a failed try saves part of
+// its change.
+func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
+	t.Parallel()
+	handler, database := newStopServer(t)
+	bot := mergebotstore.New(database.Pool)
+	keyed := func(key string, stopped bool, reason string) *httptest.ResponseRecorder {
+		r := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, stopped, reason), "alice")
+		r.Header.Set("Idempotency-Key", key)
+		return apitest.ServedBy(handler, r)
+	}
+	stands := func(what string, stopped bool, reason string, stops int) {
+		t.Helper()
+		stop, err := bot.OperatorStop(t.Context(), stopRepo)
+		if err != nil || stop.Stopped != stopped || stop.Reason != reason {
+			t.Fatalf("%s the merge bot reads %+v (error %v), want stopped=%t for %q", what, stop, err, stopped, reason)
+		}
+		if records := readStopRecords(t, handler, ""); records.Total != stops {
+			t.Fatalf("%s the record holds %d stops, want %d", what, records.Total, stops)
+		}
+	}
+	key := uuid.NewString()
+	first := keyed(key, true, "main is red")
+	requireStopSettings(t, first, "the keyed stop", stopRepo)
+	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the resume", stopRepo)
+	repeat := keyed(key, true, "main is red")
+	requireStopSettings(t, repeat, "the repeat under the stop's key", stopRepo)
+	if repeat.Header().Get("Idempotency-Replayed") != "?1" || repeat.Body.String() != first.Body.String() {
+		t.Fatalf("the repeat under the stop's key answers %s (Idempotency-Replayed %q), want the first answer %s replayed",
+			repeat.Body.String(), repeat.Header().Get("Idempotency-Replayed"), first.Body.String())
+	}
+	stands("after the repeat under the stop's key", false, "main is green", 1)
+
+	apitest.SeedExec(t, database, "a trigger that fails each stop's transaction", `create function fail_operator_stop() returns trigger language plpgsql as $$
+		begin raise exception 'the stop fails here' using errcode = 'serialization_failure'; end $$;
+		create trigger fail_operator_stop before insert on merge_bot_operator_stops
+		for each row execute function fail_operator_stop()`)
+	failing := uuid.NewString()
+	if response := keyed(failing, true, "main is red again"); response.Code < http.StatusInternalServerError {
+		t.Fatalf("a stop whose transaction fails at each try = %d %s, want a 5xx", response.Code, response.Body.String())
+	} else {
+		t.Logf("a stop whose transaction fails at each try answers %d %s", response.Code, strings.TrimSpace(response.Body.String()))
+	}
+	stands("after the failed stop", false, "main is green", 1)
+	apitest.SeedExec(t, database, "drop the trigger", `drop trigger fail_operator_stop on merge_bot_operator_stops`)
+	again := keyed(failing, true, "main is red again")
+	requireStopSettings(t, again, "the repeat of the failed stop under its key", stopRepo)
+	if again.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("the repeat of the failed stop was answered from the key (Idempotency-Replayed %q), want it made", again.Header().Get("Idempotency-Replayed"))
+	}
+	stands("after the repeat of the failed stop", true, "main is red again", 2)
+
+	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the second resume", stopRepo)
+	requireStopSettings(t, keyed(uuid.NewString(), true, "main is red"), "control: the first stop under a new key", stopRepo)
+	stands("control: after the first stop under a new key", true, "main is red", 3)
+}
+
 // TestStopSettingsReportsTheReasonsForItsOwnRepositories fails if a refusal omits a known
 // reason, counts a send in an unnamed repository, or treats a subsequent read as proof.
 func TestStopSettingsReportsTheReasonsForItsOwnRepositories(t *testing.T) {

@@ -270,11 +270,26 @@ To halt merging in an incident:
 To give merging back to people, do these steps in this order:
 
 1. Halt merging as above: set the stop and get a `200`, then check the journal and the heads.
-2. Read `GET /api/v2/settings?include=merge_bot`. Check that the stop still stands, and that
-   `removed_sends` is zero or that you checked on GitHub each pull request it counts.
-3. Remove `merge-bot` and `merge-window` from the ruleset in one change.
-4. Set the repository's mode back to `stage`, through `drain` as above.
-5. Then the [train run by hand](#clean-groups-for-a-train-run-by-hand) merges again.
+2. Read `dispatch merge-bot-stops --repo <owner/name>` back to the last time that merging was given
+   back, or to the start. Each stop or resume whose `removed_sends` is not null removed sends that
+   may still reach GitHub. The `removed_sends` of the current stop is not enough: it counts only
+   the removals made while that change was the latest, and each resume and each new stop starts at
+   zero.
+3. If any of those changes removed sends, read the journal for each UTC day of the bot's landings
+   in that span. For each merge that the journal does not show as confirmed with its commit, check
+   on GitHub that its pull request is merged or closed, or that its head is no longer the head that
+   the journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
+   other head. A `merge-bot` failure in the journal is not such proof: the call before it can still
+   reach GitHub. Until each of those pull requests is merged, closed or pushed to, the handback is
+   not confirmed: keep the requirement. You can close the pull request or push to its head to end
+   the risk.
+4. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
+   `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
+   the bot that it reads is still out. Do not roll Dispatch back below this release until merging
+   is given back: a process of an earlier release does not read the stop.
+5. Remove `merge-bot` and `merge-window` from the ruleset in one change.
+6. Set the repository's mode back to `stage`, through `drain` as above.
+7. Then the [train run by hand](#clean-groups-for-a-train-run-by-hand) merges again.
 
 A `503` is not a confirmed stop: do not remove the requirement on it. Do not remove the requirement
 first either. That opens the branch at once to merges that the bot did not test, while a merge call
