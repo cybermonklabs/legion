@@ -102,6 +102,52 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	writeNode(t, ctx, database, again)
 }
 
+// TestANewRunLooksUpEachNodeNoMoreThanItMust counts the reads of graph_nodes by a run's own statements: one for its two types,
+// and for each of its two nodes one to move it and one to append its facts.
+func TestANewRunLooksUpEachNodeNoMoreThanItMust(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, setting := range []string{`set local session_replication_role = replica`, `set local enable_seqscan = off`} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := func() (count int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select coalesce(seq_scan, 0) + coalesce(idx_scan, 0) from pg_stat_xact_user_tables
+			where relid = 'graph_nodes'::regclass`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+	nodes, tuples := InteractionFacts(Interaction{
+		ID: "5b0f3c9e-4d1b-4c55-9f0e-6a1c2d3e4f50", Author: model.Actor{Kind: "user", ID: "alice"}, Words: "why", At: at, EndsAt: at,
+	})
+	if len(nodes) != 2 {
+		t.Fatalf("a run has %d nodes, want its own and its person's", len(nodes))
+	}
+	before := reads()
+	if err := Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := reads()-before, int64(1+2+2); got != want {
+		t.Errorf("the write reads graph_nodes %d times, want %d", got, want)
+	}
+	var waiting int
+	if err := tx.QueryRow(ctx, `select count(*) from graph_nodes where source_event < 0`).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	if waiting != 0 {
+		t.Errorf("%d nodes keep the mark of the write, want none", waiting)
+	}
+}
+
 func requireSupertagNotHeld(t *testing.T, err error, want ...string) {
 	t.Helper()
 	if !errors.Is(err, ErrSupertagNotHeld) {

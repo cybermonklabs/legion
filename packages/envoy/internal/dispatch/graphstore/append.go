@@ -192,6 +192,8 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	at := tupleArrayCount + 2
 	markParam := "$" + strconv.Itoa(at+appendedNodeArrays)
 	baseParam, sentinelParam := "$"+strconv.Itoa(at+appendedNodeArrays+1), "$"+strconv.Itoa(at+appendedNodeArrays+2)
+	// This transaction wrote each marked row, so no other one can have moved it, and settled finds it by its place without the
+	// key. Another transaction can have replaced a row that waits for its cause, and only the key finds its new version.
 	counted(b.QueueBuilt("append graph tuples", `
 		with written as (
 			select kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position
@@ -199,10 +201,10 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)
 		),
 		held as materialized (
-			select written.*, prior.source_event
+			select written.*, prior.source_event, prior.place
 			from written
 			cross join lateral (
-				select g.source_event from graph_nodes g
+				select g.source_event, g.ctid as place from graph_nodes g
 				where g.kind = written.kind and g.id = written.id
 				offset 0
 			) prior
@@ -225,12 +227,16 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 		),
 		settled as (
 			update graph_nodes set source_event = `+causeOf("moved.cause")+`
+			from (select held.place, held.cause from held where `+markedBy("held", markParam)+`) moved
+			where graph_nodes.ctid = moved.place
+		),
+		caused as (
+			update graph_nodes set source_event = `+causeOf("moved.cause")+`
 			from (
 				select held.kind, held.id, held.cause
 				from held
-				where `+markedBy("held", markParam)+`
-				   or `+sentinelParam+`::boolean and held.source_event = `+strconv.FormatInt(NoEvent, 10)+`
-				      and held.cause <> `+strconv.FormatInt(NoEvent, 10)+`
+				where `+sentinelParam+`::boolean and held.source_event = `+strconv.FormatInt(NoEvent, 10)+`
+				  and held.cause <> `+strconv.FormatInt(NoEvent, 10)+`
 			) moved
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)

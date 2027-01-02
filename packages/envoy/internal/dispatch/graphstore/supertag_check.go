@@ -31,13 +31,14 @@ func queueSupertagCheck(b *store.WriteBatch, nodes []Node) {
 			supertags = append(supertags, supertag)
 		}
 	}
+	// The types stand side by side in the key, so that a read by the list goes down the index once for all of them.
 	const what = "read the types of the nodes written"
 	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
 		b.Queue(what, `
 		select named.id from unnest($1::text[]) as named(id)
-		where not exists (
-			select 1 from graph_nodes held
-			where held.kind = '`+supertagKind+`' and held.id = named.id and held.state <> '`+StateGone+`')
+		where named.id not in (
+			select held.id from graph_nodes held
+			where held.kind = '`+supertagKind+`' and held.id = any($1::text[]) and held.state <> '`+StateGone+`')
 		order by named.id`, supertags).Query(func(rows pgx.Rows) error {
 			missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			if err != nil {
