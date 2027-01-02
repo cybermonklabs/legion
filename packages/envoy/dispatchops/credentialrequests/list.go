@@ -28,7 +28,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		OwnPage:      brokersPage,
 		Refusals: brokercall.Refusals([]apicode.Refusal{
 			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
-			{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		}, PageCall, CountCall),
 	},
 	Answers: routing.AnswerForm{Refusals: brokercall.RefusalAnswers(PageCall, CountCall)},
