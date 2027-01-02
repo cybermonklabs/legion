@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  An imported task keeps the worker's conversation after the resume that ends the move to the new daemon.
+  That resume starts the same conversation again with no task, so the new process records no role type;
+  this is no evidence of another type. The archive still proves the type from the served entry's steps, and
+  for a first start that served nothing, from the one unsent step that the earlier release queued for the
+  claim. Work served since the import, or a later process of the claim that took another task, proves
+  nothing, and the task then starts a fresh conversation.
+time: 2027-01-02T13:51:36Z
+custom:
+    Issue: imported-session-untyped-resume
