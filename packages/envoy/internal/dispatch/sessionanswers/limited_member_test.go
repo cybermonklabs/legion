@@ -180,8 +180,16 @@ func TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject(t *
 	}
 }
 
-func TestACursorCarriesNoTimeOfALimitedMembersEventThatItsReadersLoginDoesNotGet(t *testing.T) {
-	t.Parallel()
+type eventReader struct {
+	name string
+	of   model.Viewer
+	want time.Time
+}
+
+// limitedMembersEvents is a database whose outbox owes events that a limited member and others wrote, the question of one of
+// them, and the readers of their times, each with the time of the earliest event that it gets.
+func limitedMembersEvents(t *testing.T) (*answersFixture, *fixtureAsk, []eventReader) {
+	t.Helper()
 	f := limitedMemberFixture(t)
 	ago := func(minutes int) time.Time { return f.now.Add(-time.Duration(minutes) * time.Minute) }
 	for _, unpublished := range []struct {
@@ -200,16 +208,18 @@ func TestACursorCarriesNoTimeOfALimitedMembersEventThatItsReadersLoginDoesNotGet
 		payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: new("AN-1"), Author: alice, AskID: &question.ID, CreatedAt: ago(7)}}})
 	f.send()
 	sees := []string{"AN", "OTHER"}
-	for _, reader := range []struct {
-		name string
-		of   model.Viewer
-		want time.Time
-	}{
+	return f, question, []eventReader{
 		{"a person", model.Viewer{Person: "alice", Open: true, Sees: sees}, ago(10)},
 		{"an agent whose login names the project", model.Viewer{Open: true, Sees: sees, LoginProjects: []string{"AN"}}, ago(10)},
 		{"an agent whose login names another project", model.Viewer{Open: true, Sees: sees, LoginProjects: []string{"OTHER"}}, ago(5)},
 		{"the agent that asked, whose login names another project", model.Viewer{Session: bobsAgent.ID, Open: true, Sees: sees, LoginProjects: []string{"OTHER"}}, ago(8)},
-	} {
+	}
+}
+
+func TestACursorCarriesNoTimeOfALimitedMembersEventThatItsReadersLoginDoesNotGet(t *testing.T) {
+	t.Parallel()
+	f, _, readers := limitedMembersEvents(t)
+	for _, reader := range readers {
 		if got := f.positionFor(t, reader.of); !got.Unsettled.Equal(reader.want) {
 			t.Errorf("%s gets Unsettled %v, want %v", reader.name, got.Unsettled, reader.want)
 		}
