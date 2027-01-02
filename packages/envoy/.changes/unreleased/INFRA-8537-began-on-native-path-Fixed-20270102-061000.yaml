@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The listener no longer serves a session that began on the native path when its program registers
+  without the session's own token. Before, both paths served such a session for as long as it lived,
+  and its mail came twice: nothing records a move of it, and such a request names no path. The
+  listener now looks at the last entry of the session's list on the native path before it makes a
+  consumer, and every five minutes after that. If the list stands, it stops what it runs for the
+  session and answers 503 `path_elsewhere`, as for a session that moved. If the list cannot be read,
+  it makes nothing new and answers 503 `path_unknown`, and a delivery that runs goes on.
+time: 2027-01-02T06:10:00Z
+custom:
+    Issue: INFRA-8537

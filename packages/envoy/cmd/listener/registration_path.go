@@ -107,6 +107,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		kept.machineID != machineID || kept.principal != principal || !kept.projects.Same(projects) || kept.brokerToken != brokerToken || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}
+	if asked.told.There = m.lookAtHeartbeat(ctx, budgetEnds, body.SessionID, asked.told); asked.told.There == sessionpath.ServedThere {
+		return registeredSession{}, nil, nil
+	}
 	if m.lastSide(body.SessionID, &asked.told).Side == sessionpath.NotOld {
 		return registeredSession{}, nil, nil
 	}

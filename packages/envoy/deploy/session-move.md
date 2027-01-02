@@ -21,6 +21,7 @@ A listener that serves a session therefore has the old path stored for it, with 
 
 - The session's program must reach the listener with the session's own token, and not with a shared one (`ENVOY_TOKEN`).
   A request with a shared token stores no path.
+  For such a session the listener looks only every five minutes whether it has signed in on the native path, so both paths can serve it for that long and its mail can come twice.
   Where the command answers `no_path`, a registration with the session's own token ends that too, and not only a sign-in.
 
 ## Before a move
