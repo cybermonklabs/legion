@@ -207,6 +207,7 @@ export function CodeGroup({
               inRow
               issue={issue}
               limit={componentPages.drawn}
+              onAdd={componentPages.whole}
               whenRefused={<OpensDetailsAt row="components" />}
             >
               {saySources}

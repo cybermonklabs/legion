@@ -2,11 +2,17 @@ import { expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { api } from "../../../api/client";
-import type { IssueCollaborators, IssueDetails } from "../../../api/types";
-import { COMPONENT_CHIP } from "../../issue/IssueComponentsLine";
+import type {
+  ArchitectureSource,
+  Issue,
+  IssueCollaborators,
+  IssueDetails,
+} from "../../../api/types";
+import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { specArtifact } from "../../margin/margin-fixture";
 import { PHONE_VIEWPORT_QUERY } from "../../shell/useDialog";
-import { CONTROL_LABELS } from "../page-words";
+import { GROUP_LIST_PAGE } from "../group-list-page";
+import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { architecture } from "../shared-controls-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -249,6 +255,79 @@ test.each([
     expect(row.querySelector("dd")).toHaveTextContent(CONTROL_LABELS.none);
   } finally {
     unmount();
+    restore();
+  }
+});
+
+const ARCHITECTURE_SOURCE: ArchitectureSource = {
+  branch: "main",
+  components: 1,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: "3be61df5be90",
+  last_error: null,
+  last_sync_at: "2026-09-17T00:00:00Z",
+  project: "CORE",
+  repo: "legion/legion",
+};
+
+test("a component added as the eleventh is drawn at once, with the whole list and no Show more", async () => {
+  const user = userEvent.setup();
+  const details: IssueDetails = {
+    ...issue,
+    components: {
+      ...MANY_ENTRIES.components,
+      ids: numbered(GROUP_LIST_PAGE).map((number) => `panel-${number}`),
+    },
+  };
+  const { patchIssue, restore } = stubIssueApi(details);
+  const held = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => held.promise);
+  const stubs = [
+    spyOn(api, "getArchitecture").mockResolvedValue(architecture),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([ARCHITECTURE_SOURCE]),
+  ];
+  const { unmount } = renderDetails();
+
+  try {
+    const row = await drawnRow(PROPERTY_LABELS.components);
+    const chips = () =>
+      [...row.querySelectorAll<HTMLElement>(COMPONENT_CHIP)].filter((chip) => !chip.hidden);
+    await waitFor(() => expect(chips()).toHaveLength(GROUP_LIST_PAGE));
+    expect(
+      within(row).queryByRole("button", { name: SHOW_MORE }),
+      "a list of one page drew Show more"
+    ).toBeNull();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: componentsControlName("CORE-1", {
+          components: details.components,
+          saving: false,
+          words: { ANSWER_LINES, CONTROL_LABELS },
+        }),
+      })
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "dispatch-server · Dispatch server" })
+    );
+    screen.getByRole("combobox", { name: "Search components" }).focus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await waitFor(() =>
+      expect(chips(), "the added component stands behind Show more").toHaveLength(
+        GROUP_LIST_PAGE + 1
+      )
+    );
+    expect(
+      within(row).queryByRole("button", { name: SHOW_MORE }),
+      "Show more hides what the reader just added"
+    ).toBeNull();
+  } finally {
+    unmount();
+    for (const stub of stubs) stub.mockRestore();
     restore();
   }
 });

@@ -90,6 +90,7 @@ export function IssueComponentsLine({
   inRow = false,
   issue,
   limit,
+  onAdd,
   whenRefused,
 }: {
   children?: (sources: ComponentSources) => ReactNode;
@@ -99,6 +100,7 @@ export function IssueComponentsLine({
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   limit?: number;
+  onAdd?: (count: number) => void;
   whenRefused?: ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -111,6 +113,7 @@ export function IssueComponentsLine({
   const sources = useQuery(sourcesQuery);
   const failedSources = useFailedRead(sourcesQuery.queryKey);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const chosen = editsOwnSet(components) ? (components.ids ?? []) : [];
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
   const tree = useQuery({
     queryKey: ["architecture", issue.project],
@@ -259,11 +262,12 @@ export function IssueComponentsLine({
           error={tree.error === null ? null : tree.error.message}
           loading={tree.data === undefined && tree.error === null}
           onOpenChange={setPickerOpen}
-          onSave={(ids) =>
-            void write.submit(ids.length === 0 ? { mode: "inherit" } : { ids, mode: "explicit" })
-          }
+          onSave={(ids) => {
+            if (ids.some((id) => !chosen.includes(id))) onAdd?.(ids.length);
+            void write.submit(ids.length === 0 ? { mode: "inherit" } : { ids, mode: "explicit" });
+          }}
           saving={write.pending}
-          selected={editsOwnSet(components) ? (components.ids ?? []) : []}
+          selected={chosen}
           triggerAriaLabel={componentsControlName(
             issue.key,
             page === null ? null : { components, saving: write.pending, words: page }

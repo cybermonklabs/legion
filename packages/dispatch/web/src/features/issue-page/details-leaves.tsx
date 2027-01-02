@@ -22,6 +22,7 @@ export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
+  readonly whole: (count: number) => void;
 }
 
 export interface ListMore {
@@ -33,7 +34,8 @@ export function useListPages<E extends Element = HTMLElement>(page?: number): Li
   const [pages, setPages] = useState(1);
   const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
-  const drawn = pages * (page ?? inherited);
+  const size = page ?? inherited;
+  const drawn = pages * size;
   return {
     drawn,
     list,
@@ -50,6 +52,7 @@ export function useListPages<E extends Element = HTMLElement>(page?: number): Li
         words: LIST_MORE_WORDS,
       };
     },
+    whole: (count) => setPages((current) => Math.max(current, Math.ceil(count / size))),
   };
 }
 

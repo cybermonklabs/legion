@@ -112,6 +112,7 @@ export function stubIssueApi(details: IssueDetails = issue) {
   );
   return {
     getIssue,
+    patchIssue,
     restore: () => {
       getIssue.mockRestore();
       reads.restore();
