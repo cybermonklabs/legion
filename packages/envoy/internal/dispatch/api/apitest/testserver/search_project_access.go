@@ -76,6 +76,11 @@ func SeedProjectAccessBesideRequests(t *testing.T, vault bool, searching apitest
 	return seedProjectAccess(t, vault, nil, searching, BesideRequests(t, roles, storetest.RequestAsReleased, api.RegisterForTest))
 }
 
+// SeedProjectAccessRegistered seeds the fixture on a server that register mounts.
+func SeedProjectAccessRegistered(t *testing.T, vault bool, searching apitest.SearchTestOptions, register RegisterServer) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching, register)
+}
+
 func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions, register RegisterServer) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
