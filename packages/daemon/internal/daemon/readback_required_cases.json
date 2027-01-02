@@ -2,6 +2,9 @@
   "//packages/daemon/internal/daemon:composed_outside_verified_close_test": [
     "TestComposedWorkflowsLive/outside-verified-close"
   ],
+  "//packages/daemon/internal/daemon:daemon_joined_dependency_publishers_test": [
+    "TestTheDependencyNoticesOfTheCurrentAndTheEarlierDispatchReloadTheirIssueAndStartIt"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_backlog_notice_test": [
     "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound"
   ],
