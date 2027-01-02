@@ -28,8 +28,8 @@ func TestTheTrimmerSweepsTheFourCacheRootsInOrder(t *testing.T) {
 
 func TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume(t *testing.T) {
 	t.Parallel()
-	if want := "/ci-gate-probe"; VolumeRoot != want {
-		t.Fatalf("CI gate probe: VolumeRoot = %q, want %q", VolumeRoot, want)
+	if VolumeRoot != "/legion" {
+		t.Fatalf("VolumeRoot is %q, want the issue volume's mount point /legion (sandbox.TreeRoot)", VolumeRoot)
 	}
 	examined := 0
 	check := func(what, path string) {
