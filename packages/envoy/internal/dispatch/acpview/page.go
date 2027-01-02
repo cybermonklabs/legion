@@ -257,7 +257,7 @@ func (f *fold) shownRow(r *row, limit int) messageFrame {
 		if limit == contracts.AgentStreamPartChars {
 			call.View = c.shownView()
 		}
-		if c.startedAt == 0 {
+		if c.loaded {
 			call.Status = incomplete
 		}
 		if call.Title == call.Tool || c.unnamed && c.view.Path != "" {
