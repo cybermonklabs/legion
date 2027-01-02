@@ -3409,7 +3409,7 @@ tests:
     input_series:
       - series: 'envoy_catchup_calls_total{call="list",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+96x40'
-      - series: 'envoy_catchup_calls_total{call="list",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+      - series: 'envoy_catchup_calls_total{call="list",outcome="unavailable",cause="no_answer",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
       - series: 'envoy_catchup_calls_total{call="list",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
@@ -3442,7 +3442,7 @@ tests:
     input_series:
       - series: 'envoy_catchup_calls_total{call="list",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+94x40'
-      - series: 'envoy_catchup_calls_total{call="list",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+      - series: 'envoy_catchup_calls_total{call="list",outcome="unavailable",cause="no_answer",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
       - series: 'envoy_catchup_calls_total{call="list",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'

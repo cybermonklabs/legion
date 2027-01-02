@@ -95,7 +95,7 @@ func refusesHeartbeats(err error) bool {
 	return refusesSubscription(err) && refusesQueue(err) && refusedCall(err) == ""
 }
 
-type serves func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
+type serves func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause)
 
 func (s *Service) inTurn(verb, subject string, limit time.Duration, places chan struct{}, serve serves) servedCall {
 	return servedCall{verb, subject, places, func(p *logins, msg *nats.Msg) {
@@ -105,7 +105,8 @@ func (s *Service) inTurn(verb, subject string, limit time.Duration, places chan 
 		p.underWay.Go(func() {
 			defer cancel()
 			defer func() { <-places }()
-			s.series.countCall(verb, serve(ctx, p, msg))
+			outcome, cause := serve(ctx, p, msg)
+			s.series.countCall(verb, outcome, cause)
 		})
 	}}
 }
@@ -114,22 +115,25 @@ func (s *Service) inTime(verb, subject string, turns *pool, serve serves) served
 	return servedCall{verb, subject, turns.places, func(p *logins, msg *nats.Msg) {
 		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
 		s.countDroppedCalls(p, msg.Sub)
-		answers := func() {
+		answers := func(ctx context.Context) {
 			defer cancel()
-			s.series.countCall(verb, serve(ctx, p, msg))
+			outcome, cause := serve(ctx, p, msg)
+			s.series.countCall(verb, outcome, cause)
 		}
 		size := msg.Size()
 		if !turns.enter(size) {
-			cancel()
-			answers()
+			answers(over(ctx, turns.refuses(nil)))
 			return
 		}
 		p.underWay.Go(func() {
 			defer turns.leave(size)
-			if release, err := turns.take(ctx); err == nil {
-				defer release()
+			release, err := turns.take(ctx)
+			if err != nil {
+				answers(over(ctx, err))
+				return
 			}
-			answers()
+			defer release()
+			answers(ctx)
 		})
 	}}
 }
@@ -148,7 +152,7 @@ type callForm[Request, Result any] struct {
 	send        func(reply string, answer []byte) bool
 }
 
-func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, msg *nats.Msg, form callForm[Request, Result]) (outcome string) {
+func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, msg *nats.Msg, form callForm[Request, Result]) (outcome string, cause lists.Cause) {
 	caller, replies, unstated := callerOf(msg, form.verb)
 	var request Request
 	err := errors.New("its subject names no session and context")
@@ -163,7 +167,7 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 	case err != nil:
 		s.sayAtTimes("bad_request", "catch-up refuses a call", "call", form.verb, "session", caller.Session, "error", err)
 		if answer.RequestID == "" {
-			return outcomeNoRequestID
+			return outcomeNoRequestID, ""
 		}
 		answer.Refusal = &native.SessionCallRefusal{Code: native.SessionCallRefusalBadRequest}
 		outcome = answer.Refusal.Code
@@ -171,7 +175,7 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		s.sayAtTimes("rights", "catch-up cannot go by the rights that a call states", "call", form.verb, "session", caller.Session, "error", unstated)
 		err = unstated
 		answer.Refusal = askAgain(faultWait, false)
-		outcome = answer.Refusal.Code
+		outcome, cause = answer.Refusal.Code, causeRights
 	default:
 		var result Result
 		if err = form.noRoom; err == nil {
@@ -187,10 +191,10 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 			result, err = unlessEnded(ctx, func() (Result, error) { return form.carryOut(ctx, caller, request) }, nil)
 		}
 		if errors.Is(err, errAnswered) {
-			return outcomeHandedOn
+			return outcomeHandedOn, ""
 		}
 		if err != nil {
-			answer.Refusal, outcome = refusalOf(err)
+			answer.Refusal, outcome, cause = refusalOf(ctx, err)
 		} else {
 			answer.Result, outcome = &result, form.outcome(result)
 		}
@@ -205,40 +209,40 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		s.sayAtTimes("bad_answer", "catch-up has made an answer of no valid form", "call", form.verb, "session", caller.Session, "error", err)
 	case answer.Result == nil || form.send == nil:
 		if p.answer.Publish(reply, body) != nil {
-			return outcomeNotSent
+			return outcomeNotSent, ""
 		}
-		return outcome
+		return outcome, cause
 	case form.send(reply, body):
-		return outcome
+		return outcome, ""
 	}
 	answer.Result, answer.Refusal = nil, askAgain(calls.Wait(err))
 	if body, err = form.encode(answer); err == nil {
 		_ = p.answer.Publish(reply, body)
 	}
-	return outcomeNotSent
+	return outcomeNotSent, ""
 }
 
 func askAgain(after time.Duration, gapsFull bool) *native.SessionCallRefusal {
 	return &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: uint64(after.Milliseconds()), GapsFull: gapsFull}
 }
 
-func refusalOf(err error) (refusal *native.SessionCallRefusal, outcome string) {
+func refusalOf(ctx context.Context, err error) (refusal *native.SessionCallRefusal, outcome string, cause lists.Cause) {
 	if refused := (*calls.Refused)(nil); errors.As(err, &refused) {
-		return &native.SessionCallRefusal{Code: refused.Code, MailboxID: refused.MailboxID}, refused.Code
+		return &native.SessionCallRefusal{Code: refused.Code, MailboxID: refused.MailboxID}, refused.Code, ""
 	}
 	refusal = askAgain(calls.Wait(err))
 	switch {
 	case errors.Is(err, errNoKnownEnd):
-		return refusal, outcomeNoKnownEnd
+		return refusal, outcomeNoKnownEnd, ""
 	case errors.Is(err, calls.ErrPlaceTooHigh):
-		return refusal, outcomeTooHigh
+		return refusal, outcomeTooHigh, ""
 	case errors.Is(err, search.ErrBusy), errors.Is(err, calls.ErrBusy):
-		return refusal, outcomeBusy
+		return refusal, outcomeBusy, ""
 	}
-	return refusal, refusal.Code
+	return refusal, refusal.Code, causeOf(ctx, err)
 }
 
-func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.Msg, list readList) (outcome string) {
+func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.Msg, list readList) (outcome string, cause lists.Cause) {
 	return serveCall(ctx, s, p, msg, callForm[native.SessionListRequest, native.SessionListResult]{
 		verb:   native.SessionCallVerbList,
 		decode: func([]byte) (native.SessionListRequest, error) { return list.request, list.unread },
@@ -326,12 +330,15 @@ func (s *Service) writeSignIn(ctx context.Context, p *logins, session string, re
 }
 
 func (s *Service) askGate(ctx context.Context, p *logins) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	err := p.serving(ctx)
 	s.gateSays(err)
-	return err
+	if err != nil {
+		return &lists.TryAgain{Why: "the build of a NATS server is refused or unread", Err: err, Cause: causeBuild}
+	}
+	return nil
 }
 
 func (s *Service) gateSays(err error) {

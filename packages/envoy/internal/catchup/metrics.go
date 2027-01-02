@@ -134,17 +134,27 @@ func newSeries(s *Service) series {
 }
 
 func newCallCounter(registry *metrics.Registry) *metrics.Counter {
-	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, by what became of them.")
+	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, by what became of them. cause is why nothing could be decided; only the outcomes unavailable, end_unavailable and no_place have it.")
 	for call, own := range callOutcomes {
 		for _, outcome := range append(own, native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, outcomeNoRequestID, outcomeNotSent) {
-			counter.Declare(callLabels(call, outcome)...)
+			causes := outcomeCauses[outcome]
+			if causes == nil {
+				causes = []lists.Cause{""}
+			}
+			for _, cause := range causes {
+				counter.Declare(callLabels(call, outcome, cause)...)
+			}
 		}
 	}
 	return counter
 }
 
-func callLabels(call, outcome string) [][2]string {
-	return [][2]string{{"call", call}, {"outcome", outcome}}
+func callLabels(call, outcome string, cause lists.Cause) [][2]string {
+	labels := [][2]string{{"call", call}, {"outcome", outcome}}
+	if cause != "" {
+		labels = append(labels, [2]string{"cause", string(cause)})
+	}
+	return labels
 }
 
 func (s series) readTexts(took []time.Duration) {
@@ -153,7 +163,12 @@ func (s series) readTexts(took []time.Duration) {
 	}
 }
 
-func (s series) countCall(call, outcome string) { s.calls.Inc(callLabels(call, outcome)...) }
+func (s series) countCall(call, outcome string, cause lists.Cause) {
+	if outcomeCauses[outcome] == nil {
+		cause = ""
+	}
+	s.calls.Inc(callLabels(call, outcome, cause)...)
+}
 
 func writeHealth(w http.ResponseWriter, status int, health listenerwire.Health) {
 	w.Header().Set("Content-Type", "application/json")

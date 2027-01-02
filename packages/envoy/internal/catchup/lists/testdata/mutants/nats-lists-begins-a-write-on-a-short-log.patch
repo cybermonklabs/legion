@@ -9,7 +9,7 @@
  	attempt := mailrules.BeginListWrite(facts)
 -	if attempt.Above > r.Log.Info.State.LastSeq {
 -		k.settings.Found(NumberWentBack, r.Session)
--		return State{}, &TryAgain{Why: "the log has not grown back to a number that somebody knows"}
+-		return State{}, &TryAgain{Why: "the log has not grown back to a number that somebody knows", Cause: CauseOtherIdentity}
 -	}
  	list := next.List
  	if next.Why == Renewal {

@@ -28,6 +28,7 @@ var errMoveUnknown = errors.New("calls: the record of the move has the state unk
 type moveRecord struct {
 	state      string
 	err        error
+	silent     bool
 	onNewPath  bool
 	change     uint64
 	opened     int64
@@ -43,7 +44,7 @@ func readMove(ctx context.Context, store *stores.Store, session string) moveReco
 	at, transfer, err := store.ReadTransfer(ctx, session)
 	switch {
 	case err != nil:
-		return moveRecord{state: moveUnread, err: err}
+		return moveRecord{state: moveUnread, err: err, silent: at.Value.Data == nil}
 	case at.Value.Data == nil:
 		return moveRecord{state: moveMissing}
 	}
@@ -53,7 +54,7 @@ func readMove(ctx context.Context, store *stores.Store, session string) moveReco
 func knownMove(ctx context.Context, store *stores.Store, session string) (moveRecord, error) {
 	record := readMove(ctx, store, session)
 	if record.state == moveUnread || record.state == moveUnknown {
-		return record, &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+		return record, record.refuses()
 	}
 	return record, nil
 }
@@ -95,6 +96,14 @@ func (r moveRecord) tellsAlone() bool {
 	return r.state != moveMissing && r.state != moveUnread
 }
 
+func (r moveRecord) refuses() error {
+	again := &lists.TryAgain{Why: "the session's move is " + r.state, Err: r.err}
+	if !r.silent {
+		again.Cause = lists.CauseMove
+	}
+	return again
+}
+
 func (c *Calls) admit(session string, record moveRecord, request native.SessionListRequest, last listentry.List) error {
 	cameBy := valueOf(last.CameBy)
 	named := &cameBy
@@ -110,7 +119,7 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	if access.Serve {
 		return nil
 	}
-	return &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+	return record.refuses()
 }
 
 func accessFacts(record moveRecord, named *uint64, last listentry.List) mailrules.MoveAccessFacts {

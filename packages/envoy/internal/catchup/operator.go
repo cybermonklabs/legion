@@ -63,7 +63,7 @@ func (s *Service) operatorCalls() (served []servedCall) {
 		{verbGiveAgain, native.CatchupOperatorGiveAgainSubject, operatorRequest.namesMail, s.carryOutGiveAgain},
 		{verbSetPlace, native.CatchupOperatorSetPlaceSubject, operatorRequest.namesSession, s.carryOutSetPlace},
 	} {
-		served = append(served, s.inTime(call.verb, call.subject, turns, func(ctx context.Context, p *logins, msg *nats.Msg) string {
+		served = append(served, s.inTime(call.verb, call.subject, turns, func(ctx context.Context, p *logins, msg *nats.Msg) (string, lists.Cause) {
 			return s.serveOperator(ctx, p, msg, call)
 		}))
 	}
@@ -87,19 +87,19 @@ func (r operatorRequest) namesMail() error {
 	return r.namesSession()
 }
 
-func (s *Service) serveOperator(ctx context.Context, p *logins, msg *nats.Msg, call operatorCall) (outcome string) {
+func (s *Service) serveOperator(ctx context.Context, p *logins, msg *nats.Msg, call operatorCall) (outcome string, cause lists.Cause) {
 	refuses := func(err error) {
 		s.sayAtTimes("bad_request", "catch-up refuses a call", "call", call.verb, "error", err)
 	}
 	if !strings.HasPrefix(msg.Reply, natsgrant.CatchupOperatorInbox+".") {
 		refuses(errors.New("its reply address is not one of the operator's"))
-		return outcomeNoReplyAddress
+		return outcomeNoReplyAddress, ""
 	}
 	var request operatorRequest
 	err := json.Unmarshal(msg.Data, &request)
 	if !requestIDPattern.MatchString(request.RequestID) {
 		refuses(errors.Join(err, errors.New("it has no request id")))
-		return outcomeNoRequestID
+		return outcomeNoRequestID, ""
 	}
 	if err == nil {
 		err = call.check(request)
@@ -112,18 +112,18 @@ func (s *Service) serveOperator(ctx context.Context, p *logins, msg *nats.Msg, c
 	} else if answer.Result, outcome, err = call.carryOut(ctx, p, request); err != nil {
 		after, _ := calls.Wait(err)
 		answer.Result, answer.Refusal = nil, &operatorRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: after.Milliseconds()}
-		outcome = answer.Refusal.Code
+		outcome, cause = answer.Refusal.Code, causeOf(ctx, err)
 	}
 	body, err := json.Marshal(answer)
 	if err != nil || p.answer.Publish(msg.Reply, body) != nil {
-		return outcomeNotSent
+		return outcomeNotSent, ""
 	}
-	return outcome
+	return outcome, cause
 }
 
 func (s *Service) carryOutReport(ctx context.Context, p *logins, request operatorRequest) (any, string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
+	if ctx.Err() != nil {
+		return nil, "", context.Cause(ctx)
 	}
 	stopped := s.stopsMail(ctx, p)
 	report, err := unlessEnded(ctx, func() (calls.Report, error) {

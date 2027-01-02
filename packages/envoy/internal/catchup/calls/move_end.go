@@ -50,7 +50,7 @@ func (m *moveEndCall) try(ctx context.Context) (native.MoveEndResult, error) {
 		return native.MoveEndResult{}, err
 	}
 	if ofAnotherLog(at) {
-		return native.MoveEndResult{}, &lists.TryAgain{Why: "the session's last entry counts in another log"}
+		return native.MoveEndResult{}, &lists.TryAgain{Why: "the session's last entry counts in another log", Cause: lists.CauseOtherIdentity}
 	}
 	facts := mailrules.MoveEndFacts{
 		Last: at.Newest, LastCameBy: valueOf(at.NewestList.CameBy), LastLeftBy: valueOf(at.NewestList.LeftBy),

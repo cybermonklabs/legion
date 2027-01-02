@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
@@ -76,13 +75,13 @@ func (k *Keeper) noteAt(ctx context.Context, store *stores.Store, beside State, 
 			return k.failed(session, "the session's record was not read", err)
 		}
 		if at.RecordAt.StoreID != beside.RecordAt.StoreID {
-			return fmt.Errorf("%w: the records have another identity", ErrChanged)
+			return ErrOtherStore
 		}
 		if _, err = note(at); !errors.Is(err, ErrChanged) {
 			return err
 		}
 	}
-	return &TryAgain{Why: "the reader's record changes again and again"}
+	return &TryAgain{Why: "the reader's record changes again and again", Cause: CauseOtherWriter}
 }
 
 func (r *reading) handoverBack() *listentry.List {

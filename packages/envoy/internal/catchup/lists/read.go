@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -102,7 +101,7 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 		return nil, err
 	}
 	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
-		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
+		return nil, ErrOtherStore
 	}
 	r.recordMayBeNewer = r.RecordAt.Value.Seq > r.CopyAt.Value.Seq
 	return r, k.derive(c, r)

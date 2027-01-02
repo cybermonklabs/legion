@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -97,7 +98,7 @@ func TestAPresenceStandsWhereTheOtherCopiesCannotBeRead(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{})
 	b.hears(t, secondCopy, "")
-	release := b.service.FillHeartbeatReads(t.Context())
+	release := b.service.FillReads(t.Context(), stores.HeartbeatMail)
 	b.hearsNothing(t, native.HeartbeatRequest{Presence: copyOf(firstCopy), NewerWanted: true})
 	require.Equal(t, "devbox", b.presence(t, firstCopy).Host)
 	release()

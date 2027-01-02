@@ -3,8 +3,8 @@
 # must fail: TestARefusedBuildOrStoreStopsTheMailAlone
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -132,7 +132,7 @@
- 		outcome = answer.Refusal.Code
+@@ -178,7 +178,7 @@
+ 		outcome, cause = answer.Refusal.Code, causeRights
  	default:
  		var result Result
 -		if err = form.noRoom; err == nil {
