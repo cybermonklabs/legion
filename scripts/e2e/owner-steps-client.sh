@@ -38,11 +38,7 @@ export OWNER_STEPS_CLIENT_PART=$part
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 if [[ -z $part || $part == older ]]; then
-  previous=$(mktemp -d "${TEST_TMPDIR:?}/previous.XXXXXXXX")
-  archive=$(runfile "${LEGION_E2E_PREVIOUS_ARCHIVE:?}")
-  install=$(runfile "${LEGION_E2E_PREVIOUS_INSTALL:?}")
-  tar -xf "$archive" -C "$previous"
-  tar -xf "$install" -C "$previous"
-  export LEGION_E2E_PREVIOUS_CLIENT=$previous
+  export LEGION_E2E_PREVIOUS_CLIENT
+  LEGION_E2E_PREVIOUS_CLIENT=$(runfile "${LEGION_E2E_PREVIOUS_CLIENT:?}")
 fi
 live_daemon_proof "owner steps client${part:+ ($part)}" "owner-steps-client${part:+-$part}" TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}"
