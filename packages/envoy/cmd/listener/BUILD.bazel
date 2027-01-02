@@ -1367,6 +1367,7 @@ go_test(
         "marker_gate_hooks_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
+        "merge_state_log_followers_test.go",
         "merge_state_move_test.go",
         "merge_state_pushes_test.go",
         "merge_state_readiness_review_test.go",
