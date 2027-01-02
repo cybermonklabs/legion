@@ -19,6 +19,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/design-gate-changes",
 	"GET /api/v2/legion/admission-blocks",
+	"GET /api/v2/push-locks",
 	"GET /api/v2/workflow-changes",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 })

@@ -26,6 +26,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,
+	"GET /api/v2/push-locks":                          "it leaves out the locks of the issues whose project the caller does not see",
 	"GET /api/v2/reference-reads":                     filteredBefore,
 	"GET /api/v2/reference-row-count":                 filteredBefore,
 	"GET /api/v2/reference-rows":                      filteredBefore,
