@@ -597,7 +597,9 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		return err
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
+		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, case when r.verdict = 'fail' and exists (select from events e
+			where e.issue_key = r.issue_key and e.type = 'issue.github_review_submitted' and e.payload->>'author' = 'legion-review[bot]'
+			and e.payload->>'state' = 'APPROVED' and e.created_at > r.received_at) then 'pass' else r.verdict end, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
