@@ -48,6 +48,25 @@ func zzSeed(t *testing.T, rig *orderRig, draw *rand.Rand) {
 	}
 }
 
+// zzDeliver gives about a third of the issues a merged task and a task that passed without a commit: with
+// planned delivery on, such an issue counts as delivered only while it has no blocker.
+func zzDeliver(t *testing.T, rig *orderRig, draw *rand.Rand) int {
+	delivered := 0
+	for p, project := range zzProjects {
+		for n := 1; n <= zzEach; n++ {
+			if draw.IntN(3) != 0 {
+				continue
+			}
+			key, id := fmt.Sprintf("%s-%d", project, n), 100*(p+1)+n
+			delivered++
+			storedSQL(plannedMerge, boundPull, mergedPull, finalizedMerge, secondMergeTaken, unplacedRun, reportWithNoCommit, passedWithNoCommit)(t, rig, strings.NewReplacer(
+				"FAR-3", key, "'FAR'", "'"+project+"'", "acme/pair", "acme/"+strings.ToLower(key), "31, 3107", fmt.Sprintf("%d, %d", id, 1000+id),
+				"@alice", `{"kind":"user","id":"alice"}`, "@run", fmt.Sprintf("00000000-0000-4000-8000-%012d", id)))
+		}
+	}
+	return delivered
+}
+
 func zzKey(draw *rand.Rand) string {
 	return fmt.Sprintf("%s-%d", zzProjects[draw.IntN(len(zzProjects))], 1+draw.IntN(zzEach))
 }
@@ -163,6 +182,9 @@ func TestZZEachSaveBringsItsOrder(t *testing.T) {
 			draw := rand.New(rand.NewPCG(uint64(seed), 77))
 			rig := newOrderRig(t, seed%2 == 1)
 			zzSeed(t, rig, draw)
+			if seed%2 == 1 {
+				fmt.Printf("ZZDELIVERED seed %d: %d issues\n", seed, zzDeliver(t, rig, draw))
+			}
 			storedSQL(`insert into delivery_rank_order_wakes (project_key) select unnest(array['ALFA','BETA','CETA'])`)(t, rig, strings.NewReplacer())
 			zzPublish(t, rig)
 			counts, orders := map[string]int{}, map[string][]string{}
