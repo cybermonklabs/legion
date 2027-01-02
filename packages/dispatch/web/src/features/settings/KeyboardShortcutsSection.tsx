@@ -50,7 +50,7 @@ interface ListedAction {
 
 interface Recording {
   readonly action: KeymapActionId;
-  readonly replacing: number | undefined;
+  readonly replacing: string | undefined;
   readonly first: string | undefined;
   readonly refusal: string | undefined;
 }
@@ -68,6 +68,16 @@ const LISTED_ORDER: readonly KeymapScope[] = [
 
 function spoken(key: string): string {
   return keyTokens(key).join(" then ");
+}
+
+function keysWith(
+  held: readonly string[],
+  key: string,
+  replacing: string | undefined
+): readonly string[] {
+  if (replacing === undefined) return [...held, key];
+  if (!held.includes(replacing)) return held.includes(key) ? held : [...held, key];
+  return held.flatMap((other) => (other === replacing ? [key] : other === key ? [] : [other]));
 }
 
 function RecorderButton({
@@ -174,7 +184,7 @@ export function KeyboardShortcutsSection(): ReactNode {
     stopTimer();
     record(undefined);
   };
-  const start = (action: KeymapActionId, replacing: number | undefined, from: HTMLElement) => {
+  const start = (action: KeymapActionId, replacing: string | undefined, from: HTMLElement) => {
     stopTimer();
     setRefusedReset(undefined);
     record({ action, first: undefined, refusal: undefined, replacing });
@@ -184,11 +194,7 @@ export function KeyboardShortcutsSection(): ReactNode {
   const finish = (key: string) => {
     const current = recordingRef.current;
     if (current === undefined || login === undefined) return;
-    const verdict = changeKeys(current.action, (held) =>
-      current.replacing === undefined
-        ? [...held, key]
-        : held.map((other, index) => (index === current.replacing ? key : other))
-    );
+    const verdict = changeKeys(current.action, (held) => keysWith(held, key, current.replacing));
     if (verdict.kind === "refused") {
       record({ ...current, first: undefined, refusal: verdict.message });
       return;
@@ -385,9 +391,9 @@ export function KeyboardShortcutsSection(): ReactNode {
                           )}
                         </div>
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          {keys.map((key, index) => {
+                          {keys.map((key) => {
                             if (!changeable) return <KeyHints key={key} keys={[key]} />;
-                            const changing = ours?.replacing === index ? ours : undefined;
+                            const changing = ours?.replacing === key ? ours : undefined;
                             return (
                               <span className="inline-flex items-center" key={key}>
                                 <RecorderButton
@@ -395,7 +401,7 @@ export function KeyboardShortcutsSection(): ReactNode {
                                   label={`Change ${spoken(key)}`}
                                   onKeyDown={onRecorderKeyDown}
                                   onLeave={leave}
-                                  onStart={(from) => start(action, index, from)}
+                                  onStart={(from) => start(action, key, from)}
                                   ref={(element) => {
                                     if (element === null)
                                       keyButtons.current.delete(`${action} ${key}`);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -57,6 +57,27 @@ test("a key that another tab stored between the two presses of a new key is refu
     expect(stored(), "the store holds only Create issue's keys").toEqual({
       "global.create": ["c", "z z"],
     });
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(STORED);
+  }
+});
+
+test("a key replaced after another tab stored the action's keys anew is replaced where it stands in what that tab stored", async () => {
+  const user = userEvent.setup();
+  const view = shown({});
+  try {
+    await user.click(screen.getByRole("button", { name: /^Global \(\d+\)$/ }));
+    await user.click(within(row("Keyboard shortcuts")).getByRole("button", { name: "Change ?" }));
+    window.localStorage.setItem(STORED, JSON.stringify({ "global.help": ["n", "?"] }));
+    await user.keyboard("m");
+    await waitFor(
+      () =>
+        expect(stored(), "the other tab's n stays and ? becomes m").toEqual({
+          "global.help": ["n", "m"],
+        }),
+      { timeout: 3000 }
+    );
   } finally {
     view.unmount();
     window.localStorage.removeItem(STORED);
