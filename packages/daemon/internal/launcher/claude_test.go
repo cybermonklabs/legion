@@ -1196,7 +1196,7 @@ func TestAnOrderedConversationIsNotGivenUpWhileTheDatabaseIsAway(t *testing.T) {
 	}
 }
 
-func TestOnlyClaudeCodeHasAKeeper(t *testing.T) {
+func TestClaudeCodeAndCodexHaveAKeeper(t *testing.T) {
 	t.Parallel()
 	for _, program := range agentPrograms {
 		t.Run(program, func(t *testing.T) {
@@ -1210,8 +1210,8 @@ func TestOnlyClaudeCodeHasAKeeper(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer k.close()
-			if got, want := k != nil, program == shimwire.AgentProgramClaudeCode; got != want {
-				t.Errorf("a run of %s has a keeper of Claude Code's files: %t, want %t", program, got, want)
+			if got, want := k != nil, program != shimwire.AgentProgramOhMyPi; got != want {
+				t.Errorf("a run of %s has a keeper of its conversation: %t, want %t", program, got, want)
 			}
 		})
 	}
