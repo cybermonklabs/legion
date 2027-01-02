@@ -15,7 +15,7 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v102.0.0` to every serving Dispatch process, and check each process's commit through `/healthz`.
+Before deploying this version, deploy `legion-envoy-v102.0.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
 A process of an older release can write no event beside this version.
 This version's migrations refuse a database with content that still holds the older search upkeep, which a `worker` process of that release removes ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.

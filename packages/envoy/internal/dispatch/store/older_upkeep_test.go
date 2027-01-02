@@ -292,6 +292,9 @@ func TestTheFilesOfTheOlderUpkeepApplyAfterEveryOtherMigration(t *testing.T) {
 			if err := store.Migrate(t.Context()); err != nil {
 				t.Fatalf("migrate a database that a release without these files has migrated: %v", err)
 			}
+			if _, err := store.BuildSearchIndexes(t.Context()); err != nil {
+				t.Fatalf("build the search indexes, which a new test database has: %v", err)
+			}
 			if standing := olderUpkeepStanding(t, store); len(standing) != 0 {
 				t.Errorf("%q stand, want none", standing)
 			}

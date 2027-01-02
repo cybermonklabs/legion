@@ -2243,7 +2243,8 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified, issues []string
+	var elsewhere, issues []string
+	qualified := []string{}
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
@@ -2275,30 +2276,29 @@ func BlockTargets(
 	}
 	writing.Ancestors = ancestors
 
-	const ordinaryTargets = `
+	statement, args := `
 		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false
 		from (select distinct unnest($1::text[]) as node_id) pointed
 		join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
-		left join document_blocks d on d.node_id = pointed.node_id`
-	statement, args := ordinaryTargets, []any{elsewhere}
-	switch {
-	case len(qualified) > 0 && actor.Credential == nil:
-		statement, args = ordinaryTargets+` where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
-	case len(qualified) > 0:
-		viewer, err := access.Resolve(ctx, q, actor)
+		left join document_blocks d on d.node_id = pointed.node_id
+		where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
+	if actor.Credential != nil {
+		credential, err := access.CredentialArgument(actor)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
+		const viewer = `(select arg from writer_visibility)`
 		statement = `
-			with targets as materialized (
+			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg),
+			targets as materialized (
 				select pointed.node_id, coalesce(d.type, '') as type, a.ref_key, a.issue_key, i.parent_key
 				from (select distinct unnest($1::text[]) as node_id) pointed
 				join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
 				left join issues i on i.key = a.issue_key
 				left join document_blocks d on d.node_id = pointed.node_id
-					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen("$3") + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
-				where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen("$3") + ` or (` +
-			targetDocumentReadable("$3", "$4") + ` and (not (pointed.node_id = any($2)) or
+					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
+				where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or (` +
+			targetDocumentReadable(viewer, "$4") + ` and (not (pointed.node_id = any($2)) or
 					not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
 					and not ` + DocumentRetired("a.id") + `))
 			), membership as materialized (
@@ -2308,17 +2308,7 @@ func BlockTargets(
 			)
 			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
-		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
-	case actor.Credential != nil:
-		credential, err := access.CredentialArgument(actor)
-		if err != nil {
-			return pmdoc.BlockWriting{}, nil, err
-		}
-		const viewer = `(select arg from writer_visibility)`
-		statement = `with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)` +
-			ordinaryTargets + ` and (` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$3") + `)
-		where ` + access.EveryRowSeen(viewer) + ` or (` + targetDocumentReadable(viewer, "$3") + `)`
-		args = []any{elsewhere, credential, VisibilityArg(actor)}
+		args = append(args, credential, VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors))
 	}
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
