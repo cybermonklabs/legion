@@ -128,7 +128,6 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
 var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }

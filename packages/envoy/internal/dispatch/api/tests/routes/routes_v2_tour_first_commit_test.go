@@ -299,12 +299,6 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 	firstV2CommitsRefused(t, tableInventory(t, apptest.ReadOnlyTable()), part, firstV2CommitParts)
 }
 
-// firstV2CommitsRefused fails the first writing transaction of each attempt of a write step at
-// its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
-// firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
-// expected status, and its key is marked committed or holds its recovery point (R8). One part takes
-// every step of a route, since a step can need what an earlier one wrote ("the narrowing put back"
-// restores what the steps of its route before it dismissed) and a route is judged by all its steps.
 func firstV2CommitsRefused(t *testing.T, inventory routeInventory, part, parts int) {
 	tour := inventory.routeTour(t)
 	named, dealt := map[string]bool{}, map[string]bool{}
