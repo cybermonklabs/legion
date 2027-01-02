@@ -20,6 +20,7 @@ interface Run {
 interface Leaf {
   readonly node: TreeNode;
   readonly runs: readonly Run[];
+  readonly spelledByHandler: Set<Edge>;
   first: boolean;
   last: boolean;
 }
@@ -72,9 +73,12 @@ function holdsSpaceAt(node: TreeNode | undefined, edge: Edge): boolean {
   return character !== "" && kindOf(character) === "space";
 }
 
+const isReferenceAt = (leaf: Leaf | undefined, edge: Edge) =>
+  leaf !== undefined && (leaf[edge] || leaf.spelledByHandler.has(edge));
+
 function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
   if (leaf === undefined) return "";
-  if (leaf[edge]) return "&";
+  if (isReferenceAt(leaf, edge)) return "&";
   if (leaf.node.type !== "text")
     return leaf.node.type === "break" && edge === "last" ? "\n" : ANY_PUNCTUATION;
   const character = characterAt(wordsOf(leaf.node), edge);
@@ -100,7 +104,7 @@ function leavesOf(parent: TreeNode, { signOf }: Writer): Leaf[] {
       if (DELIMITED_BY_RUNS.has(node.type))
         collect(node, [...runs, { node, parent: within, sign: signOf(node) }]);
       else if (node.type !== "text" || node.value !== "")
-        leaves.push({ node, runs, first: false, last: false });
+        leaves.push({ node, runs, spelledByHandler: new Set(), first: false, last: false });
     }
   };
   collect(parent, []);
@@ -123,11 +127,11 @@ function signsBetween(left: Leaf | undefined, right: Leaf | undefined): Sign[] {
   return signs;
 }
 
-function needsNoLetterAcross({ written }: Sign, inside: string, letter: string): boolean {
-  if (written === "_") return true;
-  if (kindOf(inside) !== "punctuation") return false;
-  return !(written === "*" && ATTENTION_SIGNS.includes(inside) && hasReference(letter));
-}
+const needsNoLetterAcross = ({ written }: Sign, inside: string) =>
+  written === "_" || kindOf(inside) === "punctuation";
+
+const handlerSpells = ({ written }: Sign, inside: string, letter: string) =>
+  written === "*" && ATTENTION_SIGNS.includes(inside) && hasReference(letter);
 
 function spell(leaf: Leaf | undefined, edge: Edge): boolean {
   if (leaf?.node.type !== "text") return true;
@@ -146,10 +150,14 @@ function spellLetter(
 ): boolean {
   const letter = writtenAt(outside, across);
   if (kindOf(letter) !== "letter") return true;
-  const besideReference = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
+  const besideReference = isReferenceAt(inside, edge) || holdsSpaceAt(inside?.node, edge);
   if (letter.length === 2 && besideReference) return spell(outside, across);
-  const needed = needsNoLetterAcross(sign, next?.written ?? writtenAt(inside, edge), letter);
-  return !needed || isSymbolOfTwoUnits(letter) || spell(outside, across);
+  const beside = next?.written ?? writtenAt(inside, edge);
+  if (!needsNoLetterAcross(sign, beside) || isSymbolOfTwoUnits(letter)) return true;
+  if (!handlerSpells(sign, beside, letter)) return spell(outside, across);
+  outside?.spelledByHandler.add(across);
+  if (outside?.node.value === letter) outside.spelledByHandler.add("first").add("last");
+  return true;
 }
 
 function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean {
@@ -243,13 +251,33 @@ function withoutAsks(nodes: readonly TreeNode[]): TreeNode[] {
   });
 }
 
+function keptAsItIs(node: TreeNode): () => void {
+  const { children, value } = node;
+  const kept = children && [...children];
+  const within = kept?.filter((child) => child.type === "text" || canGiveSpaces(child)) ?? [];
+  const puttingBack = within.map(keptAsItIs);
+  return () => {
+    if (kept) node.children = kept;
+    node.value = value;
+    for (const putBack of puttingBack) putBack();
+  };
+}
+
 function spellMarkEdges(parent: TreeNode, writer: Writer): void {
   if (parent.children === undefined) return;
   if (parent.type === "proofMark") parent.children = withoutAsks(parent.children);
-  let leaves = leavesOf(parent, writer);
-  if (moveSpacesOut(leaves, boundariesNotSpelled(leaves))) {
+  const putBack = keptAsItIs(parent);
+  const inner = leavesOf(parent, writer);
+  let leaves = inner;
+  let failed = boundariesNotSpelled(leaves);
+  if (moveSpacesOut(leaves, failed)) {
     leaves = leavesOf(parent, writer);
-    boundariesNotSpelled(leaves);
+    failed = boundariesNotSpelled(leaves);
+  }
+  if (failed.size > 0) {
+    putBack();
+    for (const { node } of inner) spellMarkEdges(node, writer);
+    return;
   }
   for (const [index, { node, first, last }] of leaves.entries()) {
     if (node.type !== "text") {

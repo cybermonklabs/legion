@@ -146,7 +146,15 @@ test.each<[string, readonly Part[], page: string, server: string]>([
   ["beside no space", ["a", ["b", "italic_"], "c"], "&#97;_b_&#99;", "a*b*c"],
   [
     "that has a space on each side",
-    ["a ", ["b", "italic_"], " c ", ["d", "bold_"], " ", ["e ", "italic_"], ["f", "italic_", "bold"]],
+    [
+      "a ",
+      ["b", "italic_"],
+      " c ",
+      ["d", "bold_"],
+      " ",
+      ["e ", "italic_"],
+      ["f", "italic_", "bold"],
+    ],
     "a _b_ c __d__ _e **f**_",
     "a *b* c **d** *e **f***",
   ],
@@ -232,6 +240,37 @@ test.each<[string, readonly Part[], string]>([
 ])("a mark's space goes outside it where a character has no reference: %s", (_, parts, written) =>
   expectReadBack(blockOf(parts), written, { keeps: itsWords })
 );
+
+test.each<[string, readonly Part[], page: string, server: string]>([
+  [
+    "between two marks",
+    [
+      ["x.", "bold"],
+      ["x\u0001", "italic"],
+      ["!", "bold"],
+    ],
+    "**x.***x\u0001***!**",
+    "**x.***x\u0001***!**",
+  ],
+  [
+    "in italic before bold italic",
+    ["x.", ["\u0001", "italic_"], ["\u{1fffe}", "italic", "bold", "struck"]],
+    "x._\u0001_***~~\u{1fffe}~~***",
+    "x.*\u0001****~~\u{1fffe}~~***",
+  ],
+])("a character with no reference %s keeps its words", (_, parts, page, server) =>
+  expectReadBack(blockOf(parts), page, { onServer: server, keeps: itsWords })
+);
+
+test("a letter alone between two marks is written as a reference for both", () =>
+  expectReadBack(
+    blockOf([
+      ["a ", "bold", "italic", "struck"],
+      ["b", "italic"],
+      ["cd", "bold"],
+    ]),
+    "***~~a&#32;~~**&#x62;***&#99;d**"
+  ));
 
 test.each<[string, readonly Part[], string]>([
   ["www.a", ["www.a", [" z", "bold"]], "www\\.&#97;**&#32;z**"],
