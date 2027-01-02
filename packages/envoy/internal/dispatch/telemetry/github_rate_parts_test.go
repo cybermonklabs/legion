@@ -188,6 +188,9 @@ func TestGitHubOutboxCallsByMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Settle(t)
+	if rows := count(t, store, "SELECT count() FROM events.github_rate"); rows != 0 {
+		t.Fatalf("outbox fixture starts with %d GitHub rate rows, want none", rows)
+	}
 	const query = `SELECT if(method = '', 'UNKNOWN', method) AS method_name, sum(JSONExtractUInt(call_json, 'count'))
 		FROM (
 			SELECT arrayJoin(JSONExtractArrayRaw(caller_json, 'calls')) AS call_json,
