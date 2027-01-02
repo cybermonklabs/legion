@@ -2857,8 +2857,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install. `envoy-agent` tells its agent once, in a message that starts a turn (`internal/beside`, `cutOff`).
 
 - `path_ended` (`sessionDelivery.consumerFor`): the old path has ended for the session and it gets no other one, answered 409 with the line that says to start a new session in its place.
-  The login's word alone says so, and it counts also where the record of the session's moves says that the session came back to the old path.
-  `envoy-agent` tells its agent once, as for `path_too_old`.
+  The login's word alone says so, and it counts before every record of the session's moves.
+  A message to such a session goes to Legion's daemon, as one to a session on the old path whose agent has stopped.
+  `envoy-agent` tells its agent once, as for `path_too_old`, also where it has told of `path_too_old` before.
 
 - `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again. `envoy-agent` tells its agent, as for `path_too_old`, once the session has had no registration for 15 minutes (a move waits up to 12 for the old logins to end).
 

@@ -1220,13 +1220,20 @@ with it reads the stored paths and ends the old path, once and for every copy. F
   session, and its account had no right to say so. Read the metric right after the last listener with the
   new release has started, and again before you set the value. A session of that time can have no stored
   path, and then no start names it as left.
+- Every copy of the listener runs a release that refuses a session whose path has ended, with the reason
+  `path_ended`. An older one goes on serving a session that had gone back to the old path and was then
+  ended.
+- Every pod whose program beside the agent is `envoy-agent` runs that release too. An older `envoy-agent`
+  does not know the reason `path_ended`: it only logs it and asks again, and its agent does not hear that
+  no message comes any more.
 - `BROKER_NATS_NEW_SESSION_PATH` is `native`. With another value the start is refused.
 - No move is open: each `envoy-admin session move` has brought its move to an end, and the alarm
   `envoy_session_move_unfinished` is quiet.
 - Each entry in `BROKER_EXCHANGE_INTROSPECTORS` names `nats`. A session whose entry leaves it out has its
   mail from a listener alone, and no mail once the old path has ended.
 
-Do not roll the auth service back below that release while the old path has ended.
+Do not roll the auth service back below the first of these releases, or a listener below the one that
+knows `path_ended`, while the old path has ended.
 
 **The start is refused while a session is left on the old path.** The copies that run go on, and nothing
 has ended. The new copy logs one line for each such session, `session mail paths: a session is left on the

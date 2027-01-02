@@ -62,7 +62,10 @@ func decided(t *testing.T, read sessionpath.Read, seen sessionpath.Seen, want ma
 	for _, request := range everyRequest() {
 		named[request.name] = true
 		side, listed := want[request.name]
-		if !listed {
+		switch {
+		case request.name == "ended":
+			side = sessionpath.NotOld
+		case !listed:
 			side = otherwise
 		}
 		got, _ := sessionpath.Decide(read, request.told, seen)
@@ -91,8 +94,7 @@ func TestTheRecordComesBeforeTheStoredPath(t *testing.T) {
 		{"an open record whose way back has made its first step", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideLegacy}, sessionpath.NotOld, nil},
 		{"an open record that permits the delete", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Delete: true, Change: native.SideNative}, sessionpath.NotOld, nil},
 		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, sessionpath.NotOld, nil},
-		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 3, Kept: true}, sessionpath.Old,
-			map[string]sessionpath.Side{"ended": sessionpath.NotOld}},
+		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 3, Kept: true}, sessionpath.Old, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) { decided(t, row.read, recorded, row.told, row.side) })
 	}
@@ -109,7 +111,6 @@ func TestWithoutARecordedChangeTheStoredPathDecides(t *testing.T) {
 		"native, moved once":                         sessionpath.NotOld,
 		"native, never moved":                        sessionpath.NotOld,
 		"native from an older sign-in":               sessionpath.NotOld,
-		"ended":                                      sessionpath.NotOld,
 		"unknown, no session can be on the new path": sessionpath.Old,
 	}
 	for _, row := range []struct {

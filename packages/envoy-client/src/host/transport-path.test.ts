@@ -661,6 +661,7 @@ test("a start that is still open after two minutes is told only once it fails", 
 test.each([
   ["", "try_again", authority, "does not say on which path this session is (try_again)."],
   ["future", "", authority, "does not say on which path this session is."],
+  ["", "old_path_ended", authority, "only a new session gets messages. The session asks again"],
   ["native", "", null, "does not say what this session may see."],
   ["native", "try_again", null, "does not say what this session may see (try_again)."],
 ] as const)(

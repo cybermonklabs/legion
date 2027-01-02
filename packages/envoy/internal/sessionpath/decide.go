@@ -134,8 +134,8 @@ type Seen struct {
 // and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
-// on, while the new side still delivers. But a record that the session came back gives way to the word that
-// its path has ended, which no move records. "Not the old side" stays until another answer is known, since an
+// on, while the new side still delivers. But every record gives way to the word that the session's path has
+// ended, which no move records. "Not the old side" stays until another answer is known, since an
 // outage of the store would else start what the listener has stopped.
 func Decide(read Read, told *Told, seen Seen) (Side, Lack) {
 	side, lack := decide(read, told, seen)
@@ -155,6 +155,8 @@ func (r Read) after(seen Seen) Read {
 func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 	read = read.after(seen)
 	switch {
+	case told.ended():
+		return NotOld, lack
 	case read.Found == SaysUnknown:
 		return NotKnown, LacksSide
 	case read.noChange():
@@ -164,7 +166,7 @@ func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 			return Old, lack
 		}
 		return NotKnown, LacksRead
-	case read.Open || read.Change != native.SideLegacy, told.ended(), told == nil && seen.Elsewhere:
+	case read.Open || read.Change != native.SideLegacy, told == nil && seen.Elsewhere:
 		return NotOld, lack
 	case told != nil && told.Moved != nil && *told.Moved > 0 && uint64(*told.Moved) > read.Place:
 		return NotKnown, LacksMove
@@ -178,7 +180,7 @@ func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
 		return NotOld, lack
 	case told == nil:
 		return Old, lack
-	case told.Path == pathNative, told.Path == pathEnded:
+	case told.Path == pathNative:
 		return NotOld, lack
 	case told.Path == pathUnknown && told.OldOnly:
 		return Old, lack

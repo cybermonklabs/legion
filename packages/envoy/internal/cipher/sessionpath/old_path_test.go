@@ -65,6 +65,9 @@ func TestSignInsAtOnceWithTheEndOfTheOldPathLeaveNobodyOnIt(t *testing.T) {
 	oldProgram := []Path{Legacy}
 	ended, refused := 0, 0
 	for round := 0; round < rounds || ended == 0 || refused == 0; round++ {
+		if round == 10*rounds {
+			t.Fatalf("in %d rounds the old path ended %d times and was held %d times, want each at least once", round, ended, refused)
+		}
 		exec(t, s, `truncate session_paths, session_path_changes, session_path_refusals`)
 		exec(t, s, `update old_path set ended = false`)
 		back := map[int]ChangeRequest{}

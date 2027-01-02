@@ -91,13 +91,12 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	side := n.delivery.lastSide(sessionID, nil)
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	cameBack := side.Moved && side.Side == sessionpath.Old
 	var found nativeRecipient
-	if cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
+	if side.CameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
 		side = n.delivery.askSide(ctx, sessionID, nil)
 		found.asked, found.unread = true, side.Unanswered
 	}
-	if side.Moved && side.Side == sessionpath.Old {
+	if side.CameBack {
 		return found
 	}
 	last, err := lastListEntry(ctx, n.client, sessionID)

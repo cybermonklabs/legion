@@ -764,6 +764,9 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 			require.NotEqual(t, (*told)[0].ID, (*told)[2].ID)
 
 			refused = "path_too_old"
+			if reason == "path_ended" {
+				refused = reason
+			}
 			require.NoError(t, l.register(t.Context()))
 			last := (*told)[4]
 			for _, saved := range []bool{false, true} {
@@ -792,6 +795,24 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 			require.Contains(t, text((*told)[0]), "come into this conversation again")
 		})
 	}
+}
+
+// The program's update helps against the first refusal, and nothing but a new session helps against the second.
+func TestAnAgentWithoutMailHearsThatItsPathHasEnded(t *testing.T) {
+	t.Parallel()
+	refused := "path_too_old"
+	l, told := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused(refused) })
+	require.NoError(t, l.register(t.Context()))
+	refused = "path_ended"
+	for range 2 {
+		require.NoError(t, l.register(t.Context()))
+	}
+	refused = "path_too_old"
+	require.NoError(t, l.register(t.Context()))
+	require.Len(t, *told, 2)
+	require.Contains(t, text((*told)[0]), "comes into this conversation now")
+	require.Contains(t, text((*told)[1]), "comes into this conversation any more")
+	require.False(t, (*told)[1].Quiet, "an idle agent does not hear it")
 }
 
 func TestAnotherConversationHearsNothingOfAnEarlierOnesPath(t *testing.T) {
