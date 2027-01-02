@@ -43,7 +43,6 @@ type onceDeployment struct {
 	HubToken      string `json:"hub_token"`
 	Listener      string `json:"listener"`
 	ListenerToken string `json:"listener_token"`
-	ByLookup      bool   `json:"by_lookup"`
 }
 
 type onceDatabase struct {
@@ -59,7 +58,6 @@ func (p *oncePrograms) openDatabase(t *testing.T) *onceDatabase {
 	d.deployment = onceDeployment{
 		Database: d.store.Pool.Config().ConnString(), Hub: p.hub, HubToken: p.tokenFile(t, dispatchAccount, hubAudience, ""),
 		Listener: p.listener.URL, ListenerToken: p.tokenFile(t, dispatchAccount, listenerAudience, ""),
-		ByLookup: p.recipientsByLookup,
 	}
 	d.exec(t, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice')`, onceProject)
 	d.exec(t, `select setval(pg_get_serial_sequence('events', 'id'), $1)`, 1000*p.databases)
@@ -143,9 +141,6 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 	noError(t, "connect Dispatch to NATS", err)
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	dispatch := &onceDispatch{onceDatabase: d, broker: events.NewBroker(), losing: &atomic.Bool{}}
-	if told.ByLookup {
-		dispatch.broker.LeaveRecipients()
-	}
 	dispatch.listener = startCutListener(t, told.Listener, dispatch.losing)
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
 	var sender rolesend.Sender

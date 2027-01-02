@@ -2,24 +2,38 @@ package outbox
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.T) {
-	item := &batchEvent{pendingEvent: pendingEvent{event: model.Event{
-		Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
-		Payload: answeredPayload(model.Ask{}, "session:recipient", "role:reviewer"),
-	}}}
-	item.item.Topic = "notifications.dispatch.issue.TT.T-1"
-	selected, err := eventDestinations(item, &lookups{})
-	if err != nil {
-		t.Fatal(err)
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ask := seedAsk(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "Ship it?")
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
+		Payload: answeredPayload(model.Ask{ID: ask}, "session:recipient", "role:reviewer"),
+	})
+	if event.Notify {
+		t.Fatal("a session's answer notifies, want one that does not")
 	}
-	if len(selected.list) != 3 {
-		t.Fatalf("destinations = %#v, want owner, session and role", selected.list)
+	chosen, err := SelectWriteDestinations(t.Context(), t.Context, withHeldRoles(Deps{Store: database}), []int64{event.ID})
+	if err != nil || len(chosen) != 1 {
+		t.Fatalf("the write's answer = %+v (%v), want the destinations of one event", chosen, err)
+	}
+	var named []recipientKey
+	for _, recipient := range chosen[0].Items {
+		named = append(named, recipientKey{recipient.Kind, recipient.ID})
+	}
+	want := []recipientKey{{model.RecipientKindSession, "recipient"}, {model.RecipientKindRole, "reviewer"}}
+	if len(chosen[0].Subjects) != 1 || !slices.Equal(named, want) {
+		t.Fatalf("the write's answer lists subjects %q and recipients %v, want the owner's topic and %v", chosen[0].Subjects, named, want)
 	}
 }
 

@@ -243,7 +243,7 @@ var PostReaders = []postReader{
 		return project
 	}},
 	{"", "post_history", editedPosts, readByID("/api/v1/comments/%s/history", "")},
-	{"", "outbox/lookups.go", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
+	{"", "the outbox's read of a post", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		reply := rig.AnsweredID(t, "a reply in the post's thread", rig.Alice(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/comments",
 			map[string]any{"body": apitest.InventoryBody("A reply the outbox publishes"), "reply_to": id}))
 		return rig.publishedAbout(t, reply)

@@ -13168,7 +13168,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMalformedFrameIsAnErrorFrameNotAClose"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMalformedFrameIsAnErrorFrameNotAClose"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMentionSendWhoseClaimADeleteSettledSendsNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMentionSendWhoseClaimADeleteSettledSendsNothing"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy"]]
-//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept"]]
@@ -19597,8 +19596,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACommentOnADocumentReachesTheSessionsThatWroteIt"]	300	-
@@ -19608,7 +19605,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestADeliveredRoleIsLeftOutPastTheAddressBound"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestADueEventPastItsOwnersWindowWaitsOnTheWindow"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestADueEventPastItsOwnersWindowWaitsOnTheWindow"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered"]	300	-
@@ -19630,7 +19626,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce"]	300	-
@@ -19656,13 +19651,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARefusedConnectionOrAFailingServerIsNoRefusedStatement"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARefusedConnectionOrAFailingServerIsNoRefusedStatement"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARefusedDestinationIsRecordedAsFailed"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARefusedKeepEndsItsEventRecordedUndelivered"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARetriedEventLeavesTheHolderANewerEventStated"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARetriedEventLeavesTheHolderANewerEventStated"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARetryReachesTheClaimantTheScanReads"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried"]]
@@ -19693,7 +19686,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAStepSummaryReadsChangedAsTheStoreNamesIt"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAStreamWithNoIdentityHasNoNoticeRead"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAStreamWithNoIdentityHasNoNoticeRead"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord"]]
@@ -19701,7 +19693,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAddAuthorRoutesSkipsAgentReplyingToItself"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAddAuthorRoutesSkipsAgentReplyingToItself"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnAnswerGoesToEachAgentAndRoleItsTextNames"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent"]]
@@ -19740,10 +19731,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestEveryDenialNamesItsDestination"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestEveryDenialNamesItsDestination"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestNoEventEnvelopeSaysAnythingAboutAReply"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestOneRefusedSubjectFailsOnlyItsOwnEvent"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestOwedKeysRecordWhatEachDestinationStillOwes"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestOwedKeysRecordWhatEachDestinationStillOwes"]]
@@ -19752,7 +19740,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestR17UnrelatedAuthorCopyOrder"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestReadingABatchWritesNoRow"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestRecordBatchTakesAPrefixOfTheStoreLockOrder"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestRecordBatchTakesAPrefixOfTheStoreLockOrder"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestRefusedStatementKeepsTheServerClasses"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestRunAddsBoundRoutePublication"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestRunAddsBoundRoutePublication"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestRunCorrelatesAskReplyCommentToItsAsk"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestRunCountsADeniedSubjectOncePerRefusedMessage"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestRunCountsADeniedSubjectOncePerRefusedMessage"]]

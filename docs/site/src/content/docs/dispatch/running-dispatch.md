@@ -2030,8 +2030,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
-Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
+Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.7.0`.
+Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
+A database that `legion-envoy-v102.7.0` or a later release serves with no such work takes steps 1, 6 and 7 while the query of step 6 still names an event, or while a server of it has `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2215,19 +2216,38 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a release after that one and before `legion-envoy-v102.0.0` already runs on every server, keep it, and go on once the three queries answer so.
+   Where a release after that one and before `legion-envoy-v102.7.0` already runs on every server, keep it, and go on once the three queries answer so.
    No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
    So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
+   `legion-envoy-v104.0.0` removed `event_delivery_rollout`, so from that release on the query on `seeded` fails and counts as answered: an earlier migration already required that copy.
 
-6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
+6. Upgrade every Dispatch process to `legion-envoy-v102.7.0`, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and wait for the events that an older release wrote.
+   Where a later release before this version already runs on every server, keep it, with that setting not `off` either.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
+
+   That release records whom an event reaches when it is written, and this version looks nobody up later.
+   Go on once this query answers no row.
+   It names each event with no recorded recipients that still waits for its delivery:
+
+   ```sql
+   select o.id, e.type, e.created_at, s.attempt_count, s.publish_error
+   from event_delivery_outstanding o
+   join events e on e.id = o.id
+   join event_delivery_state s on s.id = o.id
+   where not o.feed and not exists (select from event_recipients_written w where w.event_id = o.id)
+   order by o.id;
+   ```
+
+   No age ends such an event, so where one never gets delivered, go on all the same.
+   This version then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
+   The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
 
 7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
-   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
-   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
+   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take steps 5 and 6 again, whatever release its hint names.
 
-This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to `legion-envoy-v102.7.0` with no step, and to nothing older: an older release writes events that reach nobody here, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2707,7 +2727,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past `legion-envoy-v102.7.0` (`7619cffb7ccf`), the rollback floor: an older build writes events without their recipients, and nothing looks those up any more.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
