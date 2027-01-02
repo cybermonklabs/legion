@@ -244,6 +244,7 @@ function AskThreadFacts({
             route={thread.route}
             routeHolder={thread.route_holder}
             routeStatus={thread.route_status}
+            routeStatusReason={thread.route_status_reason}
           />
         </div>
       )}

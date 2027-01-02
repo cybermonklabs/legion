@@ -49,7 +49,7 @@ interface SendToAgentSaidProps {
 
 function liveHolderOf(
   issue: IssueDetails | undefined,
-  registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
+  registry: Pick<AgentRegistry, "absenceUnknown" | "lastSeen" | "state" | "titles">
 ): string | undefined {
   if (issue === undefined) {
     return undefined;

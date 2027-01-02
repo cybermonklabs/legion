@@ -16,7 +16,12 @@ import { useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "./party-options";
+import {
+  type MentionOption,
+  mentionOptions,
+  stoppedRoleOptions,
+  stoppedRoleWords,
+} from "./party-options";
 import {
   insertionFor,
   matchesPickerDoor,
@@ -354,15 +359,11 @@ export function useRefPicker({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  const stoppedRole = stoppedRoleWords(live.absenceUnknown, words);
   const listed = useMemo(() => {
     if (!open) return [];
     const stopped = live.current
-      ? stoppedRoleOptions(
-          live.agents,
-          collaborators.data?.agents ?? [],
-          agentText,
-          words.stoppedRole
-        )
+      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], agentText, stoppedRole)
       : [];
     const agents: RefPickerRow[] = [];
     const roles: RefPickerRow[] = [];
@@ -412,9 +413,9 @@ export function useRefPicker({
     live.agents,
     live.current,
     open,
+    stoppedRole,
     users.data,
     words.sessionNames,
-    words.stoppedRole,
   ]);
 
   const holdingSearchRows = searching && (typing || search.isPlaceholderData);

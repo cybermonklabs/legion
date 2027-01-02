@@ -1,6 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type {
-  AgentStateRow,
   AnswerAskInput,
   Ask,
   Comment,
@@ -31,7 +30,13 @@ import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import {
+  type AgentStatesRead,
+  ApiError,
+  api,
+  REQUEST_DEADLINE_MS,
+  requestTimeoutMessage,
+} from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxQuery,
@@ -960,7 +965,7 @@ test.each(["initial Send", "retry via Send"] as const)(
     onFakeClock(async () => {
       const retry = mode === "retry via Send";
       const user = userOnFakeClock();
-      const statesAnswer = Promise.withResolvers<AgentStateRow[]>();
+      const statesAnswer = Promise.withResolvers<AgentStatesRead>();
       const states = spyOn(api, "listAgentStates").mockReturnValue(statesAnswer.promise);
       const post = Promise.withResolvers<Comment>();
       let writePress: WritePress = null;
@@ -1042,19 +1047,22 @@ test.each(["initial Send", "retry via Send"] as const)(
         expect(pressOfWrite()).toBe(press);
 
         await act(async () =>
-          statesAnswer.resolve([
-            {
-              capabilities: ["aside"],
-              dir: "/workspaces/planner",
-              host: "host-a",
-              last_seen: null,
-              machine_id: "host-a",
-              roles: [],
-              session_id: "preparing-planner",
-              state: "live",
-              title: "Planner",
-            },
-          ])
+          statesAnswer.resolve({
+            absenceUnknown: false,
+            rows: [
+              {
+                capabilities: ["aside"],
+                dir: "/workspaces/planner",
+                host: "host-a",
+                last_seen: null,
+                machine_id: "host-a",
+                roles: [],
+                session_id: "preparing-planner",
+                state: "live",
+                title: "Planner",
+              },
+            ],
+          })
         );
         await tick(20);
         expect(createComment).toHaveBeenLastCalledWith(
@@ -1078,7 +1086,7 @@ test.each(["initial Send", "retry via Send"] as const)(
       } finally {
         view.unmount();
         await act(async () => {
-          statesAnswer.resolve([]);
+          statesAnswer.resolve({ absenceUnknown: false, rows: [] });
           post.resolve(ownReply);
         });
         states.mockRestore();

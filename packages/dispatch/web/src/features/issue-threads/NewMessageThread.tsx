@@ -8,7 +8,12 @@ import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { plainDelivery } from "../conversation/delivery";
 import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import {
+  type MentionOption,
+  mentionOptions,
+  stoppedRoleOptions,
+  stoppedRoleWords,
+} from "../refs/party-options";
 import { DetailAndSeen } from "../refs/RefPickerList";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { MessageBox } from "./MessageBox";
@@ -36,14 +41,19 @@ export function NewMessageThread({
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
     const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+      ? stoppedRoleOptions(
+          live.agents,
+          collaborators.data?.agents ?? [],
+          text,
+          stoppedRoleWords(live.absenceUnknown)
+        )
       : [];
     const listed: readonly Party[] = [
       ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
     return new Map(listed.map((one) => [one.option.target, one]));
-  }, [collaborators.data, live.agents, live.current, options, settled, text]);
+  }, [collaborators.data, live.absenceUnknown, live.agents, live.current, options, settled, text]);
   const party = chosen === undefined ? undefined : parties.get(chosen);
   const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({

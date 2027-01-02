@@ -168,7 +168,7 @@ export function CredentialRequestsSection({
   credentials: CredentialRequests;
   elementTiming?: string | undefined;
 }): ReactNode {
-  const { agents, isError, isPending, refilling } = useAgentStates({
+  const { absenceUnknown, agents, isError, isPending, refilling } = useAgentStates({
     sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
   });
   if (status === "failed") {
@@ -197,6 +197,7 @@ export function CredentialRequestsSection({
               <div className="mt-1 flex flex-col gap-1 text-xs">
                 {!isSignIn && (
                   <CredentialSessionLines
+                    absenceUnknown={absenceUnknown}
                     agents={agents}
                     isError={isError}
                     isPending={isPending}

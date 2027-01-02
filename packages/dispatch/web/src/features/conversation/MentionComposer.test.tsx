@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type {
   Agent,
-  AgentStateRow,
   AskRead,
   Comment,
   DispatchWritingBox,
@@ -55,6 +54,7 @@ import {
 import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
+  type AgentStatesRead,
   ApiError,
   api,
   commentBodyRequest,
@@ -1438,7 +1438,7 @@ test.each([
   async (mode, sent, sentBeforeAnswer) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const answer = Promise.withResolvers<AgentStatesRead>();
     const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
     const { view } = renderComposer({
@@ -1800,7 +1800,7 @@ test.each([
     await loadDraftParties();
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const answer = Promise.withResolvers<AgentStatesRead>();
     const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
     const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -1840,7 +1840,7 @@ test("guard: a press the reader makes while Send reads its mention's state is no
   await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const answer = Promise.withResolvers<AgentStateRow[]>();
+  const answer = Promise.withResolvers<AgentStatesRead>();
   const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const out = Promise.withResolvers<Comment>();

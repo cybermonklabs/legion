@@ -40,14 +40,14 @@ function Navigator(): ReactNode {
   return null;
 }
 
-export function page(listed: () => readonly Agent[]) {
+export function page(listed: () => readonly Agent[], absenceUnknown: () => boolean = () => false) {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
   const reads: StatesRead[] = [];
   let failure: Error | undefined;
-  const answer = statesOf(listed);
+  const answer = statesOf(listed, absenceUnknown);
   const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
     reads.push({ at: Date.now() - NOW, roles: [...roles], sessions: [...sessions] });
     if (failure !== undefined) throw failure;
@@ -58,6 +58,9 @@ export function page(listed: () => readonly Agent[]) {
     fullReads.push(Date.now() - NOW);
     return [...listed()];
   });
+  const absence = spyOn(api, "agentAbsenceUnknown").mockImplementation(async () =>
+    absenceUnknown()
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (children: ReactNode) => (
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
@@ -93,6 +96,7 @@ export function page(listed: () => readonly Agent[]) {
       environmentManager.setIsServer(() => wasServer);
       states.mockRestore();
       full.mockRestore();
+      absence.mockRestore();
       client.clear();
       navigateTo = undefined;
     },

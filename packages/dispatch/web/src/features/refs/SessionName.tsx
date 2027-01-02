@@ -138,7 +138,11 @@ export interface AgentStateWords {
   readonly seen: string;
 }
 
-const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
+export const STATE_WORDS: AgentStateWords = {
+  labels: STATE_LABEL,
+  notes: STATE_NOTE,
+  seen: " · seen ",
+};
 
 function AgentStateMark({
   lastSeen,
@@ -151,9 +155,9 @@ function AgentStateMark({
 }): ReactNode {
   const tooltips = useTooltips();
   const seen =
-    (state === "running" || state === "unresponsive") && lastSeen !== undefined
-      ? relativeTimeLabel(new Date(lastSeen), Date.now())
-      : undefined;
+    state === "not-running" || lastSeen === undefined
+      ? undefined
+      : relativeTimeLabel(new Date(lastSeen), Date.now());
   const reading = `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
   return (
     <span

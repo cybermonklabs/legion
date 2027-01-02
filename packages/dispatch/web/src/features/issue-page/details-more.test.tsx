@@ -2187,7 +2187,7 @@ test("a delivery fact links its session only once the delivery found it or Dispa
       .filter((session) => session === "recorded")
       .map((session) => ({ session_id: session, title: null }))
   );
-  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
       deliveries: [
