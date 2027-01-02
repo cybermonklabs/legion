@@ -3379,7 +3379,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 				}
 				bin := t.TempDir()
 				script := "#!/bin/sh\nfetch= options=\nfor a; do\n\tcase $a in\n\tfetch) fetch=1 ;;\n\t--end-of-options) options=1 ;;\n\tesac\ndone\n" +
-					"if [ -n \"$fetch\" ] && [ -n \"$options\" ] && [ ! -e \"$0.tripped\" ]; then\n\t: >\"$0.tripped\"\n\t" + tc.fetch + "\nfi\n" +
+					"if [ -n \"$fetch\" ] && [ -n \"$options\" ]; then\n\t" + tc.fetch + "\nfi\n" +
 					"exec " + shellprefix.Literal(realGit) + " \"$@\"\n"
 				if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 					t.Fatal(err)
