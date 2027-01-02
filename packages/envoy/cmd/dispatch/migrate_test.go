@@ -191,7 +191,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
+	env["NATS_URLS"] = "ws://" + strings.TrimPrefix(peer.URL, "http://")
 	inserted := witnessServerProcessInserts(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	migrateEmbeddedVersions(t, db)

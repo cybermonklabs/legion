@@ -114,7 +114,7 @@ func TestAFormerHoldersEffectIsRefused(t *testing.T) {
 	for _, served := range sides {
 		t.Run("roles at the "+string(served.side), func(t *testing.T) {
 			t.Parallel()
-			p := startRolePrograms(t, served.side, deliveryListener)
+			p := startRolePrograms(t, served.side)
 			p.list(t, formerHolder, laterHolder)
 			take := served.take(p)
 			for _, kind := range []string{"comment", "message"} {
@@ -128,7 +128,6 @@ func TestAFormerHoldersEffectIsRefused(t *testing.T) {
 			t.Run("an event whose answer comes late", func(t *testing.T) {
 				p.recordsALateAnswer(t, take)
 			})
-			p.requireNoRoleRequest(t)
 		})
 	}
 }

@@ -298,7 +298,7 @@ func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 			}
 			var calls atomic.Int64
 			peer := releaseNetworkRecorder(t, &calls, false)
-			env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
+			env["NATS_URLS"] = "ws://" + strings.TrimPrefix(peer.URL, "http://")
 			releaseResult(t, env, 0, "completed release build", "migrate")
 			database := openReleaseDB(t, dsn)
 			migrateEmbeddedVersions(t, database)

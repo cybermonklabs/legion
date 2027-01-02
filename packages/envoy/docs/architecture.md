@@ -1030,9 +1030,7 @@ horizon. A Legion role whose session the daemon's clean stop deletes is `gone` a
 live window, so a soft claim under another session id can take the role without waiting the window out; a soft
 claim replaces the holder, it does not release the claim.
 
-Dispatch reads `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` too and judges a role
-route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`), so a deployment
-gives its listeners and its Dispatch server the same two values.
+Dispatch reads neither setting: it judges a session by the presence records, `live` for 5 minutes and `gone` after 1 hour.
 
 `ENVOY_SESSION_MAX_AGE` sets the `envoy_sessions` bucket's `MaxAge`; unset, the listener leaves the
 bucket's own. A bucket `envoy-infra buckets` creates gets 2h, an hour past the default gone horizon
@@ -5587,15 +5585,15 @@ The role service keeps its own `too_large` under the message's id for a role tha
 So the small copy of a post goes under the next number of its id where the role service refused it, and under the same id where nothing left Dispatch. An event's small copy always takes the next number.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
-At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
+`dispatchenvoy.Direct` is Dispatch's one way to sessions.
 `Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
 So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
-It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
-The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint asks the stream for the id before it decides, so a message that an earlier try stored at either value is not handed off beside that copy.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that an earlier build sent through that route and this one tries again has one copy for its session (`envoybus.SessionSendMsgID`).
+The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint asks the stream for the id before it decides, so a message that an earlier try stored, also through the listener's route, is not handed off beside that copy.
 Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since and after the send's own limit.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role goes to the role service, which keeps it, or hands it on where the holder has changed.
-`Direct` and `Client` ask the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that all of them name one holder under one claim epoch.
+`Direct` and the outbox ask the role service who holds a role through one reader (`RoleReader.Holder`), so that both name one holder under one claim epoch.
 Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
 The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.
@@ -5614,13 +5612,6 @@ build left once their hour has ended (`postUndeliveredNotes`), through the issue
 writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
 moment the hour began and the events it names, so a post made again writes no second message.
 
-At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
-session answers or its record passes the gone horizon: a copy kept for it would spend one of
-those three keeps on a session that is still alive. The outbox raises no exception.
-Within either storage form, that forward is stored only: one copy on the holder's subject under the logical id `bus.ForwardMsgID` makes from the forward's dedupe key and the holder's agent subject, whichever of the two subjects the copy is stored on.
-The bus derives its physical `Nats-Msg-Id` at the header boundary.
-It is counted reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from any holder, since the holder reads the copy from its own session consumer.
-A forward the stream did not acknowledge stays pending in the outbox and is retried.
 The listener's role lane names its own forward (`roleForward.msgID`) from `bus.MsgIDKey` when the original key names its event or is a daemon outbox key.
 For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself.
 A daemon outbox key's base also takes `#` and a digest of `payload_summary` and `payload`, since a new daemon store can reuse a legacy row id.

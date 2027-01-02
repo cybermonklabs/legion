@@ -89,13 +89,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_NATS_DISABLED": "1"}, o))
 			},
 		},
-		"ENVOY_ACCOUNT_TOKEN_FILE": {
-			inMode: signInEnvironment,
-			outOfMode: func(o map[string]string) map[string]string {
-				return signInEnvironment(withOverrides(map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "envoy-listener"}, o))
-			},
-			outOfModeMissingRefusal: "ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE",
-		},
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}, o))

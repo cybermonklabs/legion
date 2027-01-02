@@ -274,13 +274,11 @@
 ["TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase"]	120
 ["TestRedeliveryReportShowsGitHubsTextToABound"]	120
 ["TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile"]	120
-["TestResolveBootConfigDefaultsAndValidatesEnvoyURL"]	120
 ["TestResolveBootConfigDevSignInChecksTheAddressItBinds"]	120
 ["TestResolveBootConfigDevSignInChecksTheListenSocket"]	120
 ["TestResolveBootConfigDevSignInFlagValue"]	120
 ["TestResolveBootConfigDevSignInRefusesAConfiguredSigningKey"]	120
 ["TestResolveBootConfigDevSignInRefusesARemoteAgentSecretsBroker"]	120
-["TestResolveBootConfigDevSignInRefusesARemoteEnvoyListener"]	120
 ["TestResolveBootConfigDevSignInRefusesRemoteNATS"]	120
 ["TestResolveBootConfigDevSignInRequiresALoopbackDatabase"]	120
 ["TestResolveBootConfigDevSignInRequiresCookieIdentity"]	120

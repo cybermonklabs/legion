@@ -84,8 +84,7 @@ const backfillDeployment = `{
             {"name": "NATS_SERVICE_TOKEN_FILE", "value": "/var/run/secrets/envoy/nats-token"},
             {"name": "ENVOY_MESSAGE_ID_KEY_FILE", "value": "/var/run/secrets/envoy-message-id/key"},
             {"name": "ENVOY_NATS_SOCKS5_PROXY", "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"},
-            {"name": "ENVOY_ACCOUNT_TOKEN_FILE", "value": "/var/run/secrets/envoy-listener/token"},
-            {"name": "ENVOY_TOKEN", "valueFrom": {"secretKeyRef": {"key": "ENVOY_API_TOKEN", "name": "example-dispatch-listener"}}},
+            {"name": "ENVOY_MACHINE_ID", "value": "example-dispatch"},
             {"name": "DISPATCH_APP_CLIENT_ID", "value": "example-app-client-id"},
             {"name": "DISPATCH_APP_ID", "value": "123456"},
             {"name": "DISPATCH_APP_PEM_B64", "valueFrom": {"secretKeyRef": {"key": "private-key.b64", "name": "example-app-key"}}}
@@ -93,7 +92,6 @@ const backfillDeployment = `{
           "volumeMounts": [
             {"mountPath": "/var/run/secrets/envoy", "name": "nats-token", "readOnly": true},
             {"mountPath": "/var/run/secrets/envoy-message-id", "name": "message-id-key", "readOnly": true},
-            {"mountPath": "/var/run/secrets/envoy-listener", "name": "envoy-listener-account-token", "readOnly": true},
             {"mountPath": "/tmp", "name": "tmp"}
           ]
         }],

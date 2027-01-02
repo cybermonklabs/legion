@@ -147,26 +147,25 @@ The error `dispatch: Envoy does not let Dispatch read who holds a role` says tha
 An answer of a role's former holder does not count as the role's: once a later holder has acted, Dispatch refuses it with 409 `ROLE_HOLDER_SUPERSEDED` ([Topics and subscriptions](/legion/dispatch/envoy/#topics-and-subscriptions)).
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue.
 
-`DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
-At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
-By its presence records a session is `live` for 5 minutes and `gone` after 1 hour. `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` do not move those two limits. They still count in what the listener answers about one session, so at other values than their defaults a list and a message can judge the same session differently.
-It stops beside `DISPATCH_NATS_DISABLED=1`.
-Keep `ENVOY_URL` set at every value.
-At `envoy` Dispatch stores what it sends to one session, such as a direct message or a mention, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is unset.
-Before you set `envoy`:
+Dispatch reads sessions and their follows, and sends each message to one session, through Envoy's public interfaces on NATS alone.
+It reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
+`DISPATCH_SESSION_DELIVERY` takes `envoy` alone, which changes nothing. At any other value, such as `listener`, the server, `config check` and `migrate` stop and name the setting.
+By its presence records a session is `live` for 5 minutes and `gone` after 1 hour.
+With `DISPATCH_NATS_DISABLED=1` Dispatch starts and reaches no agent: a request that asks about a session gets `503` with that reason.
+Dispatch stores what it sends to one session, such as a direct message or a mention, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is unset.
+Before you start this release beside a release that sent through the listener:
 
 - Update each listener that serves sessions to `legion-envoy` 95.0.0 or later, so that it writes presence records. A session whose listener writes none is missing from every page and mention.
 - Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one.
 - Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
 - Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
-- Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
+- Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, under Dispatch's own `ENVOY_MACHINE_ID`, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
 - Give Dispatch its machine id, and let NATS grant the three rights that go with it: the presence records, the answers of the endpoints and the acknowledgements of the stream.
 
-Then give each process of the server the same value.
-The change is done once `/readyz` of each new process names nothing in `missing` and a message to a running session has arrived once.
+The start is complete once `/readyz` of each new process names nothing in `missing` and a message to a running session has arrived once.
 While nobody serves the endpoints, messages to sessions wait and go out once they are served. None goes to the listener instead.
-At `envoy` a comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy, as at `listener`.
-To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each.
+A comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy.
+Dispatch gives a message the id that the listener's send route would give it, so the stream keeps one copy for the session of a message that an earlier release tried there.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -688,8 +687,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path, through the role service's answers, and at `DISPATCH_SESSION_DELIVERY=envoy` through what reads sessions
-(both below). The reply path is the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path, through the role service's answers and through what reads sessions
+(all below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. `/readyz` reads the reply path's state directly, with
 no cache, so it answers without waiting on NATS. Once the NATS server has confirmed the
@@ -727,7 +726,7 @@ The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
 
-At `DISPATCH_SESSION_DELIVERY=envoy` the same holds for a process with the `api` or the `worker` role, under two names:
+The same holds for such a process under two more names:
 
 - `session_endpoint_replies`: NATS has not admitted the subscription that the answers of the listener's endpoints arrive on.
 - `session_presence`: NATS refuses the read of the presence records, or their bucket does not exist. Dispatch asks again every 30 seconds until one read succeeds.
@@ -743,7 +742,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_service_replies":null,"session_delivery":"listener","refused":[],"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_service_replies":null,"refused":[],"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -780,7 +779,6 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
   It is `null` in a process that asks the role service nothing: with neither the `api` nor the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
-- `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
 - `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.
   It is `[]` when NATS refuses nothing. It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two

@@ -423,35 +423,6 @@ func TestResolveBootConfigDisablesNATS(t *testing.T) {
 	}
 }
 
-func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
-	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL":                     "postgres://dispatch",
-		"DISPATCH_AGENT_TOKEN":             "t",
-		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
-	}
-
-	boot, err := resolveBootConfig(envGetter(base))
-	if err != nil || boot.EnvoyURL != "http://127.0.0.1:9020" {
-		t.Fatalf("default: boot=%#v err=%v", boot, err)
-	}
-
-	withURL := map[string]string{}
-	for key, value := range base {
-		withURL[key] = value
-	}
-	withURL["ENVOY_URL"] = "http://envoy.internal:9020/"
-	if boot, err := resolveBootConfig(envGetter(withURL)); err != nil || boot.EnvoyURL != "http://envoy.internal:9020" {
-		t.Fatalf("explicit: boot=%#v err=%v", boot, err)
-	}
-
-	withURL["ENVOY_URL"] = "envoy.internal:9020"
-	if _, err := resolveBootConfig(envGetter(withURL)); err == nil || !strings.Contains(err.Error(), "ENVOY_URL") {
-		t.Fatalf("invalid: err = %v", err)
-	}
-}
-
 func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
@@ -585,20 +556,13 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "madeUpEndpointSecret0123"
 	at := "@"
-	_, envoyErr := resolveBootConfig(envGetter(map[string]string{
-		"DATABASE_URL":                     "postgres://dispatch",
-		"DISPATCH_AGENT_TOKEN":             "agent-token",
-		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
-		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
-	}))
 	embedProblems := settingProblems{firstOnly: true}
 	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
 	embedErr := embedProblems.first()
 	chatProblems := settingProblems{firstOnly: true}
 	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), &chatProblems)
 	chatErr := chatProblems.first()
-	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
+	for setting, err := range map[string]error{"DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
 			continue
@@ -621,9 +585,6 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 		"a token in the fragment":  {"https://host.example/v1#" + token, "it holds a query or a fragment"},
 	}
 	settings := map[string]func(value string) map[string]string{
-		"ENVOY_URL": func(value string) map[string]string {
-			return signInEnvironment(map[string]string{"ENVOY_URL": value})
-		},
 		"DISPATCH_AZURE_EMBED_ENDPOINT": func(value string) map[string]string {
 			return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": value})
 		},
@@ -1171,7 +1132,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
-		"role_service_replies": nil, "session_delivery": "", "refused": []any{},
+		"role_service_replies": nil, "refused": []any{},
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || !reflect.DeepEqual(got, value) {
@@ -2139,23 +2100,6 @@ func TestResolveBootConfigDevSignInRefusesARemoteAgentSecretsBroker(t *testing.T
 	withoutFlag["DISPATCH_DEV_SIGNIN"] = ""
 	if _, err := resolveBootConfig(devSignInEnvironment(withoutFlag)); err != nil {
 		t.Errorf("a remote broker without the flag: %v, want accepted", err)
-	}
-}
-
-func TestResolveBootConfigDevSignInRefusesARemoteEnvoyListener(t *testing.T) {
-	t.Parallel()
-	for _, listenerURL := range []string{"https://listener.example.com", "http://10.0.0.5:9020"} {
-		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"ENVOY_URL": listenerURL})); err == nil || !strings.Contains(err.Error(), "ENVOY_URL") {
-			t.Errorf("ENVOY_URL=%s: err = %v, want a refusal naming ENVOY_URL", listenerURL, err)
-		}
-	}
-	for _, listenerURL := range []string{"", "http://127.0.0.1:9020", "http://localhost:9020", "http://[::1]:9020"} {
-		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"ENVOY_URL": listenerURL})); err != nil {
-			t.Errorf("ENVOY_URL=%q: %v, want a loopback listener accepted", listenerURL, err)
-		}
-	}
-	if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"ENVOY_URL": "https://listener.example.com", "DISPATCH_DEV_SIGNIN": ""})); err != nil {
-		t.Errorf("a remote listener without the flag: %v, want accepted", err)
 	}
 }
 

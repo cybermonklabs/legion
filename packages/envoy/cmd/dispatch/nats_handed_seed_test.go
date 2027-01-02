@@ -147,7 +147,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			NATSURL:       natsURL,
 			SkipProvision: true,
 			Env: map[string]string{
-				"NATS_NKEY_SEED_FILE": fifoPath, sessionDeliverySetting: sessionDeliveryEnvoy,
+				"NATS_NKEY_SEED_FILE": fifoPath,
 			},
 		})
 		written()

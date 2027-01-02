@@ -273,13 +273,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{roleDeliverySetting: "listener"}, roleDeliverySetting)
 	},
 	sessionDeliverySetting: func(t *testing.T) {
-		for value, want := range map[string]string{"": deliveryListener, "listener": deliveryListener, "envoy": sessionDeliveryEnvoy} {
-			if boot := resolveWith(t, map[string]string{sessionDeliverySetting: value}); boot.SessionDelivery != want {
-				t.Errorf("%s=%q: SessionDelivery = %q, want %q", sessionDeliverySetting, value, boot.SessionDelivery, want)
-			}
-		}
-		refusedWith(t, map[string]string{sessionDeliverySetting: "envoy", "DISPATCH_NATS_DISABLED": "1", machineIDSetting: "dispatch"}, sessionDeliverySetting+"=envoy requires NATS")
-		refusedWith(t, map[string]string{sessionDeliverySetting: "service"}, sessionDeliverySetting+`="service" (expected listener, envoy or unset)`)
+		resolveWith(t, map[string]string{sessionDeliverySetting: sessionDeliveryEnvoy})
+		refusedWith(t, map[string]string{sessionDeliverySetting: "listener"}, sessionDeliverySetting)
 	},
 })
 

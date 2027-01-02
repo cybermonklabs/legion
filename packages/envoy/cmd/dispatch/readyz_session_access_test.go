@@ -22,22 +22,20 @@ var (
 		"$JS.API.DIRECT.GET.KV_"+native.PresenceBucket, "$JS.API.DIRECT.GET.KV_"+native.PresenceBucket+".>")}
 )
 
-type sessionHealth struct {
-	Delivery string   `json:"session_delivery"`
-	Refused  []string `json:"refused"`
-}
-
-func (p *dispatchProcess) sessionHealth(t *testing.T) (told sessionHealth) {
+func (p *dispatchProcess) refusedAccess(t *testing.T) []string {
 	t.Helper()
+	var told struct {
+		Refused []string `json:"refused"`
+	}
 	if err := json.Unmarshal(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK), &told); err != nil {
 		t.Fatalf("read /healthz: %v", err)
 	}
-	return told
+	return told.Refused
 }
 
 func (p *dispatchProcess) awaitRefused(t *testing.T, names ...string) {
 	t.Helper()
-	testwait.Eventually(t, "/healthz to name what is refused", func() bool { return slices.Equal(p.sessionHealth(t).Refused, names) })
+	testwait.Eventually(t, "/healthz to name what is refused", func() bool { return slices.Equal(p.refusedAccess(t), names) })
 }
 
 func (h *rightHub) makePresenceBucket(t *testing.T) {
@@ -52,7 +50,7 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 	}
 	start := func(t *testing.T, hub *rightHub, roles string) *dispatchProcess {
 		t.Helper()
-		return hub.startDispatch(t, roles, map[string]string{sessionDeliverySetting: sessionDeliveryEnvoy})
+		return hub.startDispatch(t, roles, nil)
 	}
 	t.Run("no answers of the endpoints", func(t *testing.T) {
 		t.Parallel()
@@ -61,8 +59,8 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 		hub.makePresenceBucket(t)
 		rooms := start(t, hub, "rooms")
 		waitReadyz(t, rooms)
-		if told := rooms.sessionHealth(t); told.Delivery != sessionDeliveryEnvoy || len(told.Refused) != 0 {
-			t.Errorf("a process that reaches no session says %+v on /healthz, want %q and nothing refused", told, sessionDeliveryEnvoy)
+		if refused := rooms.refusedAccess(t); len(refused) != 0 {
+			t.Errorf("a process that reaches no session says on /healthz that %q are refused, want nothing", refused)
 		}
 		if count := hub.connections(t, sessionsConnection) + hub.connections(t, sessionSendsConnection); count != 0 {
 			t.Errorf("a process that reaches no session has %d connections for them, want none", count)
@@ -105,8 +103,8 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 		hub.StopServer(t)
 		worker := start(t, hub, "worker")
 		waitReadyz(t, worker)
-		if told := worker.sessionHealth(t); len(told.Refused) != 0 {
-			t.Errorf("with NATS away /healthz says that %q are refused, want nothing", told.Refused)
+		if refused := worker.refusedAccess(t); len(refused) != 0 {
+			t.Errorf("with NATS away /healthz says that %q are refused, want nothing", refused)
 		}
 	})
 	for name, denial := range map[string]rightDenial{sessionEndpointReplies: noSessionReplies, sessionPresence: noPresenceReads} {
@@ -124,7 +122,7 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 			hub.giveOnNewConnections(t, denial)
 			testwait.Eventually(t, "/healthz to name what a read of the sessions was refused", func() bool {
 				readSessions()
-				return slices.Equal(web.sessionHealth(t).Refused, []string{name})
+				return slices.Equal(web.refusedAccess(t), []string{name})
 			})
 			web.awaitLoggedLine(t, lineOf(name))
 			waitReadyz(t, web)

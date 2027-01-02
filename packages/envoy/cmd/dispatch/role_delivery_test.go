@@ -27,11 +27,11 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWayForRoles(t *testing.T) {
+func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWay(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, role, machineID, natsDisabled string
-		refusal                             string
+		name, role, session, machineID, natsDisabled string
+		refusal                                      string
 	}{
 		{name: "no id", refusal: "ENVOY_MACHINE_ID is required"},
 		{name: "a blank id", machineID: " ", refusal: "ENVOY_MACHINE_ID is required"},
@@ -42,14 +42,19 @@ func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWayForRoles(t *testing.T) {
 		{name: "roles at the listener", role: "listener", machineID: "dispatch", refusal: `DISPATCH_ROLE_DELIVERY="listener" (expected service or unset)`},
 		{name: "another case", role: "Service", machineID: "dispatch", refusal: `DISPATCH_ROLE_DELIVERY="Service" (expected service or unset)`},
 		{name: "roles at the service", role: "service", machineID: "dispatch"},
+		{name: "sessions through the listener", session: "listener", machineID: "dispatch", refusal: `DISPATCH_SESSION_DELIVERY="listener" (expected envoy or unset)`},
+		{name: "another case for sessions", session: "Envoy", machineID: "dispatch", refusal: `DISPATCH_SESSION_DELIVERY="Envoy" (expected envoy or unset)`},
+		{name: "sessions at Envoy", session: "envoy", machineID: "dispatch"},
 		{name: "no NATS and no id", natsDisabled: "1"},
+		{name: "no NATS and sessions at Envoy", session: "envoy", natsDisabled: "1"},
+		{name: "no NATS and sessions through the listener", session: "listener", natsDisabled: "1", refusal: "DISPATCH_SESSION_DELIVERY"},
 		{name: "no NATS and roles at the service", role: "service", natsDisabled: "1"},
 		{name: "no NATS and roles at the listener", role: "listener", natsDisabled: "1", refusal: "DISPATCH_ROLE_DELIVERY"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
-				roleDeliverySetting: row.role, machineIDSetting: row.machineID, "DISPATCH_NATS_DISABLED": row.natsDisabled,
+				roleDeliverySetting: row.role, sessionDeliverySetting: row.session, machineIDSetting: row.machineID, "DISPATCH_NATS_DISABLED": row.natsDisabled,
 			}))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
@@ -70,7 +75,8 @@ func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWayForRoles(t *testing.T) {
 		const unreached = "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 		withoutID := map[string]string{"DATABASE_URL": unreached, machineIDSetting: ""}
 		withoutIDOrWorker := map[string]string{"DATABASE_URL": unreached, machineIDSetting: "", "DISPATCH_ROLES": "api,rooms"}
-		atListener := map[string]string{"DATABASE_URL": unreached, roleDeliverySetting: "listener"}
+		rolesAtListener := map[string]string{"DATABASE_URL": unreached, roleDeliverySetting: "listener"}
+		sessionsAtListener := map[string]string{"DATABASE_URL": unreached, sessionDeliverySetting: "listener"}
 		for _, row := range []struct {
 			env     map[string]string
 			names   string
@@ -78,7 +84,8 @@ func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWayForRoles(t *testing.T) {
 		}{
 			{withoutID, machineIDSetting, []string{"config", "check"}}, {withoutID, machineIDSetting, []string{"migrate"}}, {withoutID, machineIDSetting, nil},
 			{withoutIDOrWorker, machineIDSetting, []string{"config", "check"}}, {withoutIDOrWorker, machineIDSetting, []string{"migrate"}},
-			{atListener, roleDeliverySetting, []string{"config", "check"}}, {atListener, roleDeliverySetting, []string{"migrate"}}, {atListener, roleDeliverySetting, nil},
+			{rolesAtListener, roleDeliverySetting, []string{"config", "check"}}, {rolesAtListener, roleDeliverySetting, []string{"migrate"}}, {rolesAtListener, roleDeliverySetting, nil},
+			{sessionsAtListener, sessionDeliverySetting, []string{"config", "check"}}, {sessionsAtListener, sessionDeliverySetting, []string{"migrate"}}, {sessionsAtListener, sessionDeliverySetting, nil},
 		} {
 			code, out, errOut := runReleaseCommand(t, row.env, row.command...)
 			if code != 1 || !strings.Contains(out+errOut, row.names) {
@@ -99,7 +106,7 @@ func TestASlashInTheMachineIDKeepsTheEndpointsInReach(t *testing.T) {
 	t.Parallel()
 	const id = "a/b"
 	ctx := testwait.Context(t)
-	boot := resolveWith(t, map[string]string{sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: id})
+	boot := resolveWith(t, map[string]string{machineIDSetting: id})
 	seed, public := testnats.User(t)
 	listenerSeed, listenerPublic := testnats.User(t)
 	hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id, natslayout.StoreAccountWords())),

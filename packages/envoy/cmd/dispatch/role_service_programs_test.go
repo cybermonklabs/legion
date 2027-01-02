@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
@@ -52,16 +47,13 @@ type rolePrograms struct {
 	admin    *natsgo.Conn
 	connect  roleservicetest.Connect
 	answers  *testnats.Proxy
-	claims   *roleresolutiontest.Registry
+	claim    func(session, role string) error
 	database *store.Store
 	dispatch *dispatchProcess
 	issues   int
-
-	mu    sync.Mutex
-	asked []string
 }
 
-func startRolePrograms(t *testing.T, side roleservicetest.Side, sessionDelivery string) *rolePrograms {
+func startRolePrograms(t *testing.T, side roleservicetest.Side) *rolePrograms {
 	t.Helper()
 	accounts, issued := map[string]string{}, time.Now().Truncate(time.Second)
 	tokenOf := func(account string) string {
@@ -84,7 +76,11 @@ func startRolePrograms(t *testing.T, side roleservicetest.Side, sessionDelivery 
 	p := &rolePrograms{admin: hub.Admin(t), connect: hub.Admin, answers: testnats.StartProxy(t, hub.URL()), database: storetest.Open(t)}
 	provisionHub(t, p.admin)
 	roleservicetest.Provision(t, p.connect, side)
-	p.claims = roleresolutiontest.OpenRoleRegistry(t, p.admin)
+	registry := listenertest.OpenRoleRegistry(t, p.admin)
+	p.claim = func(session, role string) error {
+		_, _, err := registry.SetRole(session, servingMachine, role, false)
+		return err
+	}
 
 	host, ports, err := testport.LoopbackPorts(1)
 	if err != nil {
@@ -104,37 +100,18 @@ func startRolePrograms(t *testing.T, side roleservicetest.Side, sessionDelivery 
 		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + listenerToken},
 	})
 	awaitReady(t, "the listener", listener.Process, listener.URL)
-	if sessionDelivery == sessionDeliveryEnvoy {
-		beside := listenertest.Start(t, listenertest.Options{
-			NATSURL: hub.URL(), MachineID: servedMachine, Token: listenerKey, Unprovisioned: true,
-			Env: []string{
-				natscred.ServiceTokenFileEnvVar + "=" + besideToken, bus.NoSessionConsumerGrantEnvVar + "=true", "ENVOY_DISPATCH_ENDPOINTS=on",
-			},
-		})
-		awaitReady(t, "the listener beside Dispatch", beside.Process, beside.URL)
-	}
-	target, err := url.Parse(listener.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	noRoles := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/roles/") {
-			p.mu.Lock()
-			p.asked = append(p.asked, r.Method+" "+r.URL.Path)
-			p.mu.Unlock()
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		forward.ServeHTTP(w, r)
-	}))
-	t.Cleanup(noRoles.Close)
+	beside := listenertest.Start(t, listenertest.Options{
+		NATSURL: hub.URL(), MachineID: servedMachine, Token: listenerKey, Unprovisioned: true,
+		Env: []string{
+			natscred.ServiceTokenFileEnvVar + "=" + besideToken, bus.NoSessionConsumerGrantEnvVar + "=true", "ENVOY_DISPATCH_ENDPOINTS=on",
+		},
+	})
+	awaitReady(t, "the listener beside Dispatch", beside.Process, beside.URL)
 
 	p.dispatch = startDispatchProcessWith(t, databaseURLOf(t, p.database), dispatchOptions{
 		NATSURL: hub.URL(), SkipProvision: true,
 		Env: map[string]string{
-			natscred.ServiceTokenFileEnvVar: dispatchToken, "ENVOY_URL": noRoles.URL, "ENVOY_ACCOUNT_TOKEN_FILE": writeFile(t, "listener-token", listenerKey),
-			sessionDeliverySetting: sessionDelivery, machineIDSetting: servedMachine,
+			natscred.ServiceTokenFileEnvVar: dispatchToken, machineIDSetting: servedMachine,
 		},
 	})
 	t.Cleanup(func() {
@@ -206,7 +183,7 @@ func (p *rolePrograms) take(t *testing.T, session, process, role string) uint64 
 
 func (p *rolePrograms) hold(t *testing.T, session, role string) {
 	t.Helper()
-	if _, _, err := p.claims.SetRole(session, servingMachine, role, false); err != nil {
+	if err := p.claim(session, role); err != nil {
 		t.Fatalf("claim %s for %s at the listener: %v", role, session, err)
 	}
 }
@@ -304,13 +281,4 @@ func (p *rolePrograms) rolesOfAgents(t *testing.T) map[string][]string {
 		held[agent.SessionID] = slices.Sorted(slices.Values(agent.Roles))
 	}
 	return held
-}
-
-func (p *rolePrograms) requireNoRoleRequest(t *testing.T) {
-	t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.asked) != 0 {
-		t.Errorf("Dispatch asked the listener about roles: %q", p.asked)
-	}
 }
