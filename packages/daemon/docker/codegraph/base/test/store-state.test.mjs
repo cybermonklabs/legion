@@ -115,3 +115,38 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
     await locker.ended;
   }
 });
+
+test("a base directory whose entry cannot be read counts, makes the census partial, and gc removes it", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  fakeBase(store, gen(1), 1, 3 * MiB);
+  const broken = path.join(basesPath(store), gen(1));
+  fs.writeFileSync(path.join(broken, "entry.json"), "{");
+  const brokenBytes = storeBytes(broken);
+  assert.ok(brokenBytes > 3 * MiB, "CONTROL: the broken directory holds its database");
+  const census = run(["store-state", "--json"], e);
+  assert.equal(census.code, 1, census.stdout);
+  assert.equal(census.json.state, "partial", "a directory it could not read is no clean census");
+  assert.deepEqual(
+    census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+    [[REPO, ID, "unreadable-base"]]
+  );
+  const [r] = census.json.repositories;
+  assert.equal(
+    r.bytes,
+    storeBytes(store),
+    "every byte in the store counts, the broken directory's too"
+  );
+  assert.deepEqual(r.unreadable, { count: 1, bytes: brokenBytes });
+  const gc = run(["gc"], e);
+  assert.equal(gc.code, 0, `${gc.stdout}${gc.stderr}`);
+  assert.ok(
+    !fs.existsSync(broken),
+    "gc removes a base directory that no hold covers and no entry names"
+  );
+  assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
+  const after = run(["store-state", "--json"], e);
+  assert.equal(after.code, 0, after.stdout);
+  assert.equal(after.json.state, "ok");
+});

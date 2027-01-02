@@ -97,6 +97,30 @@ export function storedBases(repoDir) {
   return bases;
 }
 
+// The entries of a repository's bases directory that are no base: no readable entry.json, or no database. A base comes
+// into place whole (prepare renames its staging directory after it writes and syncs entry.json), so such an entry is
+// damage, never a base being written.
+function unreadableEntries(repoDir, bases) {
+  const dir = basesDir(repoDir);
+  const valid = new Set(bases.map((b) => b.generation));
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {}
+  return names
+    .filter((name) => !name.startsWith(".") && !valid.has(name))
+    .map((name) => ({ name, dir: path.join(dir, name) }));
+}
+
+function entryBytes(entry) {
+  try {
+    const stat = fs.lstatSync(entry);
+    return stat.isDirectory() ? treeBytes(entry) : stat.isFile() ? stat.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // The order of bases and candidates, newest first: by run sequence, then by creation.
 export function newerFirst(a, b) {
   return (
@@ -224,12 +248,13 @@ function stagingOf(repoDir) {
 }
 
 // The store of one repository over all engines: its bases with their bytes, raw size, reads, withdrawal and whether
-// each is the newest of its engine that is not withdrawn; its staging directories; the bytes they count against the
-// limit; the largest raw base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks
-// (R20). A base's reads: heldByCommand, a running command's hold; readByRecord(repoDir, base), a shared-page checkout
-// index that reads it through a reader record (PR C; none here). held, either read, is what R5 and its v46 exception
-// test. counted: spec v48 R19 counts a base that only reader records read as part of those checkout indexes, not
-// toward the store limit, also when it is its engine's newest base; bytes sums the counted bases and the staging.
+// each is the newest of its engine that is not withdrawn; the entries of its bases directories that are no base
+// (unreadable, with their bytes); its staging directories; the bytes they count against the limit; the largest raw
+// base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks (R20). A base's reads:
+// heldByCommand, a running command's hold; readByRecord(repoDir, base), a shared-page checkout index that reads it
+// through a reader record (PR C; none here). held, either read, is what R5 and its v46 exception test. counted: spec
+// v48 R19 counts a base that only reader records read as part of those checkout indexes, not toward the store limit,
+// also when it is its engine's newest base; bytes sums the counted bases, the unreadable entries and the staging.
 export function repositoryState(
   root,
   repo,
@@ -238,6 +263,7 @@ export function repositoryState(
 ) {
   const bases = [];
   const staging = [];
+  const unreadable = [];
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
     if (!isDir(repoDir)) continue;
@@ -270,6 +296,14 @@ export function repositoryState(
         counted: !(byRecord && !heldByCommand),
       });
     }
+    for (const u of unreadableEntries(repoDir, mine))
+      unreadable.push({
+        ...u,
+        engineHash,
+        repoDir,
+        bytes: entryBytes(u.dir),
+        held: isHeld(holdPath(repoDir, u.name)),
+      });
     for (const s of stagingOf(repoDir)) {
       // A download counts its reservation until its base is in place, then the base counts.
       const done = isDir(path.join(basesDir(repoDir), s.generation));
@@ -279,9 +313,10 @@ export function repositoryState(
   }
   const bytes =
     bases.filter((b) => b.counted).reduce((sum, b) => sum + b.bytes, 0) +
+    unreadable.reduce((sum, u) => sum + u.bytes, 0) +
     staging.reduce((sum, s) => sum + s.counted, 0);
   const largestRaw = bases.reduce((max, b) => Math.max(max, b.raw, b.entry?.raw?.size ?? 0), 0);
-  return { bases, staging, bytes, largestRaw, limitBytes: 2 * largestRaw };
+  return { bases, unreadable, staging, bytes, largestRaw, limitBytes: 2 * largestRaw };
 }
 
 function notWithdrawn() {
@@ -314,6 +349,14 @@ export function collectLocked(
     removeTree(base.dir);
     fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
     deleted.push({ engineHash: base.engineHash, generation: base.generation, bytes: base.bytes });
+  }
+  // An entry of a bases directory that is no base (unreadable), which no hold covers.
+  let unreadableDeleted = 0;
+  for (const u of state.unreadable) {
+    if (u.held) continue;
+    removeTree(u.dir);
+    fs.rmSync(holdPath(u.repoDir, u.name), { force: true });
+    unreadableDeleted++;
   }
   let stagingDeleted = 0;
   let stagingKept = 0;
@@ -376,6 +419,7 @@ export function collectLocked(
     kept,
     stagingDeleted,
     stagingKept,
+    unreadableDeleted,
     bytes: after.bytes,
     limitBytes: after.limitBytes,
   };
@@ -396,8 +440,9 @@ export async function collectRepository(
 }
 
 // The census of the store at root (c-r19 after the rollout): for each repository, read under its store lock, the bytes
-// that count toward R19's limit, the limit, and each base's engine, generation, newest, reads and counted. state is "ok",
-// "partial" (a repository could not be read; it is in failed), "empty" (a store with no repository) or "no-store".
+// that count toward R19's limit, the limit, each base's engine, generation, newest, reads and counted, and the count and
+// bytes of its entries that are no base. state is "ok", "partial" (a repository could not be read, or holds an entry
+// that is no base; it is in failed), "empty" (a store with no repository) or "no-store".
 export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
   if (!isDir(root)) return { state: "no-store", store: root, repositories: [], failed: [] };
   const repositories = [];
@@ -432,7 +477,12 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
           live: x.live,
           countedBytes: x.counted,
         })),
+        unreadable: {
+          count: s.unreadable.length,
+          bytes: s.unreadable.reduce((sum, u) => sum + u.bytes, 0),
+        },
       });
+      if (s.unreadable.length > 0) failed.push({ repo, repositoryId, error: "unreadable-base" });
     } catch (error) {
       failed.push({ repo, repositoryId, error: errorReason(error) });
     }
