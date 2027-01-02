@@ -91,6 +91,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             'reads_dispatch_graph': False, 'macros_changed': macro, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
+            'typecheck_lists': ({}, {}, {}),
             'added_graph_tests': set(),
         }
         tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}

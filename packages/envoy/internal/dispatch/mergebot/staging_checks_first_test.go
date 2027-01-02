@@ -54,11 +54,12 @@ func TestMergeBotListedChecksDecideBeforeTheWorkflowRun(t *testing.T) {
 	})
 }
 
-// A push whose run the bot bound, and whose runs GitHub then cannot list, waits for the start
-// grace (StagingRunGrace) and both waits for a check (CheckWait) from its push, as a push whose run
-// it never saw. Then the run has no result, and the bot tests the same commit again, naming the
-// listed check it waited for.
-func TestStagingAnUnreadableBoundRunHasNoResultAfterBothWaits(t *testing.T) {
+// A push whose run the bot bound, and whose runs GitHub then cannot list, is a started run whose
+// reads fail: it does not end when the start grace and both waits for a check end, as a push whose
+// run the bot never saw does, but waits for its test limit, 6 hours 30 minutes after its send. Then
+// the run is lost with no result (UnendedRunWork), and the bot tests the same commit again
+// (TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit).
+func TestStagingAnUnreadableBoundRunWaitsForItsTestLimit(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}})
@@ -67,33 +68,30 @@ func TestStagingAnUnreadableBoundRunHasNoResultAfterBothWaits(t *testing.T) {
 		t.Fatalf("staging = %+v; want a bound run that runs", s)
 	}
 	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
-	age := func(minutes int) {
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-make_interval(mins => $2) where staging=$1`, s.ID, minutes); err != nil {
-			t.Fatal(err)
+	for _, minutes := range []int{31, 6*60 + 29} {
+		sentAgo(t, r, s, minutes)
+		if got := r.steps(t, 2); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Cancels) != 0 {
+			t.Fatalf("staging = %+v; want the push to wait %d minutes after its send, before its test limit", got, minutes)
 		}
 	}
-	age(29)
-	if got := r.steps(t, 2); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Cancels) != 0 {
-		t.Fatalf("staging = %+v; want the push to wait within the grace and both waits", got)
-	}
-	age(31)
+	sentAgo(t, r, s, 6*60+31)
 	got := r.steps(t, 1)
-	if got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel || got.Cancels[mergebot.CIOKCheck] != 1 {
-		t.Fatalf("staging = %+v; want no result naming %s, and the same commit tested again", got, mergebot.CIOKCheck)
+	if got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel || got.Cancels[mergebot.UnendedRunWork] != 1 {
+		t.Fatalf("staging = %+v; want the run lost at its test limit as %q, and the same commit tested again", got, mergebot.UnendedRunWork)
 	}
 }
 
 // A later push tests the same commit again, whose checks still hold the earlier push's ends: a
 // check run that completed before the push was sent is not the push's, so the earlier push's
 // failure neither fails nor holds the later push. A failure that ends after the send decides it,
-// also while its run still runs. A listed check that the later push never gets has no result when
-// its run reaches its limit (StagingRunLimit), or both waits (CheckWait) after the run completed.
+// also while its run still runs. A listed check that the later push never gets has no result at
+// the push's test limit while its run runs, or both waits (CheckWait) after the run completed.
 func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 	t.Parallel()
 	// laterPush fails ci-ok on the first push's run beside a cancelled job, which explains the
 	// failure and restarts the staging (spec R3), and binds the second push's run while it runs.
 	// The commit still holds the first run's failed ci-ok, which completed before the second push,
-	// also where a case puts that send 6 hours back.
+	// also where a case puts that send 6 hours 31 minutes back.
 	laterPush := func(t *testing.T) *stagingRig {
 		t.Helper()
 		r := newStagingRig(t)
@@ -136,7 +134,7 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 	t.Run("a_check_the_push_never_gets_has_no_result_at_the_run_limit", func(t *testing.T) {
 		t.Parallel()
 		r := laterPush(t)
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '6 hours 1 minute' where n=2`); err != nil {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '6 hours 31 minutes' where n=2`); err != nil {
 			t.Fatal(err)
 		}
 		s := r.steps(t, 1)
@@ -357,8 +355,8 @@ func (actionsRunsRefused) ActionsRunsOfChecks(context.Context, string, string, [
 }
 
 // A failure whose evidence the bot cannot read falls to the push's deadlines: without a run on the
-// push's ref, the start grace; with a run that still runs, its limit (StagingRunLimit). Then the run
-// has no result, and the bot tests the same commit again.
+// push's ref, the start grace; with a run that still runs, its test limit, where the pass whose read
+// fails loses the run (UnendedRunWork). Then the bot tests the same commit again.
 func TestStagingAnUnreadableFailureEvidenceEndsAtTheDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("no_run_on_the_ref", func(t *testing.T) {
@@ -389,11 +387,78 @@ func TestStagingAnUnreadableFailureEvidenceEndsAtTheDeadline(t *testing.T) {
 		if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 			t.Fatalf("staging = %+v; want the running push to wait for its failure evidence", s)
 		}
-		sentAgo(t, r, s, 6*60+1)
-		if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["the push run's failure evidence could not be read"] != 1 {
-			t.Fatalf("staging = %+v; want no result at the run limit", s)
+		sentAgo(t, r, s, 6*60+29)
+		if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+			t.Fatalf("staging = %+v; want the running push to wait before its test limit", s)
+		}
+		sentAgo(t, r, s, 6*60+31)
+		if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels[mergebot.UnendedRunWork] != 1 {
+			t.Fatalf("staging = %+v; want the run lost at its test limit as %q", s, mergebot.UnendedRunWork)
 		}
 	})
+}
+
+// A push whose run has not completed at its test limit, 6 hours 30 minutes after its send, ends
+// there whether the bot's reads answer or not. Where they answer, the listed checks decide: a
+// listed check that still runs has no result, named as the lost work, and a failed status fails
+// the group though the Actions evidence of its other failed check cannot be read. Where the read of
+// the run fails, the pass fails, and the run is lost as UnendedRunWork. Each waits 6 hours 29
+// minutes after the send.
+func TestStagingARunNotCompleteAtItsTestLimit(t *testing.T) {
+	t.Parallel()
+	failed := mergewindow.CommitStatus{Context: verdictStatus.Context, State: "failure"}
+	for _, row := range []struct {
+		name   string
+		title  string
+		status mergewindow.CommitStatus
+		// unread refuses the run's listing; evidence refuses the Actions runs behind failed checks.
+		unread, evidence bool
+		red              bool
+		lost             string
+	}{
+		{name: "a_listed_check_that_runs_has_no_result", status: verdictStatus, lost: "pr-title"},
+		{name: "a_failed_status_fails_without_the_actions_evidence", title: "success", status: failed, evidence: true, red: true},
+		{name: "control_a_read_that_fails_loses_the_run", status: verdictStatus, unread: true, lost: mergebot.UnendedRunWork},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 100001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+				{Name: "report", HeadSHA: "sha", Status: "in_progress"}}
+			ciOK := "success"
+			if row.red {
+				ciOK = "failure"
+				r.g.jobs[100][0].Conclusion, r.g.jobs[100][0].Steps, r.g.jobs[100][0].FailedSteps = "failure", 1, 1
+			}
+			r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, ciOK), check(2, "pr-title", actionsApp, row.title)}, row.status)
+			var reads mergebot.StagingReads = r.g
+			if row.evidence {
+				reads = actionsRunsRefused{StagingReads: r.g}
+			}
+			r.b.StagingGitHub = reads
+			s := r.steps(t, 2)
+			if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("staging = %+v; want one push whose bound run runs", s)
+			}
+			if row.unread {
+				r.b.StagingGitHub = &unreadableRunListing{StagingReads: reads, listingErr: errors.New("listing unavailable")}
+			}
+			sentAgo(t, r, s, 6*60+29)
+			if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+				t.Fatalf("staging = %+v; want the push to wait before its test limit", s)
+			}
+			sentAgo(t, r, s, 6*60+31)
+			s = r.steps(t, 1)
+			if row.red {
+				requireRed(t, s)
+				return
+			}
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[row.lost] != 1 {
+				t.Fatalf("staging = %+v; want no result naming %q at the test limit, and the same commit tested again", s, row.lost)
+			}
+		})
+	}
 }
 
 // The second wait for a check doubles the setting, so a setting whose double overflows is refused.

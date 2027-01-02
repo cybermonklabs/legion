@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -496,6 +497,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+		if backend == runtime.BackendClaude {
+			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+		}
 		var found string
 		if r.sessionInDatabase(backend) {
 			found, err = r.resumedRow(ctx, spec)

@@ -19,7 +19,7 @@ import {
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
-import type { FilterChip } from "../../components/filter-chips";
+import type { RemoveField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
   armHandOff,
@@ -215,8 +215,8 @@ function FailedRead({
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
  * (`IssueTableStatus`: the counts and the status bar, one height whatever they count, which
  * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
- * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
- * table showing only some rows among them - columns and view), Feedback (the line that says how a
+ * (`IssueTableToolbar`: search, the Filter panel, whose rows hold the flags and the narrowing of a
+ * table showing only some rows, columns and view), Feedback (the line that says how a
  * table action went, and an interrupted action's Finish and Dismiss), Table (the rows, in their
  * own box that scrolls sideways with its key columns pinned at the left, the data-table exception
  * of the Layout rule in `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are
@@ -397,8 +397,8 @@ export function IssuesTable({
   const firstPress = useReadPress(false, () =>
     Promise.all([issues.refetch(), userState.refetch()])
   );
-  // The issues an address names with `only=`, which the table shows alone until its chip is
-  // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
+  // The issues an address names with `only=`, which the table shows alone until its Filter row
+  // is removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
   const items = useMemo(
@@ -411,31 +411,24 @@ export function IssuesTable({
       ),
     [allItems, flags.needsYou, flags.unread, picked, userState.data]
   );
-  // What the table is narrowed to, and the way back to every row: removing the chip clears
-  // `only=` and leaves every other control where the reader set it. It is a chip of the control
-  // row, beside the flags' and the columns', drawn by the same `filterChips` and named as they
-  // are, `Remove Showing: <title> filter`, and its removal leaves a history entry, so Back gives
-  // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
-  // state, so the chip counts what it shows only once the rows the table waits on are in: not
-  // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for, or the whole read of a listing read in pages, are still out, where it would
-  // count rows the table has not read. Until then it names its narrowing alone.
   const counted =
     loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
-  const pickedChip: FilterChip | undefined =
+  const pickedField: RemoveField | undefined =
     picked === null
       ? undefined
       : {
-          key: "only",
-          label: `Showing: ${picked.label}`,
-          text: counted
-            ? `Showing: ${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
-            : undefined,
-          remove: () =>
+          id: "only",
+          kind: "remove",
+          label: "Showing",
+          name: `Remove Showing: ${picked.label} filter`,
+          onRemove: () =>
             navigate(
               addressPath(address.pathname, clearPicked(copyAddress(address.search)), address.hash),
               { replace: false }
             ),
+          value: counted
+            ? `${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
+            : picked.label,
         };
 
   const columns = useIssueTableColumns(
@@ -774,7 +767,7 @@ export function IssuesTable({
 
         <IssueTableToolbar
           address={{ sorting: defaultSorting, stateKey, view: issuesView }}
-          selection={pickedChip}
+          selection={pickedField}
           table={table}
           unclaimedUnchecked={
             wantsFree && registry.isError

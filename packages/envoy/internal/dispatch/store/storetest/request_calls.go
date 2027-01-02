@@ -914,7 +914,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, catalogueUnseenProject, catalogueSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
-			`insert into public.session_owners (session_id, login) values ('cat-older', 'a')`,
+			`insert into public.session_owners (session_id, login) values ('cat-older', 'a'), ('cat-shared', 'a'), ('cat-shared', 'b'), ('cat-listed', 'a')`,
+			`insert into public.agent_sessions (id, person, target_project_keys) values
+				('cat-older', 'a', '{CAT}'), ('cat-shared', 'a', '{CAT}'), ('cat-listed', 'a', '{CATUNSEEN}') on conflict do nothing`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites,
 		},
@@ -923,6 +925,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select public.session_content_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-session', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-older', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-shared', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-listed', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
 	"session_title_readable": {

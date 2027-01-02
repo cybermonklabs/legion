@@ -20,8 +20,6 @@ import (
 const (
 	SessionUseTimeout  = time.Second
 	SessionUseSettings = `set local lock_timeout = '200ms'`
-	sessionTieRetry    = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
-		where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
 )
 
 type missedRecord struct{ what, reason string }
@@ -74,7 +72,7 @@ func WriteSessionTie(ctx context.Context, pool *store.Pool, settings, session, p
 		return false, err
 	}
 	if wirekit.UnderTransactionBound(ctx) {
-		if _, err := tx.Exec(ctx, sessionTieRetry); err != nil {
+		if _, err := tx.Exec(ctx, store.LimitLockWaitSQL); err != nil {
 			return false, err
 		}
 	}

@@ -32,6 +32,7 @@ import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
@@ -1418,8 +1419,7 @@ test("Name this version opened before the panels' script has come leaves with it
     await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
     await panels.asked;
     await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await page.getByRole("button", { name: "Name version" }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Name this version" });
