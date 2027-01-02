@@ -166,6 +166,9 @@ func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 		// both. With no follower to write, the retry stores no record the delivery lacked: the
 		// receipt each attempt stores does not make the line stored.
 		{"raw ack lost without session followers", copyAckRawTopic, 0, false, "duplicate", false},
+		// The first receipt's acknowledgement is lost before the copy is published, so the delivery is
+		// answered 503 and stores no copy. Main stores no receipt before the copy and could answer 200
+		// here; the redelivery this answer can cost is a named limit of INFRA-3663 (#13897).
 		{"dispatch receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored", false},
 		// With the copy and the session receipt retained, the reference is the one record the retry
 		// stores, so its own result makes the line stored.
@@ -177,9 +180,22 @@ func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 			cutCICopyAck(t, lines, row)
 		})
 	}
+	// Main's arm whose Dispatch receipt acknowledgement is lost after the copy: here the receipt of the
+	// accepted copy, the second on the Dispatch receipt subject. The copy is retained, as on main, and
+	// the retry stores it no more.
+	t.Run("accepted copy's receipt ack lost", func(t *testing.T) {
+		cutCICopyAckAfter(t, lines, ciCopyAckRecovery{"accepted copy's receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored", false}, 1)
+	})
 }
 
 func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecovery) {
+	t.Helper()
+	cutCICopyAckAfter(t, lines, row, 0)
+}
+
+// cutCICopyAckAfter withholds the broker's reply to the publish on row's subject that follows the first
+// skip of them.
+func cutCICopyAckAfter(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecovery, skip int) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	rig := newCILaneRigOn(t, url, nil)
@@ -219,7 +235,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	delivery, body := uuid.NewString(), githubFixtureBody(t, "recorded/check_run-created.json")
-	held := hold.Hold(row.subject)
+	held := hold.HoldAfter(row.subject, skip)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	before := len(lines.Entries(t))
 	go func() {
@@ -241,7 +257,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	// The receipt is stored before the copy, so an attempt whose receipt acknowledgement is lost
 	// stores no copy, and the first retry stores it.
 	wantCopies := 1
-	if row.subject == copyAckDispatchReceiptTopic {
+	if row.subject == copyAckDispatchReceiptTopic && skip == 0 {
 		wantCopies = 0
 	}
 	if len(copies) != wantCopies || (wantCopies == 1 && copies[0].Subject != copyAckRawTopic) {
@@ -249,10 +265,10 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	}
 	if row.subject == copyAckDispatchReceiptTopic || row.sessionReceiptRetained {
 		receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-		if len(receipts) != 1 || receipts[0].Subject != copyAckDispatchReceiptTopic {
-			t.Fatalf("without the acknowledgement want one retained Dispatch receipt, got %v", receipts)
+		if len(receipts) != 1+skip || receipts[skip].Subject != copyAckDispatchReceiptTopic {
+			t.Fatalf("without the acknowledgement want %d retained Dispatch receipts, got %v", 1+skip, receipts)
 		}
-		receipt := envelopeOf(t, receipts[0])
+		receipt := envelopeOf(t, receipts[skip])
 		receipt.Topic = copyRetryReceiptTopic
 		if _, err := rig.client.PublishStoredEachWithin(t.Context(), receipt, bus.Stream, ciWebhookStoreKey("s", receipt.DedupeKey), nil); err != nil {
 			t.Fatalf("retain the session receipt before recovering its reference: %v", err)
@@ -267,7 +283,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	histogramBefore := registry.Text(copyBytesMetric)
 	initialReceipts := 1
-	if row.subject == copyAckReferenceTopic || row.subject == copyRetryReceiptTopic {
+	if row.subject == copyAckReferenceTopic || row.subject == copyRetryReceiptTopic || skip > 0 {
 		initialReceipts = 2
 	}
 	for attempt, want := range []string{row.result, "duplicate"} {
