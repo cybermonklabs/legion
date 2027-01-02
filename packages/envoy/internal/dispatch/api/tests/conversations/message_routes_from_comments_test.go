@@ -1385,8 +1385,8 @@ func postNamed(answer any, id string) map[string]any {
 	return nil
 }
 
-// TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced: GET /api/v1/comments/{id}
-// and GET /api/v1/messages/{id} on a direct post of S, each read with ?session= naming the session
+// TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced: GET /api/v1/comments/{id},
+// GET /api/v1/messages/{id} and GET /api/v2/comments/{id} on a direct post of S, each read with ?session= naming the session
 // the listener confirms as S's successor, answer the post with replaced_session S, so a controller
 // that took S's conversation over reads whose post it is; T is refused 403 THREAD_FORBIDDEN with
 // none of the post's text. Production change that fails it: the comment read naming no
@@ -1396,7 +1396,7 @@ func TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced(t *testi
 	rig := newMessageRouteRig(t)
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}})
 	post := rig.directPostTo(t, releaseOnePost, apitest.DirectSession)
-	for _, route := range []string{"/api/v1/comments/", "/api/v1/messages/"} {
+	for _, route := range []string{"/api/v1/comments/", "/api/v1/messages/", "/api/v2/comments/"} {
 		read := apitest.BearerRequest(t, rig.Handler, http.MethodGet, route+post.id+"?session="+apitest.SuccessorSession, nil)
 		if read.Code != http.StatusOK {
 			t.Fatalf("the successor's read at %s: status=%d body=%s, want 200", route, read.Code, read.Body.String())

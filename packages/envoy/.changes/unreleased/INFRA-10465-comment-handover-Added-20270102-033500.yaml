@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/comments/{id}` tells a session which took over a role that a comment for that role went
+  to the session before it. The session names itself in `session` and the try in `delivery_target` and
+  `delivery_attempt`, and the answer then holds `replaced_session`, as
+  `GET /api/v1/comments/{id}` gives it with `delivery_session`. Until the try is settled and the
+  listener confirms the handover, the read is `503 ENVOY_UNAVAILABLE`.
+  A session that took over a direct conversation gets it with `session` alone.
+time: 2027-01-02T03:35:00Z
+custom:
+  Issue: INFRA-10465
