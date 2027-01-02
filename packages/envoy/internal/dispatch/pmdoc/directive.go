@@ -274,8 +274,8 @@ func directiveName(name string) bool {
 	return true
 }
 
-func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
-	for index := range lines.Len() {
+func paragraphDirectiveReason(lines *gmtext.Segments, from int, source []byte, firstLine int) (string, bool) {
+	for index := from; index < lines.Len(); index++ {
 		segment := lines.At(index)
 		start := segment.Start
 		if index > 0 {

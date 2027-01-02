@@ -1,11 +1,20 @@
 import type { defaultHandlers, Handle, State } from "mdast-util-to-markdown";
 import { autolinkHandlers } from "./autolink-address.js";
 import { codeSpanHandlers } from "./code-span-breaks.js";
-import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neighbours.js";
+import {
+  codedNeighbourHandlers,
+  withCodedNeighboursSettled,
+  withEdgesHeld,
+} from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { blankBeforeClosingFenceJoin, nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { footnoteHandlers, noteFootnoteReferences } from "./footnote-writer.js";
+import {
+  footnoteHandlers,
+  noteFootnoteReferences,
+  noteFootnotesThatSpaceItems,
+  withFootnoteListsOpened,
+} from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { tableHandlers } from "./table-writer.js";
@@ -17,9 +26,11 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
 type Attention = "strong" | "emphasis";
 
 const plainText: Handle = (node, _parent, state, info) =>
-  /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
-    ? node.value
-    : state.safe(node.value, info);
+  withEdgesHeld(
+    /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
+      ? node.value
+      : state.safe(node.value, info)
+  );
 
 function plainAttention(construct: Attention, width: number): Handle {
   const markerOf = (node: { marker?: string }) => node.marker || "*";
@@ -85,9 +96,13 @@ function plainWhereItReadsRight(handle: Handle): Handle {
 
 export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
-    const document = withoutEmptyTexts(node);
+    const document = withFootnoteListsOpened(withoutEmptyTexts(node), state);
+    const { bulletLastUsed } = state;
     noteFootnoteReferences(document, state);
     noteFootnotes(document, state, info);
+    noteFootnotesThatSpaceItems(document, (part) => write(part, parent, state, info));
+    state.bulletLastUsed = bulletLastUsed;
+    forgetWrittenHtml(state);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }

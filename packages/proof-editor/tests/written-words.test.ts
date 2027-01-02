@@ -58,12 +58,19 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^N&amp;c]: a\n\nb [^n&amp;c]",
     "[^n@o.p]: a\n\nb [^n@o.p]",
     "[^n&amp;copy;]: a",
+    "[^p:/&amp;copy;]: a\n\nb [^P:/&amp;Copy;]",
     "- [^m]: a\n\n> [^k]: b\n\n[^n&#32;o]: a\n\nb [^n&#32;o]",
   ],
   "reference-before-colon": [
     "[^b]\\: words\n\n[^b]: a",
     "a\\\n[^b]\\: words\n\n[^b]: a",
     "- [^b]\\: words\n\n[^b]: a",
+    "[^b]\\:words **c**\n\n[^b]: a",
+    "[^b]\\:words\n\n[^b]: a",
+    "a\\\n[^b]\\:words\n\n[^b]: a",
+    "> - [^b]\\:words\n\n[^b]: a",
+    "[^b]\\:https://c.test\n\n[^b]: a",
+    "[^b]\\:`c`\n\n[^b]: a",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -90,6 +97,11 @@ const TEXTS: Record<string, readonly string[]> = {
     "1. a | b\n   \\--- | -\n   | - | - |",
   ],
   "footnote-body-line": [
+    "- [^a]:\n      - b\n\n      > c",
+    "> - [^a]:\n>       - b\n>\n>       c",
+    "- a\n  - [^a]:\n        - ***\n\n        b",
+    "- a\n  [^b]: - [^a]:\n            c",
+    "[^b]: - [^a]:\n          c",
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
     "- [^a]:\n      - b",
@@ -112,11 +124,18 @@ test("a text that reads back already keeps its bytes", async () => {
     "* a\n  | - | - |\n  | - | - |\n",
     "* [x] [^b]: words\n\n[^b]: a\n",
     "a [^b]: words\n\n[^b]: a\n",
+    "a [^P:/]\n\n[^p:/]: b\n",
+    "| [^HTTPS://a] |\n| ------------ |\n\n[^https://a]: b\n",
+    "a [^&ß]\n\n[^&ss]: b\n",
     "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
     "* a | b\n  |   |   |\n  | - | - |\n  | x | y |\n",
     "* a\n  * [^x]: [^y]: b\n\n            c\n",
     "* a\n  > q\n  [^a]: *\n        ***\n",
     "* a\n  * b\n  [^a]: -\n        ***\n",
+    "* [^f]: * x\n\n      y\n",
+    "* a\n  * [^f]: * x\n\n        y\n",
+    "* a\n  * [^f]: * x\n\n        # y\n",
+    "* a\n  * [^f]: [^g]: * x\n\n            y\n",
   ]) {
     const doc = engine.parseMarkdown(text);
     await expectReadsBack(doc);
@@ -218,6 +237,31 @@ for (const { name, table, reads } of WIDE_TABLES) {
     await expectReadsBack(table, reads);
   });
 }
+
+test("wide-cell: a cell over 11,000 rows leaves each cell in its column", async () => {
+  const rows = (text: string) => Array.from({ length: 11_000 }, () => [text, "c2"]);
+  const [, ...below] = rows("").map(([, second]) => [second]);
+  const table = tableOf(["A", "B"], [{ text: "c1", rowspan: 11_000 }, "c2"], ...below);
+  const [, ...read] = rows("");
+  expect(engine.serializeMarkdown(table)).toBe(
+    engine.serializeMarkdown(tableOf(["A", "B"], ["c1", "c2"], ...read))
+  );
+});
+
+test("wide-cell: the tables of one document grow by at most 10,000 cells in all", async () => {
+  const { schema } = engine;
+  const rows = Array.from({ length: 8 }, (_, index) => [`c${index}`]);
+  const table = (end: Cell) => tableOf(["A"], ...rows, [end]).child(0);
+  const wide = Array.from({ length: 4 }, () => table({ text: "end", colspan: 1000 }));
+  const filled = table("end");
+  const written = engine.serializeMarkdown(schema.node("doc", null, wide));
+  const grown = engine.serializeMarkdown(schema.node("doc", null, wide.slice(0, 1)));
+  const plain = engine.serializeMarkdown(schema.node("doc", null, [filled]));
+  expect(grown.length).toBeGreaterThan(plain.length + 9_000);
+  expect(written).toBe([grown, plain, plain, plain].join("\n"));
+  expect(engine.serializeMarkdown(schema.node("doc", null, wide))).toBe(written);
+  expect(await writtenByThePage(schema.node("doc", null, wide))).toBe(written);
+});
 
 test("wide-cell: a wide cell adds at most 10,000 cells to its table", async () => {
   const rows = Array.from({ length: 400 }, (_, index) => [`c${index}`]);

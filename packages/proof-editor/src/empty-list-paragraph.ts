@@ -124,16 +124,28 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
   };
 }
 
+type Item = Extract<Parameters<Join>[2], { type: "listItem" }>;
+
+export function opensWithSecondBlock({ checked, children }: Item): boolean {
+  const [first, second] = children;
+  return (
+    typeof checked !== "boolean" &&
+    first?.type === "paragraph" &&
+    !first.children?.length &&
+    second !== undefined &&
+    second.type !== "paragraph"
+  );
+}
+
 function cannotInterruptParagraph(list: List): boolean {
   if (list.ordered && (list.start ?? 1) !== 1) return true;
   const first = list.children.at(0);
   const opening = first?.children.at(0);
-  if (opening === undefined) return true;
+  if (first === undefined || opening === undefined) return true;
   if (opening.type === "list") return cannotInterruptParagraph(opening);
   if (opening.type !== "paragraph" || opening.children?.length) return false;
-  const next = first?.children.at(1);
-  if (next === undefined || next.type === "list") return true;
-  return next.type !== "paragraph" && typeof first?.checked !== "boolean";
+  const next = first.children.at(1);
+  return next === undefined || next.type === "list" || opensWithSecondBlock(first);
 }
 
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {

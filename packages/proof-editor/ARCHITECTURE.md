@@ -66,7 +66,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
   The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
-  A character that the writer codes is coded whole, never one of its two units (`src/coded-neighbours.ts`).
+  A character that the writer codes is coded whole, never one of its two units, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
 
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
@@ -74,10 +74,14 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A reader matches the references of a footnote with its definition by the characters that spell the name in the Markdown, before it decodes them.
   So the writer spells one name in one way wherever it stands (`src/footnote-writer.ts`).
 
+- A footnote that is the only block of a list item, and whose text starts on the line below its name, makes that item spaced when it is read.
+  The writer starts the text there only for a spaced item that the reader would else take as one without space (`noteFootnotesThatSpaceItems` in `src/footnote-writer.ts`).
+
 - A Markdown table has no cell over several columns or rows.
   The writer puts an empty cell in each place that such a cell covers, so each cell after it stays under its own heading (`src/covered-cells.ts`).
-  It counts at most 1,000 columns for one cell, as the Go writer does (`maxColspan` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
-  A table that would grow by more than 10,000 cells is written without them, because such a text holds the page for seconds.
+  It counts at most 1,000 columns for one cell and 100,000 covered cells for one document, as the Go writer does (`maxColspan` and `maxSpanCells` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
+  The tables of one document grow by at most 10,000 cells in all, because a longer text holds the page for seconds.
+  A table past one of these limits is written without the empty cells.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
