@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -125,8 +124,14 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 		select (select m.key from matched m limit 1), false where not exists (select 1 from page)
 	)`, order, param(), param())
 	}
+	changed := listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, apiissues.ListingClosedAskedAtCut)
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, apiissues.ListingClosedAskedAtCut) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	filterTerms := reads.filterTerms + `, ` + changed + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter)
+	if childSeen != "" {
+		reads = listingReadsAtCutLimited
+		filterTerms = changed + `, ` + inheritedFilterTermsAtCut(rows, projectFilter)
+	}
+	return `with recursive ` + filterTerms + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -135,10 +140,20 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 		from ` + listed + ` cross join lateral (select one.* from issues one where one.key = ` + listed + `.key offset 0) i
 	), subjects as (
 		select key from built
-	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `
+	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `, open_asks_at_cut as materialized (
+		` + asof.OpenAsksOfIssues(`select key from subjects`, cut) + `
+	), progress_at_cut as materialized (
+		select named.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from (
+			` + asof.IssuesNamingParents(`select key from subjects`, cut) + `
+		) named
+		cross join lateral (select c.status from issues c where c.key = named.candidate_key and c.parent_key = named.parent_key` + childSeen + ` offset 0) c
+		group by named.parent_key
+	)
 	select ` + total + IssueSummaryColumns(issuekit.IssueAdvancesColumns, reads.values) + `
 	from built i
-	` + issueSummaryJoins(reads.values, issuekit.IssueProgressLateralOf(true, childSeen), IssueMovedJoin) + `
+	` + issueSummaryJoins(reads.values, `left join open_asks_at_cut open_asks on open_asks.issue_key = i.key`,
+		`left join progress_at_cut progress on progress.parent_key = i.key`, IssueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -167,6 +182,26 @@ var listingReadsAtCut = listingReads{
 	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
 		refs.IssuePriorityTermsOn(listingChainAtCut),
 	values: listingValuesWalked,
+}
+
+var listingReadsAtCutLimited = listingReads{
+	advancesTerms: inheritedValuesTerm("subject_values", `select array_agg(s.key) as keys from subjects s`) + `, advances as (
+		select issue_key, ids, revision, inherited from subject_values
+	)`,
+	walk: listingReadsAtCut.walk,
+	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, priority_resolved as (
+		select issue_key as key, priority, priority_source as source from subject_values
+	)`,
+	values: listingValuesWalked,
+}
+
+func inheritedValuesTerm(term, asked string) string {
+	return term + ` as materialized (
+		select inherited.*
+		from (` + asked + `) asked
+		cross join lateral dispatch_issue_inherited_values(asked.keys, ` + store.CutArgument + `) inherited
+		where asked.keys is not null
+	)`
 }
 
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
@@ -264,6 +299,23 @@ func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
 	)`
 }
 
+func inheritedFilterTermsAtCut(rows, projectFilter string) string {
+	return inheritedValuesTerm("filter_values", `
+			select array_agg(i.key) as keys from `+rows+` i
+			where (cardinality($7::smallint[]) > 0 or $8::boolean or cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+			  and `+projectFilter+` and `+issueListOpenFilterAtCut) + `, priority_inherited as (
+		select issue_key as key, priority from filter_values where priority is not null
+	), priority_none as (
+		select issue_key as key from filter_values where $8::boolean and priority is null
+	), advancing as (
+		select issue_key as key, (ids || inherited) && $11::text[] as named
+		from filter_values where not $15::boolean and (ids || inherited) <> '{}'
+	), advances_originating as (
+		select issue_key as key, origins && $11::text[] as named
+		from filter_values where $15::boolean and origins <> '{}'
+	)`
+}
+
 const issueSummaryPrimaryArtifactJoin = `left join lateral (
 		select a.id::text as id
 		from artifacts a
@@ -271,8 +323,9 @@ const issueSummaryPrimaryArtifactJoin = `left join lateral (
 		limit 1
 	) spec on true`
 
-func issueSummaryJoins(values ListingValues, progress, moved string) string {
+func issueSummaryJoins(values ListingValues, openAsks, progress, moved string) string {
 	return issueSubjectsJoins + `
+	` + openAsks + `
 	` + progress + `
 	` + IssueListAdvancesJoin + `
 	` + values.Joins + `
@@ -285,12 +338,7 @@ var issueSubjectsJoins = `left join (
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	` + issueSummaryPrimaryArtifactJoin + `
-	left join lateral (
-		select count(*) as total
-		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.issue_key = i.key and a.row_open
-	) open_asks on true`
+	` + issueSummaryPrimaryArtifactJoin
 
 //carry:part issue_list.go
 

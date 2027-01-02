@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues`, which pages of the web app read, answers a limited member with the issues of the projects that name them, as `GET /api/v2/issues` does. They get no strategic priority (`advances`), and a filter by one answers as for one that nobody made. An inherited priority from P0 to P3 stays, without its source where they don't see it.
+  The list is read on the server's request pool, where the row policies hold the read while row security is on or a member is limited. What the caller sees is read in the same transaction as the issues.
+  While row security is off and nobody is limited, no answer changes for a full member. Otherwise, in a list at a past time, `updated_at`, `last_seq` and the filter `updated_since` go by the events that the reader sees.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10018
