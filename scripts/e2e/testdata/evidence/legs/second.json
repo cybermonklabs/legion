@@ -13,10 +13,26 @@
   "image_digest": "sha256:0123456789abcdef",
   "go": "go1.26.0",
   "bazel": "9.0.0",
-  "run": {"id": 1, "job": 3, "attempt": 1},
+  "run": {
+    "id": 1,
+    "job": 3,
+    "attempt": 1
+  },
   "cases": [
-    {"name": "TestSecond", "role": "treatment", "fault_id": "-", "terminal": "pass"},
-    {"name": "TestSecond/checks", "role": "treatment", "fault_id": "-", "terminal": "pass"}
+    {
+      "name": "TestSecond",
+      "role": "treatment",
+      "fault_id": "-",
+      "terminal": "pass",
+      "target": "./second"
+    },
+    {
+      "name": "TestSecond/checks",
+      "role": "treatment",
+      "fault_id": "-",
+      "terminal": "pass",
+      "target": "./second"
+    }
   ],
   "faults": [],
   "log_ref": "logs/second",
