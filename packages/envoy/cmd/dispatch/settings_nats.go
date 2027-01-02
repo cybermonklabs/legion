@@ -77,13 +77,13 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" The role service takes no dot in it, so an unset id or one with a dot then refuses startup, `config check` and `migrate`." +
 				" `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "` holds the id to the same rule, and takes its answers under `_INBOX_envoy.dispatch.<machine id>.endpoints` and `.publisher`."},
 		{Name: roleDeliverySetting, Default: "`" + deliveryListener + "`", Required: "no",
-			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
+			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own, which a process that runs `api` without `worker` opens too. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
 				" At `service` a message that the role service does not take waits and is tried again; it never goes to the listener instead. " +
 				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
 				"Any other value refuses startup, `config check` and `migrate`."},
 		{Name: sessionDeliverySetting, Default: "`" + deliveryListener + "`", Required: "no",
 			Description: "How Dispatch reads sessions and their follows, and sends each message to one session: `listener` through the Envoy listener's routes, or `envoy` through Envoy's public interfaces: the presence records, the endpoints for Dispatch that a listener serves at `ENVOY_DISPATCH_ENDPOINTS=on`, and the notification stream." +
-				" `envoy` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`. A process that runs `api` or `worker` then opens two more NATS connections, and at `" + roleDeliverySetting + "=" + roleDeliveryService + "` one that runs `api` without `worker` opens the role service's connection too." +
+				" `envoy` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`. A process that runs `api` or `worker` then opens two more NATS connections." +
 				" What such a process may not do yet stands in `missing` of `/readyz` as `session_endpoint_replies` or `session_presence`, and Dispatch logs `dispatch: NATS access is missing` at ERROR with that name." +
 				" There, a session reads live until 5 minutes after its last record and gone after 1 hour, whatever `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` say." +
 				" Any other value refuses startup, `config check` and `migrate`."},

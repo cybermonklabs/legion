@@ -5589,7 +5589,7 @@ The outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that 
 If the outbox read the listener's role bucket instead, it would find no holder of a role that the role service serves: the copy of a comment for the issue's claimant would not wait for the mention of a role that the same session holds, and the session would get the comment twice.
 Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
-The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.
+The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none; `HolderClient` takes them from the listener's entry for the session, whichever process holds the lease.
 Only the attempt keeps them, since its line hides them from a reader who may not see the session: the comment about the post names no session.
 
 The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.

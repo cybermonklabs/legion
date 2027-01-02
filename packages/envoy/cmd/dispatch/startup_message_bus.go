@@ -131,9 +131,6 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		state.natsAccess = append(state.natsAccess, natsAccess{name: roleServiceReplies, right: client})
 		sender, holders := dispatchenvoy.NewRoleClients(boot.RoleCaller, client, clk, logger)
 		state.roleHolders = holders
-		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.HolderClient{Client: client, Holders: holders}
-		}
 		if runner.allows(jobOutboxPublisher) {
 			state.roleSender = sender
 		}
@@ -153,6 +150,10 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
 			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
+		}
+	} else if holders := state.roleHolders; holders != nil {
+		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.HolderClient{Client: client, Holders: holders}
 		}
 	}
 	if access := state.natsAccess; len(access) > 0 {
