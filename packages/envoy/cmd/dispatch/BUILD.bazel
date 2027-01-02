@@ -2414,7 +2414,10 @@ _TWOBUILD_SAME_DEDICATED = [
 ]
 
 # keep
-_TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
+_TWOBUILD_DOCUMENTS = [
+    "TestThePreviousBuildReadsAndEditsThisBuildsDocuments",
+    "TestTwoBuildsReadAndEditEachOthersDocuments",
+]
 
 # keep
 dispatch_build_test(
@@ -2430,7 +2433,7 @@ dispatch_build_test(
                 "release-comparison",
                 "x86_64",
             ],
-            "test": _TWOBUILD_DOCUMENTS,
+            "tests": _TWOBUILD_DOCUMENTS,
         },
     },
     builds = {
@@ -2654,7 +2657,7 @@ dispatch_build_test(
                 "resources:memory:3700",
                 "x86_64",
             ],
-            "test": _TWOBUILD_DOCUMENTS,
+            "tests": _TWOBUILD_DOCUMENTS,
         },
     },
     builds = {

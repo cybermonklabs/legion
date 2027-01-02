@@ -181,8 +181,8 @@ def dispatch_build_test(
         scenario that runs against no server, such as one that runs a listener build alone.
       tags: the target's tags.
       tools: runtime tools that with-tools.sh readies before the runner.
-      apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
-        under this scenario, by the target's name: a dict of the test, the variables of builds
+      apart: for a scenario with a tag, each target of its own that runs some of the tag's tests
+        under this scenario, by the target's name: a dict of the tests, the variables of builds
         and declare it reads (reads), and the target's case_caps and tags. The target holds only
         those variables, and takes every other argument from this scenario, less args,
         shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
@@ -196,16 +196,16 @@ def dispatch_build_test(
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
     for target, given in apart.items():
-        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
-        if unknown or "test" not in given or "reads" not in given:
-            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "tests"]]
+        if unknown or not given.get("tests") or "reads" not in given:
+            fail("%s: apart gives %s a dict of its tests, reads, case_caps and tags, not %r" % (name, target, given))
         unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
         if unread:
             fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
     refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
     if apart and refused:
         fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
-    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
+    own_args = (["-test.skip", anchored([test for given in apart.values() for test in given["tests"]])] if apart else []) + list(args)
     _scenario(
         name = name,
         inner = inner,
@@ -247,7 +247,7 @@ def dispatch_build_test(
             inner = inner,
             builds = {variable: build for variable, build in builds.items() if variable in given["reads"]},
             base = base,
-            test = given["test"],
+            test = "(%s)" % "|".join(given["tests"]),
             deadline = deadline,
             data = data,
             declare = {variable: file for variable, file in declare.items() if variable in given["reads"]},
@@ -275,7 +275,8 @@ def _scenario(
         tags = [],
         tools = [],
         **kwargs):
-    """One scenario target, as dispatch_build_test documents its arguments."""
+    """One scenario target, as dispatch_build_test documents its arguments. test may also be several
+    tests as (TestA|TestB): the check then wants each of them to pass."""
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
