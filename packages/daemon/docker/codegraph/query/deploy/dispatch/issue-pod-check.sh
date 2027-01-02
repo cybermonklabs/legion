@@ -13,7 +13,8 @@
 # a 403 with this pod's own, a 200 to a request of the pod's own arm that carried no bearer token) or an answer that
 # requested another commit than the ref's head as GitHub gave it just before and just after the call (or, at an exact
 # ref, that names another commit); else INCONCLUSIVE (exit 3) when an arm ended with no result (it timed out while
-# preparing, or while the ref's head moved during each call) or the check could not run. Exit 2: a bad argument.
+# preparing, or while the ref's head moved during each call), the harness declared no arm (or its arms row is not two
+# lists of arm names), or the check could not run. Exit 2: a bad argument.
 #
 #   bash issue-pod-check.sh [minutes] [issue key]
 #
@@ -107,16 +108,21 @@ export function classify(row, ownReadsAgentInfra) {
   return { kind: 'pass' };
 }
 
-// The verdict line from every row of the output: each arm the harness listed (its "arms" row), by all its call rows.
+// The verdict line from every row of the output: each arm the harness listed (its "arms" row: two lists of arm names,
+// own and none, that name at least one arm between them), by all its call rows.
 export function verdict(rows) {
   const listed = rows.find((r) => r.check === 'arms');
   const ls = rows.find((r) => r.check === 'own-credential-ls-remote');
   const end = rows.find((r) => r.check === 'end');
   const reasons = [];
+  const names = (v) => Array.isArray(v) && v.every((k) => typeof k === 'string' && k !== '');
+  const valid = !!listed && names(listed.own) && names(listed.none);
   if (!listed) reasons.push('the harness listed no arms');
+  else if (!valid) reasons.push('the arms row is not two lists of arm names');
+  else if (listed.own.length + listed.none.length === 0) reasons.push('the arms row names no arms');
   if (!end) reasons.push('the output has no end row');
   else if (end.harnessExit !== 0) reasons.push(`the harness exited ${end.harnessExit}`);
-  const keys = listed ? [...listed.own.map((k) => `own:${k}`), ...listed.none.map((k) => `none:${k}`)] : [];
+  const keys = valid ? [...listed.own.map((k) => `own:${k}`), ...listed.none.map((k) => `none:${k}`)] : [];
   const calls = rows.filter((r) => r.check === 'call');
   const arms = keys.map((key) => {
     const seen = calls.filter((r) => `${r.identity}:${r.label}/${r.action}` === key).map((r) => classify(r, ls ? ls.exit === 0 : undefined));

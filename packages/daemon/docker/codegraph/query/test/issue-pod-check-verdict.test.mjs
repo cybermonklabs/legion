@@ -2,9 +2,10 @@
 // with a verdict line, FAIL (exit 1) for a no-credential 200, an own-credential 403, an own-credential 200 to a request
 // with no bearer token, an answer that requested another commit than the ref's head or an answer of another commit than
 // the exact ref's head, INCONCLUSIVE (exit 3) for an arm that timed out while preparing or while its head moved during
-// each call, and PASS (exit 0) only when every arm passed. Its embedded TypeScript harness normally runs with bun; here
-// a fake bun runs it with node (which strips the types) and a clock 60 times faster, and fake git, curl, hostname, node
-// and gcc stand in for the issue pod's (test/issue-pod-fakes/). No network beyond loopback.
+// each call, and PASS (exit 0) only when every arm passed (and some arm was declared). Its embedded TypeScript harness
+// normally runs with bun; here a fake bun runs it with node (which strips the types) and a clock 60 times faster, and
+// fake git, curl, hostname, node and gcc stand in for the issue pod's (test/issue-pod-fakes/). No network beyond
+// loopback.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -449,7 +450,8 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
   });
 });
 
-// The script's own verdict.mjs (its heredoc), run by node over rows, for the cases a fake service does not reach.
+// The script's own verdict.mjs (its heredoc), run by node over rows, for the cases a fake service does not reach;
+// resolves its exit status, its verdict line (null when it printed none) and its stderr.
 const VERDICT_DIR = tmpdir("cgq-issue-pod-verdict.");
 function runVerdict(rows) {
   const file = path.join(VERDICT_DIR, "verdict.mjs");
@@ -465,7 +467,11 @@ function runVerdict(rows) {
     `${rows.map((r) => JSON.stringify(r)).join("\n")}\nnot json\n`
   );
   const r = spawnSync(process.execPath, [file, path.join(out, "out.txt")], { encoding: "utf8" });
-  return { status: r.status, verdict: JSON.parse(r.stdout) };
+  let verdict = null;
+  try {
+    verdict = JSON.parse(r.stdout);
+  } catch {}
+  return { status: r.status, verdict, stderr: r.stderr };
 }
 
 // One call row as the harness writes it; at the ref, GitHub gave the same head before and after the call.
@@ -561,5 +567,23 @@ test("verdict.mjs: an own-credential 200 with no bearer token and a default-ref 
   for (const [name, rows, expected] of cases) {
     const r = runVerdict(rows);
     assert.deepEqual([r.status, r.verdict.verdict], expected, name);
+  }
+});
+
+// F08: a run that declares no arm evaluates no call, so it cannot pass; nor can an arms row of another shape.
+test("verdict.mjs: an arms row that names no arm, or is not two lists of arm names, is INCONCLUSIVE", () => {
+  const withArms = (own, none) =>
+    GOOD_ROWS.filter((r) => r.check !== "call").map((r) =>
+      r.check === "arms" ? { check: "arms", own, none } : r
+    );
+  const cases = [
+    ["an empty arm list and a successful end row", withArms([], [])],
+    ["own is not a list", withArms("legion-default/search", [])],
+    ["none holds a number", withArms(["legion-default/search"], [7])],
+  ];
+  for (const [name, rows] of cases) {
+    const r = runVerdict(rows);
+    assert.deepEqual([r.status, r.verdict?.verdict], [3, "INCONCLUSIVE"], `${name}: ${r.stderr}`);
+    assert.match(r.verdict.reasons.join("; "), /arms/, name);
   }
 });
