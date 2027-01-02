@@ -393,7 +393,7 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // the warm-up alone, and the test fails where a connection of those pools is new or replaced after
 // it, as a timed read could then be the first of its statements on its connection.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
-	control := os.Getenv(speedControlEnv) == "1"
+	control := true
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
 	s := prepareRunServer(t, runSeed{issues: 6000, targets: runBoundsPlaces, spec: 1_000_000, comments: 1000, roster: 15})
 	fixed := "/api/v2/issues/" + s.memory.issue
