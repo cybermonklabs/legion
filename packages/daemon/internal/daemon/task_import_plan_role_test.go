@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,110 +23,172 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const (
+	importedRolePlan     = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcb"
+	importedRoleArtifact = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcc"
+	importedRolePrompt   = "# Prober\n\nProbe the change as the registered plan asks."
+	importedRoleModel    = "registered-model"
+)
+
 func TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered(t *testing.T) {
 	t.Parallel()
-	const (
-		importID  = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fab"
-		planID    = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcb"
-		art       = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcc"
-		attemptID = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcd"
-		team      = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fce"
-		prompt    = "# Prober\n\nProbe the change as the registered plan asks."
-		model     = "registered-model"
-		recorded  = "recorded-model"
-	)
-	pool := isolatedOutboxPool(t)
-	ctx := t.Context()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
-			values ($1, 'LEGION', $1, 'Converted prober', 'step', 2, 'step', 'A', 1)`, custodyTestIssue); err != nil {
-			return err
-		}
-		if err := putLegacyPlan(ctx, tx, record.PlanVersion{Issue: custodyTestIssue, Generation: 2, Version: 3,
-			Source: record.PlanSourceOwner, ArtifactID: art, GivenAt: time.Now().UTC()}, nil, nil); err != nil {
-			return err
-		}
-		if err := record.NewStore().PutPlanRoles(ctx, tx, custodyTestIssue, 2, 3, []record.PlanRole{{Issue: custodyTestIssue,
-			Generation: 2, PlanVersion: 3, Role: "prober", Type: stepplan.TypeTesting, Model: model, Prompt: prompt}}); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
-			values ($1, 'LEGION', $2::text::uuid, 2, '[{"id":"check","generation":2}]', '{}',
-			jsonb_build_object('import_id', $2::text, 'plan', jsonb_build_object(
-				'id', $3::text, 'generation', 2, 'source', 'owner', 'artifact_id', $4::text, 'version', 3,
-				'tasks', '[{"id":"check","role":"prober","type":"testing","needs":[]}]'::jsonb),
-				'attempts', jsonb_build_array(jsonb_build_object('id', $5::text, 'team_run', $6::text,
-					'task', 'check', 'current', true, 'plan_version', 3, 'role', 'prober', 'type', 'testing'))),
-			jsonb_build_object('import_id', $2::text, 'plan_id', $3::text), now())`, custodyTestIssue, importID, planID, art, attemptID, team)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var served dispatch.WorkflowSnapshot
-	var serveMu sync.Mutex
-	booted := bootRuntimeOn(t, pool, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/issues/"+custodyTestIssue+"/workflow" {
-			if !servedBootCall(t, w, r, "CAPTURE") {
-				http.Error(w, "unexpected read", http.StatusNotFound)
-			}
-			return
-		}
-		serveMu.Lock()
-		body := served
-		serveMu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(body); err != nil {
-			t.Error(err)
-		}
-	})
+	const recorded = "recorded-model"
 	for _, tc := range []struct {
-		name, role, typ, recordedModel string
-		wantModel                      string
+		name, role, typ, recordedModel, wantModel string
+		version                                   int
+		fresh                                     bool
 	}{
-		{name: "the registered role", role: "prober", typ: "testing", wantModel: model},
-		{name: "the attempt's recorded model", role: "prober", typ: "testing", recordedModel: recorded, wantModel: recorded},
-		{name: "a type the plan did not register", role: "prober", typ: "review"},
-		{name: "a role the plan did not register", role: "ghost", typ: "testing"},
+		{name: "the registered role", role: "prober", typ: "testing", version: 3, wantModel: importedRoleModel},
+		{name: "the attempt's recorded model", role: "prober", typ: "testing", version: 3, recordedModel: recorded, wantModel: recorded},
+		{name: "a type no registered plan version defines", role: "prober", typ: "review", version: 3},
+		{name: "a role no registered plan version defines", role: "ghost", typ: "testing", version: 3},
+		{name: "a later edit that drops the role", role: "prober", typ: "testing", version: 4, fresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			converted := dispatch.WorkflowTask{ID: "check", Role: tc.role, Type: tc.typ, Model: tc.recordedModel}
-			serveMu.Lock()
-			served = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{
-				ID: planID, Generation: 2, Source: "owner", ArtifactID: new(art), Version: new(3),
-				Tasks: []dispatch.WorkflowTask{{ID: "check", Role: tc.role, Type: tc.typ}},
-			}, Attempts: []dispatch.WorkflowAttempt{{ID: attemptID, PlanID: planID, PlanVersion: 3, Task: "check", TeamProject: "LEGION",
-				TeamRun: team, Current: true, Definition: converted}}}
-			serveMu.Unlock()
+			t.Parallel()
+			const (
+				importID = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fab"
+				original = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcd"
+				fresh    = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fcf"
+				team     = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fce"
+			)
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			heldRole, heldType := tc.role, tc.typ
+			if tc.fresh {
+				heldRole, heldType = "prober", "testing"
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, 'LEGION', $1, 'Converted prober', 'step', 2, 'step', 'A', 1)`, custodyTestIssue); err != nil {
+					return err
+				}
+				if err := putLegacyPlan(ctx, tx, record.PlanVersion{Issue: custodyTestIssue, Generation: 2, Version: 3,
+					Source: record.PlanSourceOwner, ArtifactID: importedRoleArtifact, GivenAt: time.Now().UTC()}, nil, nil); err != nil {
+					return err
+				}
+				if err := record.NewStore().PutPlanRoles(ctx, tx, custodyTestIssue, 2, 3, []record.PlanRole{{Issue: custodyTestIssue, Generation: 2,
+					PlanVersion: 3, Role: "prober", Type: stepplan.TypeTesting, Model: importedRoleModel, Prompt: importedRolePrompt}}); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+					values ($1, 'LEGION', $2::text::uuid, 2, '[{"id":"check","generation":2}]', '{}',
+					jsonb_build_object('import_id', $2::text, 'plan', jsonb_build_object(
+						'id', $3::text, 'generation', 2, 'source', 'owner', 'artifact_id', $4::text, 'version', 3,
+						'tasks', '[{"id":"check","role":"prober","type":"testing","needs":[]}]'::jsonb),
+						'attempts', jsonb_build_array(jsonb_build_object('id', $5::text, 'team_run', $6::text,
+							'task', 'check', 'current', true, 'plan_version', 3, 'role', $7::text, 'type', $8::text))),
+					jsonb_build_object('import_id', $2::text, 'plan_id', $3::text), now())`,
+					custodyTestIssue, importID, importedRolePlan, importedRoleArtifact, original, team, heldRole, heldType)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			saved := func() string {
+				t.Helper()
+				var row string
+				if err := pool.QueryRow(ctx, `select concat_ws(' | ', i.import_id::text, i.payload::text, i.receipt::text, i.imported_at::text,
+					(select count(*) from issue_plans p where p.issue = i.issue), (select count(*) from plan_roles r where r.issue = i.issue))
+					from task_workflow_imports i where i.issue = $1`, custodyTestIssue).Scan(&row); err != nil {
+					t.Fatal(err)
+				}
+				return row
+			}
+			before := saved()
+
+			attempt, version := original, tc.version
+			plan := &dispatch.WorkflowPlan{ID: importedRolePlan, Generation: 2, Source: "owner", ArtifactID: new(importedRoleArtifact),
+				Version: new(version), Tasks: []dispatch.WorkflowTask{{ID: "check", Role: tc.role, Type: tc.typ}}}
+			if tc.fresh {
+				attempt, plan.TextEditBaseVersion = fresh, new(3)
+			}
+			served := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Plan: plan,
+				Attempts: []dispatch.WorkflowAttempt{{ID: attempt, PlanID: importedRolePlan, PlanVersion: version, Task: "check", TaskKey: "check",
+					TeamProject: "LEGION", TeamRun: team, Current: true,
+					Definition: dispatch.WorkflowTask{ID: "check", Role: tc.role, Type: tc.typ, Model: tc.recordedModel}}}}
+			var unexpected []string
+			var mu sync.Mutex
+			booted := bootRuntimeOn(t, pool, importedRoleBoard(t, served, func(call string) {
+				mu.Lock()
+				defer mu.Unlock()
+				unexpected = append(unexpected, call)
+			}))
 			read, err := booted.dispatch.(dispatch.TaskWorkflowClient).WorkflowSnapshot(ctx, custodyTestIssue)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(read.Attempts) != 1 || read.Plan == nil || len(read.Plan.Tasks) != 1 || read.Plan.Tasks[0].RolePrompt != nil {
-				t.Fatalf("the workflow read changed the plan or lost the attempt: %+v", read)
+			if read.Plan == nil || len(read.Plan.Tasks) != 1 || read.Plan.Tasks[0].RolePrompt != nil || len(read.Attempts) != 1 ||
+				read.Attempts[0].ID != attempt || read.Attempts[0].Definition.Role != tc.role || read.Attempts[0].Definition.Type != tc.typ {
+				t.Fatalf("the workflow read changed the plan or the attempt's role or type: %+v", read)
 			}
-			launched := startImportedTask(t, read.Attempts[0].Definition)
+			restored := read.Attempts[0].Definition.RolePrompt
+
+			launched := launchImportedAttempt(t, pool, read)
+			mu.Lock()
+			calls := slices.Clone(unexpected)
+			mu.Unlock()
+			if len(calls) != 0 {
+				t.Fatalf("reading the converted task called Dispatch beyond its workflow and plan document: %q", calls)
+			}
+			if after := saved(); after != before {
+				t.Fatalf("reading and starting the converted task changed the saved import or the registered plan:\nbefore %s\nafter  %s", before, after)
+			}
+			if strings.Contains(before, "role_prompt") || strings.Contains(before, "Probe the change") {
+				t.Fatalf("the saved import holds a role prompt: %s", before)
+			}
+
 			if tc.wantModel == "" {
-				if launched.spawns != 0 || !strings.Contains(launched.failure, `task role "`+tc.role+`" is undefined for `+custodyTestIssue) {
-					t.Fatalf("the role no registered plan defines started %d processes and failed %q, error %v; want no start and a refusal naming the undefined role",
-						launched.spawns, launched.failure, launched.err)
+				if restored != nil || launched.spawns != 0 || !strings.Contains(launched.failure, `task role "`+tc.role+`" is undefined for `+custodyTestIssue) {
+					t.Fatalf("the role no registered plan version defines was given prompt %v, started %d processes and failed %q, error %v; want no prompt, no start and a refusal naming the undefined role",
+						restored, launched.spawns, launched.failure, launched.err)
 				}
 				return
 			}
+			if restored == nil || *restored != importedRolePrompt {
+				t.Fatalf("the workflow read gave the converted %s the prompt %v, want the registered prompt %q", tc.role, restored, importedRolePrompt)
+			}
 			spec := launched.spec
-			if launched.err != nil || launched.spawns != 1 || spec.Role != claim.Role(tc.role) || spec.RoleType != "testing" || !spec.PlanRole ||
-				spec.Model != tc.wantModel || !strings.Contains(launched.prompt, prompt) {
-				t.Fatalf("the imported %s started %d processes as %s on %q with role type %q, a plan role %t, prompt %q, refusal %q, error %v; want one as %s on %q with role type testing and the registered prompt",
-					tc.role, launched.spawns, spec.Role, spec.Model, spec.RoleType, spec.PlanRole, launched.prompt, launched.failure, launched.err, tc.role, tc.wantModel)
+			if launched.err != nil || launched.spawns != 1 || spec.Role != claim.Role(tc.role) || !spec.PlanRole || spec.Model != tc.wantModel ||
+				!strings.Contains(launched.prompt, importedRolePrompt) {
+				t.Fatalf("the converted %s started %d processes as %s on %q, a plan role %t, refusal %q, error %v, prompt %q; want one plan role %s on %q with the registered prompt",
+					tc.role, launched.spawns, spec.Role, spec.Model, spec.PlanRole, launched.failure, launched.err, launched.prompt, tc.role, tc.wantModel)
 			}
 		})
 	}
-	after, err := store.ReadTaskWorkflowImport(ctx, pool, custodyTestIssue)
-	if err != nil || !after.Imported || !strings.Contains(string(after.Payload), importID) || strings.Contains(string(after.Payload), prompt) {
-		t.Fatalf("the saved import changed on read or holds the role prompt: imported %t, %v", after.Imported, err)
+}
+
+func importedRoleBoard(t *testing.T, workflow dispatch.WorkflowSnapshot, unexpected func(string)) http.HandlerFunc {
+	const artifactPath = "/api/v2/artifacts/" + importedRoleArtifact
+	registered := ":::plan_role{#prober type=\"testing\" model=\"" + importedRoleModel + "\"}\n" + importedRolePrompt + "\n:::"
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		switch r.URL.Path {
+		case "/api/v2/issues/" + custodyTestIssue + "/workflow":
+			body = workflow
+		case artifactPath:
+			body = map[string]string{"issue_key": custodyTestIssue}
+		case artifactPath + "/versions/3":
+			body = map[string]any{"number": 3, "markdown": registered, "blocks": []map[string]any{{
+				"id": "prober", "type": "plan_role", "from": 0, "to": len(registered),
+				"attributes": []map[string]string{{"name": "type", "value": "testing"}, {"name": "model", "value": importedRoleModel}},
+			}}}
+		case artifactPath + "/versions/4":
+			body = map[string]any{"number": 4, "markdown": "The edit keeps the task and drops its role.", "blocks": []map[string]any{}}
+		default:
+			if !servedBootCall(t, w, r, "CAPTURE") {
+				unexpected(r.Method + " " + r.URL.Path)
+				http.Error(w, "unexpected call", http.StatusNotFound)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
-type importedTaskStart struct {
+type importedAttemptStart struct {
 	spawns  int
 	spec    runtime.SpawnSpec
 	prompt  string
@@ -134,11 +196,10 @@ type importedTaskStart struct {
 	err     error
 }
 
-func startImportedTask(t *testing.T, definition dispatch.WorkflowTask) importedTaskStart {
+func launchImportedAttempt(t *testing.T, pool *store.Pool, read dispatch.WorkflowSnapshot) importedAttemptStart {
 	t.Helper()
-	const attempt = "5d6e93af-ed3a-4cb9-b80c-cd6cc4706fd0"
 	ctx := t.Context()
-	st := taskCustodyTestStore(t)
+	st := openOutboxStore(t, pool)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
@@ -150,7 +211,7 @@ func startImportedTask(t *testing.T, definition dispatch.WorkflowTask) importedT
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer,
-		models: []string{"registered-model", "recorded-model"},
+		models: []string{importedRoleModel, "recorded-model"},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
@@ -158,33 +219,37 @@ func startImportedTask(t *testing.T, definition dispatch.WorkflowTask) importedT
 	client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
 	w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "check", 5)
+	attempt := read.Attempts[0]
+	take, err := st.ReserveTaskTake(ctx, read.Issue, attempt.TaskKey, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+	if err := st.RecordTaskTake(ctx, take, attempt.ID); err != nil {
 		t.Fatal(err)
 	}
-	slot := dispatch.WorkflowTaskSlot{Key: "check", TeamRun: take.TeamRun, Attempt: attempt, LaunchReady: true, ReadinessRevision: 6}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Tasks: []dispatch.WorkflowTaskSlot{slot},
-		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: "check", TeamRun: take.TeamRun, Definition: definition, Current: true}}}
-	client.snapshots = map[string]dispatch.WorkflowSnapshot{custodyTestIssue: snapshot}
-	var started importedTaskStart
+	attempt.TeamRun = take.TeamRun
+	slot := dispatch.WorkflowTaskSlot{Key: attempt.TaskKey, TeamRun: take.TeamRun, Attempt: attempt.ID, LaunchReady: true, ReadinessRevision: 6}
+	snapshot := read
+	snapshot.Attempts, snapshot.Tasks = []dispatch.WorkflowAttempt{attempt}, []dispatch.WorkflowTaskSlot{slot}
+	client.snapshots = map[string]dispatch.WorkflowSnapshot{read.Issue: snapshot}
+	var started importedAttemptStart
 	started.err = w.launchSelectedTask(ctx, snapshot, slot)
 	spawned := r.rt.CallsOf("Spawn")
 	started.spawns = len(spawned)
 	if len(spawned) > 0 {
 		started.spec = spawned[0].Spec
-		for _, path := range started.spec.Prompt.RolePromptPaths {
-			if text, err := os.ReadFile(path); err == nil {
-				started.prompt += string(text)
-			}
-		}
+		started.prompt = composedPrompt(t, started.spec)
 	}
-	if launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "check", attempt); err == nil && found {
-		if held, found, err := st.ReadClaim(ctx, launch.Claim); err == nil && found && held.State == supervise.StateExhausted {
-			started.failure = held.Failure
-		}
+	launch, found, err := st.LatestTaskLaunch(ctx, read.Issue, attempt.TaskKey, attempt.ID)
+	if err != nil || !found {
+		t.Fatalf("read the launch of %s: found %t, %v", attempt.ID, found, err)
+	}
+	held, found, err := st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the claim of %s: found %t, %v", attempt.ID, found, err)
+	}
+	if held.State == supervise.StateExhausted {
+		started.failure = held.Failure
 	}
 	return started
 }
