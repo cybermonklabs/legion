@@ -12,8 +12,10 @@ import {
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { useItemPress } from "./second-press";
+import { useWriteSelection, useWrites } from "./useWrites";
 import { EVERY_WRITE } from "./write-groups";
-import { useWriteSelection, useWrites, type Write, type Writes } from "./write-store";
+import type { Write } from "./write-rows";
+import type { Writes } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 function keptWrites(rows: readonly Write[]): readonly Write[] {

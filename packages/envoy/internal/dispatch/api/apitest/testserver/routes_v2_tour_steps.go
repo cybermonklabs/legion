@@ -31,6 +31,15 @@ func stepsTourSteps() []TourStep {
 			Missing: []TourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/runs", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.WriteTwoTasks(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: TourPerson("alice")}
+			},
+			Missing: []TourMissing{issueMissing},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/steps", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

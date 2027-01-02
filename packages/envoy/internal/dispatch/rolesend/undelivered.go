@@ -37,7 +37,8 @@ const (
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
 // comment that Dispatch writes about it tells it. Whoever reads the comment's issue or document reads
-// the comment, so What, Role and Reason are each empty where they would tell of another project.
+// the comment, so What and Role are each empty where they would tell of another project, and Reason where it is
+// no sentence of Dispatch's own (Account.Own).
 type UndeliveredSend struct {
 	// What names what was sent, in Markdown: an event by its type and what it is about, a post by its
 	// reference. Where it is empty the comment tells of an event, and of nothing else that it knows.

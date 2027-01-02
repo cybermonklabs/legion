@@ -60,6 +60,7 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+	runner.planRole = planRoleOf(w.bootStore).withOpenPlans(w.bootStore)
 	// The workflow stamps a row's due time by the daemon's clock and the store by the database's, so a row is due once
 	// either clock has reached it.
 	runner.now = func() time.Time {
@@ -76,6 +77,7 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 		runner.readIssueAgain = w.readIssueAgain
 		runner.requestRoster = w.taskIssues.requestRoster
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
+		runner.wakeTaskSlot = w.wakeTaskSlotSoon
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	runner.requestClose, runner.closeState = w.requestClose, w.closeState
@@ -98,6 +100,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.reportSender = publisher.Send
+	w.outbox.readNoticeSession = publisher.ReadSessionRegistration
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
 	w.completeReport = api.NewReportCompleter(api.Options{

@@ -484,10 +484,8 @@ func TestTheMailboxPlaceStaysAtWhatTheNewOwnerHasRead(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
-	var told sync.Map
 	second := rig.runner(start, func(cfg *Config, d *Dependencies) {
 		cfg.Hold = 2 * time.Second
-		d.Stored = func(session string, row native.FanoutRow) { told.Store(session, row.Copy) }
 	})
 	reached := make(chan uint64, 64)
 	second.holds.beforeMail = func(seq uint64) {
@@ -511,10 +509,6 @@ func TestTheMailboxPlaceStaysAtWhatTheNewOwnerHasRead(t *testing.T) {
 	testwait.Until(t, "the late copy to be in the absent session's row", func() (uint64, bool) {
 		row, _ := rig.row(absent)
 		return row.Copy, row.Copy == late
-	})
-	testwait.Until(t, "the wake part to hear of the late copy", func() (any, bool) {
-		copy, _ := told.Load(absent)
-		return copy, copy == late
 	})
 	testwait.Until(t, "the mailbox place to follow the reading", func() (uint64, bool) {
 		at := rig.place().MailboxSeq

@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -92,7 +92,7 @@
+@@ -131,7 +131,7 @@
  
    def newest: int = if (now.epochs.length() == 0) 0 else now.epochs[now.epochs.length() - 1]
    /// The clock is above every epoch given so far, since each of them started at an earlier reading.

@@ -46,12 +46,12 @@ func TestEachRunOfADaemonsWriteChecksTheFenceBeforeItCommits(t *testing.T) {
 				requireFenceAnswer(t, "a leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, epoch)), fenceTestProject, epoch)
 			}
 			raise(2)
-			(*api.ServerWriteAttemptWaitForTest(rig.Served)) = func() time.Duration {
+			api.SetServerWriteAttemptWaitForTest(rig.Served, func() time.Duration {
 				if write.raised != 0 {
 					raise(write.raised)
 				}
 				return 0
-			}
+			})
 			request, before := rig.publishRequest(t, fenceTestProject, 2, session, key), rig.checkCounts(t)
 			attempts := testserver.MeetConflict(rig.Served, http.MethodPut+" "+request.URL.Path, 1, write.fault)
 			response := rig.Serve(request)
