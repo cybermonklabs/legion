@@ -76,7 +76,6 @@ func (p *Pacer) noteCapacityEvent(kind capacityEventKind) {
 	event := capacityEvent{kind: kind}
 	if kind != capacityEnded {
 		event.hold = *p.capacity.hold
-		event.hold.Cause = slices.Clone(event.hold.Cause)
 	}
 	p.capacity.events = append(p.capacity.events, event)
 }
