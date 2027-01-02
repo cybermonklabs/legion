@@ -2,7 +2,6 @@ package issuekit
 
 import (
 	"context"
-	"net/http"
 	"regexp"
 	"strings"
 
@@ -57,28 +56,25 @@ func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string)
 	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('issue-create-external:' || $1, 0)`, Arg: reference})
 }
 
-func (s *Server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
-	if err := ExternalProjectRefusal(r.Context(), s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+func (s *Server) existingExternalIssue(ctx context.Context, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) (CreatedIssue, error) {
+	if err := ExternalProjectRefusal(ctx, s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
+		return CreatedIssue{}, err
 	}
 	var opening *model.OpeningGitHubReference
 	if repository, number, explicitPull := external.opening(); repository != "" {
 		var err error
-		opening, err = legionkit.Of(s.Server).RetryOpeningImport(r.Context(), existingKey, repository, number, explicitPull)
+		opening, err = legionkit.Of(s.Server).RetryOpeningImport(ctx, existingKey, repository, number, explicitPull)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return CreatedIssue{}, err
 		}
 	}
-	s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor, opening)
+	return s.existingIssue(ctx, existingKey, input.Project, actor, opening)
 }
 
-func (s *Server) answerExternalCreateRace(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, actor model.Actor) {
-	existingKey, err := s.ResolveIssueRef(r.Context(), external.reference)
+func (s *Server) externalIssueOfRace(ctx context.Context, input CreateIssueInput, external issueCreationExternal, actor model.Actor) (CreatedIssue, error) {
+	existingKey, err := s.ResolveIssueRef(ctx, external.reference)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return CreatedIssue{}, err
 	}
-	s.answerExistingExternalCreate(w, r, input, external, existingKey, actor)
+	return s.existingExternalIssue(ctx, input, external, existingKey, actor)
 }
