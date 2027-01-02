@@ -3315,7 +3315,7 @@ for (const width of [1440, 1024, 390]) {
     );
     const card = await openType(page, width, seeded);
     const refusal = card.getByRole("alert");
-    await expect(refusal).toContainText("Could not open the document.");
+    await expect(refusal).toContainText("Could not open spec.md.");
     const asked = await boxOf(card.locator("[data-ask-byline]"), "who asked");
     const reason = await boxOf(refusal, "the reason");
     expect(Math.round(asked.top - reason.bottom), "the step under the reason").toBe(12);
