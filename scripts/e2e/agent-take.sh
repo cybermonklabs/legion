@@ -158,7 +158,7 @@ if within 300 "the daemon gave $task back after the stop" source_open; then
 else
   held=$(jq -c --arg task "$task" 'first(.tasks[] | select(.key == $task)) | {team_run, attempt}' "$dir/source-work.json")
   jq -e '.team_run and .attempt' <<<"$held" >/dev/null || unknown "$task is neither open nor held by an attempt: $held"
-  path="/api/v2/issues/$source/tasks/$task/release"
+  path="/api/v2/issues/$source/tasks/$(jq -rn --arg task "$task" '$task | @uri')/release"
   closed=$(ask release-close POST "$path/close" "$held")
   [ "$closed" = 200 ] || unknown "the person could not close $task ($closed): $(head -c 400 "$dir/release-close.answer")"
   body=$(jq -c --argjson held "$held" '{team_run: $held.team_run, release_id, ended: .launches, verified_team_stop: true}' "$dir/release-close.answer")
@@ -244,7 +244,8 @@ read -r -a pids <<<"$(st team read "$team" agents | jq -r '[.[] | select(.role =
 [ "${#pids[@]}" -gt 0 ] || unknown "the team's architect has no process"
 request=$(cat /proc/sys/kernel/random/uuid)
 set +e
-kubectl exec -i "$pod" --container roles -- bash -s -- "$source" "$task" "$request" "${pids[@]}" <"$dir/take-in-pod.sh" >"$dir/take.out" 2>"$dir/take.err"
+kubectl exec -i "$pod" --container roles -- bash -s -- "$source" "$(jq -rn --arg task "$task" '$task | @uri')" "$request" "${pids[@]}" \
+  <"$dir/take-in-pod.sh" >"$dir/take.out" 2>"$dir/take.err"
 took=$?
 set -e
 say "the architect's take ended with $took: $(head -c 600 "$dir/take.out" | tr '\n' ' ')"
