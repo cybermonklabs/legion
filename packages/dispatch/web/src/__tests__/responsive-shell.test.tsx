@@ -5,7 +5,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -14,7 +13,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
-import { answerMyInbox } from "./network";
+import { answerMyInbox, answerRequests } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -24,7 +23,19 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
-import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
+import type {
+  Agent,
+  InboxRow,
+  IssueDetails,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
+import {
+  conversationPage,
+  IDS,
+  READ_MARK_ANSWERS,
+  treeNode,
+} from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
@@ -106,7 +117,7 @@ const originalApi = {
   getMyAgentState: api.getMyAgentState,
   getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
-  listAgentMessages: api.listAgentMessages,
+  listAgentComments: api.listAgentComments,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
@@ -260,6 +271,7 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  answerRequests(...READ_MARK_ANSWERS);
   api.getInbox = async () => [];
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
@@ -679,7 +691,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(
     390,
     0,
@@ -697,7 +709,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
   await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
   await waitFor(() =>
-    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+    expect(screen.getByRole("region", { hidden: true, name: "Left pane" })).toHaveAttribute(
       "data-session-id",
       "reviewer-session"
     )
@@ -760,7 +772,7 @@ test("the column and the narrow rail draw their buttons with the shared controls
 test("the open agents and their narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const beside = await within(column).findByRole("button", { name: "Open Planner to the side" });
@@ -789,7 +801,7 @@ const drawn = (control: HTMLElement) => ({
 
 test("the Open agents button, an open agent's buttons and a pane's open beside draw their signs as shapes", async () => {
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const button = (name: string) => within(column).findByRole("button", { name });
@@ -818,7 +830,7 @@ test.each([
 ] as const)("Open next agent to the side, %s", async (_, open) => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
   const rect = Element.prototype.getBoundingClientRect;
   const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -861,7 +873,7 @@ test.each([
 
 test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem(
     "dispatch.agents.open:alice",
     JSON.stringify(["planner-session", "reviewer-session"])
@@ -976,7 +988,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
+    const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
     expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(

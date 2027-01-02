@@ -6,9 +6,7 @@ import "testing"
 
 const displayWorkCounted = true
 
-func displayWorkSoFar() displayWork {
-	return displayWork{nodes: int(displayNodes.Load()), bytes: int(displayBytes.Load())}
-}
+func displayWorkSoFar() (nodes int) { return int(displayNodes.Load()) }
 
 //nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
 func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {

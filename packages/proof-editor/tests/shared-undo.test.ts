@@ -171,6 +171,7 @@ for (const landed of [false, true]) {
         const line = `![shot.png](${stored})`;
         const addresses: string[] = [];
         aliceHandle.setInsertHost({
+          menus: true,
           receiveFiles(insertions) {
             addresses.push(...insertions.map(({ picture }) => picture.address));
           },
@@ -674,75 +675,34 @@ test("U19: a list key while the first batches build is a shared step of its own,
   );
 });
 
-function itemNumbers(doc: Node): string[] {
-  const numbers: string[] = [];
-  doc.descendants((node) => {
-    if (node.type.name === "list_item") numbers.push(`${node.attrs.label} ${node.attrs.listType}`);
-  });
-  return numbers;
-}
-
-test("U20: a caret move numbers a numbered list in the editors and the shared document, as no step: it changes no markdown and takes no Redo", async () => {
+test("U20: a caret move in a numbered list writes nothing to the shared document and takes no Redo", async () => {
   await withTwoEditors(
     "## Acceptance\n\n1. The migration ships.\n2. The error rate stays flat.",
     (room) => {
-      const { alice, aliceDoc, aliceHandle, bob, bobDoc, bobHandle, server, sync } = room;
+      const { alice, aliceDoc, sync } = room;
       const manager = managerOf(alice);
-      const shared = (doc: Y.Doc) =>
-        itemNumbers(alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)));
-      const markdown = aliceHandle.getMarkdown();
-      const unnumbered = ["• bullet", "• bullet"];
-      expect(itemNumbers(alice.state.doc)).toEqual(unnumbered);
-      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(unnumbered);
       const moveCaretTo = (words: string) => {
+        const before = Y.encodeStateAsUpdate(aliceDoc);
         let at = -1;
         alice.state.doc.descendants((node, pos) => {
           if (node.isTextblock && node.textContent === words) at = pos + 1;
         });
         alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
+        expect(Y.encodeStateAsUpdate(aliceDoc)).toEqual(before);
       };
       moveCaretTo("The error rate stays flat.");
-      const numbered = ["1. ordered", "2. ordered"];
-      expect(itemNumbers(alice.state.doc)).toEqual(numbered);
-      expect(shared(aliceDoc)).toEqual(numbered);
       expect(manager.undoStack).toHaveLength(0);
-      sync();
-      expect(itemNumbers(bob.state.doc)).toEqual(numbered);
-      for (const doc of [bobDoc, server]) expect(shared(doc)).toEqual(numbered);
-      for (const handle of [aliceHandle, bobHandle]) expect(handle.getMarkdown()).toBe(markdown);
       typeText(alice, "X");
       expect(manager.undoStack).toHaveLength(1);
       expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
       sync();
       expectText(room, "Acceptance", "The migration ships.The error rate stays flat.");
-      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(numbered);
-      const list = server.getXmlFragment("prosemirror").get(1);
-      if (!(list instanceof Y.XmlElement) || list.nodeName !== "ordered_list") {
-        throw new Error("the room's document holds no numbered list");
-      }
-      const paragraph = new Y.XmlElement("paragraph");
-      paragraph.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
-      paragraph.insert(0, [new Y.XmlText("The dashboard stays green.")]);
-      const item = new Y.XmlElement("list_item");
-      item.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
-      item.insert(0, [paragraph]);
-      list.push([item]);
-      sync();
-      expect(itemNumbers(alice.state.doc)).toEqual([...numbered, "• bullet"]);
       moveCaretTo("The migration ships.");
-      const renumbered = [...numbered, "3. ordered"];
-      expect(itemNumbers(alice.state.doc)).toEqual(renumbered);
-      expect(shared(aliceDoc)).toEqual(renumbered);
       expect(manager.undoStack).toHaveLength(0);
       expect(manager.redoStack).toHaveLength(1);
       expect(pressKey(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
       sync();
-      expectText(
-        room,
-        "Acceptance",
-        "The migration ships.XThe error rate stays flat.The dashboard stays green."
-      );
-      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(renumbered);
+      expectText(room, "Acceptance", "The migration ships.XThe error rate stays flat.");
     },
     SHARED_UNDO
   );

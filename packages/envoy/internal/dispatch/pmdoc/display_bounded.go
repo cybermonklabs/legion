@@ -43,7 +43,6 @@ func (n *Node) DisplayJSONBounded(maxBytes int) (json.RawMessage, bool) {
 		return nil, false
 	}
 	tree, err := json.Marshal(n.toDisplayJSON())
-	countDisplayBytes(len(tree))
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil, false

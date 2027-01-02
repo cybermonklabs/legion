@@ -45,7 +45,7 @@ var (
 func Copying(settings Values) Take { return newCopying(settings, clock.Real()).take }
 
 func newCopying(settings Values, wakes clock.Clock) *copying {
-	c := &copying{places: stores.NewPlaces(), writers: map[string]*copywrite.Writer{}}
+	c := &copying{places: stores.NewPlaces(), handovers: records.NewHandovers(), writers: map[string]*copywrite.Writer{}}
 	c.log = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Log.Read }}
 	c.mailboxes = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Read }}
 	c.records = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Records }}
@@ -65,6 +65,7 @@ func newCopying(settings Values, wakes clock.Clock) *copying {
 
 type copying struct {
 	places                  *stores.Places
+	handovers               *records.Handovers
 	log, mailboxes, records handle
 	copies                  copyHandle
 	visible                 route.Visibility
@@ -266,7 +267,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 	}
 	cfg := slice.Config{Slice: s.taken.Slice, RecordsID: recorded.LogID}
 	log, mail := look.NewStreamLeader(c.log, bus.Stream), look.NewStreamLeader(c.mailboxes, native.MailboxStream)
-	lists := records.New(records.Config{Records: c.store, LogLists: c.store, Log: log, State: &s.kept})
+	lists := records.New(records.Config{Records: c.store, LogLists: c.store, Log: log, State: &s.kept, Handovers: c.handovers})
 	history := oldlog.NewWalker(lists)
 	start, err := slice.Take(s.ctx, cfg, slice.Takeover{
 		Claim: func(ctx context.Context, _ int) (state.Owner, error) { return claim(ctx) },

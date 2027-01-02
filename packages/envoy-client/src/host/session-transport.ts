@@ -9,7 +9,7 @@ import type { RoleMail } from "../native/mail-open";
 import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
-import type { NatsTokenFunctions } from "../nats-credential";
+import { type NatsTokenFunctions, rightsOf } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
 import type { RecordView } from "./records";
@@ -19,6 +19,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
+import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
   OpenSessionMail,
@@ -46,9 +47,11 @@ import {
   type ToldSilences,
 } from "./session-outage";
 import {
+  canGoNative,
   createTransportPath,
   type DeliveryModes,
   type NativePathCapabilities,
+  REPLACES_MAX,
   type TokenPathRequest,
   type TransportBroker,
   type TransportConnection,
@@ -98,14 +101,12 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<
-      SessionMailHostSetup,
-      "binding" | "records" | "hold" | "startsFirst" | "record" | "recordOf"
-    >
+    Pick<SessionMailHostSetup, "binding" | "records" | "held" | "hold" | "startsFirst" | "recordOf">
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
   readonly replaces?: Replacement | undefined;
+  readonly replacedBefore?: (() => Promise<readonly string[]>) | undefined;
   readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
   readonly opened: (native: NativeSession) => void;
@@ -132,12 +133,14 @@ export interface SessionTransport
   extends Pick<TransportPathController, "setDeliveryModes" | "sendFrame" | "onOrder" | "close"> {
   readonly sessionId: string;
   readonly earlier: readonly string[];
+  readonly named: Promise<void>;
   readonly takenOver: Promise<void>;
   readonly ended: Promise<void>;
   start(): Promise<void>;
   status(): TransportPathStatus;
   native(): NativeSession | undefined;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
   leave(): Promise<void>;
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
@@ -146,6 +149,18 @@ export interface SessionTransport
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
   holder !== "not-known" && holder.result === "lease" ? holder.holder_epoch : undefined;
+
+async function beforeAbort(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  const aborted = Promise.withResolvers<never>();
+  const giveUp = (): void => aborted.reject(signal.reason);
+  if (signal.aborted) giveUp();
+  else signal.addEventListener("abort", giveUp, { once: true });
+  try {
+    await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", giveUp);
+  }
+}
 
 function reporting(signIn: SignIn, report: (isUp: boolean) => void): SignIn {
   let current: NatsConnection | undefined;
@@ -219,7 +234,16 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
   let unfinished: Unfinished | undefined;
+  let savedCards: SavedCards | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
+  const capabilities = {
+    ...setup.capabilities,
+    library: { roleMail: true, sessionMailR7ToR11: true },
+  };
+  const { servers } = setup;
+  const mayBeNative = canGoNative(capabilities, servers);
+  let started = Promise.resolve();
+  let leaving: Promise<void> | undefined;
   let hasOpened = false;
   let hasLeft = false;
   let isClosed = false;
@@ -231,6 +255,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   const unanswered = new Set(unclaimed.map(roleKey));
   const claimed = Promise.withResolvers<void>();
   const answered = Promise.withResolvers<void>();
+  const named = Promise.withResolvers<void>();
   const takenOver = Promise.withResolvers<void>();
   const hasEnded = Promise.withResolvers<void>();
   const closing = Promise.withResolvers<false>();
@@ -312,6 +337,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       });
     }
     await setup.save({ replaces: await chainOf(session, held) });
+    named.resolve();
     if (roles.length === 0) answered.resolve();
     const isFree = settlesWithin(held.takenOver, MOVE_WITHIN_MS);
     const hasMoved = async (): Promise<void> => {
@@ -331,6 +357,103 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       });
     await isFree;
   };
+  const recordLeftBy = async (session: string): Promise<RecordView | "not-known" | "no record"> => {
+    try {
+      const opened = await (await setup.mail()).recordOf(session);
+      const read = await opened?.records.read(opened.binding);
+      if (read === undefined || read.kind === "absent") return "no record";
+      if (read.kind === "found") return read.value;
+      warn(`the record of the replaced session ${session} was not read`, read.reason);
+    } catch (error) {
+      warn(`the record of the replaced session ${session} was not read`, error);
+    }
+    return "not-known";
+  };
+  const chainLeftBy = async (
+    session: string
+  ): Promise<readonly ReplacedSession[] | "not-known" | "no record"> => {
+    const left = await recordLeftBy(session);
+    if (typeof left === "string") return left;
+    return replacedChain(left, left.native.list === undefined ? "relay" : "native");
+  };
+  const nameReplacedBefore = async (
+    replacedBefore: () => Promise<readonly string[]>
+  ): Promise<void> => {
+    const before = await replacedBefore().catch((error: unknown) => {
+      warn("the sessions that this one replaces were not read", error);
+      return undefined;
+    });
+    if (before === undefined) return;
+    const { native } = await setup.view();
+    const known = new Map(
+      [...native.replaced, ...native.returned].map((entry) => [entry.session, entry])
+    );
+    const chain = new Map<string, ReplacedSession>();
+    let hasNews = false;
+    let isWhole = true;
+    for (const session of before) {
+      const saved = known.get(session);
+      if (saved !== undefined && saved.connectedAt !== "not-known") {
+        chain.set(session, saved);
+        continue;
+      }
+      const left = await chainLeftBy(session);
+      if (left === "not-known") isWhole = false;
+      const entries =
+        typeof left === "string"
+          ? [{ session, path: "relay" as const, connectedAt: "not-known" as const }]
+          : left;
+      for (const entry of entries) {
+        if (chain.has(entry.session)) continue;
+        chain.set(entry.session, known.get(entry.session) ?? entry);
+        hasNews ||= !known.has(entry.session);
+      }
+    }
+    if (hasNews) await setup.save({ replaces: [...chain.values()] });
+    if (isWhole) named.resolve();
+  };
+  const noteStart = async (): Promise<void> => {
+    try {
+      const { startsFirst } = await setup.mail();
+      await setup.save({ starts: true, ...(startsFirst ? { firstStart: "open" } : {}) });
+    } catch (error) {
+      warn("the start of the session was not saved", error);
+    }
+  };
+  const noteLeaving = async (): Promise<void> => {
+    await started;
+    await setup
+      .save({ leftId: crypto.randomUUID() })
+      .catch((error: unknown) => warn("the end of the session's run was not saved", error));
+  };
+  const endFirstStart = async (): Promise<void> => {
+    await started;
+    try {
+      if ((await setup.view()).native.firstStart === "open")
+        await setup.save({ firstStart: "over" });
+    } catch (error) {
+      warn("the session's first start on the relay was not saved", error);
+    }
+  };
+  let justLeft = replaces?.session.sessionId;
+  const leaveOutReturned = async (unread: string | undefined): Promise<void> => {
+    const unanswered = (await setup.view()).native.replaced.filter(
+      ({ answer }) => answer === undefined
+    );
+    const back = new Set<string>();
+    let kept = 0;
+    for (const { session, leftId } of unanswered) {
+      if (kept === REPLACES_MAX) break;
+      if (back.has(session)) continue;
+      const isUnread = leftId === undefined || session === unread;
+      const left = isUnread ? undefined : await recordLeftBy(session);
+      if (leftId === undefined || typeof left !== "object" || !left.native.pastLeftIds.has(leftId))
+        kept += 1;
+      else for (const entry of replacedChain(left, "native")) back.add(entry.session);
+    }
+    const returned = unanswered.map(({ session }) => session).filter((id) => back.has(id));
+    if (returned.length > 0) await setup.save({ returned });
+  };
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
@@ -338,7 +461,11 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   const startNative = async (given: Start): Promise<TransportConnection> => {
     let session: SessionMail | undefined;
     await unfinished?.close();
+    await beforeAbort(leaveOutReturned(justLeft), given.signal);
+    justLeft = undefined;
     let hasRights = false;
+    let rights: Awaited<ReturnType<SignIn>>["rights"];
+    const listStands = Promise.withResolvers<typeof rights>();
     const mail = await openSessionMailHost({
       ...(await setup.mail()),
       harness,
@@ -355,6 +482,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,
+      listStands: listStands.promise,
       turnAdmission: setup.turnAdmission,
       handledBefore,
     });
@@ -365,7 +493,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       const signInForRights: SignIn = async (signal, need) => {
         hasRights = false;
         const signedIn = await signIn(signal, need);
-        hasRights = signedIn.rights !== undefined;
+        rights = signedIn.rights;
+        hasRights = rights !== undefined;
         return signedIn;
       };
       session = await setup.openSessionMail({
@@ -389,7 +518,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     }
     const stopped = Promise.withResolvers<never>();
     const ready = Promise.race([session.ready, stopped.promise]);
-    ready.catch(() => undefined);
+    ready.then(
+      () => listStands.resolve(rights),
+      () => undefined
+    );
     const native = nativeOver(mail, session, ready, () => hasRights);
     const opened = { session, mail, native };
     open = opened;
@@ -428,20 +560,19 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   const transport: SessionTransport = {
     sessionId,
     earlier,
+    named: named.promise,
     takenOver: takenOver.promise,
     ended: hasEnded.promise,
     async start() {
+      if (mayBeNative) started = noteStart();
       if (replaces === undefined) takenOver.resolve();
       else await takeOver(replaces);
+      if (setup.replacedBefore === undefined) named.resolve();
+      else await nameReplacedBefore(setup.replacedBefore);
       const { native } = await setup.view();
       const told = await toldBefore(native.noticeIds);
       if (isClosed) return;
       outage.resume(told);
-      const capabilities = {
-        ...setup.capabilities,
-        library: { roleMail: true, sessionMailR7ToR11: true },
-      };
-      const { servers } = setup;
       controller = createTransportPath({
         context: undefined,
         capabilities,
@@ -459,9 +590,37 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         ),
         async startRelay(given) {
           refuseAfterLeaving();
+          justLeft = undefined;
+          void endFirstStart();
           markOpen();
           answered.resolve();
-          return setup.startRelay({ ...given, connection: reportOf("relay", given) });
+          const cards = openSavedCards({
+            sessionId,
+            mail: setup.mail,
+            harness,
+            clock,
+            view: setup.view,
+            note,
+            isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            unfinished: () => unfinished?.ended,
+            log: (line) => log("warn", line),
+          });
+          savedCards = cards;
+          const connection = reportOf("relay", given);
+          const relay = await setup
+            .startRelay({ ...given, connection })
+            .catch(async (error: unknown) => {
+              await cards.close();
+              throw error;
+            });
+          cards.show(rightsOf(given.tokens?.held(sessionId))?.scope);
+          return {
+            ...relay,
+            async close() {
+              await cards.close();
+              await relay.close();
+            },
+          };
         },
         startNative,
         tell: outage.tellPath,
@@ -472,7 +631,12 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
-    untilEnded: (identity) => unfinished?.untilEnded(identity),
+    untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
+    stopUnfinished() {
+      const stops = [unfinished?.stop(), savedCards?.stop()].filter((stop) => stop !== undefined);
+      if (stops.length === 0) return undefined;
+      return Promise.all(stops).then((ends) => ends.flat());
+    },
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);
@@ -484,7 +648,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     async leave() {
       hasLeft = true;
-      await (open?.mail.leave() ?? unfinished?.ended);
+      if (mayBeNative) leaving ??= noteLeaving();
+      await Promise.all([open?.mail.leave() ?? unfinished?.ended, leaving]);
     },
     passOn() {
       if (holder === undefined || hasOpened) return transport;
@@ -492,7 +657,19 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       holder = undefined;
       return passed;
     },
-    chain: async () => replacedChain(await setup.view(), open === undefined ? "relay" : "native"),
+    async chain() {
+      if (leaving !== undefined) await settlesWithin(leaving, MOVE_WITHIN_MS);
+      const view = await setup.view().catch((error: unknown) => {
+        warn("the record of a session that another one replaces was not read", error);
+        return undefined;
+      });
+      const path = open === undefined ? "relay" : "native";
+      return view === undefined
+        ? [sessionId, ...earlier].map(
+            (session): ReplacedSession => ({ session, path, connectedAt: "not-known" })
+          )
+        : replacedChain(view, path);
+    },
     async end() {
       if (open !== undefined)
         ending = open.session.end(END_WITHIN_MS, "replaced").catch((error: unknown) => {

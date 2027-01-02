@@ -36,22 +36,43 @@ const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 // search_path the transaction set cannot put another in its place. Store's lock waits send the
 // same save and restore texts and this set_config (store.LiftDefaultStatementTimeout); a take that
 // waits in a timed batch sends the same set_config with the server's clock beside it (liftWithClock).
+//
+// In the same statement it sets a client_connection_check_interval of 1s where the one in force is
+// 0, and leaves a shorter or longer one of the session or the transaction as it is. A lock wait
+// whose client goes away has pgx close the connection and send one cancel as it closes (pgconn's
+// asyncClose). PostgreSQL drops a cancel that reaches the backend between two statements of a
+// pipeline, and one that is lost on the way does not reach it at all. Without the check, nothing
+// then ends the wait, which no statement_timeout bounds once it is lifted: the backend holds every
+// lock its transaction took until the one it waits for is free, and then ends as it finds its
+// client gone. With the check, the backend sees within a second that its client is gone and ends,
+// which gives back its locks. Postgres arms the check as a statement starts, from the setting
+// then, so the lift, a statement of its own before the lock, sets it for the lock. The restore
+// gives back the interval the save kept, so the statements after the lock keep their session's.
 const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
 	`case when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
 	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) ` +
 	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
 	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
-
-const statementTimeoutBefore = "dispatch.statement_timeout_before"
+	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true), ` +
+	`pg_catalog.set_config('client_connection_check_interval', ` +
+	`case when pg_catalog.current_setting('client_connection_check_interval') OPERATOR(pg_catalog.=) '0' ` +
+	`then '1s' else pg_catalog.current_setting('client_connection_check_interval') end, true)`
 
 const (
-	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
-	// transaction-local, for RestoreStatementTimeout.
-	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
-	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local.
-	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
+	statementTimeoutBefore = "dispatch.statement_timeout_before"
+	clientCheckBefore      = "dispatch.lock_wait_client_check_before"
+)
+
+const (
+	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore and the
+	// client_connection_check_interval in force in clientCheckBefore, transaction-local, for
+	// RestoreStatementTimeout.
+	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true), ` +
+		`pg_catalog.set_config('` + clientCheckBefore + `', pg_catalog.current_setting('client_connection_check_interval'), true)`
+	// RestoreStatementTimeout sets the statement_timeout and the client_connection_check_interval
+	// that SaveStatementTimeout kept, transaction-local.
+	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true), ` +
+		`pg_catalog.set_config('client_connection_check_interval', pg_catalog.current_setting('` + clientCheckBefore + `'), true)`
 )
 
 func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }

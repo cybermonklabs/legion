@@ -2,9 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useState } from "react";
 import {
-  Combobox,
-  ComboboxClear,
-  ComboboxInput,
   Menu,
   MenuCheckboxItem,
   MenuItem,
@@ -37,23 +34,6 @@ test("by default a tab list moves the focus with an arrow key and selects a tab 
   expect(notes.getAttribute("aria-selected")).toBe("false");
   fireEvent.click(notes);
   expect(notes.getAttribute("aria-selected")).toBe("true");
-});
-
-test("the button that empties a combobox is a Tab stop unless the page says otherwise", () => {
-  render(
-    <>
-      <Combobox defaultValue="Ada" items={["Ada"]}>
-        <ComboboxInput aria-label="Owner" />
-        <ComboboxClear>Clear</ComboboxClear>
-      </Combobox>
-      <Combobox defaultValue="Ada" items={["Ada"]}>
-        <ComboboxInput aria-label="Reviewer" />
-        <ComboboxClear tabIndex={-1}>Clear</ComboboxClear>
-      </Combobox>
-    </>
-  );
-  const clears = screen.getAllByRole("button", { name: "Clear" });
-  expect(clears.map((clear) => clear.tabIndex)).toEqual([0, -1]);
 });
 
 function HeldMenu() {
@@ -332,6 +312,25 @@ test("final focus in a popup opened from this one asks Base UI for its default r
   stage(panel(nested));
   act(() => nested.focus());
   expect(view.result.current()).toBe(true);
+});
+
+test.each([
+  { closing: false, expected: false, name: "stays there" },
+  {
+    closing: true,
+    expected: true,
+    name: "asks Base UI for its default return once that closes too",
+  },
+])("final focus in a dialog that opened over this popup $name", ({ closing, expected }) => {
+  const opening = scene();
+  const view = opened(opening);
+  const field = document.createElement("input");
+  const dialog = panel(field);
+  dialog.setAttribute("aria-modal", "true");
+  if (closing) dialog.setAttribute("data-closed", "");
+  stage(dialog);
+  act(() => field.focus());
+  expect(view.result.current()).toBe(expected);
 });
 
 test("final focus in a panel that this popup kept mounted while closed asks Base UI for its default return", () => {

@@ -36,11 +36,13 @@ const AgentFromRecordText = "from_record is true on a session that the listener 
 	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
 	"capabilities are empty."
 
+// OwnedPodSessionsStatement answers the sessions of $1 that no project shows and that are the caller's own, by their owner or their
+// pod's. A pod_owner of null stands for bindings that are not read yet, and rules no session out.
 const OwnedPodSessionsStatement = `select listed.id
 	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)
+		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3, true)
 		and not (coalesce(($4::jsonb->>'open')::boolean, false) and exists (
 			select from agent_sessions used
 			where used.id = listed.id and not (($4::jsonb->'sees') ?& (used.target_project_keys || used.project_key))))`

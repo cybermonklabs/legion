@@ -86,21 +86,23 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		{"a block no document holds", BlockNodeKind, openKey + "#b3", openVia, seenByNobody},
 		{"a reserved document's block", BlockNodeKind, reservedKey + "#b1", model.ReferenceVia{Kind: "artifact", ID: reservedKey}, seenByTheAuthor},
 	}
-	for _, kind := range itemKinds {
+	for _, address := range []struct{ kind, stored ItemKind }{{ItemComment, ItemComment}, {ItemAsk, ItemAsk}, {ItemMessage, ItemComment}} {
+		kind, stored, name := address.kind, address.stored, string(address.kind)
 		open, reserved := item(kind, "CORE-1"), item(kind, "CORE-1")
-		openVia := model.ReferenceVia{Kind: string(kind), ID: open}
-		current := itemBlock(kind, open, "b1", 0, false)
-		hidden := itemBlock(kind, open, "b2", 1, false)
-		reserveForAuthor(t, tx, kind.BlockKind(), hidden)
-		removed := itemBlock(kind, open, "b3", 2, true)
-		ofReserved := itemBlock(kind, reserved, "b1", 0, false)
-		reserveForAuthor(t, tx, string(kind), reserved)
-		name := string(kind)
+		openVia := model.ReferenceVia{Kind: string(stored), ID: open}
+		reservedVia := model.ReferenceVia{Kind: string(stored), ID: reserved}
+		itemBlock(stored, open, "b1", 0, false)
+		reserveForAuthor(t, tx, stored.BlockKind(), itemBlock(stored, open, "b2", 1, false))
+		itemBlock(stored, open, "b3", 2, true)
+		itemBlock(stored, reserved, "b1", 0, false)
+		reserveForAuthor(t, tx, string(stored), reserved)
 		targets = append(targets,
-			ownBlockTarget{"a block of the " + name, kind.BlockKind(), current, openVia, seenByEveryone},
-			ownBlockTarget{"a reserved block of the " + name, kind.BlockKind(), hidden, openVia, seenByTheAuthor},
-			ownBlockTarget{"a removed block of the " + name, kind.BlockKind(), removed, openVia, seenByNobody},
-			ownBlockTarget{"a block of the reserved " + name, kind.BlockKind(), ofReserved, model.ReferenceVia{Kind: name, ID: reserved}, seenByTheAuthor},
+			ownBlockTarget{"a block of the " + name, kind.BlockKind(), itemBlockNodeID(kind, open, "b1"), openVia, seenByEveryone},
+			ownBlockTarget{"a reserved block of the " + name, kind.BlockKind(), itemBlockNodeID(kind, open, "b2"), openVia, seenByTheAuthor},
+			ownBlockTarget{"a removed block of the " + name, kind.BlockKind(), itemBlockNodeID(kind, open, "b3"), openVia, seenByNobody},
+			ownBlockTarget{"a block of the reserved " + name, kind.BlockKind(), itemBlockNodeID(kind, reserved, "b1"), reservedVia, seenByTheAuthor},
+			ownBlockTarget{"the " + name, name, open, openVia, seenByEveryone},
+			ownBlockTarget{"the reserved " + name, name, reserved, reservedVia, seenByTheAuthor},
 		)
 	}
 
@@ -153,12 +155,28 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		plain := item(ItemComment, "CITE-1")
 		insertReference(t, tx, "comment", plain, target.kind, target.node)
 		expect("a comment's stored mention of "+target.name, "comment", plain, target.via, target.audience)
+
+		hidden, hiddenNode := blockLink(ItemComment, "CITE-1", target)
+		reserveForAuthor(t, tx, ItemComment.BlockKind(), hiddenNode)
+		expect("a reserved block's link to "+target.name, "comment", hidden, target.via, max(target.audience, seenByTheAuthor))
+		reserved, _ := blockLink(ItemComment, "CITE-1", target)
+		reserveForAuthor(t, tx, "comment", reserved)
+		expect("a reserved comment's link to "+target.name, "comment", reserved, target.via, max(target.audience, seenByTheAuthor))
+		own, _ := blockLink(ItemComment, "CORE-1", target)
+		expect("the issue's own link to "+target.name, "comment", own, target.via, seenByNobody)
+
+		moved := item(ItemMessage, "CITE-1")
+		insertReference(t, tx, "message", moved, target.kind, target.node)
+		insertReference(t, tx, "comment", moved, target.kind, target.node)
+		expect("a former message's mention of "+target.name, "comment", moved, target.via, target.audience)
+		dropped := item(ItemMessage, "CITE-1")
+		insertReference(t, tx, "message", dropped, target.kind, target.node)
+		expect("a mention that a former message's comment no longer holds of "+target.name, "comment", dropped, target.via, seenByNobody)
+		ownMoved := item(ItemMessage, "CORE-1")
+		insertReference(t, tx, "message", ownMoved, target.kind, target.node)
+		insertReference(t, tx, "comment", ownMoved, target.kind, target.node)
+		expect("the issue's own former message's mention of "+target.name, "comment", ownMoved, target.via, seenByNobody)
 	}
-	hidden, hiddenNode := blockLink(ItemComment, "CITE-1", targets[0])
-	reserveForAuthor(t, tx, ItemComment.BlockKind(), hiddenNode)
-	expect("a reserved block's link to "+targets[0].name, "comment", hidden, targets[0].via, seenByTheAuthor)
-	own, _ := blockLink(ItemComment, "CORE-1", targets[0])
-	expect("the issue's own link to "+targets[0].name, "comment", own, targets[0].via, seenByNobody)
 
 	for at, reader := range readers {
 		var got []string

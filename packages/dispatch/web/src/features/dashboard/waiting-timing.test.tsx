@@ -1,10 +1,20 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  DecisionEntry,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+  LegionIssueResponse,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -20,17 +30,6 @@ import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Comment,
-  DecisionEntry,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  LegionIssueResponse,
-  MyRepliesResponse,
-} from "../../api/types";
 import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
@@ -139,9 +138,6 @@ function serve(store: Store): void {
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
-      throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
       throw new Error("no thread read here");
     })
   );

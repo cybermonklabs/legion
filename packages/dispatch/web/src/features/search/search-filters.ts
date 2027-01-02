@@ -1,5 +1,5 @@
 import type { Query } from "../../api/paths";
-import { statusText } from "../project/board-model";
+import { statusText } from "../../lib/issue-status";
 
 export interface SearchBarFilters {
   readonly project?: string;

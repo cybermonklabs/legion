@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -16,8 +15,8 @@ import (
 )
 
 // TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd: each write takes the locks that its route takes, and the
-// second one waits for the first at the project's lock. In the control the member's write takes the project's row before
-// that lock, and PostgreSQL ends one of the two for a deadlock.
+// second one waits for the first. The write of a project takes the project's row with its lock, so a member's write that
+// takes the row before that lock waits there and holds nothing that the other one needs.
 func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 	type step func(context.Context, pgx.Tx) error
 	lock := func(ctx context.Context, tx pgx.Tx) error {
@@ -39,11 +38,10 @@ func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 	for _, row := range []struct {
 		name              string
 		held, then, other []step
-		deadlocks         int
 	}{
-		{"the project's write first", []step{lock}, []step{hide}, []step{limit}, 0},
-		{"the member's write first", []step{limit}, nil, []step{lock, hide}, 0},
-		{"control: the member's write takes the project's row first", []step{lock}, []step{hide}, []step{takeRow, limit}, 1},
+		{"the project's write first", []step{lock}, []step{hide}, []step{limit}},
+		{"the member's write first", []step{limit}, nil, []step{lock, hide}},
+		{"the project's write first, and the member's takes the project's row before its lock", []step{lock}, []step{hide}, []step{takeRow, limit}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -77,23 +75,12 @@ func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 			})
 			if err = run(first, row.then); err == nil {
 				err = first.Commit(ctx)
-			} else if err := first.Rollback(ctx); err != nil {
-				t.Fatal(err)
 			}
-			second := testwait.Receive(t, "the second write", ended)
-			deadlocks := 0
-			for _, end := range []error{err, second} {
-				if store.ReadSQLState(end).Is(pgerrcode.DeadlockDetected) {
-					deadlocks++
-				} else if end != nil {
-					t.Errorf("a write ends with %v, want none but a deadlock in the control", end)
-				}
+			if err != nil {
+				t.Fatalf("the first write ended with %v", err)
 			}
-			if deadlocks != row.deadlocks {
-				t.Errorf("PostgreSQL ended %d of the two writes for a deadlock, want %d (the first: %v, the second: %v)", deadlocks, row.deadlocks, err, second)
-			}
-			if row.deadlocks > 0 {
-				return
+			if err := testwait.Receive(t, "the second write", ended); err != nil {
+				t.Errorf("the second write ended with %v", err)
 			}
 			var stands string
 			if err := database.Pool.QueryRow(ctx, `select (select visibility from projects where key = 'PUB') || ' ' || (select member_kind from people where email = 'dave@example.com')`).Scan(&stands); err != nil || stands != "private restricted" {

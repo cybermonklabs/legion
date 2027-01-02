@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -29,7 +30,8 @@ import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
@@ -42,8 +44,6 @@ import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-d
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {

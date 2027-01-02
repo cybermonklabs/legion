@@ -100,11 +100,13 @@ func TestTheObserverNamesEachSendAndANewOneTakesItsPlace(t *testing.T) {
 		t.Fatalf("observed %+v, want %+v: a publish, a batch's first message and its commit, and a request, each once", got, want)
 	}
 
-	var publishes int
+	var requests, publishes int
 	client.ObserveSends(func(send bus.AcknowledgedSend) {
 		mu.Lock()
 		defer mu.Unlock()
-		if !send.Request {
+		if send.Request {
+			requests++
+		} else {
 			publishes++
 		}
 	})
@@ -114,8 +116,8 @@ func TestTheObserverNamesEachSendAndANewOneTakesItsPlace(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if publishes != 1 || len(sends) != len(want) {
-		t.Fatalf("the new observer took %d sends that are no request and the one it replaced holds %d, want 1, the publish alone, and %d", publishes, len(sends), len(want))
+	if requests != 1 || publishes != 1 || len(sends) != len(want) {
+		t.Fatalf("the new observer took %d requests and %d publishes and the one it replaced holds %d sends, want 1, 1 and %d", requests, publishes, len(sends), len(want))
 	}
 }
 

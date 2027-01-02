@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -76,7 +77,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := newBroker(boot)
+	broker := newBroker(boot.RecipientsByLookup)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -143,6 +144,11 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
+	askCompare, err := newAskCompare(boot.Writing.AskCompareModel, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the ask comparison", "error", err)
+		startup.exitBoot()
+	}
 	gitHubCalls := startup.countGitHubCalls()
 	startup.gitHubCalls = gitHubCalls
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
@@ -171,10 +177,13 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
+		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
+		AskCompare:     askCompare,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()
@@ -316,7 +325,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.MeaningVectorArms = boot.MeaningVectorArms
+	if boot.MeaningVectorArms {
+		built.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
@@ -354,13 +365,9 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 	}
 }
 
-// newBroker is the broker that the server and migrate append through. The commands that a person
-// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
-// event with no mark.
-func newBroker(boot bootConfig) *events.Broker {
-	broker := events.NewBroker()
-	if boot.RecipientsAtCommit {
-		broker.RecordRecipients()
+func newBroker(recipientsByLookup bool) *events.Broker {
+	if recipientsByLookup {
+		return events.NewBroker().LeaveRecipients()
 	}
-	return broker
+	return events.NewBroker()
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,7 +48,7 @@ func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	srv := api.RegisterForTest(mux, t.Context(), deps)
+	srv := app.MountForTest(mux, t.Context(), deps)
 	(*api.ServerReferencesBoundForTest(srv)) = apitest.TestReferencesClosureBound
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(srv))
 	return mux, database, deps, srv

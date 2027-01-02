@@ -152,7 +152,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			if !delivers {
 				continue
 			}
-			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.whileHeld, subject) {
 				write.batched = append(write.batched, tuple)
 			} else {
 				write.tuples = append(write.tuples, tuple)
@@ -221,8 +221,8 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			partOf(graphstore.KindPage, page, graphstore.KindSession, session, at, cause))
 	}
 	// A role name carries no length bound (model's roleRoutePattern), and the shared agent bearer
-	// can route an issue to one: a role of 1,400 bytes once failed graph_tuples_once with
-	// "index row size ... exceeds ... 2704" and the issue's outbox never drained again. The record
+	// can route an issue to one: a name past what an index row of graph_tuples holds fails the write
+	// with "index row size ... exceeds ... 2704", and the issue's outbox never drains. The record
 	// goes on without it. Every node, page and tuple whose address is past the store's bound is
 	// left out, so the record still commits and the stream drains; the role's row keeps answering
 	// from the old arm, and the census counts the address as a class of its own rather than a

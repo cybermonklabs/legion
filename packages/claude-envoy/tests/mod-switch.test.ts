@@ -264,6 +264,7 @@ test("a card that comes after a refused request is not read by the next one, how
     content: [{ type: "text", text: WORDS }],
     message: { kind: "card", text: WORDS },
   })
+  // biome-ignore lint/correctness/useYield: This request waits without yielding a model chunk.
   await request("turn", async function* () {
     await engine.clock.sleep(A_MINUTE_MS)
   })
@@ -1822,14 +1823,28 @@ test.each([
   await untilItComes(passes, next.connected)
   const kept = server.socketPath
   expect(kept).toBe(socketOf(NEXT_SESSION))
+  const firstModel = "the first terminal's model"
+  engine.session.model = async () => firstModel
+  let isWaitingForTake = true
   let poll: ReturnType<typeof holdsRequest> = { isHeld: () => false, goesOn: () => undefined }
   const stays = () => warned.filter((text) => text.includes(`stays at ${kept}`))
   try {
-    await server.request("session.model", undefined, {
-      taken: () => {
-        poll = holdsRequest(engine, MOD_ROUTE_REQUESTS, kept)
-      },
-    })
+    const [model] = await Promise.all([
+      server.request("session.model", undefined, {
+        taken: () => {
+          if (!isWaitingForTake) return
+          isWaitingForTake = false
+          poll = holdsRequest(engine, MOD_ROUTE_REQUESTS, kept)
+        },
+      }),
+      untilItComes(
+        (ms) => {
+          if (isWaitingForTake) passes(ms)
+        },
+        () => !isWaitingForTake,
+      ),
+    ])
+    expect(model).toBe(firstModel)
     await until("the first terminal's next poll at the kept socket", () => poll.isHeld())
     await switches("resume", STARTED_SESSION)
     await until(
@@ -1860,6 +1875,7 @@ test.each([
     )
     expect({ told, path: server.socketPath }).toEqual({ told: isAway ? 1 : 0, path: kept })
   } finally {
+    isWaitingForTake = false
     poll.goesOn()
   }
 })

@@ -45,19 +45,21 @@ func modules(hooks bool) []app.Module {
 	return app.ModulesForTest(hookedRegistries())
 }
 
-func composedOver(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
+// ComposedModules is each composed route with its module, testserver.MadeUpCases among them with the
+// test hooks.
+func ComposedModules(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
 
 func composedOf(modules []app.Module, hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
-	if len(faults) > 0 {
-		panic("the composition refused the module list: " + strings.Join(faults, "; "))
+	composition := app.Build(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
+	if len(composition.Faults) > 0 {
+		panic("the composition refused the module list: " + strings.Join(composition.Faults, "; "))
 	}
-	return composed
+	return composition.Routes
 }
 
-// Composed is every composed route, testserver.MadeUpCases among them with the test hooks.
+// Composed is ComposedModules without the modules.
 func Composed(hooks bool) []core.Route {
-	composed := composedOver(hooks)
+	composed := ComposedModules(hooks)
 	routes := make([]core.Route, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route
@@ -67,7 +69,7 @@ func Composed(hooks bool) []core.Route {
 
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
-func Table(hooks bool) []core.ApiRouteForTest { return tableOf(composedOver(hooks)) }
+func Table(hooks bool) []core.ApiRouteForTest { return tableOf(ComposedModules(hooks)) }
 
 func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 	routes := make([]core.ApiRouteForTest, len(composed))
@@ -81,8 +83,16 @@ func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 // its own table, since the caller walk deals its lanes by position, and then each route that table
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
+	table := Table(true)
+	SortAsServed(table, api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	return table
+}
+
+// SortAsServed puts routes in the order of package api's own table on server. A route that table
+// does not hold comes last.
+func SortAsServed(routes []core.ApiRouteForTest, server *api.ServerForTest) {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
+	for index, route := range api.ServerRoutesForTest(server) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {
@@ -91,9 +101,19 @@ func ReadOnlyTable() []core.ApiRouteForTest {
 		}
 		return len(own)
 	}
-	table := Table(true)
-	slices.SortStableFunc(table, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
-	return table
+	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
+}
+
+// TableRoute is the composed route of name, as RouteName spells it, bound to no server.
+func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
+	for _, route := range Table(false) {
+		if RouteName(route) == name {
+			return route
+		}
+	}
+	t.Fatalf("the composition holds no route %s", name)
+	return core.ApiRouteForTest{}
 }
 
 // Visits is the routes a walk has reached.
@@ -102,26 +122,32 @@ type Visits struct {
 	reached map[string]bool
 }
 
-// VisitsOf holds the walk of t to the composed routes inClass takes: at the test's end it fails
+// VisitsOf is VisitsAmong over Dispatch's module list.
+func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
+	return VisitsAmong(t, ComposedModules(hooks), inClass)
+}
+
+// VisitsAmong holds the walk of t to the routes of composed that inClass takes: at the test's end it fails
 // naming each route of the class the walk did not add, and each it added that is not of the class.
 // inClass must judge the route itself. A class read from the walk's own list loses each route the
 // list lost, and the walk then passes. A walk adds a route once it has sent its request or made its
 // check, so a route with no input counts as missed.
-func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+func VisitsAmong(t *testing.T, composed []app.ComposedRoute, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
-	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest { return []core.ApiRouteForTest{route} }, inClass)
+	return visitsOf(t, composed, func(route core.ApiRouteForTest) []core.ApiRouteForTest { return []core.ApiRouteForTest{route} }, inClass)
 }
 
 // VisitsOfEntries is VisitsOf for a walk over core.RoutesAndEntries: the class judges each entry of a
 // route with cases in the place of the route, and the walk adds the entry.
 func VisitsOfEntries(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
-	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest {
+	return visitsOf(t, ComposedModules(hooks), func(route core.ApiRouteForTest) []core.ApiRouteForTest {
 		return core.RoutesAndEntries([]core.ApiRouteForTest{route})
 	}, inClass)
 }
 
-func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
+func visitsOf(t *testing.T, composed []app.ComposedRoute, judged func(core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
@@ -135,7 +161,7 @@ func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core
 		walk.mu.Lock()
 		defer walk.mu.Unlock()
 		module := map[string]string{}
-		for _, route := range composedOver(hooks) {
+		for _, route := range composed {
 			for _, one := range judged(route.Route.Route) {
 				if inClass(one) {
 					module[RouteName(one)] = route.Module

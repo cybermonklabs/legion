@@ -329,7 +329,7 @@ func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor)
 	t.Helper()
 	document := func() (tree *pmdoc.Node, encoded string) {
 		tree = liveTree(t, d.service, d.artifactID)
-		raw, err := pmdoctest.EncodeTokenJSON(tree, nil)
+		raw, err := pmdoctest.EncodeTokenJSON(tree)
 		if err != nil {
 			t.Fatalf("encode the document: %v", err)
 		}

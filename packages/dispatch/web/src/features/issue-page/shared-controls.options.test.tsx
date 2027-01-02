@@ -46,9 +46,11 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { CopyButton } from "../../components/CopyButton";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";
+import { useDialog } from "../../hooks/useDialog";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -68,8 +70,6 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, HELP_LINES, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
@@ -1687,7 +1687,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
     try {
       const trigger = triggerOf(view, surface);
       expect(trigger).toBeDisabled();
-      expect(trigger.hasAttribute("aria-disabled")).toBe(false);
+      expect(trigger).toHaveAttribute("aria-disabled", "true");
       await user.click(trigger);
       await settleReads();
       expect(pickerShown(view)).toBe(false);

@@ -45,13 +45,13 @@ type RouteDecl struct {
 	ResultsScope bool
 
 	FullMembersOnly bool
+	OnRequestPool   bool
 	Judge           *routing.JudgeAdmission
 
 	DeploysScope bool
 
 	ProjectOf        routing.ProjectPath
 	TargetsPathIssue bool
-	SendsOnLaterPost bool
 
 	CreatesCredential bool
 
@@ -62,8 +62,6 @@ type RouteDecl struct {
 	DelegationRead bool
 
 	Shape RouteShape
-
-	HandlerKey HandlerKey
 
 	BodyLimit         routing.BodyLimit
 	Resumes           bool
