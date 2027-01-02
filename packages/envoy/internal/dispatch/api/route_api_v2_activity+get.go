@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightFiltered, OnRequestPool: true,
 		Read: core.ReadNoHistory,
 		Description: "The activity of one project in a window, a row for each issue of the scope. project names the " +
-			"project, by the grouping: issue or experiment. by=issue with state=stuck is the one reader this server " +
+			"project, by the grouping: issue or experiment. by=issue with state=open is the one reader this server " +
 			"holds, and every other combination of by, state and view that Dispatch knows, by=experiment among them, " +
 			"is 404 NOT_FOUND and reads nothing; a value that is no value of its member is 400 INVALID_INPUT naming " +
 			"that member. from and to are RFC 3339 " +
@@ -28,22 +28,26 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A project the caller does not read is 404 PROJECT_NOT_FOUND, also when the caller stops reading it during " +
 			"the read, with no row of it; a root that is no issue of the project, or one the caller may not see, is " +
 			"404 ISSUE_NOT_FOUND with the same words. " +
-			"state=stuck lists each open issue of the scope that no record moved for " +
-			fmt.Sprintf("%g hours", activity.StuckInactivity.Hours()) + " before the cut, the earlier of to and the request's clock, and each " +
-			"issue with such a stuck open pull request credited to it: each row's stuck names the issue's own line, " +
-			"null when the issue moved, and its stuck pull requests. A line says when the item last moved and by which " +
-			"record, what it waits on and who acts next; a time no record gives is null beside an unknown that says why. " +
-			"The answer's stuck says the cut, the rule of movement in words, the number of stuck lines of the whole " +
-			"list and the facts the records lack. Every figure comes from Dispatch's own records. " +
-			"limit 1 to 200 (default 50) and offset page the rows; total counts every row of the scope, and is null " +
-			"beside total_unknown when a stuck item may be missing from the list.",
+			"state=open answers every open issue of the scope, each in the first group it fits, in this order: " +
+			"late (its due date passed), person (an open ask whose turn is a person's), blocked (a blocker that is " +
+			"not done, in a project the caller reads), moving (a record on the issue, on a pull request credited to " +
+			"it, or of the agent session that holds its claim within " +
+			fmt.Sprintf("%g hours", activity.MovingWithin.Hours()) + " of the cut, unless it is close), close (every " +
+			"child issue done, or in testing, review or retro), still (in progress or claimed) and not_started; then " +
+			"finished, each issue whose status changed to done in the window. The cut is the earlier of to and the " +
+			"request's clock. Each row's open gives its group, its state in a few words with their tone, when it last " +
+			"moved, its due date, its open questions for a person and its blockers. The answer's open gives the cut, " +
+			"the root, the issues below the root and how many are done, the counts of the scope and of each group, " +
+			"the not-started issues by status and the facts the records lack. Every figure comes from Dispatch's own " +
+			"records. limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every " +
+			"row, and is null beside total_unknown when an issue may be missing.",
 		Handler:  (&server{Server: s}).readActivity,
 		Query:    activityQuery{},
 		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit},
 		Resource: "activity", Kind: routing.KindReport,
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: activity.Page[activity.IssueRow]{},
-			NoETag: "Each answer reads its stuck lines as of the request's own clock, so two reads a moment apart differ " +
+			NoETag: "Each answer reads its rows as of the request's own clock, so two reads a moment apart differ " +
 				"with nothing written between them.",
 		},
 		Refusals: core.ListRefusals(core.ValueInvalidRefusal, core.ProjectMissingRefusal, documentkit.IssueMissingRefusal,

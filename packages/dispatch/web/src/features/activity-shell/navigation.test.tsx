@@ -1,25 +1,30 @@
 import { expect, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ActivityShell } from "./ActivityShell";
 import { useActivityScope } from "./activity-address";
 import { claimOf } from "./activity-claims";
-import { ACTIVITY_VIEWS } from "./activity-views";
 import { ClaimNote } from "./ClaimNote";
 
 const ADDRESS =
   "/activity?project=INFRA&root=INFRA-9398&from=2027-01-01T05%3A00%3A00.000Z&to=2027-01-02T05%3A00%3A00.000Z";
 
-function mountShell(address: string) {
+function Address() {
+  const location = useLocation();
+  return <output aria-label="Address">{location.search}</output>;
+}
+
+function mountShell(address: string, children = <p>The list of the view</p>) {
   return renderWithQueries(
     <MemoryRouter initialEntries={[address]}>
-      <ActivityShell view="stuck">
-        <p>The list of the view</p>
+      <ActivityShell head={<h1>The scope of the view</h1>}>
+        {children}
+        <Address />
       </ActivityShell>
     </MemoryRouter>
   );
@@ -47,72 +52,38 @@ function ScopeClearing() {
   );
 }
 
-test("the views rail lists every registered Activity view and nothing else", async () => {
-  mountShell(ADDRESS);
-  const rail = await screen.findByRole("navigation", { name: "Activity views" });
-  const links = within(rail).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(ACTIVITY_VIEWS.map((view) => view.label));
-  expect(links.map((link) => link.getAttribute("aria-current"))).toEqual(
-    ACTIVITY_VIEWS.map((view) => (view.name === "stuck" ? "page" : null))
-  );
-});
-
-test("a link of the rail carries the project, the issue tree and the window", async () => {
-  mountShell(ADDRESS);
-  const rail = await screen.findByRole("navigation", { name: "Activity views" });
-  const address = new URL(
-    within(rail).getByRole("link", { name: "Stuck work" }).getAttribute("href") ?? "",
-    "http://dispatch.test"
-  );
-  expect(address.pathname).toBe("/activity");
-  expect(address.searchParams.get("project")).toBe("INFRA");
-  expect(address.searchParams.get("root")).toBe("INFRA-9398");
-  expect(address.searchParams.get("from")).toBe("2027-01-01T05:00:00.000Z");
-  expect(address.searchParams.get("to")).toBe("2027-01-02T05:00:00.000Z");
-});
-
-test("with a project the shell draws the view, and with none it asks for a project instead", async () => {
+test("with a project the shell draws the head and the view, and with none it asks for a project instead", async () => {
   const withProject = mountShell(ADDRESS);
   expect(await screen.findByText("The list of the view")).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("The scope of the view");
   withProject.unmount();
 
   mountShell("/activity");
   expect(await screen.findByLabelText("Project")).toBeTruthy();
   expect(screen.queryByText("The list of the view")).toBeNull();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Activity");
 });
 
 test("the scope control shows the chosen issue tree and keeps the exact window of the address", async () => {
   answerScopeReads();
-  const view = mountShell(ADDRESS);
+  mountShell(ADDRESS);
   expect(await screen.findByLabelText("Project")).toBeTruthy();
   expect(screen.getAllByText("INFRA-9398").length).toBeGreaterThan(0);
-  const times = [...view.container.querySelectorAll("time")].map((at) =>
-    at.getAttribute("datetime")
-  );
-  expect(times).toContain("2027-01-01T05:00:00.000Z");
-  expect(times).toContain("2027-01-02T05:00:00.000Z");
+  const address = new URLSearchParams(screen.getByLabelText("Address").textContent ?? "");
+  expect(address.get("from")).toBe("2027-01-01T05:00:00.000Z");
+  expect(address.get("to")).toBe("2027-01-02T05:00:00.000Z");
 });
 
 test("clearing the narrowed scope keeps the project and the window", async () => {
   answerScopeReads();
-  const view = renderWithQueries(
-    <MemoryRouter initialEntries={[ADDRESS]}>
-      <ActivityShell view="stuck">
-        <ScopeClearing />
-      </ActivityShell>
-    </MemoryRouter>
-  );
+  const view = mountShell(ADDRESS, <ScopeClearing />);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Clear the issue tree" }));
-  const rail = await screen.findByRole("navigation", { name: "Activity views" });
-  const address = new URL(
-    within(rail).getByRole("link", { name: "Stuck work" }).getAttribute("href") ?? "",
-    "http://dispatch.test"
-  );
-  expect(address.searchParams.has("root")).toBe(false);
-  expect(address.searchParams.get("project")).toBe("INFRA");
-  expect(address.searchParams.get("from")).toBe("2027-01-01T05:00:00.000Z");
-  expect(address.searchParams.get("to")).toBe("2027-01-02T05:00:00.000Z");
+  const address = new URLSearchParams(screen.getByLabelText("Address").textContent ?? "");
+  expect(address.has("root")).toBe(false);
+  expect(address.get("project")).toBe("INFRA");
+  expect(address.get("from")).toBe("2027-01-01T05:00:00.000Z");
+  expect(address.get("to")).toBe("2027-01-02T05:00:00.000Z");
   view.unmount();
 });
 

@@ -56,7 +56,7 @@ func miscTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				from, to := window()
 				return TourRequest{Query: url.Values{
-					"project": {tour.ProjectOf(t, tour.Issue(t))}, "by": {"issue"}, "state": {"stuck"},
+					"project": {tour.ProjectOf(t, tour.Issue(t))}, "by": {"issue"}, "state": {"open"},
 					"from": {from}, "to": {to}, "limit": {"5"},
 				}, As: alice}
 			},
