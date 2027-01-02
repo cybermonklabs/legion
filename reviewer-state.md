@@ -147,3 +147,9 @@ Closed: #22171 had landed the same file on main.
 - To do when DeepReview21499 reports: check each finding at the source, `dispatch edit-comment` the record, tell reviewer-8, the architect and implementer-8.
 - `main` at aeb5d83dd172 (13:45Z): 35 members of g0102-5b are on it as squashes (trailer `Train-Landing: group g0102-5b`). #22573 merged as cbb0570cc660. #21499 conflicts there in four files.
 - #20148's real head comes after the members of g0102-6 are on `main` (implementer, 13:41Z).
+
+## 14:20Z: #21499 is finished for this session
+
+- DeepReview21499 ended with CHANGES. Seven points, each compared with the source; none blocks in my view. The record 5b66b151 is corrected and complete; reviewer-8, the architect and implementer-8 have it. My earlier sentence "two builds can settle one scope at the same time: safe" holds only while no ask leaves a document without a new version; no update of `asks` sets `block_artifact_id` (head and v102.0.0).
+- Open with the architect: `second-wave` copies the waiting rows once more before it deletes the old queues; accept the limit of an older `rebuild-refs`.
+- Next: #20148's real head, which comes first.
