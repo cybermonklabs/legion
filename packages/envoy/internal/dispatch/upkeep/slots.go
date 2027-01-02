@@ -79,7 +79,7 @@ func ItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]st
 // ItemOwners), and answers the indices of the items a write may touch: each item whose owner it took
 // and each item that has no owner. On a pool each try's lock ends with its statement, so there it
 // only reads which owners another writer holds.
-func TakeItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]int, error) {
+func TakeItemOwners(ctx context.Context, q store.LockQueryer, kinds, ids []string) ([]int, error) {
 	owners, err := ItemOwners(ctx, q, kinds, ids)
 	if err != nil {
 		return nil, err

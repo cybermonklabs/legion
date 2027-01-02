@@ -278,9 +278,10 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 }
 
 // OwnersTryLock is owner_lock's try of the owner keys $2 under OwnerLockNamespace ($1), exclusive,
-// in their listed order, which answers each key it took; the release before this one waits for owner
-// keys through owner_lock, and a try through it meets that release's waits.
-const OwnersTryLock = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+// in their listed order, which answers each key it took: the owner rows' try (OwnerLocks with
+// Tried). The release before this one waits for owner keys through owner_lock, and a try through it
+// meets that release's waits.
+const OwnersTryLock = ownersTryLock
 
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)

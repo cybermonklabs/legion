@@ -61,7 +61,7 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	return kept, err
 }
 
-func takeItemOwners(ctx context.Context, q store.Queryer, rows []pendingRow) ([]int, error) {
+func takeItemOwners(ctx context.Context, q store.LockQueryer, rows []pendingRow) ([]int, error) {
 	kinds, ids, _ := itemKeys(rows)
 	return upkeep.TakeItemOwners(ctx, q, kinds, ids)
 }

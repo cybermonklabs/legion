@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 )
 
 // The lock-order recorder. With DISPATCH_LOCK_ORDER_RECORD
@@ -256,3 +259,42 @@ func (s *connection) heldClasses() []Taken {
 		return cmp.Or(strings.Compare(a.Class, b.Class), strings.Compare(a.Site, b.Site))
 	})
 }
+
+func recordInto(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	recorder.mu.Lock()
+	wasOn, wasDir := recorder.on.Load(), recorder.dir
+	recorder.mu.Unlock()
+	startRecording(dir)
+	t.Cleanup(func() {
+		stopRecording()
+		if wasOn {
+			startRecording(wasDir)
+		}
+	})
+	return dir
+}
+
+func recordTakes(t testing.TB) func() []Taken {
+	t.Helper()
+	dir := recordInto(t)
+	return func() []Taken {
+		t.Helper()
+		records, _, err := lockrecords.Read[Record](dir)
+		if err != nil {
+			t.Fatalf("read the lock-order records: %v", err)
+		}
+		var takes []Taken
+		for _, record := range records {
+			takes = append(takes, record.Takes...)
+		}
+		return takes
+	}
+}
+
+// RecordTakesForTest turns the process's lock-order recorder on for t alone, into a directory of
+// its own, and answers a function that reads every take recorded since. The recorder writes the
+// takes of the whole test binary, so a test that reads it runs alone. At t's end the recorder writes
+// where it wrote before, or stops.
+var RecordTakesForTest = recordTakes

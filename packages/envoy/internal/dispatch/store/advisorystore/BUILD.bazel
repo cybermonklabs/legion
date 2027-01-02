@@ -25,6 +25,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/metrics",
         "@com_github_jackc_pgerrcode//:pgerrcode",

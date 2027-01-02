@@ -70,15 +70,14 @@ var (
 )
 
 type ownerLockLevel struct {
-	statement string
-	named     string
-	mode      turnMode
+	named string
+	mode  turnMode
 }
 
 var (
 	ownerLockExclusive = &ownerLockLevel{mode: turnExclusive}
 	ownerLockShared    = &ownerLockLevel{named: " for share", mode: turnShared}
-	ownerLockTry       = &ownerLockLevel{statement: advisorystore.OwnersTryLock, named: " without waiting"}
+	ownerLockTry       = &ownerLockLevel{named: " without waiting"}
 )
 
 func (level *ownerLockLevel) name(owners []Owner, keys []string) string {
@@ -294,12 +293,12 @@ func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	return lockOwnersAt(ctx, tx, ownerLockShared, owners, nil)
 }
 
-func TryLockOwners(ctx context.Context, q Queryer, owners ...Owner) ([]Owner, error) {
+func TryLockOwners(ctx context.Context, q LockQueryer, owners ...Owner) ([]Owner, error) {
 	if len(owners) == 0 {
 		return nil, nil
 	}
 	keys := lockKeys(owners)
-	rows, err := q.Query(ctx, ownerLockTry.statement, OwnerLockNamespace, keys)
+	rows, err := advisorystore.OwnerLocks(advisorystore.Tried, keys).Query(ctx, q)
 	var held []Owner
 	if err == nil {
 		held, err = scanHeldOwners(rows, owners, keys)

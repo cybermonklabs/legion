@@ -69,19 +69,3 @@ func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 		t.Fatalf("the records read %+v, want %+v", got, want)
 	}
 }
-
-func recordInto(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	recorder.mu.Lock()
-	wasOn, wasDir := recorder.on.Load(), recorder.dir
-	recorder.mu.Unlock()
-	startRecording(dir)
-	t.Cleanup(func() {
-		stopRecording()
-		if wasOn {
-			startRecording(wasDir)
-		}
-	})
-	return dir
-}

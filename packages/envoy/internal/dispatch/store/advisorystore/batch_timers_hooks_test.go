@@ -17,21 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func recordTakes(t *testing.T) func() []Taken {
-	t.Helper()
-	dir := recordInto(t)
-	return func() []Taken {
-		t.Helper()
-		records, _, err := lockrecords.Read[Record](dir)
-		must(t, err)
-		var takes []Taken
-		for _, record := range records {
-			takes = append(takes, record.Takes...)
-		}
-		return takes
-	}
-}
-
 // A take that failed, a try that answered false and a polled try that answered false start no
 // hold and add no take to the recorder. A batched take that waits 0.3 s behind another session and
 // fails with SQLSTATE 57014, behind two seconds of pg_sleep in its batch, waits from its start to

@@ -225,6 +225,7 @@ Its wait runs from the write's first ask for that lock to the grant, with the wa
 A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 
 A write's owner locks, and the keys that it takes through `store.LockAdvisory` and `store.LockAdvisories`, go through statements over keys (`Batch.QueueKeys`), timed as below, so an owner lock's timer shows the lock statement, its try or its wait in line, and not the write's wait in memory.
+A try of several owners outside a turn (`store.TryLockOwners`) is the owner rows' try (`OwnerLocks` with `Tried`), sent alone and timed by the client.
 A write's whole wait for its turn is store's `envoy_dispatch_owner_turn_wait_seconds{writer,outcome}`: the time from the write's start to its turn, or to the end of its wait, without the load of an edit's document (`Pool.RegisterTurnMetrics`).
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
