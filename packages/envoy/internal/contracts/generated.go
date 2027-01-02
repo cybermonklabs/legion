@@ -70,7 +70,7 @@ var ShortTopicNamespaces = []string{"github", "dispatch", "agent", "role", "team
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
+// DispatchRecordTopicPrefix begins each issue's record subjects.
 const DispatchRecordTopicPrefix = "notifications.dispatch.record."
 
 // PrivatePrefix begins a private project's physical subject wrapper.
@@ -575,6 +575,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"milestone.recorded",
 	"node.changed",
 	"plan.recorded",
 	"priority.updated",
@@ -1302,7 +1303,7 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return "notifications.dispatch.issue." + issueKey + "." + typ
 }
 
-// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// DispatchRecordSubject names a record of an issue (step.recorded, plan.recorded, milestone.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
 // no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's

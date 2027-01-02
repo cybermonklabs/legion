@@ -52,13 +52,24 @@ function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
   return new Set(texts.map(([field]) => `--${field.replaceAll("_", "-")}`));
 }
 
+function commandWords(spec: DispatchToolSpec): string[] {
+  const words = commandName(spec.name).split(" ");
+  if (spec.name === "dispatch_milestone") words.push("set");
+  return words;
+}
+
+function textArgs(pair: Pair, text: string): Record<string, string> {
+  const field = pair.flag.slice(2).replaceAll("-", "_");
+  return pair.words[0] === "milestone" ? { action: "set", [field]: text } : { [field]: text };
+}
+
 function population(): { readonly rule: Pair[]; readonly others: string[][] } {
   const rule: Pair[] = [];
   const others: string[][] = [];
   for (const spec of dispatchToolSpecs) {
     const flags = commandFlags(spec.name);
-    const words = commandName(spec.name).split(" ");
-    const command = words.join(" ");
+    const words = commandWords(spec);
+    const command = commandName(spec.name);
     const texts = declaredTextFlags(spec);
     for (const flag of flags) {
       const twin = `${flag}-file`;
@@ -200,7 +211,7 @@ describe("a text flag whose whole value is a stdin path", () => {
     let pointed = 0;
     for (const spec of dispatchToolSpecs) {
       const flags = commandFlags(spec.name);
-      const words = commandName(spec.name).split(" ");
+      const words = commandWords(spec);
       for (const flag of declaredTextFlags(spec)) {
         if (!flags.includes(flag)) continue;
         const parsed = parseCommand([...words, flag, "-"], noFiles);
@@ -407,10 +418,9 @@ describe("values that still pass", () => {
           [...pair.words, `${pair.flag}=${text}`],
         ]) {
           const parsed = parseCommand(argv, noFiles);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            argv.join(" ")
-          ).toEqual([text]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, argv.join(" ")).toEqual(
+            textArgs(pair, text)
+          );
         }
       }
     }
@@ -426,10 +436,9 @@ describe("values that still pass", () => {
           [...pair.words, `${pair.flag}=${text}`],
         ]) {
           const parsed = parseCommand(argv, noFiles);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            JSON.stringify(argv)
-          ).toEqual([text]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, JSON.stringify(argv)).toEqual(
+            textArgs(pair, text)
+          );
         }
       }
     }
@@ -450,10 +459,9 @@ describe("values that still pass", () => {
             },
           });
           expect(reads, argv.join(" ")).toEqual([value]);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            argv.join(" ")
-          ).toEqual(["/dev/stdin"]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, argv.join(" ")).toEqual(
+            textArgs(pair, "/dev/stdin")
+          );
         }
       }
     }
@@ -462,7 +470,7 @@ describe("values that still pass", () => {
   test("every -file flag reads each stdin spelling as it reads -, and keeps what it read", () => {
     let flags = 0;
     for (const spec of dispatchToolSpecs) {
-      const words = commandName(spec.name).split(" ");
+      const words = commandWords(spec);
       for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
         flags += 1;
         const given = (value: string) => {

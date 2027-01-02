@@ -36,6 +36,7 @@ go_test(
     size = "small",
     srcs = ["rollback_test.go"],
     check = ":taskway_fixture_check",  # keep
+    data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
     embed = [":migration-rollback-check_lib"],
     tools = ["go_stdlib"],  # keep
     deps = [

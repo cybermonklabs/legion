@@ -84,12 +84,25 @@ func TestWhatThreeServersProveOfANote(t *testing.T) {
 				shown.At = hubTime
 				n.answers[server] = signkey.Judge(n.store, n.sign, shown)
 			}
-			require.Equal(t, c.stays, n.stays(hubNames, c.lacking))
+			require.Equal(t, c.stays, n.stays(hubServers, hubNames, c.lacking))
 		})
 	}
 
 	two := note{answers: map[string]signkey.Answer{"n1": signkey.Right, "n2": signkey.Right}}
-	require.Equal(t, "the check needs 3 servers, and the hub declares 2", two.stays(hubNames[:2], nil))
+	require.Equal(t, "the check needs 3 servers, and the hub declares 2", two.stays(hubServers, hubNames[:2], nil))
+}
+
+func TestWhatOneServerProvesOfANote(t *testing.T) {
+	t.Parallel()
+	for answer, stays := range map[signkey.Answer]string{
+		signkey.Right:      "",
+		signkey.EndedByAge: "",
+		signkey.Wrong:      "no server has the noted messages, so the way on is a recovery without a restore, under new identities",
+		signkey.Unknown:    "nothing is known of n1",
+	} {
+		alone := note{answers: map[string]signkey.Answer{"n1": answer}}
+		require.Equal(t, stays, alone.stays(1, hubNames[:1], nil), "of a server that stands alone and shows %s", answer)
+	}
 }
 
 func TestWhichWrongServersGetAnEntry(t *testing.T) {

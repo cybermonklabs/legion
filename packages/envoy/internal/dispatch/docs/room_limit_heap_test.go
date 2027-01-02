@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"regexp"
 	"runtime"
 	"slices"
@@ -396,6 +397,155 @@ func TestTheChargeOfAFoldedDocumentCoversItsHeap(t *testing.T) {
 			if service.srv.GetDoc(id) == nil {
 				t.Error("the document closed, want it open throughout")
 			}
+		})
+	}
+}
+
+func rowsOfBlocks(t *testing.T, parts []string) [][]byte {
+	t.Helper()
+	document := &pmdoc.Node{}
+	blocks := 0
+	for index, part := range parts {
+		tree, err := pmdoc.ParseWithBlockIDs(part, func() string {
+			blocks++
+			return fmt.Sprintf("%08x-0000-4000-8000-%012x", blocks, blocks)
+		})
+		if err != nil {
+			t.Fatalf("parse part %d of a document: %v", index, err)
+		}
+		if index == 0 {
+			document = tree
+			continue
+		}
+		document.Children = append(document.Children, tree.Children...)
+	}
+	return [][]byte{docspeer.Transact(crdt.New(), func(txn *crdt.Transaction) {
+		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), document); err != nil {
+			t.Errorf("write a document: %v", err)
+		}
+	})}
+}
+
+func nestedList(random *rand.Rand, items int) string {
+	const levels = 10
+	var list strings.Builder
+	for item := range items {
+		fmt.Fprintf(&list, "%s- %s\n", strings.Repeat("  ", item%levels), proseWords(random, 3))
+	}
+	return list.String()
+}
+
+func wordTable(random *rand.Rand, rows int) string {
+	var table strings.Builder
+	table.WriteString("| one | two | three | four | five |\n| --- | --- | --- | --- | --- |\n")
+	for range rows {
+		for range 5 {
+			fmt.Fprintf(&table, "| %s ", proseWords(random, 3))
+		}
+		table.WriteString("|\n")
+	}
+	return table.String()
+}
+
+func linkedSection(random *rand.Rand) string {
+	link := func() string {
+		return fmt.Sprintf("[%s](https://example.com/%s)", proseWords(random, 2), proseWords(random, 1))
+	}
+	var section strings.Builder
+	fmt.Fprintf(&section, "## %s\n\n%s %s and **%s**.\n\n", proseWords(random, 4), proseWords(random, 30), link(), proseWords(random, 2))
+	for item := range 20 {
+		fmt.Fprintf(&section, "%s- %s %s\n", strings.Repeat("  ", item%10), proseWords(random, 5), link())
+	}
+	section.WriteString("\n| what | where |\n| --- | --- |\n")
+	for range 6 {
+		fmt.Fprintf(&section, "| %s | %s |\n", proseWords(random, 3), link())
+	}
+	return section.String()
+}
+
+func withAuthors(t *testing.T, random *rand.Rand, rows [][]byte, authors, edits, comments int) [][]byte {
+	t.Helper()
+	doc := newDocumentCopy()
+	for _, row := range rows {
+		if err := crdt.ApplyUpdateV1(doc, row, nil); err != nil {
+			t.Fatalf("open the first text: %v", err)
+		}
+	}
+	for author := range authors {
+		by := fmt.Sprintf("user:author-%d", author)
+		session := doc.Clone(crdt.WithClientID(crdt.ClientID(1_000 + author)))
+		texts, margin := documentTexts(session), session.GetMap(marksMapName)
+		update := docspeer.Transact(session, func(txn *crdt.Transaction) {
+			for edit := range edits {
+				text := texts[random.IntN(len(texts))]
+				at := random.IntN(text.Len() + 1)
+				text.Delete(txn, at, min(random.IntN(8), text.Len()-at))
+				text.Insert(txn, at, proseWords(random, 1+random.IntN(5))+" ", crdt.Attributes{"proofAuthored": crdt.Attributes{
+					"id": fmt.Sprintf("edit-%d-%d", author, edit), "by": by, "at": int64(1_767_000_000_000),
+				}})
+			}
+			for comment := range comments {
+				text, id := texts[random.IntN(len(texts))], fmt.Sprintf("comment-%d-%d", author, comment)
+				at := random.IntN(text.Len() + 1)
+				text.Format(txn, at, min(30, text.Len()-at), crdt.Attributes{string(MarkComment): crdt.Attributes{"id": id, "by": by}})
+				margin.Set(txn, id, map[string]any{"kind": "comment", "by": by, "text": proseWords(random, 25)})
+			}
+		})
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			t.Fatalf("take the edits of %s: %v", by, err)
+		}
+		rows = append(rows, update)
+	}
+	return rows
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 13))
+	parts := func(n int, part func() string) []string {
+		made := make([]string, n)
+		for index := range made {
+			made[index] = part()
+		}
+		return made
+	}
+	for _, shape := range []struct {
+		name string
+		rows func(t *testing.T) [][]byte
+	}{
+		{"a list of 20,000 items, ten levels deep", func(t *testing.T) [][]byte {
+			return rowsOfBlocks(t, parts(5, func() string { return nestedList(random, 4_000) }))
+		}},
+		{"a table of 5,000 cells", func(t *testing.T) [][]byte {
+			return rowsOfBlocks(t, []string{wordTable(random, 1_000)})
+		}},
+		{"lists, tables and links with 16,000 edits and 2,400 comments of 8 authors", func(t *testing.T) [][]byte {
+			return withAuthors(t, random, rowsOfBlocks(t, parts(30, func() string { return linkedSection(random) })), 8, 2_000, 300)
+		}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			service.srv.RoomIdleTimeout = time.Hour
+			ids := createDocuments(t, database, 2)
+			openAndCloseFirstDocument(t, service, server.URL, ids[0])
+			id := ids[1]
+			storeRows(t, database, id, shape.rows(t))
+			service.roomSlots.limit = 2 * storedLogOf(t, service, id).charge()
+			before := heldHeap(service)
+			openQuietPage(t, server.URL, id)
+			chargeCoversHeap(t, service, id, "after its load", before)
+			editOnServer(t, service, id)
+			chargeCoversHeap(t, service, id, "after an edit", before)
+			if _, _, err := service.readDocumentMode(context.Background(), id, readRendered); err != nil {
+				t.Fatalf("read the document as an agent does: %v", err)
+			}
+			chargeCoversHeap(t, service, id, "after an agent's read", before)
+			writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 3, 100_000) })
+			chargeCoversHeap(t, service, id, "after a second page's pastes", before)
+			foldAgedRows(t, service, id)
+			rereadRooms(t, service)
+			chargeCoversHeap(t, service, id, "after a fold", before)
 		})
 	}
 }

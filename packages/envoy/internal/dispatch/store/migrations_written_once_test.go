@@ -95,6 +95,7 @@ var writtenAgain = map[string]string{
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
+	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",
 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
@@ -178,18 +179,24 @@ var (
 	}
 )
 
-// writtenByMore is each function, view, policy and trigger that more than one of the files writes, with the files.
-func writtenByMore(files map[string]string) map[string][]string {
+func writtenIn(text string) []string {
+	text = sqlComment.ReplaceAllString(text, "")
+	var objects []string
+	for kind, pattern := range writtenNames {
+		for _, found := range pattern.FindAllStringSubmatch(text, -1) {
+			objects = append(objects, kind+" "+strings.Join(found[1:], " on "))
+		}
+	}
+	slices.Sort(objects)
+	return slices.Compact(objects)
+}
+
+// writtenByMore is each object that more than one of the files writes, with the files.
+func writtenByMore(files map[string][]string) map[string][]string {
 	written := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		text := sqlComment.ReplaceAllString(files[name], "")
-		for kind, pattern := range writtenNames {
-			for _, found := range pattern.FindAllStringSubmatch(text, -1) {
-				object := kind + " " + strings.Join(found[1:], " on ")
-				if !slices.Contains(written[object], name) {
-					written[object] = append(written[object], name)
-				}
-			}
+		for _, object := range files[name] {
+			written[object] = append(written[object], name)
 		}
 	}
 	maps.DeleteFunc(written, func(_ string, names []string) bool { return len(names) < 2 })
@@ -236,10 +243,10 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			})
 		})
 	}
-	files := map[string]string{}
+	files := map[string][]string{}
 	for _, at := range paths {
 		if name := path.Base(at); name >= firstOfRequestRoles && !besideItsFiles(name) {
-			files[name] = heldMigration(t, at)
+			files[name] = writtenIn(heldMigration(t, at))
 		}
 	}
 	again, reasons := writtenByMore(files), writtenForDirectPosts()
@@ -260,23 +267,23 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 		}
 	}
 	for _, file := range slices.AppendSeq(slices.Clone(writesOverOlderForms), maps.Keys(writtenAgainBy)) {
-		if files[file] == "" {
+		if _, there := files[file]; !there {
 			t.Errorf("no file %s is there by now, and writtenAgainBy or writesOverOlderForms still names it", file)
 		}
 	}
 
-	control := writtenByMore(map[string]string{
-		"1.up.sql": `create function public.f() returns int; -- create view public.commented as select 1;
-			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
-		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
-			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`,
+	control := writtenByMore(map[string][]string{
+		"1.up.sql": writtenIn(`create function public.f() returns int; -- create view public.commented as select 1;
+			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`),
+		"2.up.sql": writtenIn(`create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
+			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`),
 	})
 	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
 	// The newest baseline writes the one first, and a file of writesOverOlderForms the other.
 	for _, object := range []string{"function artifacts_row_security_stamp", "function ci_status_proved_at"} {
-		files["99991231235959_again.up.sql"] = "create or replace " + object + "() returns trigger language plpgsql as $$ begin return new; end $$;"
+		files["99991231235959_again.up.sql"] = writtenIn("create or replace " + object + "() returns trigger language plpgsql as $$ begin return new; end $$;")
 		if names := writtenByMore(files)[object]; !unexplained(object, names) {
 			t.Errorf("control: one more file that writes the %s passes beside %v", object, names)
 		}

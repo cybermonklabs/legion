@@ -707,6 +707,40 @@ func TestAHandoverThatTheLogLacksHoldsUpNoMail(t *testing.T) {
 	require.Equal(t, session, s.lastEntry(replaced).Handover.To)
 }
 
+func TestAHandoverThatTheLogLostGoesBackOnceTheListBeforeItHasAgedOut(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_b", "ses_a"
+	s.signIn(replaced, ownTopic)
+	aged := s.copy(replaced).Newest.Seq
+	s.signIn(session, ownTopic)
+	s.fanoutReads(session, s.rowOf(session))
+	s.replaces(session, replaced)
+	lost := s.copy(replaced).Newest
+	waiting := s.holds(replaced, nil).Seq
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost.Seq))
+	s.fanoutReads(replaced, s.rowOf(replaced))
+	require.NoError(t, s.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: aged + 1}))
+	s.fanoutPasses(s.lastNumber())
+
+	settle := func() (lists.State, error) {
+		return s.calls.settings.Keeper.Settle(s.context(), s.store, replaced, lists.Ask{})
+	}
+	_, early := settle()
+	s.advance(10 * time.Minute)
+	at, err := settle()
+	require.NoError(t, err)
+	require.Equal(t, aged, at.Row.List.LogSeq, "fan-out's row names another list")
+	require.NotNil(t, at.Newest, "the handover went with the list before it")
+	require.Error(t, early, "the handover goes back before the log has lacked it for ten minutes")
+	require.Equal(t, lost.Write, at.Newest.WriteID)
+	require.Equal(t, session, at.NewestList.Handover.To)
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{replaced: {waiting}}, seqsOf(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, []string{native.SessionMailGapKindLost, replaced}, []string{page.Gaps[0].Kind, page.Gaps[0].Session})
+}
+
 func TestASessionThatWakesHearsWhatItsReaderCanHaveHandled(t *testing.T) {
 	s := startHandovers(t)
 	const session, waking, other = "ses_e", "ses_s", "ses_a"

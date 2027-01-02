@@ -263,7 +263,7 @@ export interface ProofDocumentProps {
   highlight: Highlight | undefined;
   highlightTerm?: string;
   hostedBlockId?: string;
-  insertMenus?: boolean;
+  insertions?: "files" | "menus";
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -359,7 +359,7 @@ export function ProofDocument({
   highlight,
   highlightTerm = "",
   hostedBlockId,
-  insertMenus = false,
+  insertions,
   isClosed,
   owner,
   onAskAnswered,
@@ -1637,11 +1637,13 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
-      {insertMenus && page ? (
+      {insertions !== undefined && page ? (
         <DocumentInsertions
           editor={editorHandle}
+          menus={insertions === "menus"}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
           owner={uploadOwner}
+          session={sessionRef}
         />
       ) : null}
       <article

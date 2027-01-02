@@ -14,8 +14,9 @@ import (
 
 // FinishedList binds one finished logical writing to its physical and first log numbers.
 // FirstWrite is the id of the first writing: Write itself, except where the list repeats an older one.
-// LoggedAt is when the log took this entry, in Unix milliseconds. The time of the key does not say that, since a try
-// that fails writes the key too.
+// LoggedAt is about when the log took this entry, in Unix milliseconds: the log's own time where the writer has read the
+// entry back, and else the writer's clock from before the write. The time of the key does not say that, since a try that
+// fails writes the key too.
 type FinishedList struct {
 	Seq        uint64          `json:"seq"`
 	FirstSeq   uint64          `json:"first_seq"`

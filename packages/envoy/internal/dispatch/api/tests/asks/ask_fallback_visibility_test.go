@@ -5,8 +5,10 @@ package asks_test
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -97,6 +99,31 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 				t.Errorf("%s as %s did not contain ask %s", source.name, login, source.id)
 			} else if got := source.asks[at].WaitingOnPerson; got != want {
 				t.Errorf("%s as %s: historical waiting_on_person=%q, want %q", source.name, login, got, want)
+			}
+		}
+		for _, list := range []struct{ target, id string }{
+			{"/api/v2/issues/" + issue.Key + "/asks", ask.ID},
+			{strings.Replace(documentAsks, "/api/v1/", "/api/v2/", 1), documentAsk.ID},
+		} {
+			response := f.Send(t, http.MethodGet, testserver.WithAsOf(t, list.target, cut), nil, login)
+			apitest.NamedPersonStatus(t, "read the list at the cut in v2", response, http.StatusOK)
+			items := apitest.DecodeBody[struct {
+				Items []struct {
+					ID              string  `json:"id"`
+					WaitingOnPerson *string `json:"waiting_on_person"`
+				} `json:"items"`
+			}](t, response).Items
+			if len(items) != 1 || items[0].ID != list.id {
+				t.Errorf("GET %s at the cut as %s holds %+v, want the ask %s alone", list.target, login, items, list.id)
+				continue
+			}
+			got, given := "", items[0].WaitingOnPerson != nil
+			if given {
+				got = *items[0].WaitingOnPerson
+			}
+			named := apitest.NamedAbsent(apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader)), "/items/0/waiting_on_person")
+			if got != want || given == named {
+				t.Errorf("GET %s at the cut as %s: waiting_on_person=%q, named as left out: %t; want %q, and named where it is left out", list.target, login, got, named, want)
 			}
 		}
 	}

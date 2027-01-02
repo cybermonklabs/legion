@@ -24,6 +24,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -418,11 +419,7 @@ func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer,
 	if err != nil {
 		return stepConversations{}, err
 	}
-	roots := seenStepConversationRoots
-	if access.SeesEveryRow(viewer) {
-		roots = everyStepConversationRoots
-	}
-	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, stepConversationRootsFor[sightkit.ConversationReaderOf(viewer)], sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -539,15 +536,16 @@ func (s *Server) sessionsWithReadableContent(ctx context.Context, ids []string) 
 // The roots that Steps counts are the roots that the conversation page lists
 // (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
 // session and the roots that one of its deliveries names, each passed by
-// core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
+// sightkit.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
 // with no further check, and the page shows the reader that root.
-var (
-	everyStepConversationRoots = stepConversationRoots(true)
-	seenStepConversationRoots  = stepConversationRoots(false)
-)
+var stepConversationRootsFor = [...]string{
+	sightkit.EveryRowReader: stepConversationRoots(sightkit.EveryRowReader),
+	sightkit.OpenReader:     stepConversationRoots(sightkit.OpenReader),
+	sightkit.LimitedReader:  stepConversationRoots(sightkit.LimitedReader),
+}
 
-func stepConversationRoots(seesEveryRow bool) string {
-	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+func stepConversationRoots(reader sightkit.ConversationReader) string {
+	readable := sightkit.AgentConversationRootClause(reader, "m", "session.id", "$2")
 	return `
 	select session.id, exists (
 		select from messages m

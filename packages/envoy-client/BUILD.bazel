@@ -370,7 +370,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 400,
+    shares = 600,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",

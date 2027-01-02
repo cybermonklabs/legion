@@ -337,6 +337,7 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
         "topology_streams_test.go",
+        "wake_advisories_test.go",
     ],
     args = [
         "-test.skip",
