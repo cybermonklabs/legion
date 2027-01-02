@@ -233,7 +233,8 @@ func (s *Server) publishRankOrder(ctx context.Context, pending pendingRankOrder)
 		}
 		var newest int64
 		var ordered bool
-		if err := tx.QueryRow(ctx, `select (payload->>'rank_revision')::bigint, coalesce(jsonb_typeof(payload->'rank_order') = 'object', false)
+		if err := tx.QueryRow(ctx, `select coalesce((payload->>'rank_revision')::bigint, (payload #>> '{rank_order,revision}')::bigint, 0),
+				coalesce(jsonb_typeof(payload->'rank_order') = 'object', false)
 			from events where project_key = $1 and type = 'project.updated' and payload->'changed' ? $2
 			order by seq desc limit 1`, pending.project, model.ProjectRankOrderField).Scan(&newest, &ordered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, nil, err

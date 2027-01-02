@@ -363,11 +363,15 @@ func TestAReadOfAnOrderThatNeverReturnsEndsAndIsTriedAgain(t *testing.T) {
 		t.Fatalf("hold the table of the links: %v", err)
 	}
 	wake := runPublisher(t, testserver.DirectServer(core.Deps{Store: rig.database, Events: rig.events, Clock: fake}))
+	started := time.Now()
 	wake <- struct{}{}
 	apitest.WaitForDatabaseLocks(t, holder, 1)
 	saved := fake.Now()
 	fake.Set(saved.Add(5 * time.Second))
 	fake.AwaitArmedAt(t, "the rest after the read that was ended", saved.Add(6*time.Second))
+	if held := time.Since(started); held >= store.RoleStatementTimeout {
+		t.Errorf("the read ended after %s, by the database's limit of %s and not by the publisher's", held, store.RoleStatementTimeout)
+	}
 	apitest.WaitForDatabaseLocks(t, holder, 0)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("give the table of the links back: %v", err)
@@ -437,6 +441,21 @@ func TestALateOrderIsNotPublishedOnceAnEarlierServerTookItsRows(t *testing.T) {
 	}
 	if waiting := rig.waiting(t, "CORE"); waiting != 0 {
 		t.Errorf("%d rows wait, want none: no later publish would put a wrong order right", waiting)
+	}
+}
+
+func TestAnOrderFollowsAnEventThatNamesNoRevision(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	keys := rig.todo(t, "CORE", "m", "n")
+	rig.save(t, keys[0], "in_progress")
+	rig.publishAll(t)
+	apitest.SeedExec(t, rig.database, "take the revision out of the newest event, as an old one has none",
+		`update events set payload = payload - 'rank_revision' where project_key = 'CORE' and type = 'project.updated' and payload ? 'rank_order'`)
+	rig.save(t, keys[1], "done")
+	rig.publishAll(t)
+	if orders := rig.published(t, "CORE"); len(orders) != 2 || !slices.Equal(orders[1].Keys, keys[:1]) {
+		t.Errorf("after the next save the publisher stored %+v, want a second order of %v", orders, keys[:1])
 	}
 }
 

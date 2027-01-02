@@ -237,7 +237,7 @@ func TestTheOrderOfAProjectWaitsForTheProjectsRowWithoutTheProject(t *testing.T)
 		}
 		return process.count(t, []*turnCall{order}).String(), process.observer.inMemory(order)
 	})
-	process.requireAnswered(t, process.send(t, turnIssueState(issue, "a pin in the same project", true)), "while the project's order waits for the project's row")
+	process.requireAnswered(t, process.send(t, turnPatch(issue, "a status in the same project", map[string]any{"status": "todo"})), "while the project's order waits for the project's row")
 	release()
 	requireTurnsSucceed(t, order)
 	if asked := apitest.CountRows(t, process.seen, `select count(*) from delivery_rank_order_wakes`); asked != 0 {

@@ -501,7 +501,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 	if read.DueDateProvided {
 		set("due_date", read.DueDate)
 	}
-	w.columns.linksMoved = w.decided.needsChange != nil && w.decided.needsChange.Moved()
+	w.columns.linksMoved = w.decided.blockersMoved.Moved()
 	w.columns.rankMoved = input.Rank != nil && (w.columns.rankPlaced.Rank != before.Rank || len(w.columns.rankPlaced.Rewritten) > 0)
 	w.changing.changed = len(w.changing.sets) > 0 || read.ComponentsProvided || read.Waits.Provided || w.columns.linksMoved || read.AdvancesProvided
 	return nil, nil
