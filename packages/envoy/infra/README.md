@@ -103,8 +103,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
 Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
 The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
-Make its stores with the hub's `topology` input first, because the service is not ready without them.
-That input needs a hub of three servers and keeps three copies of each store, so a message that the service answered as stored survives the loss of one server.
+The service is not ready without its nine stores, and the hub's `topology` input does not make them in this release.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
