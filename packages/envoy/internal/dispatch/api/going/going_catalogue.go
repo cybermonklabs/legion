@@ -2,6 +2,7 @@ package going
 
 import (
 	"fmt"
+	"maps"
 
 	"net/http"
 
@@ -85,15 +86,29 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 	return buildGoingCatalogueOf(toolspec.DispatchTools, routes, table)
 }
 
-func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes)
-	served, ended := make(map[string]bool, len(routes)), map[string]bool{}
+func servedAtV2(routes []core.ApiRoute) (served, ended map[string]bool) {
+	served, ended = make(map[string]bool, len(routes)), map[string]bool{}
 	for _, route := range routes {
 		if route.Version == core.ApiV2 {
 			name := route.Method + " " + route.Pattern
 			served[name], ended[name] = true, route.HasEnded()
 		}
 	}
+	return served, ended
+}
+
+func toolsServedBy(routes []core.ApiRoute, table map[string][]goingtools.Route) map[string][]goingtools.Route {
+	served, _ := servedAtV2(routes)
+	held := maps.Clone(table)
+	maps.DeleteFunc(held, func(_ string, rows []goingtools.Route) bool {
+		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[row.Method+" "+row.Pattern] })
+	})
+	return held
+}
+
+func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	mutating := mutatingRoutes(routes)
+	served, ended := servedAtV2(routes)
 	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),

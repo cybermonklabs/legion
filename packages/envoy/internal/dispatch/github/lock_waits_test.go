@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -17,8 +18,12 @@ func TestEachLockWaitOutlastsTheRolesDefaultStatementTimeout(t *testing.T) {
 	exec(t, database, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
 		values ($1, 'waiter@example.test', $2, $3, 0)`, claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
 	pendingLink := func(ctx context.Context, tx pgx.Tx) error { return lockPendingLink(ctx, tx, claim) }
+	snippetPublication := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx)
+		return err
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "the snippet cache's publication (lockSnippetCachePublication)", Hold: lockSnippetCachePublication, Wait: lockSnippetCachePublication},
+		{Name: "the snippet cache's publication (advisorystore.LockGitHubSnippetCache)", Hold: snippetPublication, Wait: snippetPublication},
 		{Name: "a pending GitHub link's row (lockPendingLink)", Hold: pendingLink, Wait: pendingLink},
 	})
 }

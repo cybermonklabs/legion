@@ -20,3 +20,6 @@ In the build for tests, a request that a test wrote itself (`internal/dispatch/t
 A test refuses a file for a route that has not ended, an ended route without its file, and a line that names a route that Dispatch does not serve or that has ended.
 
 A route that `/api/v2` served on 31 December 2026 (`packages/envoy/internal/dispatch/api/testdata/v2-routes-2026-12-31.txt`) is either served or has its file here, and a test refuses one that is neither.
+
+If the route stated `SessionOwnsKey`, its name also goes into `EndedSessionKeys` (`packages/envoy/internal/dispatch/routes/api_v2_ended.go`).
+A route that shares the Idempotency-Keys of an ended one must give a session its own keys exactly where that one did.

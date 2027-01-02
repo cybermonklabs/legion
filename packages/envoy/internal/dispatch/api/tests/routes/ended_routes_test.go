@@ -213,7 +213,7 @@ func TestAnOperationOfAModuleCanEndAtOneVersion(t *testing.T) {
 		if listed := slices.Contains(indexedRoutes(t, serve(rig.Request(t, http.MethodGet, root, nil)).Body.Bytes()), name); listed != (want == http.StatusOK) {
 			t.Errorf("GET %s names %s: %t", root, name, listed)
 		}
-		stated := slices.ContainsFunc(api.StampedOperations(version, routesOf(composition)), func(operation humaserve.StampedOperation) bool {
+		stated := slices.ContainsFunc(api.StampedOperations(api.OpenAPIFile{Path: api.OpenAPIDocumentPathOfForTest(core.ApiVersionForTest(version))}, routesOf(composition)), func(operation humaserve.StampedOperation) bool {
 			return "POST "+operation.Route().Pattern == name
 		})
 		if stated != (want == http.StatusOK) {

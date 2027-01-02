@@ -63,6 +63,7 @@ type RouteRow struct {
 	Delegation              routing.DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	Judge                   *routing.JudgeAdmission
 	PublisherReads          bool
 	ResultsScope            bool
@@ -79,6 +80,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	SessionOwnsKey         bool
 	RequiresRequestKey     bool
+	SharedKeysOf           string
 	NoWriteRecipients      bool
 	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
