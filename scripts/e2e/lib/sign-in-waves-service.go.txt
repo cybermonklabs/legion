@@ -1,0 +1,63 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+// In each wave a service signs in every wavesServiceEvery beside the sessions, each time on a connection of its
+// own. Its kind, daemon, has no exception while the sign-ins are held.
+const (
+	wavesServiceEvery   = 200 * time.Millisecond
+	wavesServiceAccount = "system:serviceaccount:example-ns:example-daemon"
+)
+
+// serviceIn is one sign-in of a service. It takes none of wavesDials: its time would hold the sessions' wait for one.
+func (s *wavesSide) serviceIn(ctx context.Context, token string) error {
+	conn, in, _, err := wavesGreeted(ctx, s.hub)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	return wavesPresent(conn, in, map[string]any{"user": natscred.ServiceUser, "pass": token})
+}
+
+// serviceSignsIn begins a sign-in every wavesServiceEvery until in is closed, also while an earlier one still
+// waits. It tells how many were refused, when each of these began and how long it waited for its answer, and how long
+// the slowest of the others took.
+func (s *wavesSide) serviceSignsIn(ctx context.Context, token string, in <-chan struct{}) map[string]any {
+	var signing sync.WaitGroup
+	var mu sync.Mutex
+	var slowest time.Duration
+	signIns, refusals, told := 0, [][2]int64{}, map[string]int{}
+	began := time.Now()
+	for ended := false; !ended; _, ended = testwait.Within(in, time.Until(began.Add(time.Duration(signIns)*wavesServiceEvery))) {
+		signIns++
+		signing.Go(func() {
+			sent := time.Now()
+			err := s.serviceIn(ctx, token)
+			took := time.Since(sent)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				refusals = append(refusals, [2]int64{sent.Sub(began).Milliseconds(), took.Milliseconds()})
+				told[wavesTold(err)]++
+				return
+			}
+			slowest = max(slowest, took)
+		})
+	}
+	signing.Wait()
+	slices.SortFunc(refusals, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
+	row := map[string]any{"sign_ins": signIns, "refused": len(refusals), "told": told, "refused_at_ms": refusals}
+	if len(refusals) < signIns {
+		row["slowest_ms"] = slowest.Milliseconds()
+	}
+	return row
+}

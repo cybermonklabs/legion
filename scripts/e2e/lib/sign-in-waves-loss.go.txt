@@ -1,0 +1,197 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// In each wave wavesAgain one person loses their project after wavesLossAfter. Each process gave wavesLossEach of
+// their sessions a token, and all of these are in before the wave, as is one session of a person who keeps their
+// project. None of them is a session of the side, so no other number counts them.
+const (
+	wavesLossPerson  = "ada-lost@example.com"
+	wavesLossProject = "LOST"
+	wavesLossAccount = podAccount + "-lost"
+	wavesLossEach    = 10
+	wavesLossAfter   = 3 * time.Second
+	wavesLossWithin  = 10 * time.Second
+	wavesLossWatched = time.Minute
+)
+
+// wavesLossTellEvery is how often Dispatch looks for losses that it has not told yet (lookEvery in its lossnotes).
+const wavesLossTellEvery = time.Second
+
+type wavesLoss struct {
+	side     *wavesSide
+	cluster  *oidctest.Issuer
+	key      *oidctest.Key
+	dispatch *projectaccesstest.Server
+}
+
+func wavesLossRow(listed bool) projectaccesstest.Row {
+	row := projectaccesstest.Row{Visibility: "private"}
+	if listed {
+		row.Listed = []string{wavesLossPerson}
+	}
+	return row
+}
+
+// wavesStanding is one connection at the hub that is watched until the hub ends it. at is set once gone is closed.
+type wavesStanding struct {
+	conn net.Conn
+	gone chan struct{}
+	at   time.Time
+}
+
+func wavesStand(conn net.Conn) *wavesStanding {
+	c := &wavesStanding{conn: conn, gone: make(chan struct{})}
+	go func() {
+		defer close(c.gone)
+		for in := bufio.NewReader(conn); ; {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				c.at = time.Now()
+				return
+			}
+			if strings.HasPrefix(line, "PING") {
+				_, _ = io.WriteString(conn, "PONG\r\n")
+			}
+		}
+	}()
+	return c
+}
+
+func (c *wavesStanding) ended() bool {
+	select {
+	case <-c.gone:
+		return true
+	default:
+		return false
+	}
+}
+
+// signIn gets a session of account its token from process at, and signs it in at the hub.
+func (l *wavesLoss) signIn(t *testing.T, account, name, address string, at int) *wavesStanding {
+	t.Helper()
+	s, base := l.side, brokerTransport.Clone()
+	base.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return wavesConnect(ctx, s.brokers[at].Addr) }
+	defer base.CloseIdleConnections()
+	from, p := wavesFrom{base: base, address: address}, wavesSession{name: name, key: proofKey(t)}
+	p.client = &http.Client{Transport: cipherclient.NewDPoPTransport(p.key, from)}
+	live := &liveBroker{base: s.front, plain: &http.Client{Transport: from}}
+	live.registered(t, mintPodToken(t, l.cluster, l.key, account, enrolmentAudience, "pod-of-"+name), name, accountToken(t, l.cluster, l.key, registrarAccount))
+	p.form = exchangeForm(mintPodToken(t, l.cluster, l.key, account, exchangeAudience, "pod-of-"+name), name)
+	p.form.Set("envoy_paths", "legacy native")
+	var conn net.Conn
+	var told string
+	wavesRepeat(t.Context(), func() (done bool, after time.Duration) {
+		answer, err := s.ask(t.Context(), p)
+		if err != nil || answer.token == "" || answer.path != s.path {
+			told = fmt.Sprintf("its token: %d %s %s (%v)", answer.status, answer.refusal, answer.problem, err)
+			return false, answer.after
+		}
+		p.token = answer.token
+		if conn, err = s.signIn(t.Context(), p); err != nil {
+			told = "the hub: " + err.Error()
+		}
+		return err == nil, 0
+	})
+	if conn == nil {
+		t.Fatalf("%s: %s is not in before the wave, %s", s.name, name, told)
+	}
+	return wavesStand(conn)
+}
+
+// stand signs those sessions in. What it answers waits for second 3 of the wave, lets the person lose the project,
+// and tells how long each of their connections stood from the moment that the loss was first sent.
+func (l *wavesLoss) stand(t *testing.T, turn int) (lose func() map[string]any) {
+	t.Helper()
+	l.dispatch.SetRow(wavesLossProject, wavesLossRow(true))
+	copies := len(l.side.brokers)
+	lost := make([]*wavesStanding, wavesLossEach*copies)
+	for i := range lost {
+		lost[i] = l.signIn(t, wavesLossAccount, fmt.Sprintf("ses_lost_%d_%d", turn, i), fmt.Sprintf("10.254.%d.%d", turn, i), i%copies)
+	}
+	keeps := l.signIn(t, podAccount+"-0", fmt.Sprintf("ses_keeps_%d", turn), fmt.Sprintf("10.254.%d.255", turn), 0)
+	bearer := accountToken(t, l.cluster, l.key, apiAccount)
+	return func() map[string]any {
+		testwait.Pause(wavesLossAfter)
+		l.dispatch.SetRow(wavesLossProject, wavesLossRow(false))
+		sent := time.Now()
+		answers := l.tell(t.Context(), bearer, sent)
+		before, inTime, stand, gone := 0, 0, 0, make([][]int64, copies)
+		for i, c := range lost {
+			testwait.Within(c.gone, time.Until(sent.Add(wavesLossWatched)))
+			if !c.ended() {
+				stand++
+				continue
+			}
+			took := c.at.Sub(sent)
+			gone[i%copies] = append(gone[i%copies], took.Milliseconds())
+			switch {
+			case took < 0:
+				before++
+			case took <= wavesLossWithin:
+				inTime++
+			}
+		}
+		testwait.Pause(time.Until(sent.Add(wavesLossWithin)))
+		row := map[string]any{
+			"after_ms": wavesLossAfter.Milliseconds(), "answers": answers, "connections": len(lost), "gone_before": before,
+			"gone_within_ten_seconds": inTime, "still_stand": stand, "gone_ms": gone, "other_stays": !keeps.ended(),
+		}
+		for _, c := range append(lost, keeps) {
+			_ = c.conn.Close()
+		}
+		return row
+	}
+}
+
+// tell sends the loss to the first process alone until that one says yes, as Dispatch does.
+func (l *wavesLoss) tell(ctx context.Context, bearer string, sent time.Time) (answers []string) {
+	client := &http.Client{Timeout: wire.LossesDeadline + wire.CallerMargin}
+	defer client.CloseIdleConnections()
+	body, err := json.Marshal(wire.AccessLosses{Losses: []wire.AccessLoss{{ID: uuid.NewString(), Person: wavesLossPerson, Project: wavesLossProject, RecordedAt: sent.UTC()}}})
+	if err != nil {
+		return []string{err.Error()}
+	}
+	for time.Since(sent) < wavesLossWatched {
+		asked, status, said := time.Now(), 0, ""
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+l.side.brokers[0].Addr+"/v1/access-losses", bytes.NewReader(body))
+		if err != nil {
+			return append(answers, err.Error())
+		}
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		request.Header.Set("Content-Type", "application/json")
+		if response, err := client.Do(request); err != nil {
+			said = err.Error()
+		} else {
+			text, _ := io.ReadAll(io.LimitReader(response.Body, 200))
+			_ = response.Body.Close()
+			status, said = response.StatusCode, strings.TrimSpace(string(text))
+		}
+		answers = append(answers, fmt.Sprintf("%d %s after %d ms", status, said, time.Since(asked).Milliseconds()))
+		if status == http.StatusNoContent {
+			return answers
+		}
+		testwait.Pause(wavesLossTellEvery)
+	}
+	return answers
+}

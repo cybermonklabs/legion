@@ -105,6 +105,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 			}
 		})
 	}
+	serviceToken := s.hubToken(wavesServiceAccount)
 	began = time.Now()
 	tally.began = began
 	var seconds []wavesSecond
@@ -115,6 +116,15 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 			return in, refused
 		})
 	})
+	var service map[string]any
+	beside.Go(func() { service = s.serviceSignsIn(t.Context(), serviceToken, in) })
+	var beat, look int64
+	var own []int64
+	if again {
+		beside.Go(func() { beat = s.longest(t, s.mainURL, wavesSinceBeat, in) })
+		beside.Go(func() { look = s.longest(t, s.loginURL, wavesSinceLook, in) })
+		beside.Go(func() { own = s.longestOwn(t, in) })
+	}
 	close(start)
 	signing.Wait()
 	close(in)
@@ -129,7 +139,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 	for _, connection := range connections {
 		_ = connection.Close()
 	}
-	row = map[string]any{"refused": tally.refused, "told": tally.told, "cut": cut, "in": len(took), "seconds": seconds}
+	row = map[string]any{"refused": tally.refused, "told": tally.told, "cut": cut, "in": len(took), "seconds": seconds, "service": service}
 	if len(took) > 0 {
 		row["last_ms"], row["median_ms"] = took[len(took)-1].Milliseconds(), took[len(took)/2].Milliseconds()
 	}
@@ -137,6 +147,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 		soon, _ := slices.BinarySearch(took, wavesAgainIn)
 		row["in_after_five_minutes"], row["refused_twice"], row["refused_without_a_path"] = soon, tally.refusedTwice, tally.refusedWithoutAPath
 		row["tokens"], row["last_token_ms"] = tally.tokens, tally.lastToken.Milliseconds()
+		row["longest_without_beat_ms"], row["longest_without_look_ms"], row["longest_without_own_look_ms"] = beat, look, own
 	}
 	return began, row
 }
@@ -347,27 +358,44 @@ func (s *wavesSide) cutStates() []any {
 
 func (s *wavesSide) withoutAPath(t *testing.T) (missing int) {
 	t.Helper()
-	s.query(t, `select $1 - count(*) from session_paths`, &missing, len(s.sessions))
+	s.query(t, `select $1 - count(*) from session_paths where session like 'ses_waves_%'`, &missing, len(s.sessions))
 	return missing
 }
 
-// reasons counts why the auth service refused sessions since its processes began.
-func (s *wavesSide) reasons(t *testing.T) map[string]int {
+// reasons counts why the auth service refused sessions since its processes began, and why it refused services. What
+// it dropped unread counts as a session's, since it does not know whose it was.
+func (s *wavesSide) reasons(t *testing.T) (sessions, services map[string]int) {
 	t.Helper()
-	counts := map[string]int{}
+	sessions, services = map[string]int{}, map[string]int{}
 	for _, broker := range s.brokers {
 		for metric, prefix := range map[string]string{"broker_nats_callout_decisions_total": "", "broker_nats_callout_dropped_total": "dropped_"} {
 			for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), metric) {
 				_, reason, found := strings.Cut(labels, `reason="`)
-				if !found || strings.Contains(labels, `outcome="admitted"`) || prefix == "" && !strings.Contains(labels, `kind="session"`) {
+				if !found || strings.Contains(labels, `outcome="admitted"`) {
 					continue
 				}
 				reason, _, _ = strings.Cut(reason, `"`)
-				counts[prefix+reason] += int(value)
+				switch {
+				case prefix != "", strings.Contains(labels, `kind="session"`):
+					sessions[prefix+reason] += int(value)
+				case strings.Contains(labels, `kind="service"`):
+					services[reason] += int(value)
+				}
 			}
 		}
 	}
-	return counts
+	return sessions, services
+}
+
+// wavesMore is by how much each count of now is over the one of before.
+func wavesMore(before, now map[string]int) map[string]int {
+	more := map[string]int{}
+	for reason, count := range now {
+		if count > before[reason] {
+			more[reason] = count - before[reason]
+		}
+	}
+	return more
 }
 
 // hubLost counts how often a process lost its connection to the hub since the last call: a wave in which one
@@ -413,13 +441,19 @@ func wavesListenDrops(t *testing.T) (drops int) {
 func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, turn int, hang time.Duration) {
 	t.Helper()
 	s.prepare(t, kind)
+	lose := func() map[string]any { return nil }
+	if kind == wavesAgain {
+		lose = s.loss.stand(t, turn)
+	}
 	endedRows, cutStates := s.endedRows(t), s.cutStates()
-	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
+	drops, before := wavesListenDrops(t), server.counters(t)
+	reasons, serviceReasons := s.reasons(t)
 	var beganAt time.Time
 	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
 	var stop wavesStop
-	began, row := s.wave(t, server, kind, func() { stop = server.standStill(hang) })
+	var loss map[string]any
+	began, row := s.wave(t, server, kind, func() { stop, loss = server.standStill(hang), lose() })
 	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "broken_wave", s.name, kind, turn, hang.Milliseconds()
 	row["sessions"] = len(s.sessions)
 	defer func() { wavesEmit(t, row) }()
@@ -430,19 +464,15 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 		t.Fatalf("stop the commits: %v", stop.err)
 	}
 	testwait.Pause(2 * time.Second)
-	why := map[string]int{}
-	for reason, count := range s.reasons(t) {
-		if count > reasons[reason] {
-			why[reason] = count - reasons[reason]
-		}
-	}
+	reasonsNow, serviceReasonsNow := s.reasons(t)
 	after := server.counters(t)
-	row["reasons"], row["without_a_path"] = why, s.withoutAPath(t)
+	row["reasons"], row["without_a_path"] = wavesMore(reasons, reasonsNow), s.withoutAPath(t)
+	row["service_reasons"] = wavesMore(serviceReasons, serviceReasonsNow)
 	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
 	if kind == wavesAgain {
 		var renewed int
 		s.query(t, `select count(*) from session_paths where used_at > $1`, &renewed, beganAt)
-		row["renewed"] = renewed
+		row["renewed"], row["loss"] = renewed, loss
 	}
 	row["hub_lost"], row["listen_drops"] = s.hubLost(), wavesListenDrops(t)-drops
 	row["slow_commits_ms"], row["longest_commit_ms"] = server.slowCommits(began, stop).Milliseconds(), server.longestCommit(began, time.Now()).Milliseconds()

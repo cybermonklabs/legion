@@ -10,6 +10,7 @@ spec.loader.exec_module(judge)
 
 LAST = {"legacy": 3000, "main": 6000, "candidate": 3500}
 REFUSED = {"legacy": 300, "main": 900, "candidate": 0}
+LOSS = {"connections": 30, "gone_before": 0, "gone_within_ten_seconds": 30, "other_stays": True}
 
 
 def wave(configuration, **values):
@@ -32,7 +33,7 @@ def evidence(plan="stops", **configuration):
                         ended_rows={"nats_ended": 2000} | ({"service_ends": 2000} if side == "candidate" else {}),
                     ))
         for side in configuration.get("again", []):
-            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, renewed=21700, **{"in": 21700, "in_after_five_minutes": 21700}))
+            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, renewed=21700, loss=dict(LOSS), **{"in": 21700, "in_after_five_minutes": 21700}))
     return events
 
 
@@ -109,15 +110,22 @@ class Judge(unittest.TestCase):
 
     def test_each_limit_is_held_at_its_edge(self):
         for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
-            for name, most, says in (
-                ("last_ms", last, f"times legacy, over {last / LAST['legacy']:.2f}"),
-                ("refused", REFUSED["main"], "the median wave refuses 901, over 900"),
-            ):
-                with self.subTest(hang=hang, limit=name):
-                    over = {"hang_ms": hang, name: most + 1}
-                    self.assertEqual(self.failures(changed(evidence(), hang_ms=hang, **{name: most})), [])
-                    self.assertEqual([says in failure for failure in self.failures(changed(evidence(), **over))], [True])
-                    self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **over)), [], "two waves of five do not move the median")
+            with self.subTest(hang=hang):
+                over = {"hang_ms": hang, "last_ms": last + 1}
+                self.assertEqual(self.failures(changed(evidence(), hang_ms=hang, last_ms=last)), [])
+                self.assertEqual([f"times legacy, over {last / LAST['legacy']:.2f}" in failure for failure in self.failures(changed(evidence(), **over))], [True])
+                self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **over)), [], "two waves of five do not move the median")
+
+    def test_the_refusals_are_told_beside_mains_and_not_judged(self):
+        for main, candidate, told in ((900, 1800, 2), (900, 0, 0), (0, 300, None)):
+            with self.subTest(main=main, candidate=candidate):
+                events = changed(evidence(hangs_ms=[0]), hang_ms=0, refused=candidate)
+                for event in events:
+                    if event.get("side") == "main":
+                        event["refused"] = main
+                result = judge.judge(events)
+                self.assertEqual(result["failures"], [])
+                self.assertEqual([row["refused_to_main"] for row in result["table"] if (row["wave"], row["side"]) == ("known", "candidate")], [told])
 
     def test_one_wave_that_loses_somebody_fails(self):
         for values in ({"cut": 1}, {"without_a_path": 1}, {"hub_lost": 1}, {"listen_drops": 1}):
@@ -187,6 +195,49 @@ class Judge(unittest.TestCase):
             ["main, again: 4 of 5 waves", "main, again, 0 ms, turn 4: not measured, since the driver ended before its record was whole, with 9 of 21700 sessions in"],
             self.failures(broken),
         )
+
+    def test_a_loss_of_access_in_a_wave_again_ends_that_persons_connections_alone(self):
+        again = evidence(again=["main"])
+        for values, says in (
+            ({}, []),
+            ({"gone_within_ten_seconds": 29}, ["main, again, turn 4: 29 of 30 connections were gone ten seconds after their person lost the project"]),
+            ({"gone_before": 1, "gone_within_ten_seconds": 29}, ["main, again, turn 4: not measured, since 1 of 30 connections were gone before their person lost the project"]),
+            ({"other_stays": False}, ["main, again, turn 4: a connection was cut whose person had lost nothing"]),
+        ):
+            with self.subTest(values):
+                other = copy.deepcopy(again)
+                other[-1]["loss"] |= values
+                self.assertEqual(self.failures(other), says)
+        del again[-1]["loss"]
+        self.assertEqual(self.failures(again), ["main, again, turn 4: not measured, since no person lost a project in it"])
+
+    def test_no_service_is_refused_beside_a_wave(self):
+        served = evidence(again=["main"], service_every_ms=200)
+        for event in served[1:]:
+            event["service"] = {"sign_ins": 20, "refused": 0, "told": {}, "slowest_ms": 900}
+        self.assertEqual(self.failures(served), [])
+        refused = copy.deepcopy(served)
+        refused[-1]["service"]["refused"] = 20
+        result = judge.judge(refused)
+        self.assertEqual((result["passed"], result["table"][-1]["service_sign_ins"], result["table"][-1]["service_refused"]), (True, 100, 20), "told and not judged yet")
+        self.addCleanup(setattr, judge, "SERVICES_JUDGED", judge.SERVICES_JUDGED)
+        judge.SERVICES_JUDGED = True
+        self.assertEqual(self.failures(served), [])
+        for side, kind, service, says in (
+            ("candidate", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, ["candidate, known, 0 ms, turn 3: a service was refused 1 of 20 times"]),
+            ("main", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, []),
+            ("main", "again", {"sign_ins": 20, "refused": 20}, ["main, again, turn 3: a service was refused 20 of 20 times"]),
+            ("main", "again", {"sign_ins": 0, "refused": 0}, ["main, again, turn 3: not measured, since no service signed in beside it"]),
+            ("candidate", "over", None, ["candidate, over, 0 ms, turn 3: not measured, since no service signed in beside it"]),
+        ):
+            with self.subTest(side=side, kind=kind, service=service):
+                other = copy.deepcopy(served)
+                event = next(event for event in other[1:] if (event["side"], event["wave"], event["hang_ms"], event["turn"]) == (side, kind, 0, 3))
+                event["service"] = service
+                result = judge.judge(other)
+                self.assertEqual(result["failures"], says)
+                row = next(row for row in result["table"] if (row["side"], row["wave"], row["hang_ms"]) == (side, kind, 0))
+                self.assertEqual((row["service_refused"], row["service_ms"]), (service["refused"] if service else 0, 900))
 
     def test_the_use_of_each_process_is_told_and_not_judged(self):
         events = evidence(processes=2, processors=2, pod_processors=20, rounds=1, hangs_ms=[0])
