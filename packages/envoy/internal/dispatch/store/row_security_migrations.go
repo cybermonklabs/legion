@@ -367,6 +367,18 @@ var droppedAfterTheirRules = func() RowSecurityList {
 	}
 }()
 
+const fallbackCopiesGoneHead = `-- A comment whose project or owner changes passes its keys on to each row that is about it. comment_fallback_copies goes in
+-- the next file, so the function no longer names it. Each other statement is as it was. No table is locked.
+`
+
+// RowSecurityFallbackCopiesGoneSQL renders the function that passes a comment's keys on, without comment_fallback_copies.
+func RowSecurityFallbackCopiesGoneSQL() (string, error) {
+	classes := contentNewestRegistry()
+	sql, err := classes.propagateSQL("comments", activePropagationTables(classes))
+	function, _, _ := strings.Cut(sql, "create or replace trigger ")
+	return fallbackCopiesGoneHead + function, err
+}
+
 func withTablesDroppedLater(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	maps.Copy(classes, cloneRowSecurityClasses(droppedAfterTheirRules))
