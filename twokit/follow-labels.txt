@@ -1,0 +1,11 @@
+//:changelog_fragments_test
+//:gazelle_test
+//packages/envoy/cmd/envoy-follow/follow:follow_test
+//packages/envoy/cmd/envoy-follow:envoy-follow_test
+//packages/envoy/cmd/envoy-follow:follow_live_test
+//packages/envoy/infra:go_vet_darwin
+//packages/envoy/infra:go_vet_live
+//packages/envoy:go_vet_darwin
+//packages/envoy:go_vet_darwin_tag_sets
+//packages/envoy:go_vet_linux
+//packages/envoy:go_vet_linux_tag_sets

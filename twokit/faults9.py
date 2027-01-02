@@ -85,7 +85,6 @@ faults = [
     ("envoys-own-gap-does-not-stand-for-ours", F + "host.go", "		h.mu.Lock()\n		h.hasAGap = true\n		h.mu.Unlock()\n		defer h.gapIsQueued()\n", "", F),
     ("envoys-gap-on-its-way-and-ours", F + "host.go", "		h.hasAGap = true\n", "", F),
     ("a-topics-gap-on-its-way-and-once-more", F + "host.go", "	h.hasAGap = h.hasAGap || bringsAGap || n.Gap != nil\n", "", F),
-    ("a-gap-on-its-way-stays-so", F + "host.go", "	h.hasAGap = false\n", "", F),
     ("ours-beside-the-gap-of-a-whole-list", F + "topics.go", "	l.isKnown, l.isWhole = true, true\n	l.owes(false)\n", "	l.isKnown, l.isWhole = true, true\n", F),
     ("the-word-before-the-list-is-forgotten", F + "topics.go", "	l.judgesTheRunBefore()\n	return hasBegun", "	return hasBegun", F),
     ("the-word-after-the-list-is-forgotten", F + "host.go", "		h.list.judgesTheRunBefore()\n", "", F),

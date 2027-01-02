@@ -1,0 +1,11 @@
+test(envoy): hold three rules of the gap that no test held
+
+Planted faults showed what the tests let through: a wait that is named
+before its 15 seconds, and a gap of the command's own beside the one that
+Envoy brings after it has asked for the whole list. Both have a test now.
+
+The third fault changed nothing at all, since once a gap is queued the one
+of the run before is never owed again. So that line is gone.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92

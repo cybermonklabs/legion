@@ -1,0 +1,21 @@
+fix(envoy): a topic that Envoy puts off stops no message
+
+The read service can wait with a new topic while it does not know which
+projects are private. Until it answered, envoy-follow sent no other change
+of its list, so another copy's topic stayed on the list and no message was
+handed on. Now only the topic that waits is left alone: the command takes
+the other copy's topics off beside it, and its messages go on.
+
+The state of a gap stands in the list alone, as a count of the gaps on
+their way. A second gap that came while the first one was being queued
+could be forgotten before.
+
+Planted faults showed two rules that no test held, and both have one now:
+a wait is named only after its 15 seconds, and the command brings no gap
+beside the one that Envoy brings after it asked for the whole list.
+
+The guide and the changelog entry name release 104.0.0 of the read service
+as the first one that says whether a newer copy runs.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
