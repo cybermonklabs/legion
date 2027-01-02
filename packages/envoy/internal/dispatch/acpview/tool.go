@@ -359,6 +359,7 @@ func shownPlan(entries []planEntry) *plan {
 			continue
 		}
 		entry.Content = capText(entry.Content, contracts.AgentStreamWorkTextChars)
+		entry.Phase = capText(entry.Phase, contracts.AgentStreamWorkTextChars)
 		shown.Entries = append(shown.Entries, entry)
 	}
 	return shown

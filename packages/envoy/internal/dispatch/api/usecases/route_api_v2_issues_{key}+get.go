@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
-			"statement on the issue's documents unless include= names approval_gate or milestones. It carries " + issuekit.IssuePriorityFields +
+			"statement on the issue's documents unless include= names approval_gate, design_gates or milestones. It carries " + issuekit.IssuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
@@ -43,16 +43,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the caller can see; design_gates, the " +
 			"document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null " +
 			"where the daemon said " +
-			"nothing, in step order; reach, where its route reaches now and what state the session holding its " +
+			"nothing, in step order, without a step whose document the caller cannot see; reach, where its route reaches now and what state the session holding its " +
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"while Dispatch cannot tell that a session stopped (absence_unknown at GET /api/v2/agents), a route that " +
-			"reaches no live session reads unknown with the reason absence_unknown, and a session holder that is not " +
-			"live has holder_state unknown and takeable_at null; " +
-			"a route reads as one that nobody holds where the caller may not see its holder or the project of its role, " +
-			"and where they may not see the session that holds the claim, last_seen is null, holder_state is gone and " +
-			"takeable_at is now if the claim can be taken now, and else holder_state is unknown; " +
+			"a route reads no_holder where the caller may not see its holder or the project of its role, and where they may not see the session that " +
+			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
+			"now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
 			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
 			"merged last, else the closed one with the highest number, left out when it has none (GET " +
@@ -109,9 +106,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"record its dependencies." +
 			" For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
 			"alongside the issue's status. It names what keeps the child from starting, " +
-			"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
-			"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
-			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold." +
+			"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency " +
+			"(an issue that the caller can see holds it), capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
+			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold and the caller can see the issue that the reason rests on." +
 			apiissues.IssueTimelineText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +

@@ -654,8 +654,8 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	if len(sessions) < 2 || sessions[0] != "s" || sessions[1] != "ses-1" {
 		t.Errorf("the launcher logged in as the sessions %q, want first the one of the report and then the one of the wait", sessions)
 	}
-	if count, late := m.countReports(); count != (reportCount{}) || len(late) != 0 {
-		t.Errorf("the launcher counts %+v and names %+v as late, want none: a wait holds no pod", count, late)
+	if count, late := m.countReports(); count != (reportCount{unanswered: 1}) || len(late) != 0 {
+		t.Errorf("the launcher counts %+v and names %+v as late, want a wait that holds its launch open and no pod", count, late)
 	}
 	m.takeReports(nil)
 	answerPath := filepath.Join(m.stateHome(), agentSavedDir, "w1"+launcherwire.SavedAnswerSuffix)
@@ -682,6 +682,30 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	})
 	if retried := board.reports()[before:]; !slices.Equal(retried, []string{want}) {
 		t.Fatalf("the restarted launcher sent %q, want the same wait with the same key and bytes once", retried)
+	}
+}
+
+func TestALauncherThatStartedAgainHoldsTheLaunchOpenUntilDispatchHasTheWait(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := board.podWithLogin(t)
+	m := managerWithReport(t, cfg)
+	leaveWait(t, m, "w1")
+	if err := os.Remove(filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{})
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		<-told
+		answers(http.StatusOK, `{"task_wait":{"id":"w1","current":true}}`)(w, r)
+	})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	if g.latest.UnsentReports != 0 || g.latest.UnansweredReports != 1 {
+		t.Fatalf("a launcher that started again told %+v, want one wait that has no answer and holds no pod", g.latest)
+	}
+	close(told)
+	if state, ok := g.next().(shimwire.LauncherState); !ok || state.UnansweredReports != 0 {
+		t.Fatalf("after the answer the launcher told %+v, want a state that holds no launch open", state)
 	}
 }
 

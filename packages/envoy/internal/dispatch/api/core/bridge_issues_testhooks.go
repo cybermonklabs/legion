@@ -248,7 +248,7 @@ func RouteRosterSentAtForTest(v RouteRoster, sent time.Time) RouteRoster {
 
 func RouteRosterSentForTest(v RouteRoster) time.Time { return v.sent }
 
-var RouteRosterStateForTest = RouteRoster.StateOf
+var RouteRosterStateForTest = RouteRoster.state
 
 const RouteRosterStateQueryForTest = routeRosterStateQuery
 

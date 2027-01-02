@@ -104,6 +104,8 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 			}
 		case rule.Where.In != routing.PartBody:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
+		case body.Sensitive:
+			fault = "reads a body member of a route whose body is Sensitive, which no gate sees decoded"
 		case body.Kind != routing.BodyJSON && body.Kind != routing.BodyStateUnion && body.Kind != routing.BodyKindUnion:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !BodyDeclaresMember(body, rule.Where.Name):

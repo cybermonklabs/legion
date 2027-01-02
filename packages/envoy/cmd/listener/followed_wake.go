@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -106,11 +107,11 @@ func (m *followedWakeMemo) moveToLocked(interval time.Time) {
 	}
 }
 
-func (m *followedWakeMemo) project(interval time.Time, sessionID string, read func() wakeProject) wakeProject {
+func (m *followedWakeMemo) project(interval time.Time, sessionID string, read func() wakeProject) *followedProjectRead {
 	m.mu.Lock()
 	if interval.Before(m.interval) {
 		m.mu.Unlock()
-		return read()
+		return &followedProjectRead{project: read()}
 	}
 	m.moveToLocked(interval)
 	pending, found := m.projects[sessionID]
@@ -121,11 +122,20 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	m.mu.Unlock()
 	if found {
 		<-pending.done
-		return pending.project
+		return pending
 	}
 	pending.project = read()
 	close(pending.done)
-	return pending.project
+	return pending
+}
+
+// readAgain drops a failed read that a wake waits on, so that the next message reads the entry again.
+func (m *followedWakeMemo) readAgain(sessionID string, failed *followedProjectRead) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.projects[sessionID] == failed {
+		delete(m.projects, sessionID)
+	}
 }
 
 func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
@@ -191,8 +201,28 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	published := sync.OnceValue(func() visible.Copy { return checkedCopyScope("", origin, message.frame).copied })
 	undecided := false
 	notStored := func(key followedWakeKey, err error) {
+		if canRetry {
+			logWakeRetry(cfg, message, item, key.session, err)
+			return
+		}
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", key.session, item.Topic, item.EventID, "wake_not_stored",
 			slog.String("dedupe_key", id.Keyed(followedWakeID(key.session, item.Topic, key.lastSeen, interval))), slog.String("error", err.Error()))
+	}
+	storeWake := func(key followedWakeKey) error {
+		wakes := cfg.wakeStore()
+		read := cfg.followedWakes.project(interval, key.session, func() wakeProject {
+			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, key.session, legionEntryRead{})
+		})
+		if wakes.waitsForEntry(read.project) {
+			cfg.followedWakes.readAgain(key.session, read)
+			if canRetry {
+				return errWakeProjectUnread
+			}
+		}
+		read.project.count(cfg.wakesWithoutProject, wakeKindFollowed)
+		return wakes.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+			wakeReport{Kind: wakeKindFollowed, Session: key.session, Topic: item.Topic, At: now.UnixMilli()},
+			followedWakeID(key.session, item.Topic, key.lastSeen, interval), read.project)
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
@@ -211,9 +241,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		if shown, err := followedWakeShown(cfg, sessionID, published); !shown {
 			if err != nil {
 				undecided = true
-				if !canRetry {
-					notStored(key, err)
-				}
+				notStored(key, err)
 			}
 			return
 		}
@@ -222,26 +250,25 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
-			pending, publish := cfg.followedWakes.begin(interval, key)
-			if pending == nil {
-				return nil
+			for {
+				pending, publish := cfg.followedWakes.begin(interval, key)
+				if pending == nil {
+					return nil
+				}
+				if publish {
+					cfg.followedWakes.finish(key, pending, storeWake(key))
+				} else {
+					<-pending.done
+					// The message that read the entry has a later try, and this one may have none.
+					if !canRetry && errors.Is(pending.err, errWakeProjectUnread) {
+						continue
+					}
+				}
+				if pending.err != nil {
+					notStored(key, pending.err)
+				}
+				return pending.err
 			}
-			if publish {
-				project := cfg.followedWakes.project(interval, sessionID, func() wakeProject {
-					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
-				})
-				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				err := cfg.wakeStore().storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
-					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, key.lastSeen, interval), project)
-				cfg.followedWakes.finish(key, pending, err)
-			} else {
-				<-pending.done
-			}
-			if pending.err != nil && !canRetry {
-				notStored(key, pending.err)
-			}
-			return pending.err
 		})
 	}
 	for _, interest := range owned {

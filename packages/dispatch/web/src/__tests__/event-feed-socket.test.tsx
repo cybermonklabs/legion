@@ -1249,7 +1249,7 @@ function underTimeline(
   extra: Partial<DispatchEvent> = {}
 ): DispatchEvent {
   return {
-    actor: { id: "legion", kind: "session" },
+    actor: { id: "legion-daemon:CORE", kind: "session" },
     created_at: "2026-09-23T00:00:00Z",
     id: 7,
     issue_key: "CORE-1",
@@ -1419,6 +1419,47 @@ test("ten native run changes of an issue in one second read the timeline above i
     )
   );
   const reads = await timelineReadsAfter(changes);
+  expect(reads["ROOT-1"]).toBeLessThanOrEqual(3);
+  expect(reads["ROOT-1"]).toBeGreaterThan(1);
+  expect(reads["OTHER-1"]).toBe(1);
+});
+
+test("a session's comment, its edit or its kept decision reads again the issue's timeline and each that lists it, where a comment of Legion's daemon or of a person reads none", async () => {
+  const outside = { actor: { id: "outside-agent", kind: "session" } } as Partial<DispatchEvent>;
+  const cases: [string, DispatchEvent][] = [
+    ["comment", underTimeline("comment.created", { comment_id: "c-1" }, outside)],
+    ["edit", underTimeline("comment.edited", { comment_id: "c-1" }, outside)],
+    ["decision", underTimeline("decision.kept", { decision_id: "d-1" }, outside)],
+  ];
+  const seen: Record<string, Record<string, number>> = {};
+  for (const [name, event] of cases) seen[name] = await timelineReadsAfter([event]);
+  expect(seen).toEqual(
+    Object.fromEntries(cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }]))
+  );
+  for (const actor of [
+    { id: "legion-daemon:CORE", kind: "session" },
+    { id: "bob", kind: "user" },
+  ]) {
+    expect(
+      await timelineReadsAfter([
+        underTimeline("comment.created", { comment_id: "c-2" }, {
+          actor,
+        } as Partial<DispatchEvent>),
+      ])
+    ).toEqual({ "CORE-1": 1, "OTHER-1": 1, "ROOT-1": 1 });
+  }
+});
+
+test("ten comments of a session in one second read the timeline above it at most three times", async () => {
+  const comments = Array.from({ length: 10 }, (_, index) =>
+    underTimeline(
+      "comment.created",
+      { comment_id: `c-${index}` },
+      { actor: { id: "outside-agent", kind: "session" }, id: index + 1, seq: index + 1 }
+    )
+  );
+  const reads = await timelineReadsAfter(comments);
+  expect(reads["CORE-1"]).toBeLessThanOrEqual(3);
   expect(reads["ROOT-1"]).toBeLessThanOrEqual(3);
   expect(reads["ROOT-1"]).toBeGreaterThan(1);
   expect(reads["OTHER-1"]).toBe(1);

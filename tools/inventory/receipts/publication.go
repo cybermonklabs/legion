@@ -41,7 +41,7 @@ const captureMiddle = " | base64 -d > /work/runner-temp/receipt-capture.py && py
 
 var dnsName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var captureName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-var capturePackage = regexp.MustCompile(`^\./internal/dispatch/api/tests(?:/[a-z][a-z0-9_]*)*$`)
+var capturePackage = regexp.MustCompile(`^(?:\./internal/dispatch|\.\./\.\./dispatch/internal)/api/tests(?:/[a-z][a-z0-9_]*)*$`)
 var startTags = regexp.MustCompile(`^export RT_SRC_TAGS='[a-zA-Z0-9./=:_+, -]+'$`)
 var generation = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 var startObject = regexp.MustCompile(`^in/legion-remote-test/src/start-[a-zA-Z0-9-]+\.sh$`)
