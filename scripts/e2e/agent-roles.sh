@@ -1703,7 +1703,7 @@ drive_fourth_program() {
   within 5400 "the task has a report" in_workflow 'any(.attempts[]; .definition.role == "implementer" and .report != null)' || true
   workflow && keep .report "$(jq '[.attempts[] | select(.definition.role == "implementer" and .report != null) | .report.status][-1]' "$at/workflow.json")"
   executable AGENT_ROLES_VIEW || return 0
-  session=$(token_of implementer session) || lack "the daemon names no implementer of the issue" || return 0
+  read_of implementer && session=$(of implementer -e '.session | strings') || lack "nobody can read the session of the implementer" || return 0
   rows=$(view rows "$session") && keep .view.rows "$rows" || lack "nobody can watch the live view" || return 0
   view say "$session" "The word is $word. Answer with OK." || lack "nobody can write in the live view" || return 0
   if within 900 "the message of the person is in the conversation" said_by_a_person "$word"; then keep .view.said true; else keep .view.said false; fi
