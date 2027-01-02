@@ -52,7 +52,9 @@ export function parseGateArgs(args) {
   if (!opts.role) throw new Usage("name the bucket pair: --production-buckets or --test-buckets");
   for (const name of ["unchangedFrom", "label"])
     if (opts[name] !== undefined && !validEngineHash(opts[name]))
-      throw new Usage(`--${name === "label" ? "label" : "unchanged-from"} takes a 64-hex engine hash`);
+      throw new Usage(
+        `--${name === "label" ? "label" : "unchanged-from"} takes a 64-hex engine hash`
+      );
   return opts;
 }
 
@@ -114,7 +116,11 @@ async function usable(backend, bucket, repo, repositoryId, engineHash, index, wi
   return { reason: entries.length === 0 ? "no-base" : [...new Set(reasons)].join(",") };
 }
 
-export async function runGate(opts, env = process.env, out = (line) => process.stdout.write(`${line}\n`)) {
+export async function runGate(
+  opts,
+  env = process.env,
+  out = (line) => process.stdout.write(`${line}\n`)
+) {
   const root = engineRoot(env);
   const settings = opts.envFile ? envFileSettings(opts.envFile) : {};
   const { engine, hash } = readEngine(root, { ...env, ...settings });
@@ -140,7 +146,14 @@ export async function runGate(opts, env = process.env, out = (line) => process.s
   if (!scan.ok) failures.push("settings-unreviewed");
   if (opts.label && opts.label !== hash) failures.push("label-mismatch");
   if (failures.length === 0 && opts.unchangedFrom === hash) {
-    out(JSON.stringify({ kind: "summary", state: "pass", reason: "engine-unchanged", engineHash: hash }));
+    out(
+      JSON.stringify({
+        kind: "summary",
+        state: "pass",
+        reason: "engine-unchanged",
+        engineHash: hash,
+      })
+    );
     return { state: "pass", hash, rows };
   }
   const backend = openBackend(opts.backend || env.CODEGRAPH_BASES_BACKEND || "gcs", env);
@@ -150,13 +163,25 @@ export async function runGate(opts, env = process.env, out = (line) => process.s
     try {
       const role = await readJson(backend, bucket, ROLE_NAME);
       if (role?.value?.role !== opts.role) {
-        emit({ kind: "bucket", bucket, region, state: "fail", reason: `role ${role?.value?.role ?? "none"}` });
+        emit({
+          kind: "bucket",
+          bucket,
+          region,
+          state: "fail",
+          reason: `role ${role?.value?.role ?? "none"}`,
+        });
         failures.push("bucket-role");
       }
       const listed = await readJson(backend, bucket, SOURCES_NAME);
       if (listed) sources = newestSources(sources, listed.value);
     } catch (error) {
-      emit({ kind: "bucket", bucket, region, state: "unknown", reason: `unreadable: ${error.message}` });
+      emit({
+        kind: "bucket",
+        bucket,
+        region,
+        state: "unknown",
+        reason: `unreadable: ${error.message}`,
+      });
       failures.push("bucket-unreadable");
     }
   }
@@ -205,7 +230,9 @@ export async function runGate(opts, env = process.env, out = (line) => process.s
   }
   if (sources.sources.length === 0) failures.push("no-listed-repository");
   const state = failures.length === 0 ? "pass" : "fail";
-  out(JSON.stringify({ kind: "summary", state, engineHash: hash, failures: [...new Set(failures)] }));
+  out(
+    JSON.stringify({ kind: "summary", state, engineHash: hash, failures: [...new Set(failures)] })
+  );
   return { state, hash, rows, failures };
 }
 

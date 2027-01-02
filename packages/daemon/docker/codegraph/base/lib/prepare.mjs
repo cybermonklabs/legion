@@ -15,6 +15,7 @@ import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
+import { recordReads, withdrawnSet } from "./marks.mjs";
 import {
   indexName,
   manifestEngineHash,
@@ -425,22 +426,25 @@ function storedMatches(base, entry, bucket) {
 // The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
 // when its record matches the generation's entry in the bucket that the record names (tried as that bucket's source),
 // then the generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to
-// the next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
-async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir }) {
+// the next. A generation that a readable index withdraws is no candidate, nor one that the pod read withdrawn before
+// (<store>/marks.json, R20): so a mark in the other bucket only, or on a stored base whose index cannot be read now,
+// still excludes it. The index reads update marks.json. tryOrder puts them in the order to try.
+async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir, store }) {
   const name = indexName(repo, repositoryId, engineHash);
   const indexes = [];
+  const reads = {};
   for (const o of order) {
     try {
       const got = await readJson(backend, o.bucket, name);
+      reads[o.bucket] = got ? got.value : null;
       if (got) indexes.push({ ...o, index: got.value });
-    } catch {}
+    } catch {
+      reads[o.bucket] = undefined;
+    }
   }
-  const withdrawn = (generation) =>
-    indexes.some(
-      ({ index }) =>
-        (index.withdrawn ?? []).includes(generation) ||
-        (index.entries ?? []).some((e) => e.generation === generation && e.withdrawn)
-    );
+  recordReads(store, repo, repositoryId, engineHash, reads);
+  const marked = withdrawnSet(store, repo, repositoryId, engineHash);
+  const withdrawn = (generation) => marked.has(generation);
   const byGeneration = new Map();
   for (const { bucket, region, index } of indexes)
     for (const entry of usableEntries(index)) {
@@ -756,6 +760,7 @@ export async function prepare(dir, env = process.env) {
             repositoryId: where.repositoryId,
             engineHash: engine.hash,
             repoDir,
+            store: root,
           })
         );
         if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };

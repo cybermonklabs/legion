@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import { indexReady } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { readReceipt, receiptWithdrawn } from "./marks.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
 import { EXIT, GITIGNORE, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
 import { errorReason } from "./reason.mjs";
@@ -219,6 +220,17 @@ function indexVersions(db) {
   }
 }
 
+// Whether the checkout's index came from a generation that the pod has read withdrawn (after a read of the marks when
+// they are older than one hour). An unreadable receipt or mark is no withdrawal here: read refuses at release.
+async function withdrawnReceipt(indexDir, env) {
+  const receipt = readReceipt(indexDir);
+  try {
+    return Boolean(receipt) && (await receiptWithdrawn(receipt, env));
+  } catch {
+    return false;
+  }
+}
+
 export async function intercept(args, env = process.env) {
   const { at, command, rest } = commandOf(args);
   const forRead = Boolean(env.CODEGRAPH_BASE_INTERCEPT_READ);
@@ -262,19 +274,22 @@ export async function intercept(args, env = process.env) {
     );
     return receipt;
   };
+  // An index that came from a withdrawn generation (R20) gets the pod step again, with another base.
+  const withdrawn = indexReady(db) && (await withdrawnReceipt(where.indexDir, env));
+  if (withdrawn) say("base-withdrawn");
 
   // The options before any --: after it, --local-only would be the path.
   const options = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
   if (command === "init") {
     let state = "present";
-    if (indexReady(db)) say(state);
+    if (indexReady(db) && !withdrawn) say(state);
     else state = (await prepared()).state;
     if ((state === "present" || state === "ready") && options.includes("--local-only"))
       localOnly(where.indexDir);
     return state === "present" ? 0 : (EXIT[state] ?? 2);
   }
   if (command === "index") {
-    const versions = indexReady(db) ? indexVersions(db) : null;
+    const versions = indexReady(db) && !withdrawn ? indexVersions(db) : null;
     if (
       versions &&
       versions.extraction === engine.extraction &&
@@ -289,7 +304,7 @@ export async function intercept(args, env = process.env) {
   // install with its init flag: the index first, then install without the flag, whose init would work on the working
   // directory, which may be below the checkout's top level. The color flags keep their meaning wherever they stand.
   let receipt = null;
-  if (indexReady(db)) say("present");
+  if (indexReady(db) && !withdrawn) say("present");
   else receipt = await prepared();
   const colors = args.slice(at + 1).filter((arg) => COLOR.has(arg));
   const code = passthrough([...args.slice(0, at + 1), ...colors, ...install.without], env);

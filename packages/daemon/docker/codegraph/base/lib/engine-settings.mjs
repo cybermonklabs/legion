@@ -15,7 +15,8 @@ const WORKERS = "worker count, pool size, batching or a wait; the rows written a
 const DEBUG = "debug or timing output only";
 const WAL = "write-ahead-log checkpoint tuning; the committed rows are the same";
 const WATCH = "file watching between commands; a full build or sync writes the same rows";
-const LOCATION = "where the index lives, not what it holds (CODEGRAPH_DIR names the index directory)";
+const LOCATION =
+  "where the index lives, not what it holds (CODEGRAPH_DIR names the index directory)";
 const PROCESS = "process supervision or relaunch guard; the rows written are the same";
 
 // Reviewed against @colbymchenry/codegraph 1.6.4's lib/dist (INFRA-6812 f3, 2027-01-02).

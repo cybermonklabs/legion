@@ -131,11 +131,13 @@ esac
 # one that its local lists name, and one with the file bucket-listed one that only the buckets' list names, which it
 # reads with --refresh. Its index-ready DB, the launcher's test of an index before a read or a sync: a nonempty file
 # stands for a database with CodeGraph's schema, and an empty one for the database that an interrupted init leaves.
+# Its read records its arguments.
 BASE_STUB = """#!/bin/sh
 if [ "$1" = index-ready ]; then
 	[ -s "$2" ]
 	exit
 fi
+if [ "$1" = read ]; then printf 'base %s\\n' "$*" >> @READS@; exit 0; fi
 [ "$1" = classify ] || exit 2
 shift
 refresh=
@@ -2130,6 +2132,30 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
                     s.error(f"codegraph {argv} exited {code} and ran {log}, want sync alone; stderr:\n{command.stderr()}")
                 if s.started():
                     s.error(f"codegraph {argv} built {actions(s.started())}, want no build")
+
+    def test_a_read_on_an_index_from_a_base_runs_codegraph_base_read(self):
+        """An index that came from a base (its index directory holds base-receipt.json) answers through codegraph-base
+        read, which checks the withdrawal marks before the read and before it releases any output (INFRA-6812 R20)."""
+        receipt = [".codegraph/codegraph.db", ".codegraph/base-receipt.json"]
+        for name, files, base, how, want_base in (
+            ("query on an index from a base", ["listed", *receipt], True, "cwd", True),
+            ("callers from a subdirectory", ["listed", "sub/file.go", *receipt], True, "sub", True),
+            ("CONTROL: an index built here", ["listed", ".codegraph/codegraph.db"], True, "cwd", False),
+            ("CONTROL: no codegraph-base", receipt, False, "cwd", False),
+        ):
+            with self.subTest(name), Scene(base=base) as s:
+                checkout = self.git_checkout(s, "repo", *files)
+                command = self.in_dir(s, os.path.join(checkout, "sub") if how == "sub" else checkout, "callers", "Thing")
+                if (code := command.wait()) != 0:
+                    s.error(f"codegraph callers exited {code}; stderr:\n{command.stderr()}")
+                log = s.read_log()
+                if want_base:
+                    if log != [f"base read {checkout} -- callers Thing"]:
+                        s.error(f"codegraph callers ran {log}, want codegraph-base read {checkout} -- callers Thing alone")
+                elif len(log) != 1 or not log[0].startswith("callers"):
+                    s.error(f"codegraph callers ran {log}, want the CLI's read once")
+                if s.started():
+                    s.error(f"codegraph callers built {actions(s.started())}, want no build")
 
 
 # The repositories of codegraph-base's lists, as the image bakes them (base/config.json).

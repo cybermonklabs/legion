@@ -150,6 +150,16 @@ if (command === "init" || command === "index") {
     db.close();
 } else if (command === "--version") {
     console.log("1.6.4");
+} else if (command === "files") {
+    // A read action: answers from the index, one "<path> <content hash>" line per row.
+    if (!fs.existsSync(dbPath)) {
+        console.error(`CodeGraph not initialized in ${root}`);
+        process.exit(1);
+    }
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    for (const row of db.prepare("SELECT path, content_hash FROM files ORDER BY path").all())
+        console.log(`${row.path} ${row.content_hash}`);
+    db.close();
 } else {
     console.error(`fake codegraph: no command ${command}`);
     process.exit(1);

@@ -25,8 +25,9 @@
 # intercept takes for one, a database with CodeGraph's schema (codegraph-base index-ready): a database that an
 # interrupted init left is none. sync runs after it only once intercept gave the checkout an index (or found it
 # unlisted under the lock); else the command ends with intercept's status, base-missing (3) among them, since stock sync
-# would only say that nothing is initialized. Every other command runs as before; so does every command on an image
-# without codegraph-base.
+# would only say that nothing is initialized. A read on an index that came from a base (its index directory holds
+# base-receipt.json) runs as codegraph-base read, which releases no answer from a generation withdrawn for an hour
+# (R20). Every other command runs as before; so does every command on an image without codegraph-base.
 # codegraph_build_lock_test.py runs this very file with a stub CLI and a stub or the real codegraph-base beside it.
 self=$0
 while [ -L "$self" ]; do
@@ -208,6 +209,11 @@ query | search | callers | callees | impact | node | explore | files | affected 
 		esac
 	done
 	prepare "$dir"
+	# An index that came from a base: codegraph-base read checks the withdrawal marks before the read and again before
+	# it releases any output (INFRA-6812 R20). prepare set top (empty outside a Git checkout) and name.
+	if [ -n "${top:-}" ] && [ -e "$top/$name/base-receipt.json" ] && [ -x "$base" ]; then
+		exec "$base" read "$top" -- "$@"
+	fi
 	;;
 sync)
 	# sync works on its path operand, else the working directory. Its index comes first, as a read's does; the user
