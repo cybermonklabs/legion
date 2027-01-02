@@ -172,7 +172,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -199,6 +199,7 @@ type IssueReadV2 struct {
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
+	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -787,12 +788,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	key := r.PathValue("key")
-	project, ok := s.RequireSeenIssue(w, r, key)
-	if !ok {
-		return
-	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key"))
 	if !ok {
 		return
 	}
