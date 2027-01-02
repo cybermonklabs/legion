@@ -650,7 +650,7 @@ func pauseBeforeRetry(ctx context.Context, c waitClock, end time.Time) (bool, er
 	return !c.Now().Before(end), nil
 }
 
-const momentaryPause = time.Second
+const momentaryPause = 6 * time.Second
 
 type waitClock interface {
 	Now() time.Time
