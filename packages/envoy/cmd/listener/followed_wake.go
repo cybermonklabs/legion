@@ -195,6 +195,10 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	published := sync.OnceValue(func() visible.Copy { return checkedCopyScope("", origin, message.frame).copied })
 	undecided := false
 	notStored := func(key followedWakeKey, err error) {
+		if canRetry {
+			logWakeRetry(cfg, message, item, key.session, err)
+			return
+		}
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", key.session, item.Topic, item.EventID, "wake_not_stored",
 			slog.String("dedupe_key", id.Keyed(followedWakeID(key.session, item.Topic, key.lastSeen, interval))), slog.String("error", err.Error()))
 	}
@@ -231,9 +235,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		if shown, err := followedWakeShown(cfg, sessionID, published); !shown {
 			if err != nil {
 				undecided = true
-				if !canRetry {
-					notStored(key, err)
-				}
+				notStored(key, err)
 			}
 			return
 		}
@@ -256,7 +258,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 						continue
 					}
 				}
-				if pending.err != nil && !canRetry {
+				if pending.err != nil {
 					notStored(key, pending.err)
 				}
 				return pending.err

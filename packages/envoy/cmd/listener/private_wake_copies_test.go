@@ -188,6 +188,7 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 	rig.deps.delivery.known, rig.deps.delivery.now = rig.known, func() time.Time { return at }
 	rig.deps.delivery.messagesNAKed = rig.met.NewCounter("unread_entry_given_back", "Messages given back")
 	rig.deps.delivery.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
+	sequences := make(map[string]uint64)
 	for _, row := range []struct {
 		kind   string
 		target func(t *testing.T, session string) (first, second string)
@@ -229,22 +230,27 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 			try := func(session string, item contracts.Envelope, delivered uint64, agents *legionAgentRegistry) (givenBack bool, copies map[string][]wakeCopy) {
 				t.Helper()
 				rig.deps.handoff.agents = agents
+				if sequences[item.EventID] == 0 {
+					sequences[item.EventID] = uint64(len(sequences) + 1)
+				}
 				givenBack = row.raise(t, rig.cfg(), deliveryMessage{
 					frame: checkedStoredFrame(t, item.Topic, marshalListenerEnvelope(t, item)), subject: item.Topic,
-					metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Timestamp: at, Sequence: natsgo.SequencePair{Stream: 1}},
+					metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Timestamp: at, Sequence: natsgo.SequencePair{Stream: sequences[item.EventID]}},
 				}, item, session)
 				return givenBack, storedWakeCopies(t, client, row.kind, session)
 			}
 
 			waiting := "ses_unread_entry_waiting_" + id.New()
 			first, second := start(waiting)
-			if givenBack, copies := try(waiting, first, 1, rig.unreadable); !givenBack || len(copies) != 0 {
-				t.Fatalf("with the entry unread the first try was given back: %t, and stored %v; want it given back with nothing stored", givenBack, copies)
+			for delivered := uint64(1); delivered <= 2; delivered++ {
+				if givenBack, copies := try(waiting, first, delivered, rig.unreadable); !givenBack || len(copies) != 0 {
+					t.Fatalf("with the entry unread try %d was given back: %t, and stored %v; want it given back with nothing stored", delivered, givenBack, copies)
+				}
 			}
 			if givenBack, copies := try(waiting, second, 1, rig.readable); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 1 {
 				t.Fatalf("with the entry read again the session's next message was given back: %t, and the stream holds %v; want its wake on %s alone", givenBack, copies, wakeRowVaultSubject)
 			}
-			if givenBack, copies := try(waiting, first, 2, rig.readable); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 2 {
+			if givenBack, copies := try(waiting, first, 3, rig.readable); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 2 {
 				t.Fatalf("with the entry read again the first message was given back: %t, and the stream holds %v; want both wakes on %s alone", givenBack, copies, wakeRowVaultSubject)
 			}
 
@@ -261,6 +267,17 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 				t.Errorf("the wake on the shared subject names the private project's topic %s", wake.report.Topic)
 			}
 			rig.requireCountedOnce(t, "the wakes of both sessions", before, row.kind, wakeCauseUnread)
+
+			logs := rig.harness.logs
+			for _, session := range []string{waiting, last} {
+				lines := linesIn(logs.String(), wakeRetriedLine, map[string]any{"session_id": session})
+				if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["error"] != errWakeProjectUnread.Error() {
+					t.Errorf("the message given back for %s logged %v, want one WARN that says %q", session, lines, errWakeProjectUnread)
+				}
+			}
+			if lines := logs.Lines(wakeRetriedLine); strings.Contains(lines, "VAULT-") {
+				t.Errorf("a message given back logged an issue of the private project: %s", lines)
+			}
 		})
 	}
 }

@@ -5736,8 +5736,10 @@ the offer's read of the entry, or, where the offer made none, from one read with
 the stream to store each copy. A report whose due copies are all stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
 acknowledged. A report of which the stream did not store each due copy sends the message back for the
-same wait, and at the handler's last try the listener logs WARN `listener agent wake
-not stored` and acknowledges the message. A read of the record that does not answer is neither a
+same wait, as does a wake that waits for its session's registry entry. The listener then logs WARN
+`listener sends a message back until its wake is stored` once for that message, with the error and
+without a topic that may be a private project's. At the handler's last try it logs WARN
+`listener agent wake not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last try it decides the
 message as for no record, with the same judgement before any offer to the daemon. A read of the session's consumer that does
@@ -5966,5 +5968,5 @@ A listener that holds no such record, or an older copy of it, makes another key,
 One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
-If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
+If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message, and logs WARN `listener sends a message back until its wake is stored` once for that message.
 On the handler's last try, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.
