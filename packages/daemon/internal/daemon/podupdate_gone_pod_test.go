@@ -177,7 +177,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 
@@ -238,7 +238,7 @@ func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
@@ -293,7 +293,7 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 

@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "claims.*.claim.updateHead",
+        "workers.*.claim.updateHead"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.claims.*.claim.updateHead",
+        "issues.*.workers.*.claim.updateHead"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

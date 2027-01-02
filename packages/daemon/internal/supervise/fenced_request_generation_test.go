@@ -20,7 +20,7 @@ func TestARequestForAnotherGenerationIsRefusedBeforeTheMachineWritesAnything(t *
 			return RequestExit{Claim: testToken, Generation: generation, Session: session, Reason: "phase complete"}
 		}},
 		{"ready for update", func(generation uint64, session string) Event {
-			return PodUpdateSignalled{Claim: testToken, Generation: generation, Session: session, Round: "pod:round", Head: "head"}
+			return PodUpdateSignalled{Claim: testToken, Generation: generation, Session: session, Round: "pod:round"}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

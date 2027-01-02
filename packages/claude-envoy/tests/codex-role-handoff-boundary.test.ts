@@ -234,7 +234,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
   }) as { issues: Record<string, Record<string, unknown>> }
   const calls: string[] = []
   const recordScopes: Array<string | null> = []
-  const readyHeads: { round: string; head: string | undefined }[] = []
+  const readyRequests: unknown[] = []
   const round = "fixture-update-round"
   const report = JSON.stringify({ head, note: "The fixture branch is ready for testing." })
   const summary = "Complete the fixture implementation"
@@ -284,7 +284,8 @@ test("managed Codex handoff snapshots without reading private role authority", a
           return Response.json({ ...issues["LEGION-208"], repo })
         }
         case "/legion/v1/claims/ready-for-update": {
-          const body = LegionReadyForUpdateRequest.parse(await request.json())
+          const raw: unknown = await request.json()
+          const body = LegionReadyForUpdateRequest.parse(raw)
           if (
             body.claimToken !== registration.claimToken ||
             body.sessionId !== threadId ||
@@ -293,7 +294,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
             body.round !== round
           )
             return refused()
-          readyHeads.push({ round: body.round, head: body.head })
+          readyRequests.push(raw)
           return new Response(null, { status: 204 })
         }
         case "/legion/v1/grants": {
@@ -403,13 +404,18 @@ test("managed Codex handoff snapshots without reading private role authority", a
       _meta: { threadId },
     })
     expect(ready.content).toEqual([{ type: "text", text: "{}" }])
-    expect(calls.slice(beforeReady)).toEqual([
-      "/legion/v1/issues/LEGION-208/record",
-      "/legion/v1/claims/ready-for-update",
+    expect(calls.slice(beforeReady)).toEqual(["/legion/v1/claims/ready-for-update"])
+    expect(readyRequests).toEqual([
+      {
+        claimToken: registration.claimToken,
+        sessionId: threadId,
+        secret: registration.secret,
+        generation: registration.generation,
+        round,
+      },
     ])
-    expect(readyHeads).toEqual([{ round, head }])
-    expect(recordScopes).toEqual([registration.claimToken, null])
-    expect(await readFile(jjWitness, "utf8")).toBe("read-only masked\n")
+    expect(recordScopes).toEqual([registration.claimToken])
+    expect(await readFile(jjWitness, "utf8")).toBe("")
     const recordedFiles = await checked(
       [jj, "-R", workspace, "file", "list", "--ignore-working-copy", "-r", "@"],
       workspace,
@@ -464,7 +470,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
       { commit: head, report, summary },
       { commit: head, report, summary },
     ])
-    expect(recordScopes).toEqual([registration.claimToken, null, registration.claimToken])
+    expect(recordScopes).toEqual([registration.claimToken, registration.claimToken])
     expect(await readFile(jjWitness, "utf8")).toBe("snapshot masked\nsnapshot masked\n")
     expect(
       await checked(

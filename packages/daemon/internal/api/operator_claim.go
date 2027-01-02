@@ -176,7 +176,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		ProcessGone:        c.ProcessGone,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
 		LastTurnStart:      instant(c.LastTurnStart),
 		LastTurnEnd:        instant(c.LastTurnEnd),
 		LastDeathCause:     c.LastDeathCause,

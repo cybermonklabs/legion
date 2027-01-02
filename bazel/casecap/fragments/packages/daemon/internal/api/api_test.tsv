@@ -210,7 +210,6 @@
 ["TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim"]	300
 ["TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen"]	300
 ["TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute"]	300
-["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]	300
 ["TestAnswersGolden"]	300
 ["TestArchitectAndPhaseRoutesApplyTheRequiredFacts"]	300
 ["TestArchitectFactRoutesRejectMissingGrantID"]	300

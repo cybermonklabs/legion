@@ -203,7 +203,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import {
   replayPendingTaskReports,
   taskReportWaitPublisher,
@@ -6735,7 +6735,6 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         claim: activeClaim,
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
-        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
         publishWait,
         ...agentTold,

@@ -78,6 +78,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
   `EXACT_TESTS` names the tests that must keep their name.
 
+- A change under `packages/`, `docs/`, `deploy/`, `scripts/` or `.github/` selects `//scripts/no-sandbox-git-reads:no_sandbox_git_reads_test`, including when only a changelog entry changes.
+  Changes to the root Bazel configuration, the scan's input rules, or the shell harness and tool wrapper also select the test.
+
 - A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules, or that hold a test database to them: `blockwire:blockwire_test`, `graphstore:graphstore_kinds_test`, `store:store_table_classes_test`, `store/storetest:storetest_kinds_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
   A change to the generated declaration of a command of `dispatch`, `packages/envoy/internal/dispatch/toolspec/dispatch_tool_<name>_generated.go`, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the commands that have none.
 

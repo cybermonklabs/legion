@@ -505,7 +505,6 @@
 ["TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed"]	120
 ["TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds"]	120
 ["TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended"]	120
-["TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing"]	120
 ["TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith"]	120
 ["TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit"]	120
 ["TestApprovalPublishesGateOpening"]	120
@@ -620,7 +619,6 @@
 ["TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowledgement"]	120
 ["TestPodReplacementRefusalsNameTheClaim"]	120
 ["TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered"]	120
-["TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms"]	120
 ["TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld"]	120
 ["TestPodUpdateAskForARoundTheClaimLeftPublishesNothing"]	120
 ["TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure"]	120

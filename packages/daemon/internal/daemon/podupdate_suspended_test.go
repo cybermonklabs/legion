@@ -49,7 +49,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 		t.Fatalf("the pod was replaced %d times before either worker answered", len(calls))
 	}
 	for _, role := range passedOverWorkers {
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 	replaced := rig.awaitReplacement(1, "once both workers answered")
@@ -147,7 +147,7 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	rig.tick()
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	if n := len(rig.replacements()); n != 0 {
 		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's answer at, want none", n)
@@ -164,7 +164,7 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	}
 	answering := rig.claimOf(claim.RoleImplementer)
 	rig.sup.post(token, supervise.PodUpdateSignalled{Claim: token, Generation: answering.Generation, Session: answering.Session,
-		Round: answering.UpdateRound, Head: "c0ffee"})
+		Round: answering.UpdateRound})
 	m, _ := rig.sup.Machine(token)
 	testwait.Eventually(t, "the implementer's machine to decide its answer and wait on the store's write of it", func() bool {
 		_, deciding := m.Deciding().(supervise.PodUpdateSignalled)
@@ -204,7 +204,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		rig.tick()
 		for _, role := range passedOverWorkers {
 			rig.awaitInRound(role, podUpdateRound)
-			rig.signal(role, "a1b2c3d")
+			rig.signal(role)
 		}
 		rig.awaitReplacement(1, "once both workers answered")
 
@@ -230,7 +230,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		}
 
 		token := rig.tokens[claim.RoleImplementer]
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		for refused := 1; refused <= 3; refused++ {
 			rig.rt.HoldReplacePod(func() {
 				rig.rt.HoldReplacePod(nil)

@@ -206,7 +206,7 @@ func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	open()
 	r.tick()
 	r.awaitRound(role, podUpdateRound)
-	r.signal(role, "a1b2c3d")
+	r.signal(role)
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
 	r.awaitClaim(role, "the turn's end to retire the task", func(c supervise.Claim) bool {
@@ -243,7 +243,7 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
 	rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: first.BindingID, AgentInvoked: true, Status: "completed"})
 	rig.awaitClaim(worker, "the turn's end to leave the launch's task owed", func(c supervise.Claim) bool {
@@ -327,7 +327,7 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
 	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
 		t.Fatalf("after the answer the stored claim is %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
@@ -356,7 +356,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
 	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
 		t.Fatalf("the answer before the turn frame left %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
@@ -388,7 +388,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitRound(worker, podUpdateRound)
-		rig.signal(worker, "a1b2c3d")
+		rig.signal(worker)
 		after, found, err := rig.st.ReadClaim(rig.ctx, token)
 		if err != nil || !found || after.Pending != nil || after.WorkRevision != before.WorkRevision ||
 			after.CompletedPhase != before.CompletedPhase ||

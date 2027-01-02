@@ -16,7 +16,7 @@ func TestAnEventWithNULAndAnInvalidByteReachesTheClaimAsTheStoreKeepsIt(t *testi
 	if stored := h.store.load(h.token).UpdateRound; stored != want {
 		t.Fatalf("the store was handed the round %q, want %q", stored, want)
 	}
-	h.must(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: want, Head: "c0ffee"})
+	h.must(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: want})
 	if h.claim().UpdateSignalledAt == nil {
 		t.Fatalf("the worker's answer naming the round %q, as the claim records it, did not count", want)
 	}

@@ -85,7 +85,7 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 				t.Fatalf("the pod was replaced %d times while both roles' subagents ran", len(calls))
 			}
 			for _, role := range roles {
-				next.signal(role, "a1b2c3d")
+				next.signal(role)
 			}
 			next.awaitReplacement(1, "once both roles reported that nothing runs in the round that the earlier release left open")
 		})

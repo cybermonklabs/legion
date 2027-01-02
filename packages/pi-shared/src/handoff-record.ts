@@ -302,19 +302,6 @@ function reportHead(report: string): string | undefined {
   return typeof head === "string" && COMMIT_ID_PATTERN.test(head) ? head : undefined;
 }
 
-export async function findPushedBranchHead(input: {
-  readonly env: NodeJS.ProcessEnv;
-  readonly step?: StepCopy;
-  readonly jj?: JjRunner;
-}): Promise<string> {
-  const { env } = input;
-  const jj = inStepCopy(input.jj ?? pathJj, input.step);
-  const purpose = "ready_for_update cannot find the branch head to report";
-  const workspace = stepWorkspace(env, input.step, purpose);
-  const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
-  return readPushedBranch(jj, bookmark, workspace);
-}
-
 function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;
   throw new Error(

@@ -65,8 +65,8 @@ func answeredBeforeTheBound(t *testing.T, roles ...podUpdateRole) *podUpdateRig 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	return rig
 }

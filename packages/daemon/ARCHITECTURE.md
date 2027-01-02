@@ -25,7 +25,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
   The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
+  Managed working-copy preparation and handoff snapshots start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends without completing its assignment.
   Only the applicable handoff completes it.

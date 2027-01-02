@@ -240,7 +240,7 @@ func fenced(ev Event, c Claim) Event {
 	case ReportSettled:
 		return ReportSettled{Claim: c.Token}
 	case PodUpdateSignalled:
-		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
+		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session}
 	case PodUpdateOpen:
 		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:

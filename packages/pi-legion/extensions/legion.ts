@@ -21,7 +21,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { readGoalContext, readGoalState } from "@legion/pi-shared/goal-context";
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
@@ -1147,7 +1147,6 @@ export default function legionExtension(pi: PiApi): void {
           onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
           env: process.env,
           handoffReport: paneHandoffReport(process.env),
-          branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
           dispatch: sessionDispatchClient,
           tellAgent,
           publishWait,
