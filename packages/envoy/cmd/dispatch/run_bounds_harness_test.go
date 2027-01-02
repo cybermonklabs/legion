@@ -892,10 +892,12 @@ func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
 
 type runRest struct {
 	outside, live, rooms int64
+	took                 string
 }
 
 func (s *runServer) rest(t *testing.T) runRest {
 	t.Helper()
+	began := time.Now()
 	testwait.Until(t, "the document rooms to close", func() (string, bool) {
 		figures, err := s.vars()
 		if err != nil {
@@ -911,25 +913,36 @@ func (s *runServer) rest(t *testing.T) runRest {
 		}
 		return fmt.Sprintf("%d rooms resident", figures.ResidentRooms), figures.ResidentRooms == 0
 	})
+	closed := time.Now()
 	s.settle(t)
+	settled := time.Now()
 	http.DefaultClient.CloseIdleConnections()
 	least := runRest{outside: math.MaxInt64}
+	var waiting, collecting, profiling time.Duration
 	for collection := range 3 {
 		if collection > 0 {
+			at := time.Now()
 			s.untilQueuesRan(t)
+			waiting += time.Since(at)
 		}
+		at := time.Now()
 		collected, _, _, err := s.tryCollect()
 		if err != nil {
 			t.Fatal(err)
 		}
+		collecting += time.Since(at)
+		at = time.Now()
 		heap, err := s.profileHeap(false)
 		if err != nil {
 			t.Fatal(err)
 		}
+		profiling += time.Since(at)
 		if outside := collected.live - heap.rooms; outside < least.outside {
 			least = runRest{outside: outside, live: collected.live, rooms: heap.rooms}
 		}
 	}
+	least.took = fmt.Sprintf("rooms closed %.1f, settled %.1f, 3 collections %.1f, 3 heap profiles %.1f, finalizer and cleanup queues %.1f",
+		closed.Sub(began).Seconds(), settled.Sub(closed).Seconds(), collecting.Seconds(), profiling.Seconds(), waiting.Seconds())
 	return least
 }
 

@@ -85,14 +85,18 @@ func soakControls(t *testing.T) []string {
 // server started for the whole test, so no restart of it gave back what the runs held, and its
 // panics did not end it.
 func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
+	began := time.Now()
 	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate),
 		runBoundsAgentPanicEnv + "=" + soakPanicWords}, soakControls(t)...)
 	s := startRunServer(t, runSeed{issues: 300, targets: 8, spec: 8 << 10, comments: 60, roster: 15}, env...)
+	launched := time.Since(began)
 	driver := newSoakDriver(t, s)
 	ctx := testwait.Context(t)
+	setUp := time.Since(began)
 	if err := driver.drive(ctx, soakAhead, soakWarm); err != nil {
 		t.Fatalf("the runs that fill the caches: %v\n%s", err, s.outputTail())
 	}
+	warming := time.Since(began) - setUp
 	warm := s.soakReading(t, driver)
 	for process, line := range map[string]leakLine{runBoundsServer: warm.server, runBoundsAgent: warm.agent} {
 		if line.verdict != "marked" {
@@ -117,6 +121,10 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c21: %d runs ended in %v (%.1f a second), %d of them with a plan that waits; %d plans waiting at the end, %d agent processes started",
 		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), planned, states.total("waiting"), agents)
 	t.Logf("c21: the runs by case, of the warming: %s; of the measured batch: %s", warmed.words(soakTally{}), driver.tally().words(warmed))
+	t.Logf("c21: the seconds of the soak: set-up %.1f (the server %.1f, the driver's issues %.1f); warming %.1f (%d runs); warm reading %.1f (%s); measured batch %.1f (%d runs); last reading %.1f (%s); %.1f in all before the checks and the clean-up",
+		setUp.Seconds(), launched.Seconds(), (setUp - launched).Seconds(), warming.Seconds(), warm.runs, warm.took.Seconds(), warm.tookWords,
+		soaked.Seconds(), ran, last.took.Seconds(), last.tookWords,
+		time.Since(began).Seconds())
 	t.Logf("c21: the measured batch, %d runs with %d plans that wait: the server's live heap outside the rooms and the caches %d KiB before and %d KiB after, %+.0f bytes a plan (bound: under %d); outside the rooms %d KiB before and %d KiB after; the rooms %d KiB before and %d KiB after; the caches %s before and %s after; the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a plan",
 		ran, planned, warm.outside>>10, last.outside>>10, float64(last.outside-warm.outside)/float64(max(1, planned)), soakPerRun,
 		warm.rest.outside>>10, last.rest.outside>>10, warm.rest.rooms>>10, last.rest.rooms>>10, warm.cached.words, last.cached.words,
@@ -178,15 +186,25 @@ type soakReading struct {
 	outside       int64
 	sites         map[string]int64
 	server, agent leakLine
+	took          time.Duration
+	tookWords     string
 }
 
 func (s *runServer) soakReading(t *testing.T, driver *soakDriver) soakReading {
 	t.Helper()
+	began := time.Now()
 	read := soakReading{runs: driver.total(), plans: driver.waiting(), rest: s.rest(t)}
+	rested := time.Now()
 	read.cached = s.cacheBytes(t)
 	read.outside = read.rest.outside - read.cached.total
 	read.sites = s.heapSites(t)
-	read.server, read.agent = s.signalLeaks(t, runBoundsServer), s.signalLeaks(t, runBoundsAgent)
+	sited := time.Now()
+	read.server = s.signalLeaks(t, runBoundsServer)
+	signalled := time.Now()
+	read.agent = s.signalLeaks(t, runBoundsAgent)
+	read.took = time.Since(began)
+	read.tookWords = fmt.Sprintf("rest %.1f: %s; caches and heap sites %.1f; the server's leak signal %.1f; the agent's leak signal %.1f",
+		rested.Sub(began).Seconds(), read.rest.took, sited.Sub(rested).Seconds(), signalled.Sub(sited).Seconds(), time.Since(signalled).Seconds())
 	return read
 }
 
