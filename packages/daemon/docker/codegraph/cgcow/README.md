@@ -11,11 +11,13 @@ The `cgcow` SQLite virtual filesystem reads unchanged pages from a sealed CodeGr
 
 The little-endian container header starts with `CGCOW-CONTAINER1` and version `2`. Logical size, base limit in blocks and base size start at byte offsets 40, 48 and 56. The two 32-byte base sample hashes start at 64 and 96. The path field starts at 176 and is empty for hard-link references. The slot at 4016 is reserved. Inode number and modification time in seconds and nanoseconds start at 4024. The bitmap starts at 4096 and occupies 2 MiB. Page slots start at 2,162,688. The bitmap and slots address up to 64 GiB of logical data.
 
+On the disk-backed gVisor `build-scratch` 9p mount, a checkout of a 64 MiB SQLite base consumed 8 KiB at attach and 20 KiB total after one row update, measured by the change in `statvfs` free space. The 2 MiB bitmap stayed sparse. The pointer and container's combined apparent length and reported `st_blocks * 512` were both 2,166,784 bytes at attach and 2,174,976 bytes after the update.
+
 ## Attach and inspect
 
 `cgcow_attach(checkout_path, base_path)` expects a base in SQLite `DELETE` journal mode with no `-wal` or `-journal` file. It returns the container name, logical size, base path and base reference type. The caller holds CodeGraph's write and full-build locks. Attach serializes publication in the index directory and recovers any hot journal or nonempty WAL on the previous plain database before publishing the pointer.
 
-`cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, allocated container bytes, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
+`cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, container bytes reported by `st_blocks * 512`, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
 
 A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. The last handle to a retired generation removes it and its base link.
 
