@@ -51,7 +51,7 @@ func TestARetryOfAWaitingLaunchAfterAPersonsStopStartsNothing(t *testing.T) {
 	launches := len(h.calls("Resume")) + len(h.calls("Spawn"))
 
 	retried := h.m.RetryWaitingLaunch()
-	h.mustQuiet(expiry)
+	h.must(expiry)
 	h.advance(10 * testProbe)
 
 	if c, after := h.claim(), len(h.calls("Resume"))+len(h.calls("Spawn")); retried || c.State != StateQueued || !c.StopHolds() || after != launches {

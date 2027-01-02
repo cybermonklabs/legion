@@ -909,7 +909,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {

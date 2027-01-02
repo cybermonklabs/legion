@@ -229,7 +229,7 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.wantAbandonedToldBy("", "after the busy answer")
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	second := h.wantPrompts(base + 2)[base+1]
 	wantSays(t, second.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})
@@ -241,7 +241,7 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	}
 	h.wantAbandonedToldBy("", "after the confirmation that told it was taken back")
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	third := h.wantPrompts(base + 3)[base+2]
 	wantSays(t, third.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})

@@ -18,7 +18,7 @@ func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	if delivery == "" {
 		t.Fatal("the assignment has no outstanding prompt")
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.store.fail("RetireDelivery", errBoom)
 	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retirement returned %v, want the lost answer", err)
@@ -195,7 +195,7 @@ func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 			if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
 				t.Fatalf("the pause's end of a claim in a turn returned %v, want ErrInTurn", err)
 			}
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
 			h.must(pauseEnd(h.token, 7))
 			h.wantState(StateQueued)

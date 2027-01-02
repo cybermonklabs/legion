@@ -20,7 +20,7 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
@@ -83,7 +83,7 @@ func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
 			h.wantPrompts(sent)
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 
 			if !h.outlivesTheRefusal(before, r.live) {
 				h.wantPrompts(sent)

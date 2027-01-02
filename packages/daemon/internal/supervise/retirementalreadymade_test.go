@@ -110,7 +110,7 @@ func TestAnOwedRetirementWithItsOwnCompletionDoesNotEraseTheCommittedOne(t *test
 	if delivery == "" {
 		t.Fatal("the assignment prompt is not outstanding")
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.store.fail("RetireDelivery", errBoom)
 	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
 		t.Fatalf("the first retirement returned %v, want a lost answer", err)
@@ -235,7 +235,7 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	want := []ClaimState{StateWorking, StateIdle, StateWorking}
 	applied := 0
 	for i, ev := range later {
-		if err := h.handleQuiet(ev); err != nil {
+		if err := h.handle(ev); err != nil {
 			t.Errorf("the claim refused %T after the one decision the refusal cost: %v", ev, err)
 			continue
 		}

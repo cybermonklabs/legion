@@ -225,10 +225,7 @@ func (c *fakeClock) Live() int {
 type memStore struct {
 	mu         sync.Mutex
 	claims     map[claim.Token]Claim
-	deliveries map[claim.Token]Delivery
-	confirmed  map[claim.Token]Delivery
 	puts       []Claim
-	writes     []string
 	failures   map[string]error
 	onPut      func(Claim)
 	lostAnswer error
@@ -257,13 +254,11 @@ func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
 
 func newMemStore() *memStore {
 	return &memStore{
-		claims:     map[claim.Token]Claim{},
-		deliveries: map[claim.Token]Delivery{},
-		confirmed:  map[claim.Token]Delivery{},
-		failures:   map[string]error{},
-		holds:      map[Hold]claim.Token{},
-		left:       map[string]bool{},
-		epochs:     map[string]uint64{},
+		claims:   map[claim.Token]Claim{},
+		failures: map[string]error{},
+		holds:    map[Hold]claim.Token{},
+		left:     map[string]bool{},
+		epochs:   map[string]uint64{},
 	}
 }
 
@@ -411,7 +406,7 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 		s.onPut(c)
 	}
 	c = copyClaim(c)
-	c.Pending, c.ClearedAtEpoch = nil, 0
+	c.ClearedAtEpoch = 0
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
 	if stored {
@@ -540,140 +535,6 @@ func (s *memStore) ReleasePodReplacement(_ context.Context, token claim.Token, h
 	return nil
 }
 
-func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.failures["PutDelivery"]; err != nil {
-		return err
-	}
-	if _, ok := s.claims[token]; !ok {
-		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
-	}
-	if held, ok := s.deliveries[token]; ok && held.ID == d.ID && held.AnsweredTold {
-		d.AnsweredTold = true
-	}
-	s.deliveries[token] = d
-	if !d.ConfirmedAt.IsZero() {
-		s.confirmed[token] = d
-	}
-	s.writes = append(s.writes, "put "+d.ID)
-	return nil
-}
-
-func (s *memStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	held, ok := s.deliveries[token]
-	switch {
-	case !ok:
-		return false, fmt.Errorf("mark delivery %s told on %s: %w", d.ID, token, ErrNoSuchDelivery)
-	case held.ID != d.ID:
-		return false, fmt.Errorf("mark delivery %s told on %s: the row holds delivery %s: %w", d.ID, token, held.ID, ErrOtherDelivery)
-	case held.AnsweredTold:
-		return false, nil
-	}
-	if err := tell(ctx); err != nil {
-		return false, err
-	}
-	held.AnsweredFailures, held.AnsweredTold, held.IssuedSends = d.AnsweredFailures, true, d.IssuedSends
-	s.deliveries[token] = held
-	if s.loseTold {
-		s.loseTold = false
-		return false, errAnswerLost
-	}
-	return true, nil
-}
-
-func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
-	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
-		return false, err
-	}
-	s.mu.Lock()
-	for _, method := range []string{"PutClaim", "PutDelivery"} {
-		if err := s.failures[method]; err != nil {
-			s.mu.Unlock()
-			return false, err
-		}
-	}
-	s.mu.Unlock()
-	over, err := s.PutClaim(ctx, c)
-	if err != nil {
-		return false, err
-	}
-	if err := s.PutDelivery(ctx, c.Token, d); err != nil {
-		return false, err
-	}
-	return over, nil
-}
-
-func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
-	s.mu.Lock()
-	if err := s.failures["RetireDelivery"]; err != nil {
-		s.mu.Unlock()
-		return false, err
-	}
-	held, ok := s.deliveries[c.Token]
-	switch {
-	case !ok:
-		s.mu.Unlock()
-		return false, fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, ErrNoSuchDelivery)
-	case held.ID != deliveryID:
-		s.mu.Unlock()
-		return false, fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
-			deliveryID, c.Token, held.ID, ErrOtherDelivery)
-	}
-	storedClaim := s.claims[c.Token]
-	revision := storedClaim.WorkRevision
-	if len(c.WorkAdvance.IDs) > 0 {
-		revision = c.WorkAdvance.Base + WorkRevision(len(c.WorkAdvance.IDs))
-	}
-	if c.CompletionWrite.Revision != 0 &&
-		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != c.Session ||
-			c.CompletionWrite.Session != storedClaim.Session ||
-			c.CompletionWrite.Revision != storedClaim.WorkRevision || c.CompletionWrite.Revision != revision ||
-			!held.PhaseAssignment || held.PhaseAssignmentRevision != c.CompletionWrite.Revision ||
-			held.Generation != c.CompletionWrite.Generation || held.Phase != c.CompletionWrite.Phase ||
-			held.PlanTask != c.CompletionWrite.PlanTask || held.PhaseAssignmentEntry != c.CompletionWrite.Entry) {
-		c.CompletionWrite = PhaseCompletion{}
-	}
-	s.mu.Unlock()
-	over, err := s.PutClaim(ctx, c)
-	if err != nil {
-		return false, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c.CompletionWrite.Revision != 0 {
-		stored := s.claims[c.Token]
-		stored.CompletedPhase = c.CompletionWrite
-		s.claims[c.Token] = stored
-	}
-	delete(s.deliveries, c.Token)
-	s.writes = append(s.writes, "retire "+deliveryID)
-	return over, nil
-}
-
-func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
-		if err := s.failures[method]; err != nil {
-			return err
-		}
-	}
-	held, ok := s.deliveries[token]
-	switch {
-	case !ok:
-		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
-	case held.ID != deliveryID:
-		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
-	}
-	held.Ran = true
-	s.deliveries[token] = held
-	s.writes = append(s.writes, "ran "+deliveryID)
-	return nil
-}
-
 func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -767,11 +628,7 @@ func (s *memStore) load(token claim.Token) Claim {
 }
 
 func (s *memStore) loadLocked(token claim.Token) Claim {
-	c := copyClaim(s.claims[token])
-	if d, ok := s.deliveries[token]; ok {
-		c.Pending = &d
-	}
-	return c
+	return copyClaim(s.claims[token])
 }
 
 func (s *memStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
@@ -787,26 +644,6 @@ func (s *memStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, boo
 		return Claim{}, false, nil
 	}
 	return s.loadLocked(token), true, nil
-}
-
-func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := s.deliveries[token]
-	return d, ok
-}
-
-func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := s.confirmed[token]
-	return d, ok
-}
-
-func (s *memStore) deliveryLog() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.writes...)
 }
 
 func (s *memStore) history() []Claim {
@@ -1000,7 +837,7 @@ type harness struct {
 	pace    func(*Deps)
 }
 
-func testLimits() Limits { return Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2} }
+func testLimits() Limits { return Limits{LaunchFailures: 3} }
 
 func testTimeouts() Timeouts {
 	return Timeouts{
@@ -1148,24 +985,8 @@ func (h *harness) restart() {
 }
 
 func (h *harness) handle(ev Event) error {
-	return h.post(ev, true)
-}
-
-func (h *harness) handleQuiet(ev Event) error {
-	return h.post(ev, false)
-}
-
-func (h *harness) post(ev Event, result bool) error {
-	ran := ""
-	if _, ending := ev.(StreamTurnEnd); ending && result {
-		ran = h.promptInTurn()
-	}
 	err := h.m.Handle(h.ctx, ev)
 	h.settle(h.m)
-	if ran != "" {
-		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
-		h.settle(h.m)
-	}
 	return err
 }
 
@@ -1194,44 +1015,9 @@ func (h *harness) claimOf(m *Machine) Claim {
 		"a decision of the machine has not ended", read)
 }
 
-func (h *harness) promptInTurn() string {
-	conn, ok := h.conns.Conn(h.token)
-	if !ok {
-		return ""
-	}
-	reporter, ok := conn.(interface{ TakePromptResult() (string, bool) })
-	if !ok {
-		return ""
-	}
-	delivery, _ := reporter.TakePromptResult()
-	h.m.mu.Lock()
-	held := h.m.outstandingPrompt(delivery)
-	h.m.mu.Unlock()
-	if !held {
-		return ""
-	}
-	return delivery
-}
-
-func (h *harness) outstanding() []string {
-	h.m.mu.Lock()
-	defer h.m.mu.Unlock()
-	if o := h.m.outstanding; o != nil {
-		return []string{o.id}
-	}
-	return nil
-}
-
 func (h *harness) must(ev Event) {
 	h.t.Helper()
 	if err := h.handle(ev); err != nil {
-		h.t.Fatalf("handle %T: %v", ev, err)
-	}
-}
-
-func (h *harness) mustQuiet(ev Event) {
-	h.t.Helper()
-	if err := h.handleQuiet(ev); err != nil {
 		h.t.Fatalf("handle %T: %v", ev, err)
 	}
 }
@@ -1285,26 +1071,6 @@ func (h *harness) observe(kind runtime.ObservationKind) {
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now()}})
 }
 
-func (h *harness) prompts() []fake.Prompt { return h.conn.Prompts() }
-
-func (h *harness) wantPrompts(n int) []fake.Prompt {
-	h.t.Helper()
-	prompts := h.prompts()
-	if len(prompts) != n {
-		h.t.Fatalf("prompts sent = %d (%+v), want %d", len(prompts), prompts, n)
-	}
-	return prompts
-}
-
-func (h *harness) pending() Delivery {
-	h.t.Helper()
-	p := h.claim().Pending
-	if p == nil {
-		h.t.Fatal("the claim has no pending delivery")
-	}
-	return *p
-}
-
 func (h *harness) budgets() Budgets { return h.claim().Budgets }
 
 func (h *harness) wantBudgets(want Budgets) {
@@ -1350,13 +1116,10 @@ func (h *harness) launch() {
 	h.wantState(StateLaunching)
 }
 
-// connect registers the claim's connection and sends the shim's hello. The harness's shim numbers
-// its turn ends, as this release's shim does; a test of a shim from before numbered turn ends
-// sends its own hello.
 func (h *harness) connect() {
 	h.t.Helper()
 	h.conns.Register(h.token, h.conn)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 }
 
 func (h *harness) register() {
@@ -1401,7 +1164,6 @@ func (h *harness) reach(state ClaimState) {
 		case StateReady:
 			h.ready()
 		case StateWorking:
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
@@ -1415,58 +1177,6 @@ func (h *harness) ended() {
 	h.reach(StateIdle)
 	h.must(RequestEnd{Claim: h.token})
 	h.wantState(StateQueued)
-}
-
-type gatedConn struct {
-	*fake.Conn
-	entered chan string
-	release chan struct{}
-	mu      sync.Mutex
-	sends   []runtime.Send
-}
-
-func newGatedConn() *gatedConn {
-	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
-}
-
-func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	g.mu.Lock()
-	g.sends = append(g.sends, send)
-	g.mu.Unlock()
-	g.entered <- send.Delivery
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return g.Conn.Prompt(ctx, send, message)
-}
-
-func (g *gatedConn) lastSend() runtime.Send {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.sends[len(g.sends)-1]
-}
-
-func (h *harness) sweepEvent() RuntimeObservation {
-	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}
-}
-
-func (h *harness) sendGated(start Event) (gated *gatedConn, delivery, send string) {
-	h.t.Helper()
-	gated = newGatedConn()
-	h.conns.Register(h.token, gated)
-	if err := h.m.Handle(h.ctx, start); err != nil {
-		h.t.Fatalf("handle %T: %v", start, err)
-	}
-	delivery = waitFor(h.t, "the send", gated.entered)
-	return gated, delivery, gated.lastSend().ID
-}
-
-func (h *harness) releaseSend(gated *gatedConn) {
-	h.t.Helper()
-	gated.release <- struct{}{}
-	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 type gatedRuntime struct {
@@ -1525,9 +1235,6 @@ var errBoom = errors.New("boom")
 func promptRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
-
-const providerRefusal = "the model provider refused the request: the organization's rate limit was " +
-	"exceeded after 31m of retries"
 
 func readyPhaseHarness(t *testing.T) *harness {
 	t.Helper()

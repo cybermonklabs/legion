@@ -181,7 +181,7 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	}
 	h.wantEndedTold(false, "", "after the busy answer")
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	again := h.wantPrompts(3)[2]
 	if again.DeliveryID != p.ID || again.Message != RelaunchSentence(ended) {
 		t.Fatalf("the end of the agent's own turn sent %+v, want the sentence again under %s", again, p.ID)
@@ -273,7 +273,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		h.wantEndedTold(true, "", "after the busy answer")
 		h.wantAbandonedToldBy("", "after the busy answer")
 
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		second := h.wantPrompts(base + 2)[base+1]
 		if second.Message != want {
 			t.Fatalf("the prompt after the busy answer is %q, want %q: the abandonment again, and no record", second.Message, want)
@@ -468,7 +468,7 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		h.wantEndedTold(false, "", "after the busy answer")
 
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		second := h.wantPrompts(3)[2]
 		if second.Message != want {
 			t.Fatalf("the prompt after the busy answer is %q, want the sentence again in front of the task: nobody read it", second.Message)
@@ -581,7 +581,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 			}
 			h.wantEndedTold(false, "", "after the busy answer took the confirmation back")
 
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
 			prompts := conn.Prompts()
 			if len(prompts) != 2 {
 				t.Fatalf("prompts sent = %+v, want the ready's and the one the notice's turn end sent", prompts)
@@ -817,7 +817,7 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 		if sent := h.prompts(); len(sent) != sentBefore {
 			t.Fatalf("the claim was sent %+v while the turn the busy answer named ran, want nothing more", sent[sentBefore:])
 		}
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		prompts := h.prompts()
 		if len(prompts) != sentBefore+1 {
 			t.Fatalf("the claim was sent %+v once the turn ended, want the newer task alone", prompts[sentBefore:])
@@ -866,7 +866,7 @@ func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseRes
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	if p := h.pending(); h.state() != StateIdle || p.ID != relaunch.ID || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), relaunch.ID) {
 		t.Fatalf("after the turn that took the relaunch's delivery ended without its result the claim is %s holding %+v with %v outstanding, want it idle with that delivery confirmed and its result still to come",
 			h.state(), p, h.outstanding())
@@ -905,7 +905,7 @@ func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseRes
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantEndedTold(true, p.ID, "once a turn took the operator's task")
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.must(StreamPromptResult{Claim: testToken, DeliveryID: p.ID, AgentInvoked: true, Status: "completed"})
 	if c := h.claim(); c.Pending != nil {
 		t.Fatalf("after the operator task's turn and result the claim holds %+v, want nothing pending", c.Pending)

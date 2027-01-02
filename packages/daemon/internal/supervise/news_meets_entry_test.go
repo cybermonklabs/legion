@@ -53,7 +53,7 @@ var newsHoldings = []newsHolding{
 		h.t.Helper()
 		h.conn.FailPrompt(nil)
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 	}},
 	{"sent and acknowledged, then its process went before any turn", func(h *harness, task RequestDeliver) {
 		h.t.Helper()

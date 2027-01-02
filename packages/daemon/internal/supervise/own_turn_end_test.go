@@ -40,7 +40,7 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 		h.wantState(StateWorking)
 		h.wantPrompts(1)
 
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		sent := h.wantPrompts(2)
 		if sent[1].DeliveryID != task {
 			t.Fatalf("the second send's delivery id = %s, want the same %s", sent[1].DeliveryID, task)
@@ -71,7 +71,7 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 
 		h.conn.FailPrompt(nil)
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		sent := h.wantPrompts(2)
 		if sent[1].DeliveryID != task {
 			t.Fatalf("the send after the turn ended = %s, want the same %s", sent[1].DeliveryID, task)
@@ -122,7 +122,7 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 
 		conn2.SetStreaming(false)
 		conn2.FailPrompt(nil)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		sent = conn2.Prompts()
 		if len(sent) != 2 || sent[1].DeliveryID != task {
@@ -165,7 +165,7 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 		for range 4 {
 			gated.release <- struct{}{}
 		}
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		sent := gated.Prompts()
 		if len(sent) != 2 || sent[1].DeliveryID != task {
 			t.Fatalf("sends after the turn's end = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
@@ -190,7 +190,7 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 		h.wantState(StateWorking)
 		h.wantPrompts(0)
 
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		sent := h.wantPrompts(1)
 		if sent[0].DeliveryID != task {
 			t.Fatalf("sent delivery %s, want %s", sent[0].DeliveryID, task)
@@ -226,7 +226,7 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 	h.conns.Register(testToken, conn)
 
 	h.must(StreamTurnStart{Claim: testToken})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 1})
+	h.must(StreamTurnEnd{Claim: testToken, Number: 1})
 	h.wantState(StateIdle)
 	if got := conn.acked(); !slices.Equal(got, []uint64{1}) {
 		t.Fatalf("acknowledged %v once the turn end was taken, want [1]", got)
@@ -238,14 +238,14 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 	h.wantPrompts(0)
 	task := h.pending().ID
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 1})
+	h.must(StreamTurnEnd{Claim: testToken, Number: 1})
 	h.wantState(StateWorking)
 	h.wantPrompts(0)
 	if got := conn.acked(); !slices.Equal(got, []uint64{1, 1}) {
 		t.Fatalf("acknowledged %v after the shim sent turn end 1 again, want [1 1]: the shim holds what is not acknowledged", got)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 2})
+	h.must(StreamTurnEnd{Claim: testToken, Number: 2})
 	h.wantState(StateIdle)
 	if sent := h.wantPrompts(1); sent[0].DeliveryID != task {
 		t.Fatalf("sent delivery %s once the later turn ended, want %s", sent[0].DeliveryID, task)
@@ -255,7 +255,7 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 	}
 
 	h.must(StreamTurnStart{Claim: testToken, DeliveryID: task})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateIdle)
 	if got := conn.acked(); !slices.Equal(got, []uint64{1, 1, 2}) {
 		t.Fatalf("acknowledged %v after an end of an older shim, which numbers none, want [1 1 2]", got)
@@ -297,7 +297,7 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 
 	h.wantState(StateWorking)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
 
 	h.wantState(StateIdle)
 }

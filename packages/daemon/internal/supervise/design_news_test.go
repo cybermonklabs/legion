@@ -208,7 +208,7 @@ func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *t
 
 			h.conn.FailPrompt(nil)
 			h.conn.SetStreaming(false)
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(tc.refused + 1)[tc.refused]
 			if sent.DeliveryID != h.pending().ID || sent.Message != queuedTask {
@@ -322,7 +322,7 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 			h.conn.FailPrompt(nil)
 			h.conn.SetStreaming(false)
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(2)
 			if sent[1].Message != tc.movedTask || sent[1].DeliveryID != h.pending().ID {
@@ -366,7 +366,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 				t.Fatalf("stored delivery after the late start = %+v (held %t), want %s confirmed carrying %s", stored, ok, task, tc.start.News)
 			}
 
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
 			h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
 			if c := h.claim(); c.Pending != nil {
 				t.Fatalf("pending after the first prompt's result = %+v, want the task retired", c.Pending)
@@ -420,7 +420,7 @@ func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 	}
 
 	h.restart()
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantPrompts(1)
 	h.must(StreamTurnStart{Claim: testToken})
 	stored, ok := h.store.delivery(testToken)
@@ -453,7 +453,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		if p := h.pending(); p.ID != "outbox:47" {
 			t.Fatalf("the claim holds %+v after the task carrying news, want it in the relaunch delivery's place", p)
 		}
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		sent := h.prompts()[len(h.prompts())-1]
 		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
@@ -477,7 +477,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 
 		h.must(start)
 		before := len(h.prompts())
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		ended := h.claim().EndedWork
 		sent := h.wantPrompts(before + 1)[before]

@@ -173,7 +173,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		}
 		h.conn.FailPrompt(nil)
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: late, AgentInvoked: true})
 		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
 			t.Fatalf("sent after the retired prompt's turn = %+v, want the return's task under its pending id", sent)
@@ -200,7 +200,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.must(StreamTurnStart{Claim: testToken})
 		h.conn.FailPrompt(nil)
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.wantPrompts(1)
 	})

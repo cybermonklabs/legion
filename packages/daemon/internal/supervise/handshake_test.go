@@ -133,7 +133,7 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 		h := newHarness(t)
 		queued, first := confirmedEntryOne(h)
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.claim().Pending.ID, Error: "Agent is already processing a prompt"})
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantPrompts(2)
 
 		h.advance(time.Second)

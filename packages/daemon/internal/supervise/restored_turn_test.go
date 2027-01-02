@@ -49,7 +49,7 @@ func TestARestoredWorkingClaimIsNotAskedWhetherItsTurnRuns(t *testing.T) {
 	}
 
 	h.conn.FailGetState(nil)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the turn's end pending = %+v, want the turn's task %s held for its own result", p, task)
@@ -133,7 +133,7 @@ func TestARestoredTurnWhoseAgentIsStreamingStaysWorkingAndIsNotAskedAgain(t *tes
 		t.Fatalf("the agent was asked %d times whether its turn runs, want once: its answer that the turn runs settles it", asks)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the turn's end pending = %+v, want the turn's task %s held for its own result", p, task)
@@ -190,7 +190,7 @@ func oweARead(h *harness, s *refusingStore) {
 	h.t.Helper()
 	h.store.fail("ReadClaim", brokenConnection())
 	s.refuseCalls("PutClaim")
-	_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
+	_ = h.handle(StreamTurnEnd{Claim: h.token})
 	h.m.mu.Lock()
 	owed := h.m.rereadOwed
 	h.m.mu.Unlock()
@@ -356,4 +356,18 @@ func TestAHelloBeforeReadySaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAfterARestartATurnStillRunningStaysWorking(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.restart()
+	h.conn.SetStreaming(true)
+
+	h.connect()
+
+	h.wantState(StateWorking)
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.wantState(StateIdle)
 }

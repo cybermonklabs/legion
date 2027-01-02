@@ -182,7 +182,7 @@ func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateWorking {
 		t.Fatalf("the claim is %s after a turn ended under the compaction, want it still working", got)
@@ -236,7 +236,7 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 	}
 	h.wantPrompts(ladderSends)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateIdle {
 		t.Fatalf("the claim is %s after that turn ended, want idle", got)
@@ -770,7 +770,7 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 
 	h.observe(runtime.Alive)
@@ -1067,7 +1067,7 @@ func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
@@ -1089,7 +1089,7 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskAtTheTurnEndItsShi
 
 	h.connect()
 	h.wantState(StateWorking)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
@@ -1112,7 +1112,7 @@ func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNa
 	if got := h.claim().Pending; got == nil || got.ID != owed || !got.ConfirmedAt.IsZero() {
 		t.Fatalf("after a start that names no delivery the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.claim().Pending; got == nil || got.ID != owed {
 		t.Fatalf("after that turn's end the claim holds %+v, want the task %s still owed", got, owed)

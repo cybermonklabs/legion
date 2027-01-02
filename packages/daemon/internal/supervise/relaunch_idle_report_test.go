@@ -41,7 +41,7 @@ var turnEndAndResultOrders = []struct {
 	finish func(h *harness, delivery string)
 }{
 	{name: "the turn ends, then its result", finish: func(h *harness, delivery string) {
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		if c := h.claim().Pending; c == nil || c.ID != delivery {
 			h.t.Fatalf("the turn's end left %+v pending, want %s held until its prompt's result", c, delivery)
 		}
@@ -52,7 +52,7 @@ var turnEndAndResultOrders = []struct {
 		if c := h.claim().Pending; c == nil || c.ID != delivery {
 			h.t.Fatalf("the result inside the turn left %+v pending, want %s held until its turn's end", c, delivery)
 		}
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 	}},
 }
 
@@ -179,14 +179,14 @@ func TestAResultThatComesAfterTheDaemonsRestartReportsTheIdleClaim(t *testing.T)
 	h.must(RequestDeliver{Claim: testToken, ID: "binding-1", Task: "implement the plan",
 		TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}})
 	h.must(StreamTurnStart{Claim: testToken, DeliveryID: "binding-1"})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	restartWithNoShim(h)
 	h.connect()
 	h.wantState(StateIdle)
 	reports := &durableReports{}
 	reports.listen(h)
 
-	h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: "binding-1", AgentInvoked: true})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: "binding-1", AgentInvoked: true})
 
 	if heard, _ := reports.take(); !slices.Equal(heard, []ClaimState{StateIdle}) {
 		t.Fatalf("the result after the restart reported the durable states %v, want idle once", heard)
@@ -227,9 +227,9 @@ func TestARelaunchSentenceThatTheDaemonsRestartLeftUnretiredReportsTheIdleClaim(
 			if resultFirst {
 				slices.Reverse(ends)
 			}
-			h.mustQuiet(ends[0])
+			h.must(ends[0])
 			h.store.fail("RetireDelivery", brokenConnection())
-			if err := h.handleQuiet(ends[1]); err == nil {
+			if err := h.handle(ends[1]); err == nil {
 				t.Fatal("the end whose retirement the store did not answer returned no error")
 			}
 			if row := h.store.load(testToken); row.State != StateIdle || row.Pending == nil || row.Pending.ID != sentence || !row.Pending.Ran {
@@ -291,9 +291,9 @@ func TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce(t *testing.T) {
 					if resultFirst {
 						slices.Reverse(ends)
 					}
-					h.mustQuiet(ends[0])
+					h.must(ends[0])
 					h.store.fail("RetireDelivery", failure.err)
-					if err := h.handleQuiet(ends[1]); !errors.Is(err, failure.err) {
+					if err := h.handle(ends[1]); !errors.Is(err, failure.err) {
 						t.Fatalf("the end whose retirement the store did not write returned %v, want %v", err, failure.err)
 					}
 					if early, _ := reports.take(); len(early) != 0 {

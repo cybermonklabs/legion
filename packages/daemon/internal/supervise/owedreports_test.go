@@ -243,7 +243,7 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if h.m.owedWrite == nil {
 			t.Fatal("the failed confirmation left no mark")
 		}
-		_ = h.handleQuiet(StreamTurnEnd{Claim: testToken})
+		_ = h.handle(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantState(StateWorking)
@@ -347,7 +347,7 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err == nil {
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
 			t.Fatal("the turn end whose write failed returned no error")
 		}
 		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {

@@ -34,7 +34,7 @@ func (h *harness) turnEndsWithItsResultToCome(sent string) {
 	h.t.Helper()
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
 	h.wantState(StateWorking)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
 		h.t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)

@@ -249,7 +249,7 @@ func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
 	if got := h.locator(); got.Incarnation != original.Incarnation {
 		t.Fatalf("the process during the pause is %s, want the original %s", got.Incarnation, original.Incarnation)
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
 		Generation: generation, AgentInvoked: true, Status: "completed"})
 	h.wantState(StateIdle)

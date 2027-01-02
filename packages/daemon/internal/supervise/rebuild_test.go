@@ -282,16 +282,16 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		{"RetireDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
 			ran := h.promptInTurn()
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			refuse()
-			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+			return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
 		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
 			ran := h.promptInTurn()
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			refuse()
-			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+			return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.ended()
@@ -668,7 +668,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "working: a turn's end", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateWorking); return nil },
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handleQuiet(StreamTurnEnd{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(StreamTurnEnd{Claim: h.token}) },
 		},
 		{
 			name: "idle: a daemon suspension", claim: queuedClaim(),

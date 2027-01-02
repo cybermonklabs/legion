@@ -22,7 +22,7 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 	h.wantState(StateWorking)
 	wantTurnLine(t, h, startedLine, h.generation(), "")
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	wantTurnLine(t, h, endedLine, h.generation(), "")
 }
 
@@ -34,7 +34,7 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 	delivery := h.pending().ID
 
 	h.must(StreamTurnStart{Claim: testToken})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 
 	p := h.claim().Pending
 	if p == nil || p.ConfirmedAt.IsZero() || !h.m.resultPending() {
@@ -43,7 +43,7 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 
 	starts, ends := h.records.of(startedLine), h.records.of(endedLine)
 	if len(starts) != 2 || len(ends) != 2 {

@@ -845,7 +845,7 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 			t.Error("the confirmation was not persisted")
 		}
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		if _, ok := h.store.delivery(testToken); !ok {
 			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
@@ -855,7 +855,7 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 
 	t.Run("its result retires the delivery", func(t *testing.T) {
 		h, sent := crash(t)
-		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
 		if _, ok := h.store.delivery(testToken); ok {
 			t.Error("the delivery outlived its result")
 		}

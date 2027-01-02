@@ -219,7 +219,7 @@ func (h *harness) relaunchRecordRuns(record bool) {
 		h.t.Fatalf("the turn's start left %+v pending, want the record %s confirmed: the turn is the record's", c, p.ID)
 	}
 	h.advance(time.Minute)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
 	if c := h.claim().Pending; c != nil {

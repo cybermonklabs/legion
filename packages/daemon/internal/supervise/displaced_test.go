@@ -86,7 +86,7 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: cut, AgentInvoked: true, Status: "aborted"})
@@ -144,7 +144,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, opened, incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: done, AgentInvoked: true, Status: "completed"})
@@ -183,7 +183,7 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
 			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})

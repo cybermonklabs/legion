@@ -22,13 +22,13 @@ func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			if stage == "aborted result persisted" {
-				if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+				if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 					t.Fatal(err)
 				}
 				h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			}
 			h.restart()
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
 			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
@@ -57,14 +57,14 @@ func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *te
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 	refusal := checkRefusal()
 	h.store.fail("PutClaim", refusal)
 	gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
-	if err := h.handleQuiet(gone); !errors.Is(err, refusal) {
+	if err := h.handle(gone); !errors.Is(err, refusal) {
 		t.Fatalf("departure returned %v, want the refused claim write", err)
 	}
 	h.store.fail("PutClaim", nil)

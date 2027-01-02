@@ -1227,7 +1227,7 @@ func TestPodUpdateADroppedAskLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 
 	h.conn.SetStreaming(true)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	sent := h.wantPrompts(2)[1]
 	if sent.Message != task {
@@ -1381,7 +1381,7 @@ func TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask(t *testing.T) 
 
 	h.conn.SetStreaming(true)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	sent := h.wantPrompts(2)[1]
 	if sent.Message != task {
@@ -1417,7 +1417,7 @@ func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t 
 
 	h.conn.SetStreaming(true)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	sent := h.wantPrompts(2)[1]
 	if sent.Message != task {
@@ -1449,7 +1449,7 @@ func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t
 	}
 
 	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	sent := h.wantPrompts(2)[1]
 	if sent.Message != task {
