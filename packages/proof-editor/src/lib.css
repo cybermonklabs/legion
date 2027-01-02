@@ -228,12 +228,44 @@
       var(--bg-color)
     );
 }
+.proof-mermaid-frame {
+  position: relative;
+  height: 384px;
+}
+.proof-mermaid-frame[data-state="drawing"]::after,
+.proof-mermaid-frame[data-state="unavailable"]::after {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: color-mix(in srgb, var(--text-color) 55%, var(--bg-color));
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  text-align: center;
+  pointer-events: none;
+}
+.proof-mermaid-frame[data-state="drawing"]::after {
+  content: "Drawing the diagram…";
+}
+.proof-mermaid-frame[data-state="unavailable"]::after {
+  content: "The diagram cannot be drawn here. Its source is below.";
+}
+.proof-mermaid-preview,
+.proof-mermaid-status {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+}
 .proof-mermaid-preview {
-  overflow-x: auto;
   padding: 24px;
 }
+.proof-mermaid-preview:not([hidden]) {
+  display: flex;
+}
 .proof-mermaid-status {
-  padding: 16px 16px 0;
+  padding: 16px;
   color: var(--color-page-failed);
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
   font-size: var(--text-sm);
@@ -268,6 +300,10 @@
   border-radius: 0;
 }
 @media (max-width: 720px) {
+  .proof-mermaid-frame {
+    height: 288px;
+  }
+  .proof-mermaid-frame::after,
   .proof-mermaid-preview {
     padding: 16px;
   }
