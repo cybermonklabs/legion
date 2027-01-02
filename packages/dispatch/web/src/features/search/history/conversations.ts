@@ -7,9 +7,9 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
 import { planSizeWords } from "../../../api/waiting-plans";
+import { endWords, failureWords, RUN_STATE_WORDS, reasonCode } from "../../going/run-states";
 import { CONVERSATION_READS } from "../plan-card/run-reads";
 import { BOUND_CODES } from "../plan-card/useRun";
-import { endWords, failureWords, RUN_STATE_WORDS, reasonCode } from "../run-states";
 
 export const HISTORY_PAGE = 50;
 

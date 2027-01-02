@@ -33,7 +33,7 @@ export const ROUTES = [
   {
     id: "command-bar",
     paths: ["/command-bar", "/command-bar/:id"],
-    module: "features/going/history/HistoryPage.tsx",
+    module: "features/search/history/HistoryPage.tsx",
     component: "HistoryPage",
     load: "lazy",
   },

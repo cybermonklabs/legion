@@ -4,12 +4,12 @@ import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
-import { conversation } from "../going/history/conversation-fixture";
-import { resetPanel } from "../going/panel/panel-store";
-import { box, flush, openBar, typeWords } from "../going/plan-card/plan-bar-fixture";
-import { changeRun } from "../going/plan-card/plan-fixture";
-import { keptRun, resetKeptRun } from "../going/plan-card/run-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { conversation } from "./history/conversation-fixture";
+import { resetPanel } from "./panel/panel-store";
+import { box, flush, openBar, typeWords } from "./plan-card/plan-bar-fixture";
+import { changeRun } from "./plan-card/plan-fixture";
+import { keptRun, resetKeptRun } from "./plan-card/run-store";
 import { recordRecent } from "./recents";
 
 beforeAll(async () => {
