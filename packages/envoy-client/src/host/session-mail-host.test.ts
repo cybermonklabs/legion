@@ -5136,6 +5136,18 @@ describe("what a start gives back", () => {
       }).toEqual({ saved: ["alerts", "deploys"], unfollows: [] });
     });
 
+    test("stays where the agent follows it again before the first list, and Envoy answers that before it has the unfollow of another process", async () => {
+      const { world, handed, mail, other } = await twoProcesses();
+      const asked = idsOf(await handedOn(mail, FOLLOW));
+      await handedOn(other, UNFOLLOW);
+      asked.push(...idsOf(await handedOn(mail, FOLLOW)));
+      await mail.host.save(news({ list: list("alerts", "deploys"), answered: asked }));
+      expect({
+        saved: await topicsOf(world),
+        sent: named([...handed, ...world.handed]),
+      }).toEqual({ saved: ["alerts", "deploys"], sent: [] });
+    });
+
     test("stays ended where a person's request ends it in another process before Envoy has the follow", async () => {
       const { world, handed, mail, asked } = await askedBy("a list");
       await world.relayRecords().claimRemoval({
@@ -5255,6 +5267,19 @@ describe("what a start gives back", () => {
         await handedOn(mail, [{ topic: NEWEST, kind: "follow" }]);
         await registryOf(world, other).follow(await topicsOf(world));
         expect(named(world.handed)).toEqual([`follow ${NEWEST}`]);
+      });
+
+      test("stays ended where one was asked for and left, and Envoy then lists the other one", async () => {
+        const { world, handed, mail } = await twoProcesses(follows("alerts"));
+        await mail.host.save(news({ list: list("alerts") }));
+        const asked = idsOf(await handedOn(mail, [{ topic: OLDER, kind: "follow" }]));
+        await world.relayRecords().followsAnswered(["alerts", OLDER]);
+        await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", NEWEST), answered: asked }));
+        expect({ saved: await topicsOf(world), sent: named(handed) }).toEqual({
+          saved: ["alerts"],
+          sent: [`unfollow ${NEWEST}`],
+        });
       });
 
       test("stays ended in each, where both were left and Envoy answers the two follows one after the other", async () => {
