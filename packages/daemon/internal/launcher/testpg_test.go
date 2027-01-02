@@ -476,7 +476,7 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"PGBIN=" + r.bin, TestPGVariable + "=" + TestPGDSN, testPGDirVariable + "=" + r.dir, testPGLogVariable + "=" + r.log,
 		"FIXTURE_DIR=" + r.dir, "FIXTURE_LOG=" + r.log,
-		"SERVING_SQL=select has_parameter_privilege('deadlock_timeout', 'SET')",
+		"SERVING_SQL=select pg_catalog.has_parameter_privilege('deadlock_timeout', 'SET')",
 		"GRANT_SQL=grant usage on schema pg_toast to " + user,
 		"ROLE_EXISTS_SQL=select 1 from pg_roles where rolname = '" + user + "'",
 		"DATABASE_EXISTS_SQL=select 1 from pg_database where datname = '" + database + "'",
@@ -798,10 +798,14 @@ func TestTheTestDatabaseScriptStartsTheServerAgainOnlyWhenPgCtlSaysSetsidRefused
 func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		blocked bool
-		refused int
-	}{{"records_timing", false, 0}, {"records_timing_after_a_refused_start", false, 1}, {"cannot_write_timing", true, 0}} {
+		name       string
+		blocked    bool
+		refused    int
+		unrecorded bool
+	}{
+		{"records_timing", false, 0, false}, {"records_timing_after_a_refused_start", false, 1, false},
+		{"cannot_write_timing", true, 0, false}, {"cannot_record_the_timing_failure", true, 0, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
 			outputs := t.TempDir()
@@ -811,8 +815,24 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			failure := filepath.Join(r.dir, ".process-timing-error")
+			if tc.unrecorded {
+				if err := os.MkdirAll(failure, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			out, code := r.run(t, false, "start-locked", "TEST_UNDECLARED_OUTPUTS_DIR="+outputs, "PROBE_FAILURES=1",
 				fmt.Sprintf("START_FAILURES=%d", tc.refused), "START_DIAGNOSTIC="+scriptPGCtl)
+			if tc.unrecorded {
+				if code == 0 {
+					t.Errorf("start-locked exit 0 when neither the timing nor its failure could be written:\n%s", out)
+				}
+				r.attempts(t, "start", 1)
+				if log := r.serverLog(t); !strings.Contains(log, "recording a timing failure in "+failure+" failed") {
+					t.Errorf("the server log does not hold the pg_ctl start's own failure to record its timing failure in %s:\n%s", failure, log)
+				}
+				return
+			}
 			if code != 0 {
 				t.Errorf("start-locked exit %d:\n%s", code, out)
 			}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +23,9 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []ownerrule.Rule{probeRule})
 	for name, open := range map[string]func(*testing.T) (pgx.Tx, error){
 		"begin": func(*testing.T) (pgx.Tx, error) { return request.Begin(ctx) },
+		"begin locked, whose lock the owner takes before the reader's statement": func(*testing.T) (pgx.Tx, error) {
+			return request.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, StatementTimeoutSetting(time.Minute), probeRule, probeLock)
+		},
 		"begin in turn": func(*testing.T) (pgx.Tx, error) {
 			return request.BeginInTurn(ctx, lockEach(IssueOwner("TRN-1")))
 		},
@@ -83,10 +89,39 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			t.Fatalf("queued %d statements (%v), want the read alone", batch.Len(), err)
 		}
 	})
+	t.Run("a connection that breaks after a refused operation", func(t *testing.T) {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		refused := errors.New("operation refused")
+		err = AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			var ended bool
+			if err := system.Pool.QueryRow(background, `select pg_terminate_backend($1, 10000)`, int32(BackendPID(tx))).Scan(&ended); err != nil || !ended {
+				t.Fatalf("the transaction's connection did not end: %v", err)
+			}
+			return refused
+		})
+		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") || !strings.Contains(err.Error(), refused.Error()) {
+			t.Errorf("AsOwner answered %v, want the lost role, with the operation's refusal as text alone", err)
+		}
+	})
 	t.Run("a read of the pool under a rule that is not declared", func(t *testing.T) {
 		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
 		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Errorf("AsOwnerIn answered %v, want ErrOwnerRuleNotDeclared", err)
+		}
+		if _, err := request.BeginLocked(undeclared, pgx.TxOptions{}, "", probeRule, probeLock); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+			t.Errorf("BeginLocked answered %v, want ErrOwnerRuleNotDeclared", err)
+		}
+	})
+	t.Run("a begin locked by a text that is not one lock", func(t *testing.T) {
+		for _, text := range []string{probeRows, probeLock + "; " + probeRows} {
+			if tx, err := request.BeginLocked(ctx, pgx.TxOptions{}, "", probeRule, text); err == nil {
+				_ = tx.Rollback(background)
+				t.Errorf("BeginLocked began with %q, want it refused", text)
+			}
 		}
 	})
 	t.Run("system write phase keeps system role", func(t *testing.T) {

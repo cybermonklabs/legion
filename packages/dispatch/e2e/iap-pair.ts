@@ -86,6 +86,7 @@ export async function startIapPair(
   const ports = harnessPorts();
   const logDir = stackValue(process.env, "DISPATCH_E2E_SERVER_LOG_DIR");
   const pairLogDir = logDir === undefined ? undefined : `${logDir}/iap`;
+  if (pairLogDir !== undefined) mkdirSync(pairLogDir, { recursive: true });
   const own = shared ? undefined : await startOwnStores(server, name, pairLogDir);
   const env: Record<string, string> = {
     [stacksVariable]: "",
@@ -142,7 +143,6 @@ export async function startIapPair(
       name: "IAP Dispatch B",
     },
   ];
-  if (pairLogDir !== undefined) mkdirSync(pairLogDir, { recursive: true });
   let harness: Harness | undefined;
   try {
     harness = await startHarness({ env, listeners });

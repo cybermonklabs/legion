@@ -273,7 +273,6 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		lost     func(*testing.T, *lostProjectRig)
 		group    bool
 		everyone bool
-		limited  bool
 		names    bool
 	}{
 		{name: "a person taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, listed(access.PrincipalPerson, bob)},
@@ -291,7 +290,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			}, group: true, names: true},
 		{name: "a new owner", seen: []func(*testing.T, *lostProjectRig){owner(bob), hidden}, lost: owner("alice"), names: true},
 		{name: "the project made private", lost: hidden, everyone: true, names: true},
-		{name: "the person made a limited member", lost: limited, limited: true},
+		{name: "the person made a limited member", lost: limited},
 	} {
 		prepared := func(t *testing.T, noticeLost bool) *lostProjectRig {
 			t.Helper()
@@ -349,23 +348,12 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		}
 		t.Run(tc.name+"/while the page is away", func(t *testing.T) {
 			t.Parallel()
-			rig := prepared(t, tc.limited)
+			rig := prepared(t, false)
 			since := apitest.EventHead(t, rig.Database)
-			pages := map[string]*feedPage{}
-			if tc.limited {
-				pages[bob] = rig.open(t, bob)
-				rig.Sockets(t, 1)
-			}
 			tc.lost(t, rig)
-			if tc.limited {
-				rig.passAccessRefresh(t)
-			}
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 			for login, readsAgain := range map[string]bool{bob: true, carol: tc.group || tc.everyone, "alice": tc.group} {
-				page := pages[login]
-				if page == nil {
-					page = rig.open(t, login)
-				}
+				page := rig.open(t, login)
 				page.subscribe(t, &since)
 				page.through(t, last)
 				if page.ends != 0 || page.rereads != map[bool]int{true: 1}[readsAgain] {

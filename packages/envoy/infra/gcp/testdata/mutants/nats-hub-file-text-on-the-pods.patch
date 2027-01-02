@@ -1,0 +1,13 @@
+# nats-hub-file-text-on-the-pods: the pod template of a hub without accounts holds the file, so a changed file restarts each server.
+# package: ./infra/gcp/
+# must fail: TestHubFileReload
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -452,6 +452,7 @@
+ 	configMap, container := pulumi.Map{}, pulumi.Map{}
+ 	podPatch, recoveryConf := pulumi.Array{}, pulumi.Map{"$tplYaml": pulumi.String(s.recoveryConfTemplate)}
+ 	if s.fileConfigMap == "" {
++		annotations["envoy-infra.sjawhar.dev/auth-conf"] = pulumi.String(s.authConf)
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf), clusteredHubRecoveryConf: recoveryConf}}
+ 	} else {
+ 		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}

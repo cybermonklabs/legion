@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,5 +62,45 @@ func TestAClearOfAnExpiredRecordsPrincipalKeepsItsRegistrationKeyForTheNextAdmis
 					stored.KeyThumbprint, stored.ProofHash, stored.LastSeen, key, hash, clock.Add(-row.age).UnixMilli())
 			}
 		})
+	}
+}
+
+func TestARegistrationLandsThoughEachWriteAboutAReturnComesBeforeItsOwn(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, stay = "ses_back_while_it_registers", "ada@example.com", 2
+	known := openKnown(t, stillNow())
+	ctx := testwait.Context(t)
+	record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.one"}, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
+	if err := register(t, known, record); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := []func(*KnownSession){
+		func(held *KnownSession) { held.Return(stay, "stream-a", 57, record.Topics) },
+		func(held *KnownSession) { held.Returned.Ready = true },
+		func(held *KnownSession) { held.Returned.Letter = &bus.NoticeIdentity{EventID: "letter"} },
+		func(held *KnownSession) { held.Returned.Told = true },
+	}
+	known.SetRegistrationWriteFault(func(ctx context.Context, _ string, _ []byte) error {
+		if len(writes) == 0 {
+			return nil
+		}
+		change := writes[0]
+		writes = writes[1:]
+		return known.UpdateExpiry(ctx, sessionID, func(held *KnownSession, _ uint64) error {
+			change(held)
+			return nil
+		})
+	})
+	record.Title = "registered while it came back"
+	if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+		t.Fatalf("the registration answered %v with %d writes about the return still to come, want it to land behind them all", err, len(writes))
+	}
+	stored := storedRecord(t, known, sessionID)
+	if done := stored.Returned; stored.Title != record.Title || done == nil || done.Stay != stay || !done.Ready || !done.Told || done.Letter == nil {
+		t.Fatalf("the record holds the title %q and the return %+v, want the registration's title and all that was written about the return", stored.Title, done)
 	}
 }

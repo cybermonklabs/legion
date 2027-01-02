@@ -38,7 +38,7 @@ var editsParsedOnce = []struct {
 		name:   "an added paragraph",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}},
 		blocks: []string{"Intro."},
-		parses: 1,
+		parses: 0,
 		stored: "Intro.\n\nAdded.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
@@ -59,7 +59,7 @@ var editsParsedOnce = []struct {
 		name:   "a paragraph beside a list replaced by a list",
 		ops:    []model.EditOp{{Op: "replace", Find: "Beside.", With: "- one\n- two"}},
 		blocks: []string{"Beside."},
-		parses: 1,
+		parses: 0,
 		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\n* one\n* two\n",
 	},
 	{
@@ -81,7 +81,7 @@ var editsParsedOnce = []struct {
 		name:   "an added paragraph, then a changed word",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}, {Op: "replace", Find: "Body", With: "Changed"}},
 		blocks: []string{"Intro.", "Body text."},
-		parses: 2,
+		parses: 1,
 		stored: "Intro.\n\nAdded.\n\nChanged text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 }
@@ -193,7 +193,8 @@ func numberedLines(count int) string {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
 func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
-	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(60)+"Middle.\n\n"+numberedLines(60)+"Last.\n")
+	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(60)+"Middle.\n\n"+numberedLines(60)+
+		"- one item\n- another\n\nBetween.\n\n| h |\n| --- |\n| row-cell |\n\nLast.\n")
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
 	for _, step := range []struct {
@@ -205,8 +206,11 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		{name: "the first edit reads the whole document", op: model.EditOp{Op: "replace", Find: "Middle.", With: "Middle, changed."}, whole: true},
 		{name: "the next one reads its own blocks", op: model.EditOp{Op: "replace", Find: "Middle, changed.", With: "Middle, changed again."}},
 		{name: "so does one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}},
-		{name: "one that adds a block reads the whole document in the check of its operation", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}, whole: true},
-		{name: "and the next one its own blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed."}},
+		{name: "and one that adds a paragraph", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}},
+		{name: "and one that adds an item to a list", op: model.EditOp{Op: "insert", After: "one item", Markdown: "- an added item"}},
+		{name: "and one that adds a row to a table", op: model.EditOp{Op: "insert", After: "row-cell", Markdown: "| an added row |"}},
+		{name: "and one that adds a list after a list", op: model.EditOp{Op: "insert", Before: "Between.", Markdown: "- a list of its own"}},
+		{name: "and one that replaces a paragraph by blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed.\n\n- and a list"}},
 		{name: "one after a browser's edit reads the whole document", write: func(t *testing.T) {
 			peer.sync()
 			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {

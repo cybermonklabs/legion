@@ -1,8 +1,10 @@
 package outbox
 
 import (
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,17 +77,40 @@ func TestLegacyRecipientEvidenceFollowsItsOwnDestination(t *testing.T) {
 			event := &batchEvent{
 				pendingEvent:   pendingEvent{marked: row.marked, destinations: row.recorded},
 				destinationsOf: []destination{dest},
-				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), batched: row.batch},
+				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), whileHeld: row.batch},
 			}
 			var want []eventRecipient
 			if row.want {
 				want = []eventRecipient{{
-					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, Batched: row.batched,
+					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, WhileHeld: row.batched,
 				}}
 			}
 			if got := (Deps{}).lookupPathRecipients(event); !slices.Equal(got, want) {
 				t.Errorf("recipient rows %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// Every event of a batch waits for these rows before the batch is recorded. They take well under a
+// second where the subjects that the event reached outside its batch are listed once, and more than a
+// minute where they are looked for again for each recipient.
+func TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch(t *testing.T) {
+	t.Parallel()
+	const sessions, limit = 3000, 10 * time.Second
+	event := &batchEvent{}
+	for i := range sessions {
+		subject := contracts.LegacyAgentSubject(fmt.Sprintf("ses_%04d", i))
+		event.destinationsOf = append(event.destinationsOf, destination{subject: subject, reason: model.RecipientReasonCredit})
+		event.outcome.reached = append(event.outcome.reached, subject)
+	}
+	event.outcome.whileHeld = slices.Clone(event.outcome.reached)
+	started := time.Now()
+	rows := (Deps{}).lookupPathRecipients(event)
+	if took := time.Since(started); took > limit {
+		t.Errorf("the rows of %d sessions took %s, want at most %s", sessions, took, limit)
+	}
+	if len(rows) != sessions || slices.ContainsFunc(rows, func(row eventRecipient) bool { return !row.WhileHeld }) {
+		t.Errorf("%d rows, want %d, each reached by the batch alone", len(rows), sessions)
 	}
 }

@@ -225,9 +225,10 @@ func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 
 func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	token := tokenFile(t, "caller-token")
-	var words string
+	words, refusal := "", map[string]string{"code": "CALLER_NOT_LISTED"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := json.Marshal(map[string]string{"code": "CALLER_NOT_LISTED", "error": words})
+		refusal["error"] = words
+		body, _ := json.Marshal(refusal)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write(body)
@@ -257,6 +258,10 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the refusal beside a clean address is %q, want it to carry %q", out, want)
 		}
+	}
+	delete(refusal, "code")
+	if out, want := approve(srv.URL), ": "+words+" (HTTP 403)"; !strings.Contains(out, want) {
+		t.Errorf("a refusal without a code, such as a proxy's, is %q, want it to carry %q", out, want)
 	}
 }
 

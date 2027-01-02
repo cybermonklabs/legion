@@ -62,6 +62,7 @@ type sessionDeliveryOutcome struct {
 	epoch             string
 	consumerStart     uint64
 	consumerCreatedAt time.Time
+	stay              uint64
 	ackFloor          uint64
 	heard             uint64
 	streamFirst       uint64
@@ -90,13 +91,15 @@ type sessionRelay interface {
 	registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor)
 	recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{}
 	pathChanged(sessionID string)
+	cameBack(sessionID string, changed bool)
 }
 
 type sessionDelivery struct {
 	consumers              *bus.SessionConsumers
 	paths                  *sessionpath.Records
 	sessions               *session.SessionRegistry
-	handedOver             handedOverSessions
+	handedOver             sessionWork
+	returned               sessionWork
 	checkCounters          productionCheckCounters
 	rewrites               *sessionRewrites
 	registrations          registrationMemory
@@ -341,8 +344,11 @@ func (m *sessionDelivery) clk() clock.Clock {
 // that create. The registration is answered 200 whatever the repair did. The session's relay
 // pauses until the session's next heartbeat creates the consumer again, which comes within one
 // heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
-// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
-// the race.
+// sets another). The registration's own create, sent before this call (sendCreate), can meet the
+// same race and is not retried either: its caller is answered 503 consumer_error before the row or
+// the entry is written, or, where NATS refuses the create only after consumerCreateGrace, 200 with
+// its start, which the session's record then promises (promisedStart). The fresh naming mode creates
+// each consumer under a new name, so it never meets the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -676,6 +682,11 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 	case entry.Delivery != session.DeliveryConsumer:
 		return registeredConsumer{}, registeredNoConsumerDelivery, nil
 	}
+	if err := m.takeReturn(ctx, d, sessionID, side.Back.Stay); err != nil {
+		m.logger.Warn("listener could not take the topics of a session that came back from the record of its moves",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
+	}
 	topics, revision, read, err := m.readRebuildRow(ctx, d.registry, d.sessions, sessionID, repairWriter(after), false)
 	switch {
 	case err != nil:
@@ -687,6 +698,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 	case read == rebuildHeld:
 		return registeredConsumer{}, registeredHeld, nil
 	}
+	entry = m.ofStay(sessionID, entry)
 	start := entry.ConsumerStart
 	order, named := entry.ConsumerOrder(floor.created)
 	floorCounts := named && order == 0
@@ -954,7 +966,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
 	gapFirst := firstSeq
+	var back bus.SessionReturn
 	defer func() {
+		result.stay = back.Stay
 		result.streamFirst = gapFirst
 		result.streamLast = lastSeq
 		result.wasStopped = plan.WasStopped
@@ -985,6 +999,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
+	back = m.returnOf(body.SessionID)
 	promised, err := m.promisedStart(ctx, d, body.SessionID)
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), unlock
@@ -992,6 +1007,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if promised > 0 && (startSeq == 0 || promised < startSeq) {
 		startSeq = promised
 	}
+	startSeq = back.NotBefore(streamID, startSeq)
 	if _, creating := m.consumerCreating(body.SessionID); creating && startSeq == 0 {
 		if startSeq, err = m.returnStart(ctx, d, body.SessionID, streamID); err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), unlock
@@ -1001,7 +1017,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if refused := m.startsElsewhere(ctx, d, body.SessionID, plan.Topics, asked); refused != nil {
 			return sessionDeliveryOutcome{}, refused, unlock
 		}
-		start = startNoLater(start, startSeq)
+		start = m.toldStart(body.SessionID, start, startSeq)
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
@@ -1020,7 +1036,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
 		start, underWay := m.consumers.StartUnderWay(body.SessionID)
-		start = startNoLater(start, startSeq)
+		start = m.toldStart(body.SessionID, start, startSeq)
 		if underWay && (err != nil || startsLate(info.Config.OptStartSeq, start)) {
 			gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 			if err != nil {
@@ -1035,7 +1051,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var look *consumerLook
 	ensure := func() (err error) {
 		var stands bool
-		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked)
+		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked, back.Stay)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		if err != nil || create != nil || start.Created || stands {
 			return err
@@ -1081,7 +1097,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		m.granted()
 		m.consumerCounts.clear(body.SessionID)
 	} else if start, creating := m.startInFlight(body.SessionID); creating {
-		start = startNoLater(start, startSeq)
+		start = m.toldStart(body.SessionID, start, startSeq)
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
@@ -1135,14 +1151,14 @@ func (m *sessionDelivery) promisedStart(ctx context.Context, d *listenerDeps, se
 	if d == nil {
 		return 0, nil
 	}
-	if cached, _, found := d.sessions.CachedWithRevision(sessionID); !found || cached.PromisedStart() == 0 {
+	if cached, _, found := d.sessions.CachedWithRevision(sessionID); !found || m.ofStay(sessionID, cached).PromisedStart() == 0 {
 		return 0, nil
 	}
 	entry, err := d.sessions.RefreshFromLeader(ctx, sessionID)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, nil
 	}
-	return entry.PromisedStart(), err
+	return m.ofStay(sessionID, entry).PromisedStart(), err
 }
 
 // returnStart is the start of a session that asks for none and has no consumer registration: the one
@@ -1167,7 +1183,7 @@ func (m *sessionDelivery) owedBefore(ctx context.Context, d *listenerDeps, sessi
 	}
 	if asked == 0 {
 		cached, _, _ := d.sessions.CachedWithRevision(sessionID)
-		if order, named := cached.ConsumerOrder(found.CreatedAt); named && order == 0 {
+		if order, named := m.ofStay(sessionID, cached).ConsumerOrder(found.CreatedAt); named && order == 0 {
 			return 0, nil
 		}
 		start, err := m.returnStart(ctx, d, sessionID, streamID)
@@ -1180,7 +1196,7 @@ func (m *sessionDelivery) owedBefore(ctx context.Context, d *listenerDeps, sessi
 		return 0, nil
 	}
 	entry, err := d.sessions.RefreshFromLeader(ctx, sessionID)
-	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && (entry.Delivery != session.DeliveryConsumer || entry.PromisedStart() > 0) {
+	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && (entry.Delivery != session.DeliveryConsumer || m.ofStay(sessionID, entry).PromisedStart() > 0) {
 		return asked, nil
 	}
 	return 0, err
@@ -1291,6 +1307,14 @@ func startNoLater(start bus.SessionConsumerStart, asked uint64) bus.SessionConsu
 	return start
 }
 
+func (m *sessionDelivery) toldStart(sessionID string, start bus.SessionConsumerStart, asked uint64) bus.SessionConsumerStart {
+	start = startNoLater(start, asked)
+	if from := m.returnOf(sessionID).NotBefore(start.StreamID, start.StartSeq); from > start.StartSeq {
+		start.StartSeq, start.AckFloor, start.Gap = from, from-1, from < start.FirstSeq
+	}
+	return start
+}
+
 func (m *sessionDelivery) consumerCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
 	if start, creating := m.startInFlight(sessionID); creating || m == nil {
 		return start, creating
@@ -1374,7 +1398,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		return outcome, nil
 	case creating.err != nil:
 		if start, underWay := m.consumers.StartUnderWay(sessionID); underWay {
-			start = startNoLater(start, create.Start.StartSeq)
+			start = m.toldStart(sessionID, start, create.Start.StartSeq)
 			m.keepCreateFailure(sessionID, createFailure{start: start.StartSeq, cause: creating.err.Error()})
 			outcome := m.startingAnswer(sessionID, streamID, epoch, start, gap, toldResume)
 			outcome.look = creating.look()
@@ -1748,7 +1772,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run, whether the durable may hold and read a message for a session's consumer, and whether the role claim reaper may look at what a holder left unread", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)
@@ -1822,20 +1846,15 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 	}
 }
 
-func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, removal, err, mutation))
-	return err
-}
-
 func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation) error {
 	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
 		return nil
 	}
-	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
+	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil, nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, nil))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
@@ -1849,13 +1868,51 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	entry, _ := d.sessions.Get(sessionID)
-	if len(restored) > 0 {
-		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
-			entry = stored
-		}
+func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) (before session.KnownSession, unread error) {
+	ctx, cancel := d.clk().WithTimeout(ctx, knownRecordLeaderRead)
+	defer cancel()
+	before, unread = d.known.ReadWhole(ctx, sessionID)
+	if unread != nil {
+		before, _ = d.known.Get(sessionID)
 	}
+	return before, unread
+}
+
+func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
+	if len(topics) == 0 {
+		return nil
+	}
+	if unread != nil {
+		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
+			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
+	}
+	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
+}
+
+func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
+	return func(record session.KnownSession) []string {
+		if !record.ScopeRecorded() {
+			return nil
+		}
+		projects := session.TokenProjects{Named: record.ScopeProjects(), Refused: record.ScopeRefusedProjects()}.Received()
+		hold := d.privateProjects.storageHold(projects)
+		var repositories []string
+		complete := false
+		if d.repositories != nil {
+			repositories, complete = d.repositories.standing(projects)
+		}
+		return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+			if d.repositories != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+				return !complete || !repositoryOfTopicAmong(repositories, topic)
+			}
+			refused, err := hold.topicRefused(record.SessionID, topic)
+			return err != nil || refused
+		})
+	}
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
+	entry, _ := d.sessions.Get(sessionID)
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {
 		judged = true
@@ -1877,7 +1934,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 		}
 		return topics, true, nil
 	}
-	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}
@@ -1885,6 +1942,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 }
 
 var (
+	errAdmissionUnconfirmed       = errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
 	errRecordOriginUnfenced       = errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
 	errRecordDoesNotEstablish     = errors.New("the leader's full known-session record does not establish this registration")
 	errRecordTopicsNotEstablished = errors.New("the leader's full known-session record does not establish the requested topics")
@@ -1892,7 +1950,8 @@ var (
 
 func registrationCompletionCode(ctx context.Context, err error) string {
 	switch {
-	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished),
+		errors.Is(err, session.ErrBucketReplacedSince):
 		return listenerwire.CodeStoreConflict
 	case storeAnswered(ctx, err):
 		return storeAnswerCode(err)
@@ -1913,7 +1972,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		rowTopics = row.Topics
 		return rowTopics, true, nil
 	}
-	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent, nil); err != nil {
 		return err
 	}
 	if !judged {
@@ -1925,7 +1984,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		return nil
 	}
 	if !admissionAfterRow {
-		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
+		return errAdmissionUnconfirmed
 	}
 	held, _, origin, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {
@@ -2225,14 +2284,16 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the later of the
 // row's last write and the session's last heartbeat is older than store.InterestReapAllowance,
 // 15 minutes, and the session reads not live (sessionMayBeLive). That gives two cases. Where the
-// session bucket has a 5-minute maximum age (WithSessionMaxAge), the session's record lapses 5
-// minutes after its last registration, it then reads not live, and the row stops matching 15 to
-// 20 minutes after its last heartbeat: one listener names it at most twice. Where the deployment
-// sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands and notGone
-// holds the session live until session.GoneHorizon, an hour after its last registration: the row
-// stops matching 60 to 65 minutes after it, and one listener names it at most seven times. In
-// either case a busy topic costs at most six lines an hour for one session and topic, where a
-// line per message would flood the log, and every such row is named at least once.
+// session bucket's maximum age is past the gone horizon - the age `envoy-infra buckets` creates
+// the bucket with (session.BucketMaxAge, two hours), or one the deployment sets
+// (WithSessionMaxAge) - the record stands and notGone holds the session live until
+// session.GoneHorizon, an hour after its last registration: the row stops matching 60 to 65
+// minutes after it, and one listener names it at most seven times. Where the bucket keeps the 5
+// minute maximum age an earlier build created it with, the session's record lapses 5 minutes
+// after its last registration, it then reads not live, and the row stops matching 15 to 20
+// minutes after its last heartbeat: one listener names it at most twice. In either case a busy
+// topic costs at most six lines an hour for one session and topic, where a line per message
+// would flood the log, and every such row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 const registrationLeftOutLogWindow = time.Hour

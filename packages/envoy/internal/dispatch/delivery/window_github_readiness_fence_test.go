@@ -1,19 +1,13 @@
 package delivery
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
@@ -919,7 +912,11 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p := readinessTestPull("MERGEABLE", "base")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
+	fake.mu.Lock()
 	fake.pulls[0] = p
+	// A rewrite of main left base outside its history, so the test merge on base answers nothing.
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
 		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
 	}
@@ -1536,181 +1533,29 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
+	// A test merge on a commit that GitHub does not place in main's history answers nothing.
+	fake.mu.Lock()
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
-		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+		t.Fatalf("a stale test merge outside main's history cleared the conflict invalidation: %v", err)
+	}
+	// base is in main's history, so GitHub's answer is its conflict result at base: the facts keep
+	// it there, marked as older than the tip that the read saw.
+	fake.mu.Lock()
+	fake.comparisonOf = nil
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the test merge on base, in main's history, left the sweep incomplete: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["base"] != "base" || got["base_behind_read"] != true {
+		t.Fatalf("the test merge on base, in main's history, was not kept at base: %v", got)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 	err := r.sweepGitHubReadiness(ctx)
 	got := readGitHubReadinessTest(t, r)
 	if err != nil || got["conflict"] != "MERGEABLE" || got["base"] != "base-2" {
 		t.Fatalf("reverse pushes pinned conflict away from GitHub's verified base: %v (sweep %v)", got, err)
-	}
-}
-
-type readinessWebhookSink struct {
-	in       *Intake
-	sequence uint64
-}
-
-func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contracts.Envelope, published func(string, bool, bool)) error {
-	if _, failures := sink.in.route(ctx, nil, &e); failures != nil {
-		return joined(failures)
-	}
-	if published != nil {
-		published(e.Topic, false, false)
-	}
-	return nil
-}
-
-func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, stream, _ string, published func(string, bool, bool, int)) (uint64, error) {
-	if stream != cievidence.CopiesStream && stream != cievidence.ReceiptsStream {
-		return 0, fmt.Errorf("unexpected stored GitHub topic %q", e.Topic)
-	}
-	sink.sequence++
-	if published != nil {
-		published(e.Topic, false, false, len(e.Payload))
-	}
-	return sink.sequence, nil
-}
-
-func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
-	return cirecord.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
-	return cirecord.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
-	return nil, nil
-}
-
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
-	return "", errors.New("unexpected suite event in a check-run delivery")
-}
-
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
-	return nil, errors.New("unexpected held suite event in a check-run delivery")
-}
-
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
-	return nil, errors.New("unexpected status in a check-run delivery")
-}
-
-func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
-	t.Parallel()
-	headSHA := strings.Repeat("7", 40)
-	mergeSHA := strings.Repeat("8", 40)
-	for _, tc := range []struct {
-		name, sha, field, context string
-		app                       int64
-		mask                      bool
-		alreadyObserved           bool
-	}{
-		{"head", headSHA, "head_checks", "pr-title", 15368, true, false},
-		{"test_merge", mergeSHA, "merge_checks", "pr-title", 15368, true, false},
-		{"other_app", headSHA, "head_checks", "pr-title", 12345, false, false},
-		{"optional", headSHA, "head_checks", "not-required", 15368, false, false},
-		{"already_observed", headSHA, "head_checks", "pr-title", 15368, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			r, fake := newReadinessTestReconcile(t)
-			p := readinessTestPull("MERGEABLE", "base")
-			p["headRefOid"] = headSHA
-			p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
-			merge := p["potentialMergeCommit"].(map[string]any)
-			merge["oid"] = mergeSHA
-			merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": headSHA}}}
-			merge["statusCheckRollup"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
-			if tc.alreadyObserved {
-				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
-			}
-			fake.pulls = []map[string]any{p}
-			fake.rest[7] = windowRESTPullAt(7, "the work", "main", headSHA)
-			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
-			primeReadiness(t, r)
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			entered, release := make(chan struct{}), make(chan struct{})
-			done := make(chan struct{})
-			var joinOnce sync.Once
-			join := func() {
-				joinOnce.Do(func() {
-					close(release)
-					testwait.Receive(t, "the census to finish", done)
-				})
-			}
-			defer join()
-			var held atomic.Bool
-			fake.beforeList = func() {
-				if held.CompareAndSwap(false, true) {
-					close(entered)
-					<-release
-				}
-			}
-			go func() { defer close(done); _ = r.Pass(ctx) }()
-			testwait.Receive(t, "the held census", entered)
-			const secret = "fixture-only"
-			body, err := json.Marshal(map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
-				"check_run": map[string]any{"id": 123, "head_sha": tc.sha, "name": tc.context, "app": map[string]any{"id": tc.app},
-					"status": "queued", "pull_requests": []any{map[string]any{"number": 7}}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-			mac := hmac.New(sha256.New, []byte(secret))
-			_, _ = mac.Write(body)
-			req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-			req.Header.Set("X-GitHub-Event", "check_run")
-			req.Header.Set("X-GitHub-Delivery", "rerun-123")
-			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
-			sink := &readinessWebhookSink{in: in}
-			response := httptest.NewRecorder()
-			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }), webhooktest.WithStatusApp("99"))(response, req)
-			if response.Code != http.StatusOK {
-				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
-			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
-			}
-			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
-				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)
-			}
-			var invalidated *time.Time
-			if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at from pull_request_window_facts
-				where repo='acme/widgets' and number=7`).Scan(&invalidated); err != nil || (invalidated != nil) != tc.mask {
-				t.Fatalf("invalidation = %v, %v; want one=%t", invalidated, err, tc.mask)
-			}
-			if tc.alreadyObserved {
-				join()
-				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
-				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
-					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
-				}
-				return
-			}
-			if !tc.mask {
-				return
-			}
-			if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
-				t.Fatalf("GitHub's old successful run restored readiness after the new run started: %v", err)
-			}
-			join()
-			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
-			if tc.field == "head_checks" {
-				p["statusCheckRollup"] = newRun
-			} else {
-				merge["statusCheckRollup"] = newRun
-			}
-			if err := r.sweepGitHubReadiness(ctx); err != nil {
-				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
-			}
-			got, _ := readGitHubReadinessTest(t, r)[tc.field].(map[string]any)
-			runs, _ := got["contexts"].([]any)
-			if len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(123) || runs[0].(map[string]any)["state"] != "QUEUED" {
-				t.Fatalf("the new pending run was not recorded: %v", got)
-			}
-		})
 	}
 }
 
@@ -1847,21 +1692,39 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
-func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
+func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 	t.Parallel()
-	e := readinessQueuedRun(t, 31, "pr-title", 15368)
-	raw, err := json.Marshal(e)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const topic = "notifications.github.acme.widgets.readiness"
-	msg := &natsgo.Msg{Subject: topic, Data: raw}
-	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
-	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
-		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)
-	}
-	if _, _, wanted := intakeKey(msg, []string{"acme/other"}, nil); wanted {
-		t.Fatal("the readiness intake accepted a delivery for a repository it does not read")
+	repository := map[string]any{"full_name": "acme/widgets"}
+	for _, tc := range []struct {
+		event  string
+		body   map[string]any
+		wanted bool
+	}{
+		{event: "check_run", body: map[string]any{"action": "created", "repository": repository,
+			"check_run": map[string]any{"id": 31, "name": "ci", "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": 15368}}}},
+		{event: "status", body: map[string]any{"repository": repository, "sha": "head-7", "context": "ci", "state": "pending"}},
+		{event: "repository_ruleset", body: map[string]any{"action": "edited", "repository": repository,
+			"repository_ruleset": map[string]any{"id": 71, "target": "branch"}}, wanted: true},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+			e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: tc.event, Delivery: tc.event, Body: tc.body})
+			if !ok || e.Topic != topic {
+				t.Fatalf("the listener's readiness envelope: made=%t, topic %q; want one on %s", ok, e.Topic, topic)
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantKey := ""
+			if tc.wanted {
+				wantKey = "readiness acme/widgets"
+			}
+			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}, nil); wanted != tc.wanted || key != wantKey {
+				t.Fatalf("the intake's key = %q, wanted=%t; want %q, %t", key, wanted, wantKey, tc.wanted)
+			}
+		})
 	}
 }
 

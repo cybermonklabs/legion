@@ -653,7 +653,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	database, move := databaseMoment(t, storetest.Open(t), fake)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
-	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
+	start := func(name string, database *store.Store, tracer *storetest.StatementArgsRecorder) (*process, func() int64) {
 		var rests func() int64
 		p := startProcessWith(t, name, database, url, counter, func(_ *envoybustest.Client, deps *Deps) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
@@ -663,7 +663,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}, envoybustest.WithWindowClock(fake))
 		return p, rests
 	}
-	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
+	firstSQL, secondSQL := &storetest.StatementArgsRecorder{}, &storetest.StatementArgsRecorder{}
 	first, _ := start("first", database, firstSQL)
 	waitFor(t, "the first process holding the publisher hold", first.outbox.Publishing)
 	second, standbyRest := start("second", storetest.SecondProcess(t, database), secondSQL)
@@ -680,7 +680,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	requireExclusive()
 	lapse := epoch.Add(publisherHoldOptions.TTL)
 	fake.AwaitArmedAt(t, "the standby's timer to the first take's database lapse", lapse)
-	takes := func() int { return len(secondSQL.matching("insert into duty_holds")) }
+	takes := func() int { return len(secondSQL.Matching("insert into duty_holds")) }
 	initial := takes()
 	if initial == 0 {
 		t.Fatal("the standby did not try the live publisher hold before waiting")
@@ -707,7 +707,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}
 		requireExclusive()
 	}
-	if got := len(firstSQL.matching("update duty_holds set expires_at")); got != 10 {
+	if got := len(firstSQL.Matching("update duty_holds set expires_at")); got != 10 {
 		t.Fatalf("the holder sent %d renewals, want 10", got)
 	}
 }
@@ -1188,7 +1188,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	log := make(chan struct{})
 	standby := New(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
@@ -1201,7 +1201,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waits := standbyWaits(t, standby)
 	t.Cleanup(runOn(t, standby))
 	waitFor(t, "the standby waiting with no LISTEN catch-up wake pending", func() bool { return waits() > 0 })
-	takes, reads := len(tracer.matching("insert into duty_holds")), len(tracer.matching("from duty_holds where name"))
+	takes, reads := len(tracer.Matching("insert into duty_holds")), len(tracer.Matching("from duty_holds where name"))
 	var last model.Event
 	for index := range 100 {
 		last = writeMessage(t, holder, fmt.Sprintf("message %d", index))
@@ -1211,8 +1211,8 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	if standby.Publishing() {
 		t.Fatal("the standby publishes while the holder holds the publisher hold")
 	}
-	takes = len(tracer.matching("insert into duty_holds")) - takes
-	reads = len(tracer.matching("from duty_holds where name")) - reads
+	takes = len(tracer.Matching("insert into duty_holds")) - takes
+	reads = len(tracer.Matching("from duty_holds where name")) - reads
 	if takes != 0 || reads != 0 {
 		t.Fatalf("the standby sent %d takes and %d lapse reads while the holder wrote 100 events, want zero of each", takes, reads)
 	}
@@ -1497,7 +1497,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
@@ -1526,7 +1526,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 	returned := renewals.Now()
-	if got := len(tracer.matching("update duty_holds set expires_at")); got != 0 {
+	if got := len(tracer.Matching("update duty_holds set expires_at")); got != 0 {
 		t.Fatalf("%d renewals ran before the record found the hold another's, want none", got)
 	}
 	select {
@@ -1801,7 +1801,7 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 	t.Parallel()
 	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
 	change := sync.OnceFunc(func() { close(publisher.first) })
-	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})

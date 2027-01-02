@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -85,29 +86,24 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
-	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}
-	if act := who.Act; act != nil {
-		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
-	}
+	login, maker := model.CanonicalLogin(who.ID), agreements.MakerOf(who)
+	answer := agreements.Answer{AskID: askID, EventID: answerEvent, At: marked.At}
 	agreement := Agreement{Agreed: agreed}
 	if agreed {
-		stored, err := asks.Agree(ctx, tx, mark)
+		stored, _, err := agreements.Agree(ctx, tx, login, answer, maker)
 		if err != nil {
 			return Agreement{}, err
 		}
-		agreement.At, agreement.Token = &stored.At, stored.Token()
+		tokenName := ""
+		if stored.TokenID != nil {
+			tokenName = who.Act.TokenName
+		}
+		agreement.At, agreement.Token = &stored.At, asks.ThroughToken(agreements.Maker{TokenID: stored.TokenID, Session: stored.Session}, tokenName)
 	} else {
-		if agreement.At, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
+		if _, agreement.At, err = agreements.TakeBack(ctx, tx, login, answer, maker); err != nil {
 			return Agreement{}, err
 		}
 		agreement.Agreed = agreement.At != nil
 	}
 	return agreement, tx.Commit(ctx)
-}
-
-func named(id string) *string {
-	if id == "" {
-		return nil
-	}
-	return &id
 }

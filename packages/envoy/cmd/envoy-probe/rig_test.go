@@ -281,6 +281,8 @@ type probeLine struct {
 	Topic         string     `json:"topic"`
 	Code          string     `json:"code"`
 	Since         *time.Time `json:"since"`
+	MailPath      string     `json:"mail_path"`
+	Topics        []string   `json:"topics"`
 }
 
 func (p *probeProcess) lines() []probeLine {

@@ -17,13 +17,13 @@ import (
 	"golang.org/x/net/http/httpproxy"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const sessionAccount = "account-session@example.iam.gserviceaccount.com"
 
-func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSession {
+func newAccountSession(t *testing.T, rig *accountsession.Rig) *AccountSession {
 	t.Helper()
 	session, err := NewAccountSession(AccountSessionConfig{
 		Broker: cipheraddr.New(rig.BrokerURL + "/"), Account: sessionAccount, Session: "account-session-test",
@@ -95,10 +95,10 @@ func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *tes
 	}
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) {
 	const name = "PROFILE_A"
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 
 	first, err := session.AirlockGrant(t.Context(), name)
@@ -143,10 +143,10 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	require.Len(t, slices.Compact(enrollments), 4, "each later request on a session registered for it")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	const name = "PROFILE_A"
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	first, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
@@ -164,9 +164,9 @@ func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment, "the second request is on the new session")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	rig.Hold("PROFILE_HELD")
 	session := newAccountSession(t, rig)
 	_, err := session.AirlockGrant(t.Context(), "PROFILE_GRANTED")
@@ -183,9 +183,9 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	taken, resume := rig.StallTrades()
 	holder := make(chan error, 1)

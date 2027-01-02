@@ -344,7 +344,7 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
 		Kind: graphstore.KindInteraction, ID: run, Statement: "insert into graph_nodes (",
 	}, []graphstore.Node{{
-		Kind: graphstore.KindInteraction, ID: run, Supertag: graphstore.KindInteraction,
+		Type: graphstore.TypeInteraction, ID: run,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: now, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 	}}, nil)

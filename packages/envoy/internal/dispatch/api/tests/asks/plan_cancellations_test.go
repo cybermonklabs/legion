@@ -3,7 +3,9 @@
 package asks_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -55,10 +58,18 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: body, Key: key}, ""))
 			}
 			put := func(body map[string]any) *httptest.ResponseRecorder { return putWithKey(body, "") }
-			first := apitest.WantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
+			response := apitest.WantStatus(t, "remove the task with its reason", put(removal), http.StatusOK)
+			first := response.Body.String()
+			wantPlanMembers(t, version+" plan route answer to the cancellation", response.Body.Bytes(), planAnswerMembers, defaultPlanTaskMembers)
 			before := planEvents()
 			if len(before) != planned+1 {
 				t.Fatalf("the removal left %d plan events about the issue, want the %d before it and its own", len(before), planned)
+			}
+			want := fmt.Sprintf(`{"id":%q,"issue":%q,"generation":2,"source":"default","artifact_id":null,"version":null,`+
+				`"tasks":[{"id":"keep","needs":null,"attesters":null,"role":"implementer","guidance":{"skills":"","docs":""},"role_prompt":null}],`+
+				`"write_recipients":{"known":false,"items":[],"event_ids":[%d]}}`+"\n", plan, rig.Issue.Key, before[planned].ID)
+			if first != want {
+				t.Errorf("%s cancellation returned %s, want existing plan answer %s", version, first, want)
 			}
 			for _, event := range before {
 				if event.IssueKey != nil || event.Seq != 0 || event.Notify {
@@ -93,7 +104,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 					changed["cancellations"] = cancellations
 				}
 				answer := put(changed)
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != apicode.PlanInput.Name() {
 					t.Errorf("a replay with cancellations %v answered %d %s, want 400 PLAN_INPUT", cancellations, answer.Code, answer.Body.String())
 				}
 			}
@@ -105,13 +116,320 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			if after := planEvents(); len(after) != len(before) {
 				t.Errorf("replays left %d plan events, want the original %d", len(after), len(before))
 			}
-			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
-			apitest.WantStatus(t, "select a new document version under the same plan id", put(map[string]any{
-				"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep},
+			const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n:::plan_task{#drop}\nReview the work.\n:::\n"
+			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", blocks)
+			apitest.WantStatus(t, "select the owner's plan under the same plan id and restore the task", put(map[string]any{
+				"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep, drop},
 			}), http.StatusOK)
 			assertReplay()
 		})
 	}
+}
+
+func TestARemovedTaskKeepsItsSlotAndReasonWhenALaterPlanRestoresIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, source string
+		two, retry   bool
+	}{
+		{name: "default", source: "default"},
+		{name: "owner", source: "owner"},
+		{name: "two tasks", source: "owner", two: true},
+		{name: "retry", source: "default", retry: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			plans := [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			var document string
+			if test.source == "owner" {
+				plans[1], plans[2] = plans[0], plans[0]
+				const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n" +
+					":::plan_task{#drop}\nUpdate the index.\n:::\n\n" +
+					":::plan_task{#extra}\nUpdate the appendix.\n:::\n"
+				document = apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+					blocks, blocks+"\nSecond selection.\n", blocks+"\nThird selection.\n")
+			}
+			keep := map[string]any{"id": "keep", "role": "implementer"}
+			all := []map[string]any{keep, {"id": "drop", "role": "implementer"}}
+			cancellations := []report.PlanTaskCancellation{{Task: "drop", Reason: "Another task now updates the index.\nKeep its test coverage."}}
+			if test.two {
+				all = append(all, map[string]any{"id": "extra", "role": "implementer"})
+				cancellations = append(cancellations, report.PlanTaskCancellation{Task: "extra", Reason: "The appendix is out of scope."})
+			}
+			selectPlan := func(position int, tasks []map[string]any, removed []report.PlanTaskCancellation) string {
+				t.Helper()
+				body := map[string]any{"source": test.source, "generation": position, "tasks": tasks}
+				taskMembers := defaultPlanTaskMembers
+				if document != "" {
+					body["generation"], body["artifact_id"], body["version"] = 1, document, position
+					taskMembers = ownerPlanTaskMembers
+				}
+				if len(removed) > 0 {
+					body["cancellations"] = removed
+				}
+				answer := apitest.WantStatus(t, fmt.Sprintf("select plan %d", position),
+					rig.Call(t, http.MethodPut, "/plans/"+plans[position-1], rig.Daemon, body), http.StatusOK).Body
+				wantPlanMembers(t, fmt.Sprintf("v2 plan route answer to selection %d", position), answer.Bytes(), planAnswerMembers, taskMembers)
+				return answer.String()
+			}
+			type slot struct {
+				workflowstore.TaskSlot
+				Reason json.RawMessage `json:"cancel_reason"`
+			}
+			dropSlot := func() slot {
+				t.Helper()
+				response := apitest.WantStatus(t, "read the workflow snapshot",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+				snapshot := apitest.DecodeBody[struct {
+					Tasks []slot `json:"tasks"`
+				}](t, response)
+				for _, task := range snapshot.Tasks {
+					if task.ID == "drop" {
+						return task
+					}
+				}
+				t.Fatal("workflow snapshot has no drop task")
+				return slot{}
+			}
+
+			selectPlan(1, all, nil)
+			original := dropSlot()
+			first := selectPlan(2, []map[string]any{keep}, cancellations)
+			removed := dropSlot()
+			var reason string
+			if err := json.Unmarshal(removed.Reason, &reason); err != nil {
+				t.Fatalf("read the removed slot's reason: %v", err)
+			}
+			if removed.Key != original.Key || !removed.Cancelled || reason != cancellations[0].Reason {
+				t.Fatalf("removed slot %s was cancelled=%t with reason %s, want original slot %s cancelled with its exact reason",
+					removed.Key, removed.Cancelled, removed.Reason, original.Key)
+			}
+			selectPlan(3, all, nil)
+			restored := dropSlot()
+			var kept *string
+			if err := json.Unmarshal(restored.Reason, &kept); err != nil {
+				t.Fatalf("read the restored slot's reason: %v", err)
+			}
+			if restored.Key != original.Key || restored.Cancelled || kept == nil || *kept != cancellations[0].Reason {
+				t.Fatalf("restored slot %s was cancelled=%t with reason %s, want original slot %s active, keeping the exact reason %q of its cancellation",
+					restored.Key, restored.Cancelled, restored.Reason, original.Key, cancellations[0].Reason)
+			}
+			if test.retry {
+				if again := selectPlan(2, []map[string]any{keep}, cancellations); again != first {
+					t.Errorf("identical retry returned %s, want first answer %s", again, first)
+				}
+			}
+
+			marker := rig.RouteTour.Issue(t)
+			taskMembers := defaultPlanTaskMembers
+			if document != "" {
+				taskMembers = ownerPlanTaskMembers
+			}
+			for _, path := range []string{"/api/v1/events/log?limit=1000", "/api/v2/events?limit=1000"} {
+				t.Run(path, func(t *testing.T) {
+					events := readPlanCancellationLog(t, rig, path, marker.Key)
+					if len(events) != 3 {
+						t.Fatalf("event log has %d plan.recorded events for the issue, want exactly three (%s, %s, %s)", len(events), plans[0], plans[1], plans[2])
+					}
+					for i, event := range events {
+						if event.Plan.ID != plans[i] || event.Plan.Source != test.source {
+							t.Fatalf("plan.recorded at selection %d has the wrong plan identity: %+v", i+1, event.Plan)
+						}
+						wantPlanMembers(t, fmt.Sprintf("%s plan.recorded payload at selection %d", path, i+1), event.Payload,
+							planRecordedMembers, taskMembers)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestARemovalWithoutAReasonNamesItsWriteUntilALaterPlanRestoresIt removes two tasks on one plan
+// version and restores both on the next. A task that the removal takes out with no reason is
+// cancelled with a null reason and names the removal's write: alone, where the write named no
+// cancellation at all and so saved no answer, and beside a task that the same write cancelled
+// with a reason. After the restore no slot names a cancellation, and each keeps the reason of its
+// last cancellation: the task cancelled with a reason keeps it, and every other slot holds none.
+func TestARemovalWithoutAReasonNamesItsWriteUntilALaterPlanRestoresIt(t *testing.T) {
+	t.Parallel()
+	const reason = "The appendix is out of scope."
+	for _, test := range []struct {
+		name, source string
+		named        bool
+	}{
+		{name: "default plan without any reason", source: "default"},
+		{name: "owner plan with one reason of two", source: "owner", named: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			plans := [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			var document string
+			if test.source == "owner" {
+				plans[1], plans[2] = plans[0], plans[0]
+				const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n" +
+					":::plan_task{#drop}\nUpdate the index.\n:::\n\n" +
+					":::plan_task{#named}\nUpdate the appendix.\n:::\n"
+				document = apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+					blocks, blocks+"\nSecond selection.\n", blocks+"\nThird selection.\n")
+			}
+			keep := map[string]any{"id": "keep", "role": "implementer"}
+			all := []map[string]any{keep, {"id": "drop", "role": "implementer"}, {"id": "named", "role": "implementer"}}
+			version := int64(0)
+			if document != "" {
+				version = 2
+			}
+			selectPlan := func(position int, tasks []map[string]any, cancellations []report.PlanTaskCancellation) {
+				t.Helper()
+				body := map[string]any{"source": test.source, "generation": position, "tasks": tasks}
+				if document != "" {
+					body["generation"], body["artifact_id"], body["version"] = 1, document, position
+				}
+				if len(cancellations) > 0 {
+					body["cancellations"] = cancellations
+				}
+				apitest.WantStatus(t, fmt.Sprintf("select plan %d", position),
+					rig.Call(t, http.MethodPut, "/plans/"+plans[position-1], rig.Daemon, body), http.StatusOK)
+			}
+			slots := func() map[string]report.TaskSlot {
+				t.Helper()
+				snapshot := apitest.DecodeBody[struct {
+					Tasks []report.TaskSlot `json:"tasks"`
+				}](t, apitest.WantStatus(t, "read the workflow snapshot",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+				held := map[string]report.TaskSlot{}
+				for _, slot := range snapshot.Tasks {
+					held[slot.ID] = slot
+				}
+				return held
+			}
+
+			selectPlan(1, all, nil)
+			var named []report.PlanTaskCancellation
+			if test.named {
+				named = []report.PlanTaskCancellation{{Task: "named", Reason: reason}}
+			}
+			selectPlan(2, []map[string]any{keep}, named)
+			removed := slots()
+			if slot := removed["drop"]; !slot.Cancelled || slot.CancelReason != nil || slot.Cancellation == nil ||
+				slot.Cancellation.PlanID != plans[1] || slot.Cancellation.Version != version {
+				t.Fatalf("after the removal the drop slot reads cancelled=%t reason %v cancellation %+v, want it cancelled with no reason by version %d of plan %s",
+					slot.Cancelled, slot.CancelReason, slot.Cancellation, version, plans[1])
+			}
+			var answers int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_plan_cancellation_answers where plan_id = $1`,
+				plans[1]).Scan(&answers); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{false: 0, true: 1}[test.named]; answers != want {
+				t.Fatalf("the removal saved %d cancellation answers, want %d: an answer is saved only for a write that names a cancellation", answers, want)
+			}
+			selectPlan(3, all, nil)
+			restored := slots()
+			if _, held := restored["named"]; !held {
+				t.Fatalf("after the restore the workflow holds no named slot: %+v", restored)
+			}
+			for id, slot := range restored {
+				want := reasonText(nil)
+				if id == "named" && test.named {
+					want = reasonText(new(reason))
+				}
+				if slot.Cancelled || slot.Cancellation != nil || reasonText(slot.CancelReason) != want {
+					t.Fatalf("after the restore the %s slot reads cancelled=%t reason %s cancellation %+v, want it active, naming no cancellation and holding reason %s",
+						id, slot.Cancelled, reasonText(slot.CancelReason), slot.Cancellation, want)
+				}
+			}
+		})
+	}
+}
+
+// The members a plan route answer, a plan.recorded payload and each of their tasks hold on v1 and
+// v2 alike. v1 stays as it was: a cancellation is read from the task slots of
+// GET /api/v2/issues/{key}/workflow alone, so neither the answer nor the payload gains a member
+// under any name, or loses one.
+var (
+	planAnswerMembers      = []string{"id", "issue", "generation", "source", "artifact_id", "version", "tasks", "write_recipients"}
+	planRecordedMembers    = []string{"id", "issue", "generation", "source", "artifact_id", "version", "tasks", "changed"}
+	defaultPlanTaskMembers = []string{"id", "needs", "attesters", "role", "guidance", "role_prompt"}
+	ownerPlanTaskMembers   = []string{"id", "block_id", "needs", "attesters", "role", "text", "guidance", "role_prompt"}
+)
+
+// wantPlanMembers fails, naming them, on each member plan holds beyond members or lacks from them,
+// and on each member one of its tasks holds beyond taskMembers or lacks from them.
+func wantPlanMembers(t *testing.T, what string, plan json.RawMessage, members, taskMembers []string) {
+	t.Helper()
+	wantExactMembers(t, what, plan, members)
+	var held struct {
+		Tasks []json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(plan, &held); err != nil {
+		t.Fatalf("%s has no task list: %v: %s", what, err, plan)
+	}
+	for i, task := range held.Tasks {
+		wantExactMembers(t, fmt.Sprintf("%s task %d", what, i+1), task, taskMembers)
+	}
+}
+
+func wantExactMembers(t *testing.T, what string, object json.RawMessage, want []string) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(object, &members); err != nil {
+		t.Fatalf("%s is not a JSON object: %v: %s", what, err, object)
+	}
+	var unexpected, missing []string
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if !slices.Contains(want, name) {
+			unexpected = append(unexpected, name)
+		}
+	}
+	for _, name := range want {
+		if _, found := members[name]; !found {
+			missing = append(missing, name)
+		}
+	}
+	if len(unexpected) > 0 || len(missing) > 0 {
+		t.Errorf("%s has unexpected members %q and lacks members %q, want exactly %q: %s", what, unexpected, missing, want, object)
+	}
+}
+
+// recordedPlan is one plan.recorded event of an issue: its plan, and its payload as the log sent it.
+type recordedPlan struct {
+	Plan    model.PlanRecord
+	Payload json.RawMessage
+}
+
+func readPlanCancellationLog(t *testing.T, rig testserver.TaskWorkflowRig, path, marker string) []recordedPlan {
+	t.Helper()
+	type row struct {
+		apitest.EventLogRow
+		Payload json.RawMessage `json:"payload"`
+	}
+	rows := apitest.AwaitHorizonRead(t, rig.Database, path, func() []row {
+		answer := apitest.WantStatus(t, "read the event log", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		if path == "/api/v2/events?limit=1000" {
+			return apitest.DecodeBody[core.LogPage[row]](t, answer).Items
+		}
+		return apitest.DecodeBody[[]row](t, answer)
+	}, func(rows []row) bool {
+		return slices.ContainsFunc(rows, func(r row) bool {
+			return r.Type == "issue.created" && r.IssueKey != nil && *r.IssueKey == marker
+		})
+	}, func(rows []row) string { return fmt.Sprintf("%d events", len(rows)) })
+	var records []recordedPlan
+	for _, row := range rows {
+		if row.Type != model.PlanRecordedEventType {
+			continue
+		}
+		record := recordedPlan{Payload: row.Payload}
+		if err := json.Unmarshal(row.Payload, &record.Plan); err != nil {
+			t.Fatal(err)
+		}
+		if record.Plan.Issue == rig.Issue.Key {
+			records = append(records, record)
+		}
+	}
+	return records
 }
 
 func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
@@ -135,7 +453,7 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	countNotices := func() int {
 		t.Helper()
 		var count int
-		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where strpos(body, $1) <> 0`, reason).Scan(&count); err != nil {
+		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where strpos(body, $1) <> 0`, reason).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -193,18 +511,18 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	var messageID, target string
 	var original, cause, noticeEvent int64
 	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select m.id::text, m.target, g.source_event, e.id, a.event_id
-		from messages m
-		join graph_nodes g on g.kind = 'message' and g.id = m.id::text
-		join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text
+		select c.id::text, 'session:' || c.direct_session_id, g.source_event, e.id, a.event_id
+		from comments c
+		join graph_nodes g on g.kind = 'comment' and g.id = c.id::text
+		join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text
 		cross join workflow_plan_cancellation_answers a
-		where a.plan_id = $1 and a.plan_version = 0 and m.issue_key is null and strpos(m.body, $2) <> 0
+		where a.plan_id = $1 and a.plan_version = 0 and c.issue_key is null and strpos(c.body, $2) <> 0
 	`, plan, reason).Scan(&messageID, &target, &cause, &noticeEvent, &original); err != nil || original <= 0 || cause != original ||
 		target != "session:"+reviewer.Token {
 		t.Fatalf("notice = %s to %s, caused by event %d, want reviewer %s and cancellation event %d: %v",
 			messageID, target, cause, reviewer.Token, original, err)
 	}
-	if parties, err := graphstore.History(t.Context(), f.Database.Pool, graphstore.KindMessage, messageID, graphstore.AttributeParties); err != nil ||
+	if parties, err := graphstore.History(t.Context(), f.Database.Pool, graphstore.KindComment, messageID, graphstore.AttributeParties); err != nil ||
 		len(parties) != 1 || parties[0].ToID != target || parties[0].SourceEvent != original {
 		t.Errorf("the notice's node states the parties %+v (%v), want %s once, caused by event %d", parties, err, target, original)
 	}
@@ -269,7 +587,7 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 				t.Helper()
 				var ids []string
 				if err := f.Database.Pool.QueryRow(t.Context(), `select array(
-					select id::text from messages where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
+					select id::text from comments where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
 					t.Fatal(err)
 				}
 				return ids
@@ -362,12 +680,12 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 // half of the stale write: an earlier version answers the newer empty selection unchanged, and the
 // daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
 func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.ServeRepositoryRead(apitest.DispositionRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
-		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n")
+		":::plan_task{#work role=\"implementer\"}\nImplement the obsolete guard.\n:::\n")
 	testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", "No task is left.\n")
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
 	origin := mergewindowtest.NewOrigin(t)
@@ -670,7 +988,8 @@ func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(
 		}
 	}
 	var notices int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where target = any($1)`,
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select count(*) from comments c join comment_mentions m on m.comment_id = c.id where m.target = any($1)`,
 		[]string{"session:" + running["a"].Token, "session:" + running["unrelated"].Token}).Scan(&notices); err != nil || notices != 0 {
 		t.Fatalf("the running workers received %d messages (%v), want none", notices, err)
 	}

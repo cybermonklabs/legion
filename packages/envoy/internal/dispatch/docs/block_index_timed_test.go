@@ -339,7 +339,7 @@ func (h *lockHolds) facts(t *testing.T) {
 
 func (h *lockHolds) replica(t *testing.T, statement string, args ...any) {
 	t.Helper()
-	withoutTriggers(t, h.database, statement, args...)
+	storetest.PastTheTriggersWithoutTimeout(t, h.database, statement, args...)
 }
 
 // projectColumns are filled by a trigger at the next write of a row. The rows that stood before the trigger came
@@ -969,7 +969,7 @@ func commitAgentEdit(service *Service, document string, op model.EditOp, stores 
 		return 0, fmt.Errorf("begin the edit: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	backend = store.BackendPID(tx)
+	backend = storetest.ConnOf(tx).PgConn().PID()
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(lockHoldsIssue)); err != nil {
 		return backend, err
 	}

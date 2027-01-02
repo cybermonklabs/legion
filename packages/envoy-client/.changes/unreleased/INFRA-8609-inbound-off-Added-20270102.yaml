@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `ENVOY_INBOUND` and `envoy.inbound` take the value `off`: the settings then say that it is a choice
+  and hold the NATS servers and the credential for the live view.
+  The start notice does not tell of that choice, since it is no fault.
+time: 2027-01-02T01:59:30Z
+custom:
+  Issue: INFRA-8609

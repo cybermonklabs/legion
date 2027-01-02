@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
@@ -96,7 +95,7 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 		{"sextant", "comment", corpus.commentID, "/issues/" + corpus.issueKey + "/comments/" + corpus.commentID, "<mark>sextant</mark>"},
 		{"quadrant", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>quadrant</mark>"},
 		{"alidade", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>alidade</mark>"},
-		{"compass", "message", corpus.messageID, "/issues/" + corpus.issueKey + "/messages/" + corpus.messageID, "<mark>Compass</mark>"},
+		{"compass", "comment", corpus.messageID, "/issues/" + corpus.issueKey + "/comments/" + corpus.messageID, "<mark>Compass</mark>"},
 		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>Instruments</mark>"},
 	}
 
@@ -143,7 +142,7 @@ func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
-		{"compass", "message", message, "bob"},
+		{"compass", "comment", message, "bob"},
 		{"quadrant", "ask", ask, "bob"},
 		{"instruments", "issue", issue.Key, ""},
 		{"astrolabe", "document", issue.PrimaryArtifactID, ""},
@@ -264,7 +263,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instruments", "The astrolabe measures altitude.\n")
 
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -472,11 +471,15 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	`, count).Scan(&ids, &createdAt); err != nil {
 		t.Fatalf("draw the ids of %d messages: %v", count, err)
 	}
+	project, _, err := graphstore.ScopeOf(ctx, tx, &issueKey, nil)
+	if err != nil {
+		t.Fatalf("read the project of %s: %v", issueKey, err)
+	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = conversationkit.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
-			t.Fatalf("plan the node of message %s: %v", id, err)
-		}
+		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{
+			graphstore.Created(graphstore.MessageNode(id, project, nil, author, createdAt)),
+		}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {
@@ -642,7 +645,7 @@ func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID},
 		{"sextant", "comment", corpus.commentID},
 		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
+		{"compass", "comment", corpus.messageID},
 	} {
 		t.Run("issue-owned "+test.kind, func(t *testing.T) {
 			hit := find(test.query, test.kind, test.id)
@@ -776,7 +779,7 @@ func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 			Code  string `json:"code"`
 			Error string `json:"error"`
 		}](t, response)
-		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblemForTest("project", strings.TrimSpace(project)) {
+		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblem("project", strings.TrimSpace(project)) {
 			t.Fatalf("project %q: status=%d refusal=%+v, want 400 INVALID_PROJECT", project, response.Code, body)
 		}
 	}

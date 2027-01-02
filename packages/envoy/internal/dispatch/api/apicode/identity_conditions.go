@@ -33,8 +33,9 @@ var (
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
 	// its path, a session other than the one its credential proved, or, where the credential does
-	// not prove the session, one that now acts for a person other than the one it names.
-	ActingSessionMismatch = shared("acting session other than the one the credential proved, or another person's", ActorSessionMismatch)
+	// not prove the session, one that now acts for a person other than the one it names or that is a Legion
+	// daemon's.
+	ActingSessionMismatch = shared("acting session other than the one the credential proved, another person's, or a Legion daemon's", ActorSessionMismatch)
 )
 
 var (
@@ -103,6 +104,7 @@ var (
 	BrokerScopeNotConsentable      = Condition{"SCOPE_NOT_CONSENTABLE relayed from the secrets broker"}
 	BrokerScopesOnDenial           = Condition{"SCOPES_ON_DENIAL relayed from the secrets broker"}
 	BrokerScopesRequired           = Condition{"SCOPES_REQUIRED relayed from the secrets broker"}
+	BrokerServiceEnded             = Condition{"service_ended relayed from the secrets broker"}
 	BrokerServiceLogsInWithToken   = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}

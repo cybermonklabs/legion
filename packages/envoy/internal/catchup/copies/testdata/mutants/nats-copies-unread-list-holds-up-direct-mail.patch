@@ -3,12 +3,12 @@
 # must fail: TestDirectMailGoesOutWhileTheListCannotBeRead
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -70,7 +70,7 @@
+@@ -72,7 +72,7 @@
  	frame, _ := copyrules.ReadStoredFrame(subject, []byte(e.Body.Body))
  	copied := visible.CopyOf(frame, first)
  	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 -	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
 +	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), v.Private.State == visible.ListWhole, v.closes(subject)
- 	copied.Login = e.Body.ProtectedProjects.Login
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
  	verdict := visible.Judge(v.Reader, v.Private, copied)
  	switch verdict.Answer {

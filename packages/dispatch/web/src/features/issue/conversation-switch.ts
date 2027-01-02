@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
-import type { Artifact } from "../../api/types";
 import {
   type ConversationAsked,
   conversationTreeAnswered,
@@ -13,10 +12,12 @@ import {
   type TreeViewsDrawn,
   threadsShown,
   useConversationAsked,
+  useThreadsHere,
+  useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
-import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";
@@ -27,6 +28,14 @@ export function keptThreadsSwitch(search: string): string {
   if (threadsTabOn(search)) kept.set(THREADS_TAB.name, THREADS_TAB.value);
   const query = kept.toString();
   return query === "" ? "" : `?${query}`;
+}
+
+export function threadPath(key: string, record: string, search: string): string {
+  return `${buildIssuePath({ key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
+}
+
+export function useDrawsThreads(pathname: string, search: string): boolean {
+  return useThreadsHere(pathname, search).threads;
 }
 
 export interface ConversationPage {
@@ -54,13 +63,15 @@ export function useConversationPage(
     select: holdsWork,
   }).data;
   const works = worksInTree(issue, shown);
+  const unsaved = useUnsavedLine(issueKey);
+  const stands = works || unsaved;
   const filled = useQuery({
     ...conversationTreeQuery(issueKey),
-    enabled: asked === "tree" && typeof issue?.parent === "string" && !works,
+    enabled: asked === "tree" && typeof issue?.parent === "string" && !stands,
     select: holdsNodes,
   });
   const unfilled = filled.isError && filled.data === undefined;
-  const answered = conversationTreeAnswered(asked, issue, works, filled.data, unfilled);
+  const answered = conversationTreeAnswered(asked, issue, stands, filled.data, unfilled);
   const written = isWritten(documents.spec, documents.verification);
   const read = useQuery({
     ...conversationTreeQuery(issueKey),

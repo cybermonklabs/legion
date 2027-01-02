@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -2187,7 +2187,7 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 // GitHub answers by naming the pull request at the head it has now: an answer about that commit
 // that stands until something opens a pull request at it. So the pair is held off for
 // delivery.CommitPullSettledFor and no read inside that span asks again
-// (delivery.CommitPullReads.Settle, api/core/checkkit/results_comparison.go's readThroughHead); without that, a
+// (delivery.CommitPullReads.Settle, checkkit's ComparisonReader.readThroughHead); without that, a
 // tab left open would spend the call again every delivery.CommitPullReadStaleAfter for as long
 // as the result is read.
 // If this test fails because it is brittle, delete it.
@@ -2284,8 +2284,8 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 // What a child's result on its parent's tab costs: nothing. Its commit heads the child's own
 // pull request, attributed to the child, so Dispatch has been told that commit's pull request
 // and asking GitHub again teaches it nothing. The result stands at no basis of the parent's
-// check by the rule itself, whatever GitHub answers (R4, api/core/results_comparison.go,
-// readThroughHead).
+// check by the rule itself, whatever GitHub answers (R4, checkkit's
+// ComparisonReader.readThroughHead).
 func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
@@ -2506,8 +2506,8 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 // `before_merge` arm of commitStands read a commit at none of the heads it does hold as
 // `other_commit`. All three then answered `pass_stands` no, which is a reviewer's approval
 // refused over a database hiccup, against the rule the three reasons are kept apart for
-// (model.ReasonReadFailed, "a read Dispatch makes did not answer") and against
-// results_comparison.go's own: a database hiccup must not make a reviewer refuse an approval.
+// (model.ReasonReadFailed, "a read Dispatch makes did not answer"): a database hiccup must not
+// make a reviewer refuse an approval.
 //
 // The other two states keep the answers they had. An issue that resolves to no repository is
 // "an issue that resolves to no repository" of
@@ -3334,7 +3334,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3362,7 +3362,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[issues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)

@@ -3,7 +3,7 @@
 # must fail: TestASessionIsReadByItsRecordFirst
 --- a/packages/envoy/internal/catchup/lists/finished.go
 +++ b/packages/envoy/internal/catchup/lists/finished.go
-@@ -32,11 +32,11 @@
+@@ -37,11 +37,11 @@
  	c := &call{store: store}
  	r := &reading{State: State{Session: session}}
  	var err error
@@ -16,5 +16,5 @@
 -	if r.CopyAt, r.Copy, err = store.ReadListCopy(ctx, session); err != nil {
 -		return Reading{}, k.failed(session, "the copy of the list was not read", err)
  	}
- 	place, value, err := store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
+ 	fanout, err := k.readFanout(ctx, store, r)
  	if err != nil {

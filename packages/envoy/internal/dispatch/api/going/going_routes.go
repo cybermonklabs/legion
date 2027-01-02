@@ -149,7 +149,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	worker.Go(func() {
+	core.GoReserved(r.Context(), worker, func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)

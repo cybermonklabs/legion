@@ -1,4 +1,0 @@
--- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:d9941045acf4f82d176599ec71adbc8a99c33d92049bc1348f7dbdb5a86130e3
--- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:a5609af35d839437e5d6c198cdae9604b8fc905de1cad7c7a66dd40526581b45
--- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:674dd5892841844c3ab197641621d50c7cc3b93291becfa93bd596d468e395dc
-update pull_request_heads set checked_at = null where state = 'open' and checked_at is not null;

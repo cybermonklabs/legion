@@ -23,7 +23,7 @@ func TestMatchPathspec(t *testing.T) {
 		`a\b.txt`, "ab.txt", "ax.txt", "bx.txt", "!x.txt", "a]x.txt", "x.txt", "1x.txt",
 		"a/x.txt", "ab/x.txt", "abc/x.txt", "a/b/x.txt", "a/z.txt", "a/b/c/z.txt",
 		"internal/dispatch/asks", "internal/dispatch/asks/a.go", "internal/dispatch/askstats/a.go",
-		"docs", "docs/a/b.md", "README.md", "a/b.md", "a/b/c.md", ".github/workflows/ci.yaml",
+		"docs", "docs/a/b.md", "README.md", "a/b.md", "a/b/c.md", ".github/workflows/ci.yaml", "q/r*c.txt",
 	}
 	for _, tc := range []struct {
 		name     string
@@ -31,6 +31,7 @@ func TestMatchPathspec(t *testing.T) {
 		want     []string
 	}{
 		{"backslash", []string{`a\b.txt`}, []string{`a\b.txt`}},
+		{"escaped star in a glob", []string{`q/r\*[bc].txt`}, []string{"q/r*c.txt"}},
 		{"negated class", []string{"[!a]*.txt"}, []string{"!x.txt", "1x.txt", "bx.txt", "x.txt"}},
 		{"POSIX class", []string{"[[:alpha:]]*.txt"}, []string{`a\b.txt`, "a]x.txt", "ab.txt", "ax.txt", "bx.txt", "x.txt"}},
 		{"inner double star", []string{"a**/*.txt"},
@@ -68,6 +69,27 @@ func TestMatchPathspec(t *testing.T) {
 	for _, tc := range []struct{ patterns, paths []string }{{nil, paths}, {[]string{"**"}, nil}} {
 		if got, err := manifest.Select(ctx, missing, tc.patterns, tc.paths); err != nil || len(got) != 0 {
 			t.Errorf("Select with empty input = %v, %v; want no paths and no git command", got, err)
+		}
+	}
+}
+
+func TestMaySharePath(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"docs/guide.md", "docs/guide.md", true},
+		{"docs", "docs/guide/entry.md", true},
+		{"docs/**", "docs", true},
+		{"docs/*_list.go", "docs/one_list.go", true},
+		{"docs/one*.go", "docs/*_list.go", true},
+		{"docs/one*.go", "docs/two*.go", false},
+		{"docs/guide", "docs/guide.md", false},
+		{"api", "apicode/codes.go", false},
+	} {
+		if got, back := manifest.MaySharePath([]string{"other", tc.a}, []string{tc.b}), manifest.MaySharePath([]string{tc.b}, []string{"other", tc.a}); got != tc.want || back != tc.want {
+			t.Errorf("MaySharePath of %s and %s = %v, and %v the other way, want %v", tc.a, tc.b, got, back, tc.want)
 		}
 	}
 }

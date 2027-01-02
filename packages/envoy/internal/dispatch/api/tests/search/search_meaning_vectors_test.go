@@ -72,7 +72,7 @@ func graphs(t testing.TB, database *store.Store) {
 	}
 }
 
-func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
@@ -111,7 +111,7 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 
 func residentProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the meaning vector graphs: %v", err)
 	}
@@ -344,13 +344,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues",
 			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
-		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
-			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
-		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
-		hiddenComment := w.searchAtCutWorld.Comment(t, "The bilge is dry.")
-		coveringComment := w.searchAtCutWorld.Comment(t, "The mast is cracked.")
+		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
-		deletedMessage := w.Message(t, "The anchor is aweigh.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 		apitest.ProcessAllPending(t, w.database, w.embedder)
 		graphs(t, w.database)
@@ -372,12 +367,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		rows := []struct{ name, kind, owner string }{
 			{"an issue moved to another project", "issue", moved},
 			{"an ask moved to another project", "ask", movedAsk},
-			{"a message moved to another project", "message", movedMessage},
-			{"a deleted message", "message", deletedMessage},
 			{"a deleted comment", "comment", deletedComment},
-			{"a comment reserved for its author", "comment", hiddenComment},
-			{"a comment whose window covers a block reserved for its author", "comment", coveringComment},
-			{"a document reserved for its author", "document", hiddenDocument.ID},
+			{"a document whose window covers a block reserved for its author", "document", coveringDocument.ID},
 		}
 		before := walked()
 		for _, row := range rows {
@@ -387,14 +378,12 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 
 		storetest.StopMeaningVectorSync(t, w.database)
-		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
-			alter table messages disable trigger meaning_vectors_message_hidden`)
+		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden`)
 		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-		apitest.SeedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
-		apitest.SeedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
-			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
-		apitest.SeedExec(t, w.database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
-			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, coveringComment, block)
+		apitest.SeedExec(t, w.database, "move the issue, with its ask", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
+		apitest.SeedExec(t, w.database, "delete a comment", `update comments set deleted_at = now() where id = $1::uuid`, deletedComment)
+		apitest.SeedExec(t, w.database, "make a document's window cover the reserved block", `update embeddings set covers = array[$2::text]
+			where kind = 'document_block' and split_part(id, '#', 1) = $1`, coveringDocument.ID, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
 		at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 		tx, err := w.database.Pool.Begin(t.Context())
@@ -402,12 +391,11 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.BlockNodeKind, "block", graphstore.Node{
+			ID: coveringDocument.RefKey + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -484,14 +472,14 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
 // giving a keyword candidate of a walked project the meaning of its own windows exactly where its
-// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// kind's vector arm does not list it (searchOwnWindowLegs), and to one meaning row for it either way.
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the
 // graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
 // "moved in" the issue and the notes move from another warm project into the searched one, whose
 // partition holds no copy of them until their repair, which no loop runs here, copies them. The
-// issue's move queues its comments', messages' and asks' rows of search_items in its own
+// issue's move queues its comments' and asks' rows of search_items in its own
 // transaction, so the worker relabels them with the new project, as every move must since a
 // scoped search tests that label (searchBM25Label);
 // the notes' own row is queued by the artifact's move. In
@@ -529,7 +517,6 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 					`with moved as (update issues set project_key = $2, number = 1000 where key = $1 returning key)
 					 insert into search_items_queue (kind, item_id)
 					 select 'comment', c.id::text from comments c join moved on c.issue_key = moved.key
-					 union all select 'message', m.id::text from messages m join moved on m.issue_key = moved.key
 					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.issue, row.to)
 				apitest.SeedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
 				apitest.DrainSearchItems(t, ctx, w.database)
@@ -668,7 +655,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + hidden, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep the hidden block to alice: %v", err)
@@ -696,17 +683,18 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // and the dispatch_search tool, each say comments and documents are found by meaning where their
 // project's meaning vector graph is read, and none says they are found by their words alone until
 // those kinds have vector indexes of their own (c-coverage-restored). The control is the
-// related-item routes' description, which still says the related-item check finds them by their
+// related-item route's description, which still says the related-item check finds them by their
 // words, as its statement walks no graph.
 func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
 	t.Parallel()
 	const stale, arms = "vector indexes of their own", "meaning vector arms"
 	described := map[string]string{}
+	related := ""
 	for _, document := range []struct {
 		version core.ApiVersion
 		paths   []string
 	}{
-		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results", "/api/v1/projects/{key}/related"}},
+		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results"}},
 		{core.ApiV2, []string{"/api/v2/search-results"}},
 	} {
 		var read struct {
@@ -720,16 +708,18 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		for _, path := range document.paths {
 			described["GET "+path] = read.Paths[path]["get"].Description
 		}
+		if document.version == core.ApiV2 {
+			related = read.Paths["/api/v2/projects/{key}/related-searches"]["post"].Description
+		}
 	}
 	for _, tool := range toolspec.DispatchTools {
 		if tool.Name == "dispatch_search" {
 			described["tool dispatch_search"] = tool.Description
 		}
 	}
-	if related := described["GET /api/v1/projects/{key}/related"]; !strings.Contains(related, core.RelatedVectorArmsLead) {
+	if !strings.Contains(related, core.RelatedVectorArmsLead) {
 		t.Fatalf("control: the related-item route's description does not say its check finds comments and documents by their words: %q", related)
 	}
-	delete(described, "GET /api/v1/projects/{key}/related")
 	if len(described) != 4 {
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}

@@ -78,7 +78,9 @@ go_test(
         "ghcredential_test.go",
         "launch_baseline_test.go",
         "launcher_test.go",
+        "launcherpane_omp_test.go",
         "launcherpane_real_test.go",
+        "launcherpane_test.go",
         "launcherpath_test.go",
         "launchgate_test.go",
         "memory_test.go",
@@ -134,6 +136,7 @@ go_test(
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "claude",
@@ -183,9 +186,11 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

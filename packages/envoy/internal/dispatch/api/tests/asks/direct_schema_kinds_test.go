@@ -42,13 +42,13 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 					return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/comments/"+item, map[string]any{"body": body}, "alice")
 				}
 			case "message correction":
-				item, table = tour.TargetedMessage(t, issue), "messages"
+				item, table = tour.TargetedMessage(t, issue), "comments"
 				request = func() *httptest.ResponseRecorder {
 					return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/messages/"+item, map[string]any{"body": body}, "alice")
 				}
 			case "broadcast":
 				request = func() *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
+					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
 				}
 			case "comment delivery reply":
 				item = tour.MentionedComment(t, issue)

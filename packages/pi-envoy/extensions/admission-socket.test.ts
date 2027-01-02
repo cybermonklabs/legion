@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
@@ -13,9 +13,18 @@ import {
   admissionAnswer as answer,
   admissionRequest as request,
 } from "../test/admission-socket-client";
+import { ConfirmedJournal, personMail, sessionMail } from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
-import { inRow, response as jsonResponse, pushNatsStatus } from "../test/listener-stand-in";
+import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import {
+  inRow,
+  response as jsonResponse,
+  natsState,
+  pushNatsStatus,
+} from "../test/listener-stand-in";
+import { start, useNativePath } from "../test/native-rows";
+import { holdRequest, settlement } from "../test/recorded-rows";
+import { StandInEnvoy } from "../test/stand-in-envoy";
 
 useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
@@ -685,3 +694,129 @@ test(
     expect((await request(socket, "status")).turn_running).toBe(false);
   })
 );
+
+describe("on Envoy's native path", () => {
+  useNativePath();
+
+  const startAdmitted = (label: string) =>
+    start(`admission-${label}`, new StandInEnvoy(), { pendingWork: idleWork });
+  const isAttached = async (socket: string): Promise<boolean> =>
+    (await request(socket, "status")).mailbox_attached;
+
+  test(
+    "close holds each message with no word to Envoy or Dispatch, and open lets it through once",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("held");
+      await until(
+        "the session to connect",
+        rowProbe(() => natsState.connections.length > 0)
+      );
+      await settle();
+      expect(await isAttached(socket)).toBe(false);
+      envoy.library.listStored();
+      await until("the mailbox to be attached", () => isAttached(socket));
+      const closed = { turn_running: false, mailbox_attached: true, input_since_close: false };
+      expect(await request(socket, "close")).toMatchObject(closed);
+
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const card = envoy.library.give("m-1", sessionMail("held"));
+      const turn = envoy.library.give("m-2", raw);
+      await settle();
+      expect(await request(socket, "status")).toMatchObject({ ...closed, input_since_close: true });
+      expect(await Promise.race([card, turn, undefined])).toBeUndefined();
+      expect(host.shown("words held")).toEqual([]);
+      expect(host.typed).toEqual([]);
+      expect(host.dispatch.accepts).toEqual([]);
+
+      await request(socket, "open");
+      const words = await settled("the word on each held message", Promise.all([card, turn]));
+      expect(words).toEqual(["handled", "handled"]);
+      expect(host.shown("words held")).toHaveLength(1);
+      expect(host.typed).toHaveLength(1);
+
+      pushNatsStatus("disconnect");
+      await until("the mailbox to be detached", async () => !(await isAttached(socket)));
+      pushNatsStatus("reconnect");
+      await until("the mailbox to be attached again", () => isAttached(socket));
+    })
+  );
+
+  test(
+    "the mailbox is attached only while the last sign-in gives the session rights",
+    withAdmissionSocket(async (socket) => {
+      const { envoy } = await startAdmitted("rights");
+      envoy.library.listStored();
+      await until("the mailbox to be attached", () => isAttached(socket));
+      await envoy.signInAgain("a_later_scope");
+      expect(await isAttached(socket)).toBe(false);
+      await envoy.signInAgain();
+      expect(await isAttached(socket)).toBe(true);
+
+      const answer = Promise.withResolvers<void>();
+      const again = envoy.signInAgain("named", answer.promise);
+      expect(await isAttached(socket)).toBe(false);
+      answer.resolve();
+      await settled("the session to sign in again", again);
+      expect(await isAttached(socket)).toBe(true);
+    })
+  );
+
+  test(
+    "a message taken before the close goes on, and the actor is busy until it has its word",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("taken");
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const accept = holdRequest(host.dispatch, "/accept");
+      const word = envoy.library.give("m-1", raw);
+      await until("Dispatch to be asked for the message", rowProbe(accept.isAsked));
+      expect((await request(socket, "close")).turn_running).toBe(true);
+      accept.letGo();
+      expect(await settled("the word on the message", word)).toBe("handled");
+      expect(host.typed).toHaveLength(1);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+    })
+  );
+
+  test(
+    "a wake that waits for the open stays out of the conversation that a /new began in that time",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("wake-left");
+      const wakes = () => host.shown("arrived with no turn to read");
+      expect(await envoy.library.give("m-1", sessionMail("card-left"))).toBe("handled");
+      const left = host.journal();
+      await host.switchTo(new ConfirmedJournal([], "ses_between"), "new");
+      const before = wakes().length;
+      await request(socket, "close");
+      await host.switchTo(left.reopened("all"), "resume");
+      await until("the wake to wait", async () => (await request(socket, "status")).turn_running);
+      await host.switchTo(new ConfirmedJournal([], "ses_after"), "new");
+      await request(socket, "open");
+      await settle();
+      expect(wakes()).toHaveLength(before);
+    })
+  );
+
+  test(
+    "a message held at a move to the relay waits there, and comes once at open",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("moved");
+      await request(socket, "close");
+      const raw = sessionMail("moved");
+      const word = envoy.library.give("m-1", raw);
+      await envoy.moveToRelay();
+      expect(await settled("the word at the move", word)).toBe("not-now");
+      await until("the relay's mailbox to be attached", () => isAttached(socket));
+      const inbox = host.relay(1, raw);
+      await settle();
+      expect(host.replies(inbox)).toEqual([]);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+
+      await request(socket, "open");
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(host.shown("words moved")).toHaveLength(1);
+    })
+  );
+});

@@ -163,13 +163,13 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step with the mix's rates summed, 102 requests a second (each form at 1 a
+#                 load's step with the mix's rates summed, 104 requests a second (each form at 1 a
 #                 second while it runs, the plain forms too, as the mix's header says), load's
 #                 sessions and writes, and its forms run as the mix's group markers set: the plain,
-#                 ancestor, changed_after and key forms throughout, and every other form in one of
-#                 three groups of 30 forms, one group after another, each for 35 minutes, its first
+#                 ancestor, changed_after, key and check_in forms throughout, and every other form in
+#                 one of three groups of 30 forms, one group after another, each for 35 minutes, its first
 #                 5 a warm-up (run-step.sh --group-warmup, ISSUE_LIST_WARMUP; the step's 5-minute
-#                 warm-up is group 1's) and its last 30 its judged minutes, so 42 requests a second
+#                 warm-up is group 1's) and its last 30 its judged minutes, so 44 requests a second
 #                 at a time and 105 minutes of load. The window, from group 1's judged start to
 #                 group 3's judged end, is 100 minutes (ISSUE_LIST_DURATION), and the step records
 #                 no request of a warm-up. A group's value cycles restart at its judged start, as
@@ -1179,10 +1179,10 @@ run_check_stream() {
   : >"$verdicts"
   start_test_pg
   mkdir -p -- "$work/bin"
-  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
-  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
-  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
-  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
+  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/lists/issue_list_stream.go")
+  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/lists/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/lists/issue_list_stream.go")
+  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/lists/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
   build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issuelists test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
@@ -2255,10 +2255,11 @@ v2_count_vars() {
       "updated_from=\(.updated_window.from | second)", "updated_to=\(.updated_window.to | second)",
       "closed_from=\(.closed_window.from | second)", "closed_to=\(.closed_window.to | second)",
       "pinned_by=\(.pinned_by)", (.private_project // empty | "private_project=\(.)"),
+      (.check_in_session // empty | "check_in_session=\(.)"),
       "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
     jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}", "blocking_sessions={\(.blocking | map(@json) | join(","))}"' "$out/totals/roster-before.json"
   )
-  ((${#count_vars[@]} == 30)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 30 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
+  ((${#count_vars[@]} == 32)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 32 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
 
 

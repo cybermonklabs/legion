@@ -1,4 +1,14 @@
 import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  IssueSummary,
+  StatusChangeAnswer,
+  UpdateIssueInput,
+  UserIssueState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +23,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -23,23 +32,13 @@ import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
-import type {
-  Issue,
-  IssueChild,
-  IssueCoverage,
-  IssueDetails,
-  IssueSummary,
-  StatusChangeAnswer,
-  UpdateIssueInput,
-  UserIssueState,
-} from "../../../api/types";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
+import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
-import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { IssueHeader } from "../IssueHeader";
 import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
@@ -169,7 +168,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];

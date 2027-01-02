@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a closed task for a fresh take using its standing release ID, as a signed-in person or as its executing team's proven daemon. The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. For an untaken selected task, the issue's own proven daemon or a signed-in person sends an empty launch list and omits the team run. A retry under the same Idempotency-Key returns the first answer, a refusal included, and changes nothing; a request under a new key, or without one, is decided on current state.",
+    "description": "Open a closed task for a fresh take using its standing release ID, as a signed-in person or as its executing team's proven daemon. The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. For an untaken selected task, the issue's own proven daemon or a signed-in person sends an empty launch list and omits the team run. With hand_back the executing team's proven daemon asks for the hand-back act instead, for a held task whose team stopped before the one launch it reserved started: it sends the team run, an empty launch list, the release ID to use on a retry, and in hand_back the attempt it holds and that launch with its binding ID. Dispatch either holds that launch unregistered, with that binding and a recorded not_started scope end, or never received it. The task stays open: in one write Dispatch retires the attempt's launches and frees the task, and never closes it. Any other held state answers 409 TASK_HANDBACK_MISMATCH and writes nothing; then close the task. A repeat of the act after the hand back, with the same release ID, returns the same release. A retry under the same Idempotency-Key returns the first answer, a refusal included, and changes nothing; a request under a new key, or without one, is decided on current state. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {
@@ -181,6 +181,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
@@ -189,10 +190,12 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
+      "TASK_HANDBACK_MISMATCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

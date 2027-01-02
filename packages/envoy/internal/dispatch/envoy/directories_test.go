@@ -6,13 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // answered is what a caller can tell of an answer: the kinds of its error, or its value.
@@ -75,7 +82,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	)
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
 	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t))
+	direct := NewDirect(client, server.DispatchSessions(t), nil)
 
 	stands := map[string]*listenerservertest.Session{}
 	for id, topics := range map[string][]string{
@@ -250,6 +257,50 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		}
 		if got := (pair{remove(client), remove(direct)}); got != want {
 			t.Errorf("a removal from %q: the Client answers %s and Direct %s, want %s and %s", id, got.client, got.direct, want.client, want.direct)
+		}
+	}
+}
+
+func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
+	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{server.NATSURL()}, testnats.SeedOnly(""),
+		natsgrant.DispatchPublisherReplyPrefix("dispatch-test"), envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	direct := NewDirect(client, server.DispatchSessions(t), publisher)
+	stream, err := testnats.Connect(t, server.NATSURL()).JetStream()
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	for id, row := range map[string]struct {
+		ways   [2]Directory
+		stored string
+	}{
+		"ses_listener_first": {[2]Directory{client, direct}, "notifications.agent."},
+		"ses_envoy_first":    {[2]Directory{direct, client}, "notifications.dispatch.agent.TEST."},
+	} {
+		server.Register(t, id, "The session "+id, "steer")
+		input := SendInput{
+			TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST",
+			Payload: json.RawMessage(`{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`),
+		}
+		for try, way := range row.ways {
+			sent, err := way.Send(t.Context(), input)
+			if err != nil || sent.Recipient != id || sent.Duplicate != (try == 1) {
+				t.Errorf("try %d to send to %s is %+v (%v), want it sent, and a duplicate: %t", try+1, id, sent, err, try == 1)
+			}
+		}
+		info, err := stream.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
+		if err != nil {
+			t.Fatalf("read what the stream holds: %v", err)
+		}
+		maps.DeleteFunc(info.State.Subjects, func(subject string, _ uint64) bool { return !strings.HasSuffix(subject, "."+id) })
+		if want := map[string]uint64{row.stored + id: 1}; !maps.Equal(info.State.Subjects, want) {
+			t.Errorf("after both tries the stream holds %v of %s, want %v", info.State.Subjects, id, want)
 		}
 	}
 }
