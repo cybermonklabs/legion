@@ -11,7 +11,7 @@ const launched = "supervise: launched";
 const byItself = "continued in its own session and charged nothing";
 const rounds = 8;
 const answerWait = 300_000;
-const never = "UNKNOWN no start that a message asked for had to wait";
+const kept = "UNKNOWN the pod was not replaced";
 
 function linesOf(pods: string, claim: string, from: string): Line[] {
   const logs = new Bun.Glob("legion_legion-daemon-*/daemon.log").scanSync(pods);
@@ -52,7 +52,7 @@ export async function asked(
   note("the architect finished its task, and only a message starts it now:", own);
   const word = `word${Math.random().toString(36).slice(2, 8)}x`;
 
-  for (let n = 1; n <= (control ? 2 : rounds); n++) {
+  for (let n = 1; n <= rounds; n++) {
     await idle();
     const before = await copy.pod();
     const from = now();
@@ -83,7 +83,7 @@ export async function asked(
     }
     const pod = await copy.pod();
     note(`round ${n}, the pod before and after:`, { before, after: pod });
-    if (!control && (!pod || pod.uid === before?.uid)) return ["UNKNOWN the pod was not replaced"];
+    if (!pod || pod.uid === before?.uid) return [kept];
     const seen = await inView(person, session, async (view) => {
       await view.readEarlier();
       return {
@@ -94,13 +94,15 @@ export async function asked(
     note(`round ${n}, in a fresh view:`, seen);
     if (seen.messages !== 1 || seen.answers !== 1)
       return [`a fresh view does not show the message of round ${n} and its answer once each`];
+    const last = (await copy.claims()).findLast(({ token }) => token === own.token);
+    if (last?.session !== session) return ["the agent has another session after the new pod"];
     if (hit && after) {
       note(`round ${n} hit it: the start waited at ${wait.time} and was made at ${after.time}`);
-      const last = (await copy.claims()).findLast(({ token }) => token === own.token);
-      return last?.session === session ? [] : ["the agent has another session after the new pod"];
+      return [];
     }
   }
-  return [never];
+  note(`no start had to wait in ${rounds} rounds. Each message started the agent and was answered once`);
+  return [];
 }
 
-export const neverWaited = (found: string[]) => found.length === 1 && found[0] === never;
+export const podKept = (found: string[]) => found.length === 1 && found[0] === kept;

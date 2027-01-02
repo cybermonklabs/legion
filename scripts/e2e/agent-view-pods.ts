@@ -20,7 +20,7 @@ import {
   Unknown,
   until,
 } from "./lib/agent-view-copy";
-import { asked, neverWaited } from "./lib/agent-view-asked";
+import { asked, podKept } from "./lib/agent-view-asked";
 import { inside, type Place } from "./lib/agent-view-inside";
 import { serveModel } from "./lib/agent-view-model";
 
@@ -186,7 +186,7 @@ async function daemonDown(copy: Copy, session: string, name: string): Promise<st
 async function askedStart(copy: Copy, person: Person, session: string, control: boolean) {
   const found = await asked(copy, person, session, control, () => idle(person, session));
   if (!control) return found;
-  if (neverWaited(found)) return [];
+  if (podKept(found)) return [];
   return [`without a new pod the case gives: ${found.join("; ") || "PASS"}`];
 }
 
