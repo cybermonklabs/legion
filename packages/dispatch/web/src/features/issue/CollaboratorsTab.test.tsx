@@ -1,12 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
-import type { LegionRole, LegionStepRole } from "@legion/contracts";
+import type {
+  Agent,
+  IssueCollaboratorAgent,
+  IssueCollaborators,
+  LegionRole,
+  LegionStepRole,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
 
 function legionAgent(
