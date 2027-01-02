@@ -328,15 +328,13 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
 // migrationFileNames returns the name of each migration file in dir, sorted. It reads the directory
 // itself, so a path that holds a pattern character, such as a TMPDIR with [b] in it, is read as it is.
 func migrationFileNames(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil {
 		return nil, err
 	}
 	var names []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".up.sql") {
-			names = append(names, entry.Name())
-		}
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
 	}
 	return names, nil
 }
