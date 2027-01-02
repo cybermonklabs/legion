@@ -688,3 +688,15 @@ bazel_dep(name = "rules_python", version = "1.7.0")
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 use_repo(python, "python_3_11")
+
+alpine_strace = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_strace")
+
+alpine_strace(
+    name = "alpine_strace_linux_amd64",
+    arch = "x86_64",
+)
+
+alpine_strace(
+    name = "alpine_strace_linux_arm64",
+    arch = "aarch64",
+)

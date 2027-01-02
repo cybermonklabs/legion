@@ -87,6 +87,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["src/role-skills.json"],
+    visibility = ["//packages/legion-cli:__pkg__"],
+)
+
 all_files()
 
 workspace_sources(name = "tree")
