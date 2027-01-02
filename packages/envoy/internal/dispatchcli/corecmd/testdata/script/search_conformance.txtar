@@ -12,7 +12,17 @@ dispatch-exit 0 __complete search --project
 stdout --project
 dispatch-exit 2 search cache miss --project DSP --projectz
 ! stdout .
-stderr 'unknown flag|did you mean'
+stderr '(?i)unknown flag'
+dispatch-exit 2 searhc cache miss
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'search'
+dispatch-exit 2 search --query /dev/stdin
+! stdout .
+stderr '--query-file -'
+dispatch-exit 2 search --query /dev/stdin --dry-run
+! stdout .
+stderr '--query-file -'
 fake-idle dispatch
 
 # leaf: search output
@@ -20,9 +30,8 @@ dispatch-exit 0 search cache miss --project DSP
 stdout 'A cache miss'
 fake-fed dispatch stdout GET /api/v2/openapi
 fake-expect dispatch cold.json
-
 # leaf: search json
-dispatch-exit 0 search cache miss --project DSP --json
+dispatch-exit 0 search --query 'cache miss' --project DSP --json
 stdout 'DSP-2'
 
 # leaf: search fields
