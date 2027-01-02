@@ -63,9 +63,9 @@ import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import * as readersPlace from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -478,11 +478,11 @@ test("the line of a mention's delivery links its session only if the delivery fo
     [delivered(3, "nobody", null), delivered(2, "recorded", null), delivered(1, "found", "found")],
     { comments: [asked] }
   );
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   let unmount: (() => void) | undefined;
 
   try {
