@@ -156,7 +156,7 @@ export function SplitButton({
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
             // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
-            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold aria-disabled:cursor-default aria-disabled:opacity-60 ${fill}`}
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${fill}`}
             data-ask-action=""
             onClick={(event) => {
               close();
