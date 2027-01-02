@@ -1,0 +1,63 @@
+diff -r a/packages/envoy/internal/rolemailbox/rolemailbox.go b/packages/envoy/internal/rolemailbox/rolemailbox.go
+--- a/packages/envoy/internal/rolemailbox/rolemailbox.go	2027-01-02 01:23:56.415209660 +0000
++++ b/packages/envoy/internal/rolemailbox/rolemailbox.go	2027-01-02 01:23:56.827208436 +0000
+@@ -334,6 +334,22 @@
+ 	}
+ 	page, bytes := Page{Next: after, More: len(rest) > len(chosen)}, 0
+ 	late := b.Now().Add(2 * b.Skew)
++	type stands struct {
++		ended bool
++		err   error
++	}
++	ends := make([]stands, len(copies))
++	var asked errgroup.Group
++	asked.SetLimit(readsAtOncePerPart)
++	for i, c := range copies {
++		asked.Go(func() error {
++			if c.Sequence > 0 && !b.due(c.First, late) {
++				_, ends[i].ended, ends[i].err = e.Stands(ctx, c.Ref)
++			}
++			return nil
++		})
++	}
++	_ = asked.Wait()
+ judge:
+ 	for i, c := range copies {
+ 		answer := No
+@@ -341,7 +357,7 @@
+ 			answer = r.MaySee(ctx, c)
+ 		}
+ 		if answer == Yes {
+-			switch _, ended, err := e.Stands(ctx, c.Ref); {
++			switch ended, err := ends[i].ended, ends[i].err; {
+ 			case errors.Is(err, ErrUnreadable):
+ 				answer = No
+ 			case err != nil:
+diff -r a/packages/envoy/internal/roleservice/end.go b/packages/envoy/internal/roleservice/end.go
+--- a/packages/envoy/internal/roleservice/end.go	2027-01-02 01:23:56.418209651 +0000
++++ b/packages/envoy/internal/roleservice/end.go	2027-01-02 01:23:56.828208433 +0000
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -22,6 +23,7 @@
+ 	role     rolelease.Role
+ 	side     Side
+ 	identity string
++	asks     sync.Mutex
+ }
+ 
+ func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender {
+@@ -29,6 +31,8 @@
+ }
+ 
+ func (e *ender) mailbox(ctx context.Context) (string, error) {
++	e.asks.Lock()
++	defer e.asks.Unlock()
+ 	if e.identity == "" {
+ 		identity, err := e.mail.Identity(ctx, rolemailbox.Name(e.role.Mailbox()))
+ 		if err != nil {
