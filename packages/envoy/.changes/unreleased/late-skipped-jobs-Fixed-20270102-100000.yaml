@@ -3,7 +3,7 @@ body: |-
   A passing workflow run now replaces an older failed run of the same workflow when GitHub dates a
   skipped job of either run a few seconds after that run's end. Check settlements kept reporting the
   older failure as current, because the listener took such a job for a sign of a rerun it had not
-  heard of. A head that has already settled reports the change at its next check event.
+  heard of. A head that has already settled reports the change after an event changes its record.
 time: 2027-01-02T10:00:00Z
 custom:
   Issue: INFRA-10001

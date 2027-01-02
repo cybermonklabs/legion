@@ -61,7 +61,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
 
-- For the replacement across workflow runs, a suite lacks an attempt where the record holds more jobs of its newest attempt than GitHub counts, or a job that started after that attempt's end, since only an attempt that the record does not know starts one there.
+- The same sign of an unknown attempt (`lacksAttempt`) controls replacement across workflow runs, requests for run lists (`LacksAnAttempt`), and whether a rerun has ended (`rerunEnded`): the record holds more jobs of its newest attempt than GitHub counts, or a job that started after that attempt's end.
   GitHub dates the start of some skipped jobs a few seconds after their run's end.
   So a late start is no such sign where the job was skipped, was over by the end, started at most 10 seconds after it (`lateSkipMargin`) and belongs to the newest attempt, and GitHub gave a count of that attempt's jobs.
   The count covers the case: a copy that an unknown rerun made of a recorded job is one job more than GitHub counts.
@@ -70,8 +70,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A late copy in a rerun whose attempt no read has brought keeps the sign, and the older failure stays current.
   GitHub sends no message for a copied job, so a copy reaches the record only through a listing, which brings every job of the rerun.
   Where the record holds nothing of a rerun, it shows no sign of it, with a late skipped job or without one.
-  Where all messages of a rerun that began within those 10 seconds are lost, the sign can also be missing while the answers of a short suite's listing are being folded: that needs a run that GitHub counts and `lacksAttempt` does not, such as a job of the attempt before that the record lacks, a check that a workflow posted in that run, or a run that the listener dropped by the verdict rule (`DroppedRuns`).
-  A settlement in either state can name a failure as replaced too early, unless `ENVOY_CI_VERIFY` is on, since a new settlement then goes out only after Dispatch has read the head from GitHub.
+  Where all messages of a rerun that began within those 10 seconds are lost, the sign can also be missing where GitHub counts a run that `lacksAttempt` does not, such as a job of the attempt before that the record lacks, a check that a workflow posted in that run, or a run that the listener dropped by the verdict rule (`DroppedRuns`).
+  A partly folded listing can leave such a count, and a dropped verdict run can leave it after a complete listing.
+  A settlement in either state can name a failure as replaced too early.
+  `ENVOY_CI_VERIFY` asks Dispatch to read the head before publication, but a verify request is still answered when GitHub refuses the workflow-run listing, so verification does not rule these states out.
 
 - The listener sends a saved settlement only while the record still reports the same, the runs of the merge window and of the merge bot apart; otherwise the listener releases the claim and makes the event again under a new generation, since a consumer drops a changed event that keeps its dedupe key.
   A new run of the merge window lets the saved settlement go out and is reported in a second one, with no further GitHub read.
