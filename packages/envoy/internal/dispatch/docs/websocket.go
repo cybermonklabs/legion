@@ -562,6 +562,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
 	rendering.dropLogBase(doc)
+	rendering.keepTree(doc)
 	doc.OnUpdate(func(update []byte, origin any) {
 		switch durable := origin.(type) {
 		case *liveWriteOrigin:

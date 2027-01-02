@@ -16,6 +16,7 @@ type residentRendering struct {
 	rendering  *layoutRendering
 	flight     *residentReadFlight
 	blocks     int
+	tree       int64
 	charged    int64
 }
 
