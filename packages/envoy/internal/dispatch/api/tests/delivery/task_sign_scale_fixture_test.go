@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func seedSignGuardUnrelatedHistory(t *testing.T, q *store.Pool) {
+func seedSignGuardUnrelatedHistory(t testing.TB, q *store.Pool) {
 	t.Helper()
 	ctx := t.Context()
 	const projects = 30

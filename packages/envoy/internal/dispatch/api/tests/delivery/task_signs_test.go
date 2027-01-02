@@ -23,6 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+func readIssueTaskSigns(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string, asOf time.Time, tasks []core.TaskForSigns) ([]core.TaskSigns, error) {
+	facts, err := core.ReadIssueTaskSignFacts(ctx, q, issue, tasks)
+	if err != nil {
+		return nil, err
+	}
+	return core.ReadIssueTaskSignModels(ctx, q, viewer, project, asOf, tasks, facts)
+}
+
 func signExec(t testing.TB, q *store.Pool, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(t.Context(), sql, args...); err != nil {
@@ -30,13 +38,60 @@ func signExec(t testing.TB, q *store.Pool, sql string, args ...any) {
 	}
 }
 
+func TestTimelineReportAcceptanceUsesTheRequestRoleForEventDates(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	signExec(t, db.Pool, `insert into projects (key, name, default_assignee, visibility)
+		values ('PUB', 'Public', 'alice', 'public'), ('HID', 'Hidden', 'alice', 'private')`)
+	signExec(t, db.Pool, `insert into issues (key, project_key, number, title, rank, created_by)
+		select key || '-1', key, 1, name, 'Z1', '{"kind":"user","id":"alice"}' from projects where key in ('PUB','HID')`)
+	keys := []core.WorkflowReportClockKey{
+		{Issue: "PUB-1", Run: uuid.NewString(), Receipt: uuid.NewString()},
+		{Issue: "HID-1", Run: uuid.NewString(), Receipt: uuid.NewString()},
+	}
+	acceptedAt := time.Now().UTC().Truncate(time.Microsecond)
+	for i, key := range keys {
+		signExec(t, db.Pool, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, 1, 'workflow.report.accepted', '{"kind":"user","id":"alice"}',
+				jsonb_build_object('receipt', $2::text, 'run', $3::text), false, $4)`,
+			key.Issue, key.Receipt, key.Run, acceptedAt.Add(time.Duration(i)*time.Hour))
+	}
+	control, err := core.ReadWorkflowReportAcceptanceTimes(t.Context(), db.Pool, keys)
+	if err != nil || len(control) != 2 {
+		t.Fatalf("owner control must read both stored dates, got %v, %v", control, err)
+	}
+	watched, statements := storetest.WithOwnRequestStatements(t.Context())
+	viewer := store.WithViewer(watched, store.Viewer{Person: "bob", Open: true, Sees: []string{"PUB"}})
+	request := storetest.Request(t, db)
+	if err := request.Pool.InSnapshot(viewer, func(tx pgx.Tx) error {
+		dates, err := core.ReadWorkflowReportAcceptanceTimes(viewer, tx, keys)
+		if err != nil {
+			return err
+		}
+		if len(dates) != 1 || !dates[keys[0].Receipt].Equal(acceptedAt) {
+			t.Errorf("request saw %v, want only the public date %v", dates, acceptedAt)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(statements.Texts(), func(sql string) bool { return strings.Contains(sql, "min(visible.created_at)") }) {
+		t.Fatal("the date lookup must run as the request role")
+	}
+	if server, judges := storetest.ServerLosesLeakyIndexConditions(t, db.Pool); judges {
+		if faults := statements.LostIndexes(t); len(faults) != 0 {
+			t.Errorf("the date lookup loses an index on PostgreSQL %s: %v", server, faults)
+		}
+	}
+}
+
 func signHistory(t *testing.T, q *store.Pool, repo string, count int, flat bool) {
 	t.Helper()
 	signExec(t, q, `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select $1, n, repeat('a',40), 'main', 'merged', '2026-01-01'::timestamptz + n * interval '1 minute',
-			'2026-01-01'::timestamptz + n * interval '1 minute' +
-			(case when $3 then 1 else (n-1)%50+1 end) * interval '1 hour',
+		select $1, n, repeat('a',40), 'main', 'merged', now() - interval '28 days' + n * interval '1 minute',
+			now() - interval '28 days' + n * interval '1 minute'
+				+ (case when $3 then 1 else (n-1)%50+1 end) * interval '1 hour',
 			array[60,40,(n-1)%50+1]::bigint[], repeat('a',40), 'main'
 		from generate_series(1, $2::integer) n`, repo, count, flat)
 }
@@ -67,8 +122,8 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		where repo = 'sample/ordered'`)
 	signExec(t, q, `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select 'sample/ordered', n + 200, repeat('a',40), 'main', 'merged', '2026-01-01 04:00Z'::timestamptz,
-			'2026-01-01 05:00Z'::timestamptz, array[60,40,(n-1)%50+1]::bigint[], repeat('a',40), 'main'
+		select 'sample/ordered', n + 200, repeat('a',40), 'main', 'merged', now() - interval '27 days 20 hours',
+			now() - interval '27 days 19 hours', array[60,40,(n-1)%50+1]::bigint[], repeat('a',40), 'main'
 		from generate_series(1,200) n`)
 	signExec(t, q, `insert into projects (key, name, visibility, default_repo, default_assignee) values
 		('SEEN', 'Readable', 'public', 'sample/growing', 'alice'), ('HID', 'Private', 'private', 'sample/hidden', 'alice')`)
@@ -120,8 +175,8 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		}
 		switch c.name {
 		case "merged":
-			signExec(t, q, `update pull_request_heads set pull_created_at = '2026-01-01'::timestamptz - interval '51 hours',
-				merged_at = '2026-01-01'::timestamptz, file_counts = '{60,40,51}',
+			signExec(t, q, `update pull_request_heads set pull_created_at = now() - interval '28 days 51 hours',
+				merged_at = now() - interval '28 days', file_counts = '{60,40,51}',
 				file_counts_head_sha = head_sha, file_counts_base_ref = base_ref where repo = $1 and number = $2`, c.repo, number)
 		case "window read before retarget":
 			signExec(t, q, `update pull_request_heads set base_ref = 'stable' where repo = $1 and number = $2`, c.repo, number)
@@ -157,7 +212,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 	signExec(t, q, `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at, base_moved_at)
 		values ('sample/moved', 'main', repeat('b',40), '{}', now(), now() + interval '1 second')`)
-	got, err := core.ReadIssueTaskSigns(t.Context(), q, viewer, "SEEN", "", time.Now(), tasks)
+	got, err := readIssueTaskSigns(t.Context(), q, viewer, "SEEN", "", time.Now(), tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +252,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutant := &signQueryControl{Queryer: q, replace: c.replace}
-			bad, err := core.ReadIssueTaskSigns(t.Context(), mutant, viewer, "SEEN", "", time.Now(), tasks)
+			bad, err := readIssueTaskSigns(t.Context(), mutant, viewer, "SEEN", "", time.Now(), tasks)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +271,12 @@ type signQueryControl struct {
 }
 
 func (q *signQueryControl) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
-	return store.AsOwnerIn(ctx, q.Queryer, rule, read)
+	return store.AsOwnerIn(ctx, q.Queryer, rule, func(owner store.Queryer) error {
+		original := q.Queryer
+		q.Queryer = owner
+		defer func() { q.Queryer = original }()
+		return read(q)
+	})
 }
 
 func (q *signQueryControl) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -318,7 +378,7 @@ func TestIssueTaskSignsSlowFirstRun(t *testing.T) {
 					run("review", asOf, &asOf), run("implement", checked.Add(time.Minute), &asOf),
 				}
 			}
-			got, err := core.ReadIssueTaskSigns(t.Context(), q, model.Viewer{Open: true}, c.project, "", asOf, []core.TaskForSigns{task})
+			got, err := readIssueTaskSigns(t.Context(), q, model.Viewer{Open: true}, c.project, "", asOf, []core.TaskForSigns{task})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -337,7 +397,7 @@ func TestIssueTaskSignsSlowFirstRun(t *testing.T) {
 		first.ID = work
 		review := run("review", checked, &asOf)
 		review.ID = check
-		got, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "ENOUGH", "ENOUGH-50", asOf, []core.TaskForSigns{
+		got, err := readIssueTaskSigns(t.Context(), q, *model.ServerViewer, "ENOUGH", "ENOUGH-50", asOf, []core.TaskForSigns{
 			{Runs: []core.TaskSignRun{first, run("implement", checked.Add(time.Minute), &asOf)}},
 			{Runs: []core.TaskSignRun{review}},
 		})
@@ -368,7 +428,7 @@ func TestIssueTaskSignsSlowFirstRun(t *testing.T) {
 		select kind, id, 'part_of', 'issue', 'ENOUGH-50', made_at, made_by, 0 from copied`, work); err != nil {
 			t.Fatal(err)
 		}
-		got, err := core.ReadIssueTaskSigns(ctx, tx, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
+		got, err := readIssueTaskSigns(ctx, tx, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
 			{Runs: []core.TaskSignRun{run("implement", asOf.Add(-5*time.Hour), nil)}},
 		})
 		if err != nil {
@@ -389,7 +449,7 @@ func TestIssueTaskSignsSlowFirstRun(t *testing.T) {
 	})
 	t.Run("unbound review does not qualify the fiftieth sample", func(t *testing.T) {
 		signExec(t, q, `update workflow_run_launches set session = '' where issue_key = 'ENOUGH-50' and run_id = $1::uuid`, check)
-		got, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
+		got, err := readIssueTaskSigns(t.Context(), q, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
 			{Runs: []core.TaskSignRun{run("implement", asOf.Add(-5*time.Hour), nil)}},
 		})
 		if err != nil {
@@ -483,7 +543,7 @@ func readSignScale(t testing.TB, q *store.Pool) (*explaintest.RecordedTx, []core
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	got, err := core.ReadIssueTaskSigns(ctx, recorded, *model.ServerViewer, "COST", "COST-2001", asOf, tasks)
+	got, err := readIssueTaskSigns(ctx, recorded, *model.ServerViewer, "COST", "COST-2001", asOf, tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +572,7 @@ func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 		"workflow_task_slots":    candidateRuns + selectedRuns + projectedNativeRuns,
 		"workflow_step_order":    candidateRuns + selectedRuns,
 		"workflow_nodes":         candidateRuns + selectedRuns + projectedNativeRuns,
-		"events":                 projectedNativeRuns * runsPerIssue,
+		"workflow_run_launches":  candidateRuns + projectedNativeRuns,
 	}
 	for _, scenario := range []string{"only recent counts", "case-folded alias attempts"} {
 		if scenario == "case-folded alias attempts" {
@@ -522,8 +582,11 @@ func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 			recorded, _, _ := readSignScale(t, q)
 			const pullHeadReadBound = 20 * (1 + 200)
 			requireSignPlanWork(t, q, recorded.Holding(t, "regr_slope"), map[string]float64{"pull_request_heads": pullHeadReadBound}, "pull_request_heads")
-			requireSignPlanWork(t, q, recorded.Holding(t, "coalesce(accepted.at, l.ended_at)"), historyBounds,
-				"issues", "workflow_task_attempts", "workflow_task_slots", "workflow_step_order", "workflow_nodes")
+			requireSignPlanWork(t, q, recorded.Holding(t, "l.ended_at as ended, r.id::text as receipt"), historyBounds,
+				"issues", "workflow_task_attempts", "workflow_task_slots", "workflow_step_order", "workflow_nodes", "workflow_run_launches")
+			for _, fragment := range []string{"e.payload->>'receipt' = w.receipt", "min(visible.created_at)"} {
+				requireSignPlanWork(t, q, recorded.Holding(t, fragment), map[string]float64{"events": projectedNativeRuns}, "events")
+			}
 		})
 	}
 
@@ -536,7 +599,7 @@ func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 		from issues i where i.project_key = 'COST' and i.number > 1750 and n.kind = 'step'
 			and n.attributes->>'issue' = i.key and n.attributes->>'role' = 'implementer'`)
 	asOf := time.Now()
-	got, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "COST", "COST-2001", asOf, []core.TaskForSigns{
+	got, err := readIssueTaskSigns(t.Context(), q, *model.ServerViewer, "COST", "COST-2001", asOf, []core.TaskForSigns{
 		{Runs: []core.TaskSignRun{{Role: "implement", StartedAt: new(asOf.Add(-210 * time.Minute))}}},
 	})
 	if err != nil {
@@ -680,7 +743,7 @@ func checkSignProjectWindowWork(t *testing.T, q *store.Pool, viewer model.Viewer
 			t.Errorf("unexpected task %d in the visible window: %+v", i, task)
 		}
 	}
-	got, err := core.ReadIssueTaskSigns(t.Context(), recorded, viewer, "HIST", "", asOf,
+	got, err := readIssueTaskSigns(t.Context(), recorded, viewer, "HIST", "", asOf,
 		[]core.TaskForSigns{{Runs: []core.TaskSignRun{{Role: "implement", StartedAt: new(asOf.Add(-5 * time.Hour))}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -693,7 +756,7 @@ func checkSignProjectWindowWork(t *testing.T, q *store.Pool, viewer model.Viewer
 		t.Errorf("with %d comparison tasks, the slow sign was %v", wantTasks, slow)
 	}
 	limits := map[string]float64{"issues": finishedWindowIssues}
-	requireSignPlanWork(t, q, recorded.Holding(t, "coalesce(accepted.at, l.ended_at)"), limits)
+	requireSignPlanWork(t, q, recorded.Holding(t, "l.ended_at as ended, r.id::text as receipt"), limits)
 }
 
 func TestIssueTaskSignsHistorySkipsGeneratedRetros(t *testing.T) {
@@ -703,7 +766,7 @@ func TestIssueTaskSignsHistorySkipsGeneratedRetros(t *testing.T) {
 	tasks := []core.TaskForSigns{{Runs: []core.TaskSignRun{{Role: "implement", StartedAt: new(asOf.Add(-5 * time.Hour))}}}}
 	check := func() {
 		t.Helper()
-		signs, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "COST", "COST-2001", asOf, tasks)
+		signs, err := readIssueTaskSigns(t.Context(), q, *model.ServerViewer, "COST", "COST-2001", asOf, tasks)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -745,12 +808,14 @@ func BenchmarkIssueTaskSignsRepositoryRead(b *testing.B) {
 		}
 		b.Run(scenario, func(b *testing.B) {
 			recorded, tasks, asOf := readSignScale(b, q)
-			for _, fragment := range []string{"regr_slope", "coalesce(accepted.at, l.ended_at)"} {
+			for _, fragment := range []string{
+				"regr_slope", "l.ended_at as ended, r.id::text as receipt", "e.payload->>'receipt' = w.receipt", "min(visible.created_at)",
+			} {
 				plan := explaintest.ExplainBuffered(b, b.Context(), q, recorded.Holding(b, fragment), "force_custom_plan", "text")
 				b.Logf("%s:\n%s", fragment, plan)
 			}
 			for b.Loop() {
-				if _, err := core.ReadIssueTaskSigns(b.Context(), recorded.Tx, *model.ServerViewer, "COST", "COST-2001", asOf, tasks); err != nil {
+				if _, err := readIssueTaskSigns(b.Context(), recorded.Tx, *model.ServerViewer, "COST", "COST-2001", asOf, tasks); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -781,13 +846,13 @@ func TestIssueTaskSignsCountChecksAgainstTheirWork(t *testing.T) {
 		{Runs: []core.TaskSignRun{linked, linked}},
 		{Runs: []core.TaskSignRun{{ID: "unlinked", Role: "test", Result: "failed"}}},
 	}
-	got, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "SIG", "SIG-1", at, tasks)
+	got, err := core.ReadIssueTaskSignFacts(t.Context(), q, "SIG-1", tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []int{3, 0, 0, 1} {
-		if got[i].SentBack != want {
-			t.Errorf("task %d sent back %d times, want %d", i, got[i].SentBack, want)
+		if count := got.SentBack(i); count != want {
+			t.Errorf("task %d sent back %d times, want %d", i, count, want)
 		}
 	}
 }
@@ -800,8 +865,9 @@ func TestIssueTaskSignsCapsExtremePullRatios(t *testing.T) {
 		values ('RANGE-1', 'RANGE', 1, 'Work', 'Z1', '{"kind":"user","id":"alice"}')`)
 	signExec(t, q, `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select 'sample/steep', n, repeat('a',40), 'main', 'merged', '2025-01-01'::timestamptz,
-			'2025-01-01'::timestamptz + case when n = 50 then interval '10000 hours' else interval '6 minutes' end,
+		select 'sample/steep', n, repeat('a',40), 'main', 'merged',
+			now() - interval '1 day' - case when n = 50 then interval '10000 hours' else interval '6 minutes' end,
+			now() - interval '1 day',
 			array[case when n = 50 then 101 else 100 end,0,1]::bigint[], repeat('a',40), 'main'
 		from generate_series(1,50) n`)
 	var tasks []core.TaskForSigns
@@ -814,7 +880,7 @@ func TestIssueTaskSignsCapsExtremePullRatios(t *testing.T) {
 			values ('sample/steep', $1, repeat('a',40), 'main', '{}', '', now(), $2, 0, 1)`, number, lines)
 		tasks = append(tasks, core.TaskForSigns{Pulls: []delivery.PullRequestKey{{Repo: "sample/steep", Number: number}}})
 	}
-	got, err := core.ReadIssueTaskSigns(t.Context(), q, *model.ServerViewer, "RANGE", "RANGE-1", time.Now(), tasks)
+	got, err := readIssueTaskSigns(t.Context(), q, *model.ServerViewer, "RANGE", "RANGE-1", time.Now(), tasks)
 	if err != nil {
 		t.Fatal(err)
 	}

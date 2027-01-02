@@ -229,17 +229,19 @@ func TestPullSizeHistoryWindowKeepsCanonicalHeads(t *testing.T) {
 		name          string
 		limit         int
 		includeUnread bool
+		visibilitySQL string
 		want          []pullSize
 	}{
 		{name: "first pull", limit: 1, includeUnread: true, want: []pullSize{{"Acme/Widgets", 44, 4}}},
 		{name: "with unread", limit: 2, includeUnread: true, want: []pullSize{{"Acme/Widgets", 44, 4}, {"acme/widgets", 43, -1}}},
 		{name: "known only", limit: 2, want: []pullSize{{"Acme/Widgets", 44, 4}, {"acme/widgets", 42, 7}}},
+		{name: "visible before limiting", limit: 1, visibilitySQL: "p.number < 44 or p.number = 99", want: []pullSize{{"acme/widgets", 42, 7}}},
 	} {
 		repositoryID := "0"
 		if tc.includeUnread {
 			repositoryID = ""
 		}
-		query := `select repo, number, coalesce(changed_files, -1) from (` + PullSizeWindowSQL("$1", repositoryID, "$2") + `) history
+		query := `select repo, number, coalesce(changed_files, -1) from (` + PullSizeWindowSQL("$1", repositoryID, "$2", tc.visibilitySQL) + `) history
 			order by merged_at desc, number desc`
 		rows, err := pool.Query(ctx, query, "acme/widgets", tc.limit)
 		if err != nil {
@@ -605,7 +607,7 @@ func TestPullSizeHistoryReadsBounded(t *testing.T) {
 		repo != "bench/repo-1" || !slices.Equal(numbers, []int{10000}) {
 		t.Fatalf("fill returned %s %v, want bench/repo-1 [10000]: %v", repo, numbers, err)
 	}
-	fit := explaintest.Statement{SQL: PullSizeWindowSQL("$1", "1", "$2"), Args: []any{"bench/repo-1", PullSizeHistory}}
+	fit := explaintest.Statement{SQL: PullSizeWindowSQL("$1", "1", "$2", ""), Args: []any{"bench/repo-1", PullSizeHistory}}
 	var count, oldest int
 	if err := pool.QueryRow(ctx, `select count(*), min(number) from (`+fit.SQL+`) history`, fit.Args...).Scan(&count, &oldest); err != nil ||
 		count != 199 || oldest != 9801 {

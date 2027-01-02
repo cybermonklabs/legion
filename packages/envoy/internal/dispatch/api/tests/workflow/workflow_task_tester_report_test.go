@@ -1236,7 +1236,7 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 		if err := json.Unmarshal(response.Body.Bytes(), &issue); err != nil {
 			t.Fatal(err)
 		}
-		for task, count := range map[string]int{"left": 1, "right": 0, "test": 0} {
+		for task, count := range map[string]int{"left": 1, "right": 0, "test": 0, "join": 0} {
 			i := slices.IndexFunc(issue.Timeline.Tasks, func(row taskCount) bool { return row.Key == task })
 			if i < 0 {
 				t.Errorf("timeline omits task %q", task)
@@ -1265,6 +1265,20 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 			where issue_key = $1 and reports = array[$2::uuid, $3::uuid]`, f.Issue.Key, receipt.ID, other)
 		updateOne(t, `update workflow_run_reports set failed_attempts = null
 			where issue_key = $1 and id = $2::uuid`, f.Issue.Key, receipt.ID)
+		requireTimelineCounts(t)
+	})
+	t.Run("an older receipt whose failure round joined another receipt", func(t *testing.T) {
+		updateOne(t, `update workflow_task_failure_rounds set reports = array_append(reports, $3::uuid)
+			where issue_key = $1 and reports = array[$2::uuid]`, f.Issue.Key, receipt.ID, other)
+		requireTimelineCounts(t)
+	})
+	t.Run("an older receipt excludes failed prerequisites it did not attest", func(t *testing.T) {
+		if check := apitest.TaskAttemptIn(t, after, test); !slices.Contains(check.Inputs, workflowstore.AttemptInput{Attempt: joined}) {
+			t.Fatalf("tester inputs = %+v, want join %s as a prerequisite without attestation", check.Inputs, joined)
+		}
+		updateOne(t, `update workflow_task_failure_rounds
+			set reports = array[$3::uuid, $2::uuid], inputs = array_append(inputs, $4::uuid), failed = array_append(failed, $4::uuid)
+			where issue_key = $1 and reports = array[$2::uuid, $3::uuid]`, f.Issue.Key, receipt.ID, other, joined)
 		requireTimelineCounts(t)
 	})
 }

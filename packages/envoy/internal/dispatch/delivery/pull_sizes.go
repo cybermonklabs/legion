@@ -106,21 +106,28 @@ const pullSizeKnown = pullSizeCurrent + ` and p.pull_created_at is not null`
 const pullSizeUnread = `(` + pullSizeKnown + `) is not true`
 const pullSizeEligible = pullSizeKnown + ` and p.file_counts[1] + p.file_counts[2] > 0 and p.file_counts[3] > 0`
 
-// PullSizeWindowSQL selects recent merges of a repository. An empty ID expression selects the fill window.
-// The scalar limit keeps a custom plan from costing a sort of the entire repository history.
-func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL string) string {
-	columns := `p.repo, p.number, p.merged_at, p.pull_created_at as created_at,
+// PullSizeWindowSQL selects eligible merged heads within the supplied restriction.
+// An empty repository ID selects heads for the fill. An empty limit leaves the
+// caller to apply the limit after joining the visibility set.
+func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL, restriction string) string {
+	columns := `p.repo, p.number, p.issue_key, p.title, p.head_ref, p.merged_at, p.pull_created_at,
 		p.file_counts[1] as additions, p.file_counts[2] as deletions, p.file_counts[3] as changed_files`
 	eligible := `coalesce(p.pull_repository_id, 0) = ` + repositoryIDSQL + ` and ` + pullSizeEligible
 	if repositoryIDSQL == "" {
 		eligible = `(` + pullSizeEligible + ` or ` + pullSizeUnread + `)`
 		columns += `, p.size_read_tried_at, ` + pullSizeUnread + ` as unread, p.pull_repository_id, p.pull_request_id`
 	}
-	return `
+	if restriction != "" {
+		eligible += ` and (` + restriction + `)`
+	}
+	query := `
 		select ` + columns + `
 		from pull_request_heads p
-		where lower(p.repo) = ` + repoSQL + ` and ` + pullSizeMerged + ` and ` + eligible + `
-		order by p.merged_at desc, p.number desc limit (select (` + limitSQL + `)::bigint)`
+		where lower(p.repo) = ` + repoSQL + ` and ` + pullSizeMerged + ` and ` + eligible
+	if limitSQL != "" {
+		query += ` order by p.merged_at desc, p.number desc limit (select (` + limitSQL + `)::bigint)`
+	}
+	return query
 }
 
 var unreadPullSizes = `
@@ -136,7 +143,7 @@ var unreadPullSizes = `
 		) next_repo
 	)
 	select r.repo, array_agg(p.number order by p.merged_at desc, p.number desc)
-	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "", "$2") + `) p
+	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "", "$2", "") + `) p
 	where p.unread and p.pull_repository_id > 0 and p.pull_request_id > 0
 		and (p.size_read_tried_at is null or p.size_read_tried_at <= now() - interval '24 hours')
 	group by r.repo order by r.repo <= $1, r.repo limit 1`
@@ -160,6 +167,9 @@ func (r *Reconcile) reconcilePullSizes(ctx context.Context) error {
 		return err
 	}
 	r.pullSizeRepoAfter = repo
+	if r.github.SawMissingInstallation(ctx, repo) {
+		return r.deferPullSizes(ctx, repo, numbers)
+	}
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
 		return err

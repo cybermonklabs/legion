@@ -66,6 +66,10 @@ const OwnerFindsCopiedProjects ownerrule.Rule = "find which names in a run's cop
 // Hidden issue links and repository associations still count, while their identities stay in the decision.
 const OwnerFiltersTimelinePulls ownerrule.Rule = "filter the pull requests for issue timeline signs"
 
+// OwnerFindsTimelineReportEvents finds event IDs for the receipts of visible finished runs.
+// The request role reads the dates by those IDs, so event row security still applies.
+const OwnerFindsTimelineReportEvents ownerrule.Rule = "find the acceptance events of visible timeline comparison runs"
+
 // OwnerReadsSearchCoverage reads the counts that the server keeps over every project for the search's coverage report. No
 // request may read those counts, and the routes answer the report only to a caller that may read every item they count.
 const OwnerReadsSearchCoverage ownerrule.Rule = "read the search coverage counts that the server keeps over every project"

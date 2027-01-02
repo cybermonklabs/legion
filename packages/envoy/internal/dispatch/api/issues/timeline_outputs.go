@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -142,8 +143,12 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	for i, pull := range pulls {
 		keys[i] = delivery.PullRequestKey{Repo: pull.Repo, Number: pull.Number}
 	}
-	sights, err := core.PullRequestSights(ctx, q, viewer, keys)
-	if err != nil {
+	var sights map[delivery.PullRequestKey]sightkit.PullRequestSight
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersTimelinePulls, func(owner store.Queryer) error {
+		var err error
+		sights, err = core.PullRequestSights(ctx, owner, viewer, keys)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	for i, pull := range pulls {

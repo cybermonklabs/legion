@@ -23,7 +23,7 @@ type RecordedStepPass struct {
 
 // IssueNativeSteps returns the caller's visible attempts. When observe is set,
 // it also observes every projected run and returns the standing passes and recorded failure targets.
-// A historical failure round identifies its receipt's targets only if it holds one receipt.
+// For a legacy round with several receipts, each check counts only failed attempts it attested.
 func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, map[string][]string, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
@@ -61,7 +61,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
 	var passes map[string]RecordedStepPass
 	var failures map[string][]string
-	legacyReceipts := make(map[string]string)
+	legacyReceipts := make(map[string]*TaskAttempt)
 	ordinals := make(map[nativeStepOrdinal]int)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
@@ -106,7 +106,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 				}
 			}
 			if targets == nil {
-				legacyReceipts[attempt.Report.ID] = step.ID
+				legacyReceipts[attempt.Report.ID] = attempt
 				targets = []string{}
 			}
 			failures[step.ID] = targets
@@ -120,21 +120,27 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	return steps, passes, failures, nil
 }
 
-func readLegacyFailureTargets(ctx context.Context, q store.Queryer, issue string, receipts map[string]string, failures map[string][]string) error {
+func readLegacyFailureTargets(ctx context.Context, q store.Queryer, issue string, receipts map[string]*TaskAttempt, failures map[string][]string) error {
 	rows, err := q.Query(ctx, `
-		select r.reports[1]::text, target::text
-		from workflow_task_failure_rounds r cross join lateral unnest(r.failed) target
-		where r.issue_key = $1 and cardinality(r.reports) = 1 and r.reports[1] = any($2::text[]::uuid[])
+		select report_id::text, target::text, cardinality(r.reports) > 1
+		from workflow_task_failure_rounds r
+		cross join lateral unnest(r.reports) report_id
+		cross join lateral unnest(r.failed) target
+		where r.issue_key = $1 and report_id = any($2::text[]::uuid[])
 		union all
-		select d.receipt::text, d.attempt::text from workflow_task_defects d
+		select d.receipt::text, d.attempt::text, false from workflow_task_defects d
 		where d.issue_key = $1 and d.receipt = any($2::text[]::uuid[])`, issue, slices.Collect(maps.Keys(receipts)))
 	if err != nil {
 		return err
 	}
 	var receipt, target string
-	_, err = pgx.ForEachRow(rows, []any{&receipt, &target}, func() error {
-		run := receipts[receipt]
-		failures[run] = append(failures[run], target)
+	var sharedRound bool
+	_, err = pgx.ForEachRow(rows, []any{&receipt, &target, &sharedRound}, func() error {
+		attempt := receipts[receipt]
+		if sharedRound && !slices.Contains(attempt.Inputs, AttemptInput{Attempt: target, Attests: true}) {
+			return nil
+		}
+		failures[attempt.ID] = append(failures[attempt.ID], target)
 		return nil
 	})
 	return err

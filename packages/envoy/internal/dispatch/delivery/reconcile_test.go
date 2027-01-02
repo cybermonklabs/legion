@@ -135,54 +135,46 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 
 func TestReconcileKeepsDeliveryFreshWhenPullSizeHistoryIsUnavailable(t *testing.T) {
 	t.Parallel()
-	for _, configured := range []bool{true, false} {
-		t.Run(fmt.Sprintf("delivery configured=%t", configured), func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			if configured {
-				seedDeliverySettings(t, ctx, pool)
-			}
-			if _, err := pool.Exec(ctx, `insert into pull_request_heads
-				(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, merged_at)
-				values ('acme/widgets', 42, repeat('a', 40), 'main', 'merged', 11, 42, now() - interval '90 days')`); err != nil {
-				t.Fatalf("store the merged head: %v", err)
-			}
-			fake := newFakeGitHub(t)
-			fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-			})
-			var requested atomic.Bool
-			fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-				var request struct{ Query string }
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Error(err)
-					return
-				}
-				if strings.Contains(request.Query, "p42:pullRequest(number:42)") && strings.Contains(request.Query, "changedFiles") {
-					requested.Store(true)
-				}
-				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
-			})
-			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-			if !requested.Load() {
-				t.Fatal("reconcile made no request for the merged head's size")
-			}
-			var deferred bool
-			if err := pool.QueryRow(ctx, `select size_read_tried_at is not null from pull_request_heads
-				where repo = 'acme/widgets' and number = 42`).Scan(&deferred); err != nil || !deferred {
-				t.Fatalf("reconcile did not defer the unavailable size: %t, %v", deferred, err)
-			}
-			settings, err := GetSettings(ctx, pool)
-			if !configured && errors.Is(err, ErrNoSettings) {
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !configured || settings.LastError != nil || settings.LastReconcileAt == nil {
-				t.Fatalf("unexpected delivery settings after the unavailable size: %+v", settings)
-			}
-		})
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, merged_at)
+		values ('acme/widgets', 42, repeat('a', 40), 'main', 'merged', 11, 42, now() - interval '90 days')`); err != nil {
+		t.Fatalf("store the merged head: %v", err)
+	}
+	const replayed = 43
+	oweEventCase(t, pool, "pull request opened", replayed)
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", replayed), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	var requested atomic.Bool
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Contains(request.Query, "p42:pullRequest(number:42)") && strings.Contains(request.Query, "changedFiles") {
+			requested.Store(true)
+		}
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
+	})
+	reads := &readRecorder{}
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
+		RecordGitHubReads(reads.record).runOnce(ctx)
+	if !requested.Load() {
+		t.Fatal("reconcile made no request for the merged head's size")
+	}
+	var deferred bool
+	if err := pool.QueryRow(ctx, `select size_read_tried_at is not null from pull_request_heads
+		where repo = 'acme/widgets' and number = 42`).Scan(&deferred); err != nil || !deferred {
+		t.Fatalf("reconcile did not defer the unavailable size: %t, %v", deferred, err)
+	}
+	if head := readHead(t, ctx, pool, deliveryRepo, replayed); head.State != "open" || head.HeadSHA != eventHead(replayed) {
+		t.Fatalf("reconcile replayed pull #%d as %s at %q, want open at %q", replayed, head.State, head.HeadSHA, eventHead(replayed))
+	}
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded {
+		t.Fatalf("reconcile recorded %+v, want one successful delivery reconcile attempt", got)
 	}
 }
 

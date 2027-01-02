@@ -70,11 +70,13 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"The estimate history, the children's spans, the children's runs and the issue's own early signs share one read budget of %[5]s: "+
 	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
-	"An early sign read that fails or runs out of the budget also sets signs_incomplete. The timeline keeps earlier results. "+
-	"On the issue's own tasks, sent_back counts failed tests and reviews. large_pull_request gives the repo, number and "+
-	"fitted merge time relative to the repository's median-sized pull request for the largest qualifying visible open pull request. "+
-	"slow_first_run_hours gives the implement hours before the first test or review when that time is in the project's slowest third. "+
-	"Each sign needs at least 50 usable comparisons. The three fields are null on descendant tasks. "+
+	"An optional early sign read that fails or runs out of the budget sets signs_incomplete. The timeline keeps earlier results. "+
+	"On the issue's own tasks, sent_back counts failed tests and reviews. A failed count read returns HTTP 500. "+
+	"large_pull_request gives the repo, number and fitted merge time relative to the repository's median-sized pull request "+
+	"for the largest qualifying visible open pull request. The model uses up to 200 visible merges from the last 90 days "+
+	"with the current repository name and matching GitHub repository ID, including when both IDs are absent. "+
+	"slow_first_run_hours gives the implement hours before the first test or review when that time is in the slowest third "+
+	"of visible finished tasks in the project. Each comparison needs at least 50 usable samples. The three fields are null on descendant tasks. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+

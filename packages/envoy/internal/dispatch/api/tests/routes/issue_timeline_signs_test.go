@@ -194,7 +194,7 @@ func TestIssueTimelineSignQueryCountDoesNotGrow(t *testing.T) {
 		if pulls != count ||
 			!slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool { return strings.Contains(stmt.Sql, "regr_slope") }) ||
 			!slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
-				return strings.Contains(stmt.Sql, "coalesce(accepted.at, l.ended_at)")
+				return strings.Contains(stmt.Sql, "l.ended_at as ended, r.id::text as receipt")
 			}) ||
 			!slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
 				return strings.Contains(stmt.Sql, "select attempt::text, input_attempt::text")

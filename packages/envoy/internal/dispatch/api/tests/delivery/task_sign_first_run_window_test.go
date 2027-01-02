@@ -17,7 +17,7 @@ import (
 func windowSlowFirstRun(t *testing.T, q *store.Pool, viewer model.Viewer, project string, asOf time.Time, hours float64) bool {
 	t.Helper()
 	start := asOf.Add(-time.Duration(hours * float64(time.Hour)))
-	got, err := core.ReadIssueTaskSigns(t.Context(), q, viewer, project, "", asOf,
+	got, err := readIssueTaskSigns(t.Context(), q, viewer, project, "", asOf,
 		[]core.TaskForSigns{{Runs: []core.TaskSignRun{{Role: "implement", StartedAt: &start}}}})
 	if err != nil {
 		t.Fatal(err)

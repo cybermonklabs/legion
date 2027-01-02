@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,6 +22,7 @@ const (
 	minimumPullSizeSamples = 50
 	minimumFirstRunSamples = 50
 	largePullRatio         = 1.5
+	pullSizeHistoryAge     = 90 * 24 * time.Hour
 )
 
 // TaskForSigns carries the runs already visible on a task and its pull-request references.
@@ -40,7 +42,6 @@ type TaskSignRun struct {
 type TaskSigns struct {
 	LargePulls        []LargePullSign
 	SlowFirstRunHours *float64
-	SentBack          int
 }
 
 // LargePullSign compares an open pull request with its repository's median size.
@@ -64,16 +65,6 @@ func ReadIssueTaskSignFacts(ctx context.Context, q store.Queryer, issue string, 
 	return TaskSignFacts{checks: checks}, err
 }
 
-// ReadIssueTaskSigns returns one entry per task in input order, within the caller's read snapshot.
-// A failed check read returns nil. After any later error, only SentBack is valid.
-func ReadIssueTaskSigns(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string, asOf time.Time, tasks []TaskForSigns) ([]TaskSigns, error) {
-	facts, err := ReadIssueTaskSignFacts(ctx, q, issue, tasks)
-	if err != nil {
-		return nil, err
-	}
-	return ReadIssueTaskSignModels(ctx, q, viewer, project, asOf, tasks, facts)
-}
-
 // ReadIssueTaskSignModels compares tasks against repository and project history using their check facts.
 func ReadIssueTaskSignModels(ctx context.Context, q store.Queryer, viewer model.Viewer, project string, asOf time.Time, tasks []TaskForSigns, facts TaskSignFacts) ([]TaskSigns, error) {
 	signs := make([]TaskSigns, len(tasks))
@@ -81,7 +72,6 @@ func ReadIssueTaskSignModels(ctx context.Context, q store.Queryer, viewer model.
 	var hasImplement bool
 	owners := make(map[delivery.PullRequestKey][]int)
 	for i, task := range tasks {
-		signs[i].SentBack = facts.SentBack(i)
 		firstHours[i] = firstImplementHours(asOf, facts.checks[i].first, task.Runs)
 		hasImplement = hasImplement || firstHours[i] > 0
 		for _, pull := range task.Pulls {
@@ -109,23 +99,14 @@ func ReadIssueTaskSignModels(ctx context.Context, q store.Queryer, viewer model.
 	for key := range owners {
 		pulls = append(pulls, key)
 	}
-	repos, numbers, visibleRepos, err := signPullsOf(ctx, q, viewer, pulls)
-	if err != nil || len(visibleRepos) == 0 {
-		return signs, err
-	}
-	rows, err := q.Query(ctx, largePullSignsSQL, repos, numbers, visibleRepos,
-		delivery.PullSizeHistory, minimumPullSizeSamples, largePullRatio)
+	large, err := readLargePullSigns(ctx, q, viewer, asOf, pulls)
 	if err != nil {
 		return signs, fmt.Errorf("read large pull requests: %w", err)
 	}
-	var large LargePullSign
-	if _, err := pgx.ForEachRow(rows, []any{&large.Repo, &large.Number, &large.Ratio}, func() error {
-		for _, i := range owners[delivery.PullRequestKey{Repo: large.Repo, Number: large.Number}] {
-			signs[i].LargePulls = append(signs[i].LargePulls, large)
+	for _, pull := range large {
+		for _, i := range owners[delivery.PullRequestKey{Repo: pull.Repo, Number: pull.Number}] {
+			signs[i].LargePulls = append(signs[i].LargePulls, pull)
 		}
-		return nil
-	}); err != nil {
-		return signs, fmt.Errorf("read large pull requests: %w", err)
 	}
 	return signs, nil
 }
@@ -145,27 +126,24 @@ func firstImplementHours(asOf time.Time, firstCheck *time.Time, runs []TaskSignR
 	return float64(elapsed) / float64(time.Hour.Microseconds())
 }
 
-func signPullsOf(ctx context.Context, q store.Queryer, viewer model.Viewer, pulls []delivery.PullRequestKey) (repos []string, numbers []int, visible []string, err error) {
+func readLargePullSigns(ctx context.Context, q store.Queryer, viewer model.Viewer, asOf time.Time, pulls []delivery.PullRequestKey) (signs []LargePullSign, err error) {
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i] = pull.Repo, pull.Number
+	}
 	all := access.SeesEveryRow(viewer)
+	statement := largePullSignsSQL
+	args := []any{repos, numbers, delivery.PullSizeHistory, minimumPullSizeSamples, largePullRatio, asOf.Add(-pullSizeHistoryAge), asOf}
+	if !all {
+		statement = visibleLargePullSignsSQL
+		args = append(args, access.VisibilityArgument(viewer))
+	}
 	read := func(q store.Queryer) error {
-		sights, err := PullRequestSights(ctx, q, viewer, pulls)
+		rows, err := q.Query(ctx, statement, args...)
 		if err != nil {
 			return err
 		}
-		for _, pull := range pulls {
-			if !sights[pull].Hidden {
-				repos, numbers = append(repos, pull.Repo), append(numbers, pull.Number)
-			}
-		}
-		if all || len(repos) == 0 {
-			visible = repos
-			return nil
-		}
-		rows, err := q.Query(ctx, visibleSignRepositoriesSQL, repos, access.VisibilityArgument(viewer))
-		if err != nil {
-			return err
-		}
-		visible, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		signs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[LargePullSign])
 		return err
 	}
 	if all {
@@ -173,29 +151,54 @@ func signPullsOf(ctx context.Context, q store.Queryer, viewer model.Viewer, pull
 	} else {
 		err = store.AsOwnerIn(ctx, q, store.OwnerFiltersTimelinePulls, read)
 	}
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("read pull request visibility for issue timeline: %w", err)
-	}
-	return repos, numbers, visible, nil
+	return signs, err
 }
 
-const signRepositoryProjects = `
-	select key from projects where default_repo = w.repo
-	union all
-	select project_key from issues where repo is not null and lower(repo) = w.repo and project_key is not null`
+var pullSignProjectSightSQL = `
+	, project_sight as materialized (
+		select p.key, p.default_repo,
+			` + access.ProjectClause("p.key", "$8") + ` as issue_visible,
+			(` + access.ViewerFlag("$8", "open") + ` and p.visibility is not distinct from 'public') as open_repository
+		from projects p
+	), hidden_repositories as materialized (
+		select w.repo from (select distinct repo from requested) w
+		cross join lateral (
+			select key from project_sight where default_repo = w.repo
+			union all
+			select project_key from issues where repo is not null and lower(repo) = w.repo and project_key is not null
+		) placement
+		left join project_sight p on p.key = placement.key
+		group by w.repo having not bool_or(coalesce(p.issue_visible or p.open_repository, true))
+	)`
 
-var visibleSignRepositoriesSQL = `
-	select w.repo from (select distinct unnest($1::text[]) as repo) w
-	where not exists (` + signRepositoryProjects + `)
-		or exists (select from (` + signRepositoryProjects + `) p
-			where not ` + access.HiddenProjectClause("p.key", "$2") + `)`
+var (
+	largePullSignsSQL        = largePullSignsStatement(false)
+	visibleLargePullSignsSQL = largePullSignsStatement(true)
+)
 
-var largePullSignsSQL = `
-	with wanted as materialized (
-		select * from unnest($1::text[], $2::integer[]) as k(repo, number) where repo = any($3::text[])
-	), sized as materialized (
-		select w.repo, w.number, recent.product, coalesce(h.pull_repository_id, 0) as repository_id
-		from wanted w
+const pullSizeMergeRange = `p.merged_at between $6::timestamptz and $7::timestamptz`
+
+func largePullSignsStatement(restricted bool) string {
+	history := delivery.PullSizeWindowSQL("s.repo", "s.repository_id", "$3", pullSizeMergeRange)
+	var projects, repositories, hiddenOpen, openSight string
+	if restricted {
+		projects = pullSignProjectSightSQL
+		repositories = ` and not exists (select from hidden_repositories r where r.repo = w.repo)`
+		hiddenOpen = `, hidden_open as materialized (` + sightkit.PullHeadsHiddenSQL("open_heads") + `)`
+		openSight = ` where not exists (select from hidden_open hidden where (hidden.repo, hidden.number) = (h.repo, h.number))`
+		history = `
+			with recent as materialized (` + delivery.PullSizeWindowSQL("s.repo", "s.repository_id", "", pullSizeMergeRange) + `),
+			hidden_recent as materialized (` + sightkit.PullHeadsHiddenSQL("recent") + `)
+			select p.* from recent p where not exists (select from hidden_recent hidden where (hidden.repo, hidden.number) = (p.repo, p.number))
+			order by p.merged_at desc, p.number desc limit (select $3::bigint)`
+	}
+	return `
+	with requested as materialized (
+		select * from unnest($1::text[], $2::integer[]) as k(repo, number)
+	)` + projects + `, open_heads as materialized (
+		select w.repo, w.number, recent.product, coalesce(h.pull_repository_id, 0) as repository_id,
+			h.issue_key, h.title, h.head_ref
+		from requested w
 		join lateral (
 			select * from pull_request_heads
 			where lower(repo) = w.repo and number = w.number
@@ -216,28 +219,118 @@ var largePullSignsSQL = `
 		where (select true from pull_request_heads merged
 			where merged.state = 'merged' and merged.pull_repository_id > 0 and merged.pull_request_id > 0
 				and merged.pull_repository_id = h.pull_repository_id and merged.pull_request_id = h.pull_request_id
-			limit 1) is not true
+			limit 1) is not true` + repositories + `
+	)` + hiddenOpen + `, sized as materialized (
+		select h.* from open_heads h` + openSight + `
 	), models as materialized (
 		select s.repo, s.repository_id, percentile_cont(0.5) within group (order by product) as median,
 			regr_slope(ln(hours), ln(product)) as slope
 		from (select distinct repo, repository_id from sized where product > 0) s
 		cross join lateral (
 			select (d.additions::double precision + d.deletions) * d.changed_files as product,
-				greatest(0.1, extract(epoch from d.merged_at - d.created_at) / 3600)::double precision as hours
-		from (` + delivery.PullSizeWindowSQL("s.repo", "s.repository_id", "$4") + `) d
+				greatest(0.1, extract(epoch from d.merged_at - d.pull_created_at) / 3600)::double precision as hours
+		from (` + history + `) d
 		) history
-		group by s.repo, s.repository_id having count(*) >= $5
+		group by s.repo, s.repository_id having count(*) >= $4
 	), ratios as (
 		select s.repo, s.number, m.slope * ln(case when s.product > 0 then s.product / m.median end) as log_ratio
 		from sized s join models m using (repo, repository_id) where s.product > 0 and m.slope > 0
 	)
 	select repo, number, exp(least(log_ratio, 700)) from ratios
-	where log_ratio >= ln($6::double precision) order by repo, number`
+	where log_ratio >= ln($5::double precision) order by repo, number`
+}
+
+type firstRunHistoryRow struct {
+	Issue, Task, Kind, Role, RoleType string
+	Started, Ended                    *time.Time
+	Finished                          bool
+	ID                                string
+	Inputs                            []string
+	Receipt                           *string
+}
+
+// WorkflowReportClockKey identifies a receipt of a run already admitted to timeline history.
+type WorkflowReportClockKey struct {
+	Issue, Run, Receipt string
+}
+
+// ReadWorkflowReportAcceptanceTimes reads the earliest visible acceptance of each matched receipt.
+func ReadWorkflowReportAcceptanceTimes(ctx context.Context, q store.Queryer, keys []WorkflowReportClockKey) (map[string]time.Time, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	issues, runs, receipts := make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys))
+	for i, key := range keys {
+		issues[i], runs[i], receipts[i] = key.Issue, key.Run, key.Receipt
+	}
+	var ids []int64
+	var matched []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerFindsTimelineReportEvents, func(owner store.Queryer) error {
+		rows, err := owner.Query(ctx, firstRunAcceptanceEventsSQL, issues, runs, receipts)
+		if err != nil {
+			return err
+		}
+		var id int64
+		var receipt string
+		_, err = pgx.ForEachRow(rows, []any{&id, &receipt}, func() error {
+			ids, matched = append(ids, id), append(matched, receipt)
+			return nil
+		})
+		return err
+	})
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, firstRunAcceptanceTimesSQL, ids, matched)
+	if err != nil {
+		return nil, err
+	}
+	accepted := make(map[string]time.Time, len(ids))
+	var date time.Time
+	var receipt string
+	_, err = pgx.ForEachRow(rows, []any{&receipt, &date}, func() error {
+		accepted[receipt] = date
+		return nil
+	})
+	return accepted, err
+}
+
+const firstRunAcceptanceEventsSQL = `
+	select found.id, w.receipt
+	from unnest($1::text[], $2::text[], $3::text[]) as w(issue, run, receipt)
+	cross join lateral (
+		select e.id from events e
+		where e.issue_key = w.issue and e.type = 'workflow.report.accepted'
+			and e.payload->>'receipt' = w.receipt and e.payload->>'run' = w.run
+		offset 0
+	) found`
+
+const firstRunAcceptanceTimesSQL = `
+	select w.receipt, min(visible.created_at)
+	from unnest($1::bigint[], $2::text[]) as w(id, receipt)
+	cross join lateral (
+		select e.created_at from events e where e.id = w.id limit 1
+	) visible
+	group by w.receipt`
 
 func firstRunLimit(ctx context.Context, q store.Queryer, viewer model.Viewer, project string, asOf time.Time) (*float64, error) {
 	rows, err := q.Query(ctx, firstRunHistorySQL, finishedTaskWindowArgs(ctx, viewer, project, asOf)...)
 	if err != nil {
 		return nil, fmt.Errorf("read first implement history: %w", err)
+	}
+	history, err := pgx.CollectRows(rows, pgx.RowToStructByPos[firstRunHistoryRow])
+	if err != nil {
+		return nil, fmt.Errorf("read first implement history: %w", err)
+	}
+	var receipts []WorkflowReportClockKey
+	for _, row := range history {
+		if row.Receipt != nil && row.Finished && workflowstore.StepPhase(row.Kind, row.Role, row.RoleType) == "implement" {
+			receipts = append(receipts, WorkflowReportClockKey{Issue: row.Issue, Run: row.ID, Receipt: *row.Receipt})
+		}
+	}
+	accepted, err := ReadWorkflowReportAcceptanceTimes(ctx, q, receipts)
+	if err != nil {
+		return nil, fmt.Errorf("read visible comparison receipt times: %w", err)
 	}
 	type comparison struct {
 		check taskChecks
@@ -251,38 +344,37 @@ func firstRunLimit(ctx context.Context, q store.Queryer, viewer model.Viewer, pr
 	tasks := make(map[[2]string]*comparison)
 	attempts := make(map[[2]string]*comparison)
 	var linked []linkedCheck
-	var issue, task, id, kind, role, roleType string
-	var finished bool
-	var start, end *time.Time
-	var inputs []string
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &task, &kind, &role, &roleType, &start, &end, &finished, &id, &inputs}, func() error {
+	for _, row := range history {
 		var sample *comparison
-		if finished {
-			key := [2]string{issue, task}
+		if row.Finished {
+			key := [2]string{row.Issue, row.Task}
 			sample = tasks[key]
 			if sample == nil {
 				sample = &comparison{}
 				tasks[key] = sample
 			}
-			if id != "" {
-				attempts[[2]string{issue, id}] = sample
+			if row.ID != "" {
+				attempts[[2]string{row.Issue, row.ID}] = sample
 			}
 		}
-		switch workflowstore.StepPhase(kind, role, roleType) {
+		switch workflowstore.StepPhase(row.Kind, row.Role, row.RoleType) {
 		case "implement":
-			if sample != nil && start != nil {
-				sample.runs = append(sample.runs, TaskSignRun{Role: "implement", StartedAt: start, EndedAt: end})
+			if sample != nil && row.Started != nil {
+				end := row.Ended
+				if row.Receipt != nil {
+					if date, exists := accepted[*row.Receipt]; exists {
+						end = &date
+					}
+				}
+				sample.runs = append(sample.runs, TaskSignRun{Role: "implement", StartedAt: row.Started, EndedAt: end})
 			}
 		case "test", "review":
-			if len(inputs) != 0 {
-				linked = append(linked, linkedCheck{issue, start, inputs})
+			if len(row.Inputs) != 0 {
+				linked = append(linked, linkedCheck{row.Issue, row.Started, row.Inputs})
 			} else if sample != nil {
-				sample.check.noteStart(start)
+				sample.check.noteStart(row.Started)
 			}
 		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read first implement history: %w", err)
 	}
 	for _, check := range linked {
 		for _, input := range check.inputs {
@@ -334,7 +426,7 @@ var firstRunHistorySQL = finishedTaskWindowSQL + `, selected_attempts as materia
 		where not exists (select from selected_attempts work where (work.issue, work.id) = (w.issue, linked.attempt))
 	)
 		select c.issue, c.task, coalesce(p.kind, ''), coalesce(p.role, ''), coalesce(p.role_type, ''),
-			p.started, p.ended, true, p.id, array[]::text[]
+			p.started, p.ended, true, p.id, array[]::text[], null::text
 		from selected c
 		cross join lateral (
 			select o.id, n.attributes->>'kind' as kind, n.attributes->>'role' as role, n.attributes->>'type' as role_type,
@@ -347,19 +439,14 @@ var firstRunHistorySQL = finishedTaskWindowSQL + `, selected_attempts as materia
 		union all
 		select k.issue, c.task, c.kind, c.role, c.role_type, c.started, c.ended, k.finished, k.id::text,
 			array(select link.input_attempt::text from workflow_task_attempt_inputs link
-				where link.issue_key = k.issue and link.attempt = k.id and link.attests)
+				where link.issue_key = k.issue and link.attempt = k.id and link.attests), c.receipt
 		from native_keys k
 		cross join lateral (
 			select a.task_id as task, l.kind, coalesce(a.task->>'role', '') as role,
 				coalesce(nullif(a.task->'launch_role_types'->>(l.launch::text), ''), a.task->>'type', '') as role_type,
-				a.started_at as started, coalesce(accepted.at, l.ended_at) as ended
+				a.started_at as started, l.ended_at as ended, r.id::text as receipt
 			from workflow_task_attempts a
 			` + finishedTaskNativeLaunch + `
-			left join lateral (
-				select min(e.created_at) as at from events e
-				where r.id is not null and e.issue_key = a.issue_key and e.type = 'workflow.report.accepted'
-					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
-			) accepted on true
 			where (a.issue_key, a.id) = (k.issue, k.id) and split_part(a.issue_key, '-', 1) = $1
 				and ` + finishedTaskNativeSight + `
 				and exists (select from workflow_task_slots s

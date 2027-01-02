@@ -197,6 +197,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return
 	}
+	ctx = r.github.TrackMissingInstallations(ctx)
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
