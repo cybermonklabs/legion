@@ -41,7 +41,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
-			"How far this replica's clock and the store's were apart in the last minute pass"),
+			"How far this replica's clock and the one of a store were apart at most in the last minute pass"),
 		groupStores: registry.NewFloatGauge("envoy_role_service_group_stores_differ",
 			"1 while the two stores of the groups' records do not hold the same good record of each group, or nobody serves a group"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",

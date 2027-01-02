@@ -1,6 +1,7 @@
 package rolestore
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -37,6 +38,14 @@ type groupStore struct {
 	open   func(ctx context.Context) (*Bucket, error)
 	bucket atomic.Pointer[Bucket]
 	gone   atomic.Bool
+
+	decoded sync.Map
+}
+
+type decodedGroup struct {
+	text  []byte
+	group roles.Group
+	err   error
 }
 
 type storedGroup struct {
@@ -271,6 +280,15 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
+func (s *groupStore) decode(key string, text []byte) (roles.Group, error) {
+	if last, known := s.decoded.Load(key); known && bytes.Equal(last.(decodedGroup).text, text) {
+		return last.(decodedGroup).group, last.(decodedGroup).err
+	}
+	group, err := roles.DecodeGroup(key, text)
+	s.decoded.Store(key, decodedGroup{text, group, err})
+	return group, err
+}
+
 // record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
 func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
 	var newest, readAt, refusedAt uint64
@@ -280,7 +298,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, fin
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
 		last, newest, err = bucket.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool {
 			finds()
-			group, err := roles.DecodeGroup(key, e.Value)
+			group, err := s.decode(key, e.Value)
 			later := errors.Is(err, roles.ErrNewerGroup)
 			switch {
 			case later:
@@ -301,7 +319,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, fin
 		return fmt.Errorf("%w: %w", why, refused)
 	}
 	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Read: read}, newest: newest, silent: err != nil && !errors.Is(err, bus.ErrNoGoodValue)}
-	group, undecoded := roles.DecodeGroup(key, last.Value)
+	group, undecoded := s.decode(key, last.Value)
 	switch {
 	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
 		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup

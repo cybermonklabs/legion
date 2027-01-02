@@ -25,7 +25,9 @@ go_library(
         "receipt.go",
         "records.go",
         "send.go",
+        "sight.go",
         "signals.go",
+        "stands.go",
         "stores.go",
         "tidy.go",
     ],
@@ -54,6 +56,7 @@ go_test(
     srcs = [
         "act_test.go",
         "claim_test.go",
+        "cutoff_test.go",
         "end_test.go",
         "faults_test.go",
         "holders_test.go",

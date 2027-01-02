@@ -43,6 +43,12 @@ func (c *movingClock) Pass(d time.Duration) {
 	c.moves = append(c.moves, move{time.Now(), d})
 }
 
+func (c *movingClock) shifts(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moves = append(c.moves, move{by: d})
+}
+
 func (c *movingClock) on(stores roleservice.Stores) roleservice.Stores {
 	stores.Groups = movedGroups{stores.Groups, c}
 	stores.Presence = movedPresence{stores.Presence, c}
