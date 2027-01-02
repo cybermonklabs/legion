@@ -57,7 +57,7 @@ func TestTheNamesOfASetsSessionsAndSoTheirSlicesStayFixed(t *testing.T) {
 	for _, a := range Arrangements {
 		sets[a.Name] = a.Sets
 	}
-	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-15m-one-set": 1, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
+	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-15m-one-set": 1, "busiest-1h": 10, "before-return-4h": 10, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
 		t.Errorf("the arrangements have the sets %v, want %v", sets, want)
 	}
 }
@@ -71,6 +71,23 @@ func TestTheWindowAsOneSetIsTheTenSetsWindowWithItsOwnBars(t *testing.T) {
 	want.Name, want.Sets, want.ReadBar, want.JudgeQuiet, want.OldBlocks = "busiest-15m-one-set", 1, 0, true, true
 	if one, err := ArrangementOf(want.Name); err != nil || one != want {
 		t.Errorf("the window as one set is %+v, %v; want %+v", one, err, want)
+	}
+}
+
+func TestTheBusiestHourIsHeldToItsTimesAndTheHoursBeforeTheReturnSayWhyTheyAreNot(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		span time.Duration
+		bars Bars
+		free bool
+	}{{"busiest-1h", time.Hour, CopyBars, false}, {"before-return-4h", 4 * time.Hour, NoBars, true}} {
+		a, err := ArrangementOf(c.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.free {
+			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and a reason for no time bar: %v", c.name, a, c.span, c.bars, c.free)
+		}
 	}
 }
 
