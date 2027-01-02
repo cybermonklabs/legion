@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge bot now tells a pull request with no Dispatch issue why it left a staging, with a comment on the pull request. Before, the bot recorded the departure as told and posted nothing. The comment ends with a hidden line that names the staging, the pull request and its head. The bot reads the pull request's comments first and posts only when none holds that line, and it records the departure as told only after GitHub answers with the comment. The comment takes the land profile, `GITHUB_MERGE_BOT_LAND`, so a repository in stage mode now needs that profile too, and the boot refuses stage mode while the broker refuses it. The staging day route links the comment of such a departure by its URL.
+time: 2027-01-02T10:59:48Z
+custom:
+  Issue: INFRA-7964

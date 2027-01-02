@@ -103,7 +103,8 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
 	stagingReads := reads.ForStaging(slog.Default())
-	teller := apidelivery.NewMergeBotTeller(deps)
+	writes := mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles)
+	teller := apidelivery.NewMergeBotTeller(deps).WithPullRequestComments(writes.PullRequestComments())
 	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
@@ -119,7 +120,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        teller,
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
+		Writes:        writes,
 		Rules:         rules,
 	}
 	if worker != nil {

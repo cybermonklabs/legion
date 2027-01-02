@@ -442,11 +442,12 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 			boot.MergeBotModes = mergebot.Modes{stageRepo: mergebot.ModeStage, landRepo: mergebot.ModeLand}
 			var logged logtest.Buffer
 			_, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{stageRepo, landRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
-			switch {
-			case deniedOn == stageRepo && err != nil:
-				t.Fatalf("the land repository's start with %s denied on the stage repository alone answered %v; want it to start", brokertokens.GITHUB_MERGE_BOT_LAND, err)
-			case deniedOn == landRepo && (err == nil || !strings.Contains(err.Error(), landRepo+" in land mode needs "+brokertokens.GITHUB_MERGE_BOT_LAND) || strings.Contains(err.Error(), stageRepo)):
-				t.Fatalf("the start with %s denied on the land repository answered %v; want a refusal of the land repository alone", brokertokens.GITHUB_MERGE_BOT_LAND, err)
+			other, mode := landRepo, mergebot.ModeStage
+			if deniedOn == landRepo {
+				other, mode = stageRepo, mergebot.ModeLand
+			}
+			if err == nil || !strings.Contains(err.Error(), deniedOn+" in "+mode+" mode needs "+brokertokens.GITHUB_MERGE_BOT_LAND) || strings.Contains(err.Error(), other) {
+				t.Fatalf("the start with %s denied on %s answered %v; want a refusal of %s alone", brokertokens.GITHUB_MERGE_BOT_LAND, deniedOn, err, deniedOn)
 			}
 			lines := logtest.JSONLines(t, logged.String())
 			for _, repo := range []string{stageRepo, landRepo} {
@@ -578,7 +579,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		needed := []string{brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS,
 			brokertokens.GITHUB_MERGE_BOT_LAND, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, brokertokens.GITHUB_DISPATCH_CHECKS}
 		if mode == mergebot.ModeStage {
-			needed = needed[:2]
+			needed = needed[:3]
 		}
 		for _, refused := range brokertokens.Profiles {
 			t.Run(mode+"/"+refused, func(t *testing.T) {

@@ -23,7 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *core.Server }
+type MergeBotTeller struct {
+	s        *core.Server
+	comments MergeBotPullRequestComments
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -32,6 +35,9 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	if left.IssueKey == "" {
+		return t.tellPullRequest(ctx, left)
+	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
 		return t.tellUnderSchema(ctx, left)
 	})
@@ -49,15 +55,12 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	err = pool.InBackground(ctx, store.BackgroundStep{
 		Name: "merge-bot-tell", Subject: left.IssueKey,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if left.IssueKey == "" {
-				return nil
-			}
 			return issuekit.LockPatchOwners(ctx, tx, left.IssueKey)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			tx = docs.FenceTransactionSchema(ctx, tx)
-			quiet := left.IssueKey == ""
-			if !quiet && mergeBotForkNotice(left) {
+			var quiet bool
+			if mergeBotForkNotice(left) {
 				if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
 					return err
 				}

@@ -270,6 +270,7 @@ type stagingRig struct {
 	group     mergebot.Group
 	logs      bytes.Buffer
 	readiness mergebot.Input
+	comments  *pullRequestComments
 	// finish publishes the build service's result for a staging the rig's build tester sent;
 	// passedLanding sets it.
 	finish func(mergebot.Staging, *mergebot.FailedTargetsFile)
