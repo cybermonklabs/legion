@@ -1104,6 +1104,44 @@ test("on a phone Skip to the answer from the document's top slides the strip awa
   }
 });
 
+// SLOW(>=2s): six questions seeded, then a snoozed decision opened at 390 px with its document held
+test("at 390 px the head of a decision whose document still loads takes the focus at once", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
+  await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(INBOX);
+    await expect(inboxList(page)).toBeVisible();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
+    const row = inboxRow(page, seed.decisionAskId);
+    await expect(row).toBeVisible();
+    const documentRead = await holdFirstRequest(page, (url) => readsDocument(url, documentId), {
+      method: "GET",
+    });
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.decisionAskId);
+    const held = await documentRead.held;
+    const unsnooze = (await headControls(page)).getByRole("button", { name: /^Un-snooze / });
+    await unsnooze.focus({ timeout: 2_000 });
+    await expect(unsnooze, "Un-snooze takes the focus while the document loads").toBeFocused({
+      timeout: 1_000,
+    });
+    await expect(
+      inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`),
+      "the block drew before its document was read"
+    ).toHaveCount(0);
+    await held.continue();
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
 test("an option key's pick whose decision block draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async ({
   browser,
