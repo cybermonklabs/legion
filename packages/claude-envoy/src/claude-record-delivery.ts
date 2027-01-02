@@ -176,6 +176,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly knowsTakes?: boolean
   readonly starters?: CommandStarters
   readonly held?: HeldMessages
+  readonly completed?: (identity: HandledIdentity) => void
 }
 
 export interface ClaudeRecordRuntime {
@@ -524,6 +525,7 @@ export function createClaudeRecordRuntime(
     awaitRetry: outageWait,
     hold,
     starters: options.starters,
+    completed: options.completed,
   })
   const inWork = new Map<HandledIdentity, AbortController>()
   const recording = new Map<HandledIdentity, Promise<RecordedOutcome>>()

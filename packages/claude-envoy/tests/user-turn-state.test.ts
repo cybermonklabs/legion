@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { promiseFileStore } from "@legion/pi-shared/write-receipts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -178,4 +179,24 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a session that owes a write receipt keeps its kept promise through the sweep until the session itself is a month old", async () => {
+  const directory = commandState()
+  const live = userTurnStateFile(directory, "ses_live")
+  await userTurnState(live, { handled: [], commands: [], rows: [] }).handle("m1#1")
+  const store = promiseFileStore(join(directory, "turns"), () => undefined)
+  const promise = { sessionId: "ses_live", commentId: "m1", attempt: 1 }
+  await store.keep(promise)
+  const promised = join(directory, "turns", "ses_live.promised")
+  const longAgo = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
+  await utimes(promised, longAgo, longAgo)
+
+  await pruneStaleSessionTurns(directory)
+  expect(await store.load("ses_live")).toEqual([promise])
+
+  await utimes(live, longAgo, longAgo)
+  for (const name of await readdir(promised)) await utimes(join(promised, name), longAgo, longAgo)
+  await pruneStaleSessionTurns(directory)
+  expect(await readdir(join(directory, "turns"))).toEqual([])
 })

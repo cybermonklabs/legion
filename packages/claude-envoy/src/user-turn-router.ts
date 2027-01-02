@@ -71,6 +71,7 @@ import {
 } from "./recorded-user-turns"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
+import type { HostWriteReceipts } from "./write-receipts"
 
 export const COMMAND_WAITING_MS = 10_000
 
@@ -220,6 +221,7 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
+  readonly writeReceipts?: HostWriteReceipts | undefined
 }
 
 export interface UserTurnMod<Effort> {
@@ -431,10 +433,20 @@ export function createModUserTurnRouter<Effort>(
   }
 
   const writes = routerWrites(options.taken, state, warn)
+  const receipts = options.records === undefined ? options.writeReceipts : undefined
+  const receiptRows = (postIds?: readonly string[]): void => {
+    void receipts?.inTranscript(rowRecipient, postIds, (postId) =>
+      mod.holdsRow(rowRecipient, state.rowsOf(postId)),
+    )
+  }
+  void receipts?.ledger.serve(rowRecipient).then(() => receiptRows())
   const record = (row: string, messageId: string): void => {
     void writes.track(
       state.delivered(row, messageId).then(
-        () => writes.take({ sessionId: rowRecipient, messageId }),
+        () => {
+          receiptRows([messageId])
+          return writes.take({ sessionId: rowRecipient, messageId })
+        },
         (error: unknown) =>
           warn(
             `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
@@ -487,6 +499,7 @@ export function createModUserTurnRouter<Effort>(
       handle: state.handle,
       handled: state.handled,
       rendered,
+      writeReceipts: options.writeReceipts?.promises(rendered.delivery?.body),
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -841,6 +854,7 @@ export function createModUserTurnRouter<Effort>(
           forgetMessage(id)
           endWait(id)
         }
+        receiptRows()
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {

@@ -46,6 +46,7 @@ interface ShownDelivery {
   readonly accepted_at?: string;
   readonly reply_id?: string;
   readonly withdrawn_at?: string;
+  readonly write_receipt?: string;
 }
 
 const thread = (
@@ -339,6 +340,25 @@ test.each([
     ]);
   }
 );
+
+test("a direct post's take that the host resumes from Dispatch's read promises its write receipt where the attempt says pending", async () => {
+  const promises: unknown[] = [];
+  for (const receipt of [{ write_receipt: "pending" }, {}, { write_receipt: "written" }]) {
+    const { dispatch } = service(
+      () => postThread({ accepted_at: AT, ...receipt }),
+      refusing("ACCEPT_ALREADY_ACCEPTED")
+    );
+    const accepted = await acceptUnlessStopped({
+      ...acceptOptions(renderedPost, undefined),
+      resumesTake: async () => true,
+      dispatch,
+      warn: () => undefined,
+      writeReceipts: { promise: (promise) => promises.push(promise) },
+    });
+    expect(accepted).toMatchObject({ turn: { body: "Ship it?", messageId: MESSAGE } });
+  }
+  expect(promises).toEqual([{ sessionId: SESSION, commentId: MESSAGE, attempt: 1 }]);
+});
 
 test("a direct post's refused accept is read at its comment, and the read decides", async () => {
   for (const code of ["ACCEPT_FAILED", "ACCEPT_SUPERSEDED", "ACCEPT_ALREADY_ACCEPTED"]) {

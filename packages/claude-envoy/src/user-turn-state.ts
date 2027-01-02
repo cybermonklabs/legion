@@ -4,6 +4,7 @@ import { lazySchema } from "@legion/contracts/lazy-schema"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
+import { PROMISED_SUFFIX } from "@legion/pi-shared/write-receipts"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { readKeptFile, readKeptRows } from "./kept-file"
@@ -19,7 +20,12 @@ import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
 const TURNS_FILE_SUFFIX = ".json"
-const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
+const SESSION_ENTRY_SUFFIXES = [
+  TURNS_FILE_SUFFIX,
+  TAKEN_SUFFIX,
+  QUEUED_SUFFIX,
+  PROMISED_SUFFIX,
+] as const
 
 const HANDLED_ATTEMPTS_MAX = 1_000
 
