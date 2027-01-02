@@ -212,7 +212,7 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 					select {
 					case <-stop:
 						return
-					default:
+					case <-time.After(200 * time.Millisecond):
 					}
 					if *at >= len(keys) {
 						fmt.Printf("\nZZOUT of small issues in %s\n", project)
@@ -355,12 +355,13 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 		fmt.Printf("\nZZALONE %s took %.0f ms; the project's row was locked first at %.0f ms, in all %.0f ms; %d statements\n", what, ms(to.Sub(from)), ms(lockedFrom), ms(held), len(sent))
 		lock := 0
 		for _, one := range sent {
-			if strings.Contains(one.sql, "advisory") || strings.Contains(one.sql, "owner_lock") || strings.Contains(one.sql, "for no key update") || strings.Contains(one.sql, "for update") {
+			if strings.Contains(one.sql, "'exclusive'") || strings.Contains(one.sql, "pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock") || strings.Contains(one.sql, "from projects p where") || strings.Contains(one.sql, "delivery_rank_project_revisions") {
 				if lock++; lock <= 14 {
-					fmt.Printf("\nZZLOCK %s at %.0f ms, %.1f ms, pid %d | %s\n", what, ms(one.from.Sub(from)), ms(one.to.Sub(one.from)), one.pid, one.sql[:min(150, len(one.sql))])
+					fmt.Printf("\nZZLOCK %s at %.0f ms, %.1f ms, pid %d | %s\n", what, ms(one.from.Sub(from)), ms(one.to.Sub(one.from)), one.pid, one.sql[:min(330, len(one.sql))])
 				}
 			}
 		}
+		zzGroups(what, sent)
 		slowest := slices.Clone(sent)
 		slices.SortFunc(slowest, func(a, b *zzSent) int { return int(b.to.Sub(b.from) - a.to.Sub(a.from)) })
 		for _, one := range slowest[:min(8, len(slowest))] {
@@ -395,6 +396,49 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 	alone("PATCH reopen", patchRoute, "in_progress")
 	alone("state close", stateRoute, "done")
 	alone("state reopen", stateRoute, "in_progress")
+}
+
+// zzGroups prints what the connection with the most statements sent, by statement: how often, and how long in all.
+func zzGroups(what string, sent []*zzSent) {
+	byPid := map[uint32]int{}
+	for _, one := range sent {
+		byPid[one.pid]++
+	}
+	var busiest uint32
+	for pid, count := range byPid {
+		if count > byPid[busiest] {
+			busiest = pid
+		}
+	}
+	type group struct {
+		text  string
+		count int
+		took  time.Duration
+	}
+	groups := map[string]*group{}
+	var all group
+	for _, one := range sent {
+		if one.pid != busiest {
+			continue
+		}
+		text := one.sql[:min(140, len(one.sql))]
+		if groups[text] == nil {
+			groups[text] = &group{text: text}
+		}
+		groups[text].count++
+		groups[text].took += one.to.Sub(one.from)
+		all.count++
+		all.took += one.to.Sub(one.from)
+	}
+	fmt.Printf("\nZZPIDS %s: %d connections; the busiest sent %d of %d, %.0f ms in all\n", what, len(byPid), all.count, len(sent), ms(all.took))
+	list := make([]*group, 0, len(groups))
+	for _, one := range groups {
+		list = append(list, one)
+	}
+	slices.SortFunc(list, func(a, b *group) int { return int(b.took - a.took) })
+	for _, one := range list[:min(25, len(list))] {
+		fmt.Printf("\nZZGROUP %s %5d times %6.0f ms | %s\n", what, one.count, ms(one.took), one.text)
+	}
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
