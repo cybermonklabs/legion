@@ -19,8 +19,8 @@ daemon_url: http://127.0.0.1:13370
 # The daemon's operator token (the value its own operator_token_file holds), in a file only you can
 # read (chmod 0600); a group- or world-readable file is refused before anything is fetched.
 operator_token_file: ./operator-token
-# The Envoy listener and NATS the controller talks to, and the listener's bearer (the providers
-# Secret's ENVOY_TOKEN). envoy_token_file is optional for a loopback dev listener.
+# The Envoy listener and NATS the controller talks to, and the listener's bearer (what the daemon's
+# own envoy_token_file holds). envoy_token_file is optional for a loopback dev listener.
 envoy_url: http://envoy-listener.example:9020
 envoy_token_file: ./envoy-token
 nats_urls:
@@ -29,8 +29,8 @@ nats_urls:
 # without them the controller stays on the servers above, unless its own envoy.json names native ones.
 # native_nats_urls:
 #   - wss://nats.example.com:443
-# The NATS nkey user seed the controller's Envoy connection authenticates as (the providers
-# Secret's NATS_NKEY_SEED, the legion-pane user), in a file only you can read (chmod 0600): the
+# The NATS nkey user seed the controller's Envoy connection authenticates as (what the daemon's
+# own nats_nkey_seed_file holds, the legion-pane user), in a file only you can read (chmod 0600): the
 # controller's Oh My Pi reads it through NATS_NKEY_SEED_FILE. Optional; `legion controller start`
 # refuses a blank or unreadable file, one its group or others can read, or one holding no nkey user
 # seed, before it asks the daemon for anything.

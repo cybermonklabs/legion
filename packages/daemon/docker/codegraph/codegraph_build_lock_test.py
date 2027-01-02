@@ -942,7 +942,7 @@ class TheImagesCodegraph(unittest.TestCase):
                 s.error(f"codegraph init failed; stderr:\n{command.stderr()}")
 
     def test_takes_the_lock_that_its_caller_hands_over(self):
-        """gVisor, the runtime of an issue pod, lists no flock(2) lock in fdinfo, so the image's codegraph cannot read
+        """gVisor lists no flock(2) lock in fdinfo, so the image's codegraph cannot read
         there that its caller holds the lock. pi-codegraph names the descriptor that holds it in CODEGRAPH_BUILD_LOCK_FD
         as FD:DEVICE:INODE. The build runs at once under that lock only when the descriptor has that device and inode,
         is of the file at the lock path and its own open file description holds the lock; the CLI does not get the

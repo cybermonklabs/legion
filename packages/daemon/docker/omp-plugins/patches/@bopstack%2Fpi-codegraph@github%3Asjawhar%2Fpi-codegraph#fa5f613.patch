@@ -232,7 +232,7 @@ index 0000000000000000000000000000000000000000..2de3f51b8072173d34fe9a5396447831
 +import { rm } from "node:fs/promises";
 +
 +export const LEGION_CODEGRAPH_RULE =
-+	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
++	"Where Legion's launcher runs the session, only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 +
 +export const MAINTENANCE_ACTIONS = new Set(["init", "index", "sync", "unlock"]);
 +
