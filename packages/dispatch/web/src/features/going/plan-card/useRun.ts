@@ -47,9 +47,7 @@ import {
 } from "./run-api";
 import { CONVERSATION_READS, runQuery } from "./run-reads";
 import {
-  choicesKeptAcrossReloads,
   keepChoices,
-  keepChoicesAcrossReloads,
   keptChoices,
   stopChangeRun,
   subscribeKeptRuns,
@@ -629,17 +627,10 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const capability = useQuery({ ...goingCapabilityQuery(), enabled: queued });
   const waitsForChanges = queued && capability.data?.can_change === false;
   const stored = useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
-  const choices = useMemo(
-    () => choicesOn(stored ?? choicesKeptAcrossReloads(login, id, plan), plan),
-    [id, login, stored, plan]
-  );
+  const choices = useMemo(() => choicesOn(stored, plan), [stored, plan]);
   useEffect(() => {
     if (id !== undefined && choices !== undefined) keepChoices(id, choices);
   }, [choices, id]);
-  const waiting = plan?.state === "waiting";
-  useEffect(() => {
-    if (id !== undefined && waiting) keepChoicesAcrossReloads(login, id, choices);
-  }, [choices, id, login, waiting]);
   const fits = choices !== undefined && plan !== undefined && choicesFit(choices, plan);
   const ticks = fits ? choices.ticks : NO_TICKS;
   const edits = fits ? choices.edits : NO_EDITS;
