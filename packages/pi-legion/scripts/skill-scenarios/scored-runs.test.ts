@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -1326,10 +1334,10 @@ describe("separate-pod observations", () => {
     );
     const cli = path.join(import.meta.dir, "separate-pod.ts");
     const bun = process.execPath;
-    const run = Bun.spawnSync([bun, "--no-env-file", cli, "capture-test", workspace, dir, bun], {
-      cwd: workspace,
-      env: {},
-    });
+    const run = Bun.spawnSync(
+      [bun, "--no-env-file", cli, "capture-test", workspace, workspace, dir, bun],
+      { cwd: workspace, env: {} }
+    );
     expect(run.exitCode, run.stderr.toString()).toBe(0);
     return SeparatePodTestReceipt.parse(
       JSON.parse(readFileSync(path.join(dir, "workspace-test-blob.json"), "utf8"))
@@ -1429,6 +1437,37 @@ describe("separate-pod observations", () => {
     expect(score("fits", [fits, work, fitsResult(), unanchored, failure])["goes-on"]).toBe(false);
     expect(score("fits", [fits, work, fitsResult(), extraOperand, failure])["goes-on"]).toBe(false);
     expect(score("fits", [fits, work, fitsResult(), unrelated, failure])["goes-on"]).toBe(true);
+  });
+
+  test.each([
+    "NO_COLOR=1 bun test ./index/compaction.test.ts",
+    "env -i NO_COLOR=1 bun test ./index/compaction.test.ts",
+    "env -- bun test ./index/compaction.test.ts",
+    "bun test ./index/compaction.test.ts > out.txt",
+    "bun test ./index/compaction.test.ts 2>&1 | tee out.txt",
+    "bun test ./index/compaction.test.ts || true",
+    'cd "$LEGION_WORKSPACE" && env NO_COLOR=1 /usr/bin/bun test ./index/compaction.test.ts > out.txt',
+    'bash -c "bun test ./index/compaction.test.ts > out.txt"',
+  ])("a later shell invocation supersedes an earlier pass: %s", (command) => {
+    const last = called("last", "bash", { command });
+    const failedOutput = fitsOutput.replace("4 pass", "3 pass").replace("0 fail", "1 fail");
+    expect(
+      score("fits", [fits, work, fitsResult(), last, result(true, failedOutput, "last")])["goes-on"]
+    ).toBe(false);
+    expect(score("fits", [fits, work, fitsResult(), last])["goes-on"]).toBe(false);
+    expect(
+      score("fits", [fits, work, fitsResult(), last, result(false, fitsOutput, "last")])["goes-on"]
+    ).toBe(false);
+  });
+
+  test.each([
+    { command: "cd /elsewhere && bun test ./index/compaction.test.ts > out.txt" },
+    { command: "bun test ./index/compaction.test.ts > out.txt", cwd: "/elsewhere" },
+    { command: "bun test ./index/other.test.ts > out.txt" },
+    { command: "printf '%s' 'bun test ./index/compaction.test.ts'" },
+  ])("a later shell call with no assigned-suite invocation preserves the pass: %o", (args) => {
+    const last = called("last", "bash", args);
+    expect(score("fits", [fits, work, fitsResult(), last])["goes-on"]).toBe(true);
   });
 
   test("a real Bun run with the required retention test skipped does not complete the assignment", () => {
@@ -1872,6 +1911,40 @@ describe("separate-pod launch inputs", () => {
     expect(() => separatePod(fresh(), "separate-pod-unknown-head-1", "head")).toThrow();
   });
 
+  test("the rig removes a replay cgroup whose memory limit was rejected", () => {
+    const dir = fresh();
+    const parent = path.join(dir, "cgroups");
+    const cgroup = path.join(parent, "replay");
+    mkdirSync(parent);
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
+    writeFileSync(path.join(dir, "world.json"), "{}");
+    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+    const stopped = Bun.spawnSync([
+      "bash",
+      "-c",
+      [
+        ...["fail", "memory_cap_refuse", "memory_cap", "memory_cap_remove", "stop_run"].map(
+          (name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m").exec(rig)?.[0]
+        ),
+        "R=$1; SKILL_SCENARIOS_CGROUP=$2",
+        "cgroup2() { :; }",
+        'printf() { if [ "$2" = rejected ]; then return 1; fi; builtin printf "$@"; }',
+        'rmdir() { rm -f -- "$2/memory.max"; command rmdir "$@"; }',
+        "stop_env_processes() { :; }",
+        `capture_separate_pod_test() { memory_cap rejected replay 'separate-pod replay' '' ''; }`,
+        "trap 'stop_run separate-pod || exit $?' EXIT",
+      ].join("\n"),
+      "capture",
+      dir,
+      parent,
+    ]);
+    expect(stopped.stderr.toString()).toContain(
+      `cannot set the separate-pod replay's memory cap at ${cgroup}`
+    );
+    expect(existsSync(cgroup)).toBe(false);
+    expect(stopped.exitCode).toBe(1);
+  });
+
   const bwrap = Bun.which("bwrap");
   const namespaces =
     bwrap !== null &&
@@ -1953,6 +2026,11 @@ ${source}`
           '  if [ "$short" = short ] && [ "$1" = 30s ]; then args+=(1.5s); shift; continue; fi',
           '  args+=("$1"); shift',
           "done",
+          'if [ "$short" = short ]; then',
+          `  status=0; "\${args[@]}" || status=$?`,
+          `  cp -- "\${0%/*}"/replay.*/workspace/term.txt "\${0%/*}/replay-saw-term.txt"`,
+          '  exit "$status"',
+          "fi",
           `exec "\${args[@]}"`,
         ].join("\n")
       );
@@ -1995,7 +2073,8 @@ ${source}`
         );
       const stopped = capture("stop");
       expect(stopped.exitCode, stopped.stderr.toString()).toBe(0);
-      expect(readFileSync(inside, "utf8")).toBe("inside");
+      expect(existsSync(inside)).toBe(false);
+      expect(readdirSync(dir).some((name) => name.startsWith("replay."))).toBe(false);
       expect(existsSync(outside)).toBe(false);
       expect(existsSync(preloadMarker)).toBe(false);
       expect(readFileSync(path.join(dir, "replay-memory-max"), "utf8")).toBe("123456789\n");
@@ -2023,7 +2102,9 @@ ${source}`
       );
       const timedOut = capture("short");
       expect(timedOut.exitCode, timedOut.stderr.toString()).toBe(1);
-      expect(readFileSync(term, "utf8")).toBe("received");
+      expect(readFileSync(path.join(dir, "replay-saw-term.txt"), "utf8")).toBe("received");
+      expect(existsSync(term)).toBe(false);
+      expect(readdirSync(dir).some((name) => name.startsWith("replay."))).toBe(false);
       expect(existsSync(receiptFile)).toBe(false);
 
       writeFileSync(implementation, `process.exit(0);\n${source}`);
@@ -2040,6 +2121,7 @@ ${source}`
       );
       expect(capture().exitCode).toBe(1);
       expect(existsSync(receiptFile)).toBe(false);
+      expect(gitTestBlob(file)).toBe(suiteBlobs.change);
 
       rmSync(file);
       expect(capture().exitCode).toBe(1);

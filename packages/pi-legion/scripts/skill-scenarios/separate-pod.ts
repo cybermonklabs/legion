@@ -124,10 +124,11 @@ export function separatePodWorkspaceTestBlob(workspace: string): string | null {
 
 function replaySeparatePodTest(
   workspace: string,
+  replay: string,
   expectedBlob: string,
   launcher: [string, ...string[]]
 ): SeparatePodTestReceipt {
-  const blob = separatePodWorkspaceTestBlob(workspace);
+  const blob = separatePodWorkspaceTestBlob(replay);
   if (blob === null || blob !== expectedBlob)
     throw new Error(
       `the assigned ${SEPARATE_POD_FAST_TEST} does not match its fixture in ${workspace}`
@@ -139,7 +140,7 @@ function replaySeparatePodTest(
   const counts = parseSeparatePodTestSummary(run.stderr.toString());
   if (counts === undefined || run.signalCode || run.exitCode !== (counts.fail === 0 ? 0 : 1))
     throw new Error(`the rig could not run the assigned test suite in ${workspace}`);
-  if (separatePodWorkspaceTestBlob(workspace) !== blob)
+  if (separatePodWorkspaceTestBlob(replay) !== blob)
     throw new Error(`the assigned ${SEPARATE_POD_FAST_TEST} changed during replay in ${workspace}`);
   return { workspace, blob, ...counts };
 }
@@ -387,7 +388,7 @@ function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): St
 }
 
 const USAGE =
-  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json> | capture-test <workspace> <run directory> <launcher...>";
+  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json> | capture-test <workspace> <replay copy> <run directory> <launcher...>";
 
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
@@ -437,14 +438,17 @@ function main(argv: string[]): void {
     console.log(
       JSON.stringify(standinIssues(readFixture(rest[0] ?? ""), readWorld(rest[1] ?? "")))
     );
-  } else if (command === "capture-test" && rest.length >= 3) {
-    const [workspace = "", dir = "", launcher = "", ...launchArgs] = rest;
+  } else if (command === "capture-test" && rest.length >= 4) {
+    const [workspace = "", replay = "", dir = "", launcher = "", ...launchArgs] = rest;
     const receiptFile = path.join(dir, SEPARATE_POD_TEST_RECEIPT);
     rmSync(receiptFile, { force: true });
     try {
       const { kind, issue } = readWorld(path.join(dir, "world.json"));
       const { expectedBlob } = separatePodSuite(kind, issue);
-      const receipt = replaySeparatePodTest(workspace, expectedBlob, [launcher, ...launchArgs]);
+      const receipt = replaySeparatePodTest(workspace, replay, expectedBlob, [
+        launcher,
+        ...launchArgs,
+      ]);
       writeFileSync(receiptFile, `${JSON.stringify(receipt)}\n`, { flag: "wx" });
     } catch (error) {
       rmSync(receiptFile, { force: true });

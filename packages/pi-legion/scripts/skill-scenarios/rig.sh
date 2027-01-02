@@ -1394,7 +1394,8 @@ memory_cap() {
     if ! { printf '%s\n' "$limit" >"$owned_cgroup/memory.max" &&
       printf '0\n' >"$owned_cgroup/memory.swap.max" &&
       printf '1\n' >"$owned_cgroup/memory.oom.group"; }; then
-      memory_cap_refuse "$prefix" "$hint" "cannot set the $owner's memory cap at $owned_cgroup"
+      printf 'skill-scenarios: %s\n' "${prefix}cannot set the $owner's memory cap at $owned_cgroup$hint" >&2
+      return 1
     fi
     # shellcheck disable=SC2016 # the cap's bash expands these words
     cap=(bash -c 'if ! printf "%s\n" "$$" >"$1/cgroup.procs"; then printf "cannot join cgroup %s\n" "$1" >&2; exit 1; fi; shift; exec "$@"' - "$owned_cgroup")
@@ -1468,7 +1469,7 @@ launch() {
   fi
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
-  memory_cap "$memory_max" "${R##*/}" agent '' ''
+  memory_cap "$memory_max" "${R##*/}" agent '' '' || return
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
   launch_network "$P/home/.omp/profiles/$profile/agent/models.yml" "$evidence/logs/command.log"
@@ -1509,17 +1510,19 @@ capture_separate_pod_test() {
   bwrap=$(type -P bwrap) || fail "bwrap is not on PATH: the separate-pod replay needs a private view"
   bwrap=$(realpath -e -- "$bwrap") || fail "cannot resolve the separate-pod replay's bwrap"
   replay_bun=$(realpath -e -- "$bun_bin") || fail "cannot resolve the separate-pod replay's Bun"
-  memory_cap "${SKILL_SCENARIOS_MEMORY_MAX:-8G}" "${R##*/}-replay" 'separate-pod replay' '' ''
+  memory_cap "${SKILL_SCENARIOS_MEMORY_MAX:-8G}" "${R##*/}-replay" 'separate-pod replay' '' '' || return
+  replay_dir=$(mktemp -d -- "$R/replay.XXXXXXXX") || return
+  cp -a --reflink=auto -- "$workspace" "$replay_dir/workspace" || return
   system_view replay
   view_bind --ro-bind "$replay_bun" /opt/rig/bun
-  view_bind --bind "$workspace"
+  view_bind --bind "$replay_dir/workspace" "$workspace"
   pid_view
   view+=(--unshare-net --new-session --chdir "$workspace" --clearenv --setenv NO_COLOR 1
     --remount-ro /proc --remount-ro /dev --remount-ro /)
   [[ ! -v XDG_RUNTIME_DIR ]] || scope_env+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
   [[ ! -v DBUS_SESSION_BUS_ADDRESS ]] || scope_env+=("DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS")
   env -i PATH=/usr/bin:/bin "${scope_env[@]}" "$replay_bun" --config=/dev/null --no-env-file \
-    "$here/separate-pod.ts" capture-test "$workspace" "$R" \
+    "$here/separate-pod.ts" capture-test "$workspace" "$replay_dir/workspace" "$R" \
     "${cap[@]}" "$bwrap" "${view[@]}" -- /usr/bin/timeout --kill-after=1s 30s /opt/rig/bun
 }
 
@@ -1538,7 +1541,7 @@ stop_panes() {
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
-  local status=$? pid swept=0 cleanup_status=0
+  local status=$? pid swept=0 cleanup_status=0 replay_dir=''
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
   for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$github_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
@@ -1556,6 +1559,7 @@ stop_run() {
   if [ "${1:-}" = separate-pod ] && [ "$cleanup_status" = 0 ] && [ -f "$R/world.json" ]; then
     capture_separate_pod_test || cleanup_status=$?
     memory_cap_remove || cleanup_status=1
+    [ -z "$replay_dir" ] || rm -rf -- "$replay_dir" || cleanup_status=1
   fi
   return "$cleanup_status"
 }
@@ -2523,7 +2527,7 @@ cmd_judge_omp() {
     fi
     run_judge=judge_run_bwrap
     on_exit stop_judge
-    memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
+    memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation" || return
     (judge_profiles)
   fi
   P=$work/judge-profiles/$kind

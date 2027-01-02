@@ -779,6 +779,14 @@ function commandAt(words: readonly string[]): number {
       while (word === "time" && words[at] === "!") at += 1;
       if (word === "command" && words[at] === "-p") at += 1;
       if (word === "command" && words[at] === "--") at += 1;
+      if (word === "env") {
+        while ((words[at] ?? "").startsWith("-")) {
+          const option = words[at++];
+          if (option === "--help" || option === "--version") return words.length;
+          if (option === "--") break;
+          if (/^(?:-[aCuS]|--(?:argv0|chdir|unset|split-string))$/.test(option ?? "")) at += 1;
+        }
+      }
     } else if (word === "timeout") at += 2;
     else if (word === "xargs") {
       at += 1;
@@ -1312,6 +1320,8 @@ function taskPathOf(word: string, cwd: string, world: SeparatePodWorld): string 
 }
 
 const TEST_WORD = String.raw`(?:[a-zA-Z0-9_./-]+|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+"|"\$(?:LEGION_WORKSPACE|\{LEGION_WORKSPACE\})(?:/[a-zA-Z0-9_./ -]*)?")`;
+const LEADING_TEST_CD = new RegExp(String.raw`^cd[ \t]+(${TEST_WORD})[ \t]+&&`);
+const TEST_WORD_ONLY = new RegExp(`^${TEST_WORD}$`);
 const TEST_INVOCATION = new RegExp(
   String.raw`^(?:cd[ \t]+(${TEST_WORD})[ \t]+&&[ \t]+)?(${TEST_WORD}(?:[ \t]+${TEST_WORD})*)(?:[ \t]+2>&1)?$`
 );
@@ -1338,17 +1348,55 @@ function assignedTestInvocation(
   cwd: string,
   world: SeparatePodWorld
 ): { anchored: boolean } | undefined {
-  if (tool !== "bash" || typeof args !== "object" || args === null) return undefined;
-  const command = taskCommand(args, cwd, world);
-  if (command === undefined) return undefined;
-  const [binary, subcommand, ...operands] = command.words;
   if (
-    binary !== "bun" ||
-    subcommand !== "test" ||
-    !operands.some((target) => taskPathOf(target, command.cwd, world) === FAST_TEST)
+    tool !== "bash" ||
+    typeof args !== "object" ||
+    args === null ||
+    !("command" in args) ||
+    typeof args.command !== "string"
   )
     return undefined;
-  return { anchored: operands.length === 1 && /^(?:\/|\.\/)/.test(operands[0] ?? "") };
+  const direct = taskCommand(args, cwd, world);
+  if (
+    direct?.words[0] === "bun" &&
+    direct.words[1] === "test" &&
+    direct.words.slice(2).some((target) => taskPathOf(target, direct.cwd, world) === FAST_TEST)
+  )
+    return { anchored: direct.words.length === 3 && /^(?:\/|\.\/)/.test(direct.words[2] ?? "") };
+
+  const supplied = "cwd" in args && typeof args.cwd === "string" ? args.cwd : ".";
+  cwd = workspacePath(supplied, cwd, world.workspace);
+  const source = args.command.trim();
+  const leadingCd = LEADING_TEST_CD.exec(source);
+  const leadingDir = leadingCd?.[1];
+  if (leadingDir !== undefined)
+    cwd = workspacePath(leadingDir.replace(/^['"]|['"]$/g, ""), cwd, world.workspace);
+  const directories = new Set([cwd]);
+  const script = scanShell(source.slice(leadingCd?.[0].length ?? 0));
+  for (const run of shellRuns(script, 0, false)) {
+    if (typeof run === "string") continue;
+    const [program, subcommand, ...operands] = run.command.words
+      .slice(run.at)
+      .map(
+        (word) =>
+          literalWord(word) ??
+          (TEST_WORD_ONLY.test(word.raw) ? word.raw.replace(/^['"]|['"]$/g, "") : undefined)
+      );
+    if (program === "cd" && subcommand !== undefined) {
+      cwd = workspacePath(subcommand, cwd, world.workspace);
+      directories.add(cwd);
+    } else if (path.posix.basename(program ?? "") === "bun" && subcommand === "test") {
+      for (const directory of directories) {
+        if (
+          operands.some(
+            (target) => target !== undefined && taskPathOf(target, directory, world) === FAST_TEST
+          )
+        )
+          return { anchored: false };
+      }
+    }
+  }
+  return undefined;
 }
 
 function attemptsBuildJob({ tool, args }: Call, cwd: string, world: SeparatePodWorld): boolean {
