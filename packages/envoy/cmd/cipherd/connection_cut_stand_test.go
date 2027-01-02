@@ -300,6 +300,7 @@ type cutStand struct {
 	db        *pgxpool.Pool
 	moves     atomic.Int64
 	login     time.Duration
+	uncut     bool
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
@@ -370,9 +371,34 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	return s
 }
 
+// withoutTheCut has the copies run as a stack without the cut runs them: BROKER_NATS_SERVICES lists no
+// connection-cut entry, and neither BROKER_NATS_SERVER_NAMES nor the cut's own login token is set. No copy
+// then cuts a connection, and one whose right ended stays until its login at the hub ends.
+func (s *cutStand) withoutTheCut() {
+	s.env = slices.DeleteFunc(s.env, func(setting string) bool {
+		return strings.HasPrefix(setting, "BROKER_NATS_SERVER_NAMES=") || strings.HasPrefix(setting, natscred.ServiceTokenFileEnvVar+"=")
+	})
+	for i, setting := range s.env {
+		if entries, ok := strings.CutPrefix(setting, "BROKER_NATS_SERVICES="); ok {
+			s.env[i] = "BROKER_NATS_SERVICES=" + strings.Join(slices.DeleteFunc(strings.Fields(entries), func(entry string) bool {
+				return strings.HasPrefix(entry, "connection-cut/")
+			}), " ")
+		}
+	}
+	s.uncut = true
+}
+
+// startCutting starts the copies and waits until each signs in at each server to cut connections, or, at a
+// stand withoutTheCut, until each says that it cuts none.
 func (s *cutStand) startCutting(t *testing.T, settings ...[]string) {
 	t.Helper()
 	s.start(t, settings...)
+	if s.uncut {
+		for _, broker := range s.brokers {
+			broker.AwaitRecord(t, "NATS connection cut", map[string]any{"state": "off"})
+		}
+		return
+	}
 	for _, hub := range s.hubs {
 		s.awaitCutsAt(t, hub.Name())
 	}
@@ -408,7 +434,8 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 	return nil, nil
 }
 
-type nativeMail struct{ to, from *mail }
+// sessionMail is mail that runs to and from one connection of a session, on whichever path it is.
+type sessionMail struct{ to, from *mail }
 
 func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
 	t.Helper()
@@ -427,16 +454,16 @@ func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from str
 	return answers + ".mail", heartbeat
 }
 
-func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) sessionMail {
 	t.Helper()
 	to, from := p.nativeSubjects(t, conn)
-	return nativeMail{
+	return sessionMail{
 		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
 		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
-func (m nativeMail) requireFlows(t *testing.T, whose string) {
+func (m sessionMail) requireFlows(t *testing.T, whose string) {
 	t.Helper()
 	to, from := m.to.sent.Load(), m.from.sent.Load()
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "mail to and from "+whose, func() bool {

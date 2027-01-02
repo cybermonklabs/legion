@@ -1,21 +1,20 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useNavigate } from "react-router-dom";
-
-import { comeBackFromAnotherPage } from "../../__tests__/came-back";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
-import { issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
   ArtifactBlock,
   GraphReferences,
   IssueSteps,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { ApiError, api } from "../../api/client";
+import { issueStepsQuery } from "../../api/queries";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -509,9 +508,9 @@ test("Plan puts reused task IDs with the document that ran them", async () => {
     expect(planned.getByText("implementer").parentElement?.textContent).toContain("passed");
     expect(planned.getAllByText("passed", { exact: true })).toHaveLength(4);
 
-    const summary = screen.getByText("Other task runs", { exact: true });
-    await user.click(summary);
-    const history = within(summary.parentElement as HTMLElement);
+    const fold = screen.getByRole("button", { name: "Other task runs" });
+    await user.click(fold);
+    const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     const otherRuns = within(await history.findByRole("table", { name: "Steps of task t1" }));
     const foreign = within(otherRuns.getByRole("row", { name: /foreignAgent/ }));
     expect(foreign.getByText("Other plan v7", { exact: true })).toBeDefined();
@@ -620,12 +619,15 @@ test.each([
           },
         ],
       });
-      const summary = screen.getByText("Other task runs", { exact: true });
-      const history = within(summary.parentElement as HTMLElement);
+      const fold = screen.getByRole("button", { name: "Other task runs" });
+      const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
       const table = within(await history.findByRole("table", { name: "Steps of task t1" }));
       expect(table.getByRole("cell", { name: "historicalAgent" })).toBeDefined();
       expect(table.queryByRole("cell", { name: "boundAgent" })).toBeNull();
-      expect(card.querySelector("details")?.open).toBe(false);
+      expect(within(card).getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
       if (movesAway) {
         expect(landings).toHaveLength(beforeRead);
       } else {
@@ -898,9 +900,9 @@ test("the Other task runs empty state is scoped when Plan cards have run history
     renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
     await user.click(await screen.findByText("Steps and runs", { exact: true }));
     const history = await screen.findByRole("table", { name: "Steps of task t1" });
-    const summary = screen.getByText("Other task runs", { exact: true });
-    await user.click(summary);
-    const other = within(summary.closest("details") as HTMLElement);
+    const fold = screen.getByRole("button", { name: "Other task runs" });
+    await user.click(fold);
+    const other = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     expect(other.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
     expect(other.queryByRole("table")).toBeNull();
     expect(history.isConnected).toBe(true);

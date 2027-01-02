@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
+import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -174,6 +174,46 @@ const plan = {
   title: "Issue DEMO-1",
   variant: null,
 };
+const run = (id: string, task: string) => ({
+  agent: "",
+  answers: null,
+  attempt: 1,
+  end_commit: null,
+  ended_at: null,
+  experiment: null,
+  fix_check: null,
+  generation: 1,
+  id,
+  issue: "DEMO-1",
+  kind: "step",
+  model: "",
+  plan_document: null,
+  profile: null,
+  pull_request: null,
+  rating: null,
+  rating_reason: null,
+  repo: null,
+  report: null,
+  result: "",
+  returned_to: null,
+  role: "implementer",
+  session: "",
+  set_model: "",
+  start_commit: null,
+  started_at: at,
+  step: 1,
+  task,
+  type: "implementation",
+  variant: null,
+});
+const plannedTask = {
+  document: { artifact_id: "art-2", version: 1 },
+  needs: [],
+  planned: [{ name: "implementer", state: "running", step: 1 }],
+  task: "build",
+};
+const unsteppedTask = { document: null, needs: ["build"], task: "release" };
+const bareTask = { document: null, needs: null, task: "announce" };
 
 const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-1", issue),
@@ -203,6 +243,15 @@ const recording: CapturedRead[] = [
       body: `handoff ${version}`,
     })
   ),
+  capturedAnswer("/api/v1/issues/DEMO-1/steps", {
+    issue: "DEMO-1",
+    tasks: [
+      { ...plannedTask, steps: [run("run-1", "build"), run("run-2", "build")] },
+      { ...unsteppedTask, steps: [] },
+      { ...bareTask, steps: [] },
+      { document: null, needs: null, steps: [run("run-3", "docs")], task: "docs" },
+    ],
+  }),
   capturedAnswer("/api/v1/artifacts/art-1", spec),
   capturedAnswer("/api/v1/artifacts/art-1/text?blocks=true", {
     asks: [],
@@ -328,6 +377,16 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     ),
   ],
   [
+    "/api/v2/issues/DEMO-1/runs",
+    "/api/v1/issues/DEMO-1/steps",
+    {
+      issue: "DEMO-1",
+      tasks: [plannedTask, { ...unsteppedTask, planned: [] }, { ...bareTask, planned: [] }],
+      runs: [run("run-1", "build"), run("run-2", "build"), run("run-3", "docs")],
+      next: null,
+    },
+  ],
+  [
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v1/artifacts/art-1/text?blocks=true",
     { ...specV2, markdown: "# Spec\n", token, blocks },
@@ -358,6 +417,36 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   expect(server.lines().map(({ path, status, captured }) => ({ path, status, captured }))).toEqual(
     READS.flatMap((read) => read.slice(0, 2)).map((path) => ({ path, status: 200, captured: true }))
   );
+});
+
+test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+  const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
+  const blocks = capturedAnswer("/api/v1/schema/blocks", {
+    ...schema,
+    lens_kinds: [{ id: "map" }],
+    store_types: [{ name: "check" }],
+  });
+  const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
+  for (const [reads, held] of [
+    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
+    [[blocks], STAND_INS.limits],
+  ] as const) {
+    await using server = await standIn([...reads]);
+    const { status, body } = await server.get("/api/v2/schema");
+    expect({ status, body }).toEqual({
+      status: 200,
+      body: {
+        ...schema,
+        lens_kinds: [],
+        limits: {
+          ...held,
+          file_bytes: STAND_INS.fileBytes,
+          file_too_large: STAND_INS.fileTooLarge,
+        },
+      },
+    });
+    expect(answerErrors("GET /api/v2/schema", 200, body)).toEqual([]);
+  }
 });
 
 test("the block schema, the priorities and an issue's comments are answered at both addresses, each in its form", async () => {
@@ -617,6 +706,7 @@ const suggested = (accepted: boolean | null) => ({
   replies: [],
 });
 const issueRow = { ...counted, open_asks: 1 };
+const laterIssueRow = { ...issueRow, key: "DEMO-2" };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
 const openAsks = {
   as_of: at,
@@ -750,6 +840,30 @@ const GAPS: readonly {
       capturedAnswer("/api/v1/issues?q=nothing-matches-this", listed),
       capturedAnswer("/api/v1/issues?q=nothing-matches-this&limit=50", listed),
     ],
+  },
+  ...(
+    [
+      ["/api/v1/issues?limit=50", { ...listed, issues: [issueRow, laterIssueRow], total: 2 }],
+      ["/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 }],
+      ["/api/v1/issues?limit=1", [issueRow]],
+    ] as const
+  ).map(([path, more]) => ({
+    read: "/api/v2/issues?limit=1",
+    partial: [capturedAnswer(path, more)],
+    whole: [capturedAnswer(path, listed)],
+    answer: { items: [{ key: "DEMO-1" }], total: 1, limit: 1, next: null },
+  })),
+  {
+    read: "/api/v2/issues?limit=1&offset=1",
+    partial: [capturedAnswer("/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 })],
+    whole: [
+      capturedAnswer("/api/v1/issues?limit=50", {
+        ...listed,
+        issues: [issueRow, laterIssueRow],
+        total: 2,
+      }),
+    ],
+    answer: { items: [{ key: "DEMO-2" }], total: 2, offset: 1, next: null },
   },
   {
     read: "/api/v2/lens-kinds",
@@ -1018,10 +1132,14 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
   ]);
   const wanted: readonly (readonly [string, Json])[] = [
-    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1 }],
+    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1, next: null }],
     [
       "/api/v2/issues?ref=DEMO-1",
-      { items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }], total: 1 },
+      {
+        items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }],
+        total: 1,
+        next: null,
+      },
     ],
     ["/api/v2/events", { items: [{ seq: 1 }], total: null }],
     ["/api/v2/me", { person: "alice", session: "ses-run", admin: false }],
@@ -1339,6 +1457,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/handoffs?phase=implement&sort=-version`,
     `${issueAt}/handoffs?phase=implement&sort=-version&limit=1&include=body`,
     `${issueAt}/messages`,
+    `${issueAt}/runs`,
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",

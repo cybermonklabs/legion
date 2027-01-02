@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -390,6 +391,7 @@ func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
 		{"a second role token in another case", `{` + fields + `,"envelope":` + own + `,"Role_Token":"other"}`, true},
 		{"only an envelope in another case", `{` + fields + `,"Envelope":` + own + `}`, false},
 		{"a project that is no text", `{"project":7,"envelope":` + own + `}`, false},
+		{"a project that stands twice, and is no text at first", `{"project":7,` + fields + `,"envelope":` + own + `}`, false},
 		{"a hand-off cut short", `{"envelope":` + own + `,"project":`, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -408,6 +410,30 @@ func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
 			}
 		})
 	}
+	t.Run("every field that the listener writes", func(t *testing.T) {
+		t.Parallel()
+		var written listenerwire.LegionHandoff
+		value := reflect.ValueOf(&written).Elem()
+		for i := range value.NumField() {
+			name := value.Type().Field(i).Name
+			switch field := value.Field(i).Addr().Interface().(type) {
+			case *string:
+				*field = "the " + name
+			case *contracts.Envelope:
+				*field = contracts.Envelope{Topic: topic, DedupeKey: "own"}
+			default:
+				t.Fatalf("the hand-off's field %s is a %T: give it a value here", name, field)
+			}
+		}
+		data, err := json.Marshal(written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := bus.StoredMessage{Subject: listenerwire.LegionHandoffSubject(project, target), Sequence: 1, Data: data}
+		if read, err := readStoredHandoff(stored, 1, "own"); err != nil || !reflect.DeepEqual(read, written) {
+			t.Fatalf("the stored hand-off reads as %+v, %v, want what was written, %+v", read, err, written)
+		}
+	})
 }
 
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {

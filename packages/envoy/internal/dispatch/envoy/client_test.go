@@ -978,6 +978,7 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 		{status: http.StatusGatewayTimeout, body: `{"error":"upstream timed out"}`, unavailable: true, reason: "upstream timed out"},
 		{status: http.StatusServiceUnavailable, body: ``, unavailable: true, reason: "503"},
 		{status: http.StatusBadRequest, body: `{"error":"message is required"}`, reason: "message is required"},
+		{status: http.StatusForbidden, body: `{"error":"` + listenerwire.PublishDeniedPrefix + `: the bus denied the publish"}`, reason: listenerwire.PublishDeniedPrefix},
 	} {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)

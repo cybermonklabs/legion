@@ -493,7 +493,7 @@
       "text": [
         "dispatch ask was not called: 1 problem",
         "- artifact spec and anchor.artifact plan.md name two documents; name the document once",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --force, --no-force, --refusal, --refusal-file, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -510,7 +510,7 @@
       "text": [
         "dispatch ask was not called: 1 problem",
         "- dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact spec would be dropped: add --anchor-json '{\"artifact\":\"spec\",\"quote\":\"<exact text>\"}' to ask about a passage of it, or drop --artifact",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --force, --no-force, --refusal, --refusal-file, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -534,6 +534,40 @@
       "requests": [
         {
           "method": "POST",
+          "path": "/api/v2/issues/DSP-1/asks?dry_run=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "comparison": "<id>",
+            "options": [
+              {
+                "description": "Release three days late, after a migration review.",
+                "label": "Hold to Monday"
+              },
+              {
+                "description": "Release on time, with an unreviewed migration.",
+                "label": "Ship Friday"
+              }
+            ],
+            "question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?"
+          }
+        },
+        {
+          "method": "POST",
           "path": "/api/v2/issues/DSP-1/asks",
           "headers": {
             "Accept": "application/json",
@@ -552,6 +586,7 @@
                 "session_title": "Record the command surface"
               }
             },
+            "comparison": "<id>",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -1355,7 +1390,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/edits",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/edits",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1393,7 +1428,8 @@
       ],
       "outcome": "result",
       "text": [
-        "Applied 1 ops (version 1)"
+        "Applied 1 ops (version 1)",
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
       ]
     },
     {
@@ -2163,7 +2199,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/limit-set",
+          "path": "/api/v2/schema",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2313,6 +2349,52 @@
       "outcome": "result",
       "text": [
         "Posted message 01234567-0000-4000-8000-000000000001 (dispatch://DSP-1/message/01234567-0000-4000-8000-000000000001)"
+      ]
+    },
+    {
+      "tool": "dispatch_milestone",
+      "call": "valid",
+      "args": {
+        "action": "set",
+        "expected_at": "<time>",
+        "id": "first-eval",
+        "issue": "DSP-1",
+        "name": "First evaluation available"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v2/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "milestones": {
+              "first-eval": {
+                "expected_at": "<time>",
+                "name": "First evaluation available"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Created first-eval First evaluation available (order 0) · open · expected delivery 2030-04-05T12:00:00Z · estimate set by session-1 at 2026-01-02T03:04:05Z"
       ]
     },
     {
@@ -2785,7 +2867,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&to=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2805,7 +2887,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?from=dispatch://DSP-1",
+          "path": "/api/v2/references?from=dispatch://DSP-1&limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3015,7 +3097,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3733,7 +3815,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
+          "path": "/api/v2/issues/DSP-1/runs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3898,7 +3980,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to."
       ]
     },
     {

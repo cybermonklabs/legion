@@ -244,10 +244,17 @@ func (e undecidedTaskNoticeSend) Unwrap() error { return e.error }
 
 var errTaskNoticeHeldByAnotherSession = errors.New("another session holds the role")
 
+// sendPublication publishes first, or gives the answer an earlier attempt of the row got where the
+// worker lane has not recorded it yet (sentBefore). A task end asks the listener again all the
+// same: it settles only on an answer about the end now (keepTaskEnd), and the answer kept from
+// before can say the role's store keeps a copy that the store has ended since, unread, which would
+// finish the row with no session told. The listener answers a repeat under the same key from the
+// copy it holds, and answers that the key ended where that copy has ended, so the row goes on under
+// a key of its own.
 func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
 	target := first.TaskNoticeTarget
 	session := target.Session
-	if before, sent := r.sentBefore(ctx, row); sent && (session == "" || before.published.Holder == session) {
+	if before, sent := r.sentBefore(ctx, row); sent && (session == "" || before.published.Holder == session) && taskEndOutcomeOf(ctx) == nil {
 		return before.published, nil
 	}
 	if row.Kind == record.OutboxKindUpdateAsk {
@@ -298,8 +305,12 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
-		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
-			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "reason", ended.Reason)
+		next := "it is not sent again"
+		if taskEndOutcomeOf(ctx) != nil {
+			next = "the key is spent, and the task end stays queued for its next attempt under a key of its own"
+		}
+		r.logger().Warn("outbox message ended: it was kept for its role under its key and no session read it; "+next,
+			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "key", first.DedupeKey, "reason", ended.Reason)
 	}
 	if session != "" || row.TaskCheckFailure != nil {
 		return published, err
@@ -410,7 +421,7 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 		return record.FirstPublish{}, false, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
 	if kept != composed {
-		if err := validateFirstPublish(row.ID, kept); err != nil {
+		if err := validateFirstPublish(row, kept); err != nil {
 			return record.FirstPublish{}, false, err
 		}
 		return kept, false, nil
@@ -418,20 +429,69 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 	return kept, true, nil
 }
 
-func validateFirstPublish(row int64, first record.FirstPublish) error {
+// firstPublishUnreadable is a first publication saved on a row that the row cannot use: its
+// first_publish does not have the shape of a saved publication (record.OutboxRow.FirstPublishErr),
+// or it has no key or no message, or its payload is not JSON or, on a notice row, is not the row's
+// own notice (savedNotice). The outbox refuses such a row before anything is published (execute).
+// The row keeps it, so its next attempt meets it again until a person repairs or clears it, unless
+// the listener refused that attempt's publish, which drops it (noteRefusal).
+type firstPublishUnreadable struct{ error }
+
+func (e firstPublishUnreadable) Unwrap() error { return e.error }
+
+// validateFirstPublish refuses the first publication saved on outbox row row where the row cannot
+// use it (firstPublishUnreadable). Its diagnostic names the row and the field and holds no payload
+// bytes.
+func validateFirstPublish(row record.OutboxRow, first record.FirstPublish) error {
 	var field string
 	switch {
 	case first.DedupeKey == "":
 		field = "dedupe_key"
 	case first.Message == "":
 		field = "message"
+	case row.Kind == record.OutboxKindNotice:
+		// savedNotice's decode refuses a payload that is not JSON, as json.Valid does.
+		if err := savedNotice(row, first); err != nil {
+			field = "payload"
+		}
 	case !json.Valid([]byte(first.Payload)):
 		field = "payload"
 	}
 	if field != "" {
-		return fmt.Errorf("outbox row %d: saved first publication has missing or invalid %s", row, field)
+		return firstPublishUnreadable{fmt.Errorf("outbox row %d: saved first publication has missing or invalid %s", row.ID, field)}
 	}
 	return nil
+}
+
+// savedNotice refuses the payload of the first publication saved on notice row row where it is not
+// the row's own notice: JSON that does not decode as a notice, or decodes as a notice of no kind, as
+// null and an empty object do; a notice of another kind than the row's; or, on a task end, the end
+// of another task, whose task, generation, end, cancellation or mark is not the row's. Each attempt
+// publishes the saved bytes again (firstPublish), and the listener's answer to them settles the row,
+// so bytes that do not carry the row's notice would settle it with its notice never sent.
+func savedNotice(row record.OutboxRow, first record.FirstPublish) error {
+	var sent, queued record.Notice
+	if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
+		return fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)
+	}
+	if err := json.Unmarshal(row.Payload, &queued); err != nil {
+		return fmt.Errorf("read the notice outbox row %d holds: %w", row.ID, err)
+	}
+	switch {
+	case sent.Kind == "" || sent.Kind != queued.Kind:
+		return fmt.Errorf("outbox row %d holds a notice of kind %q and saved one of kind %q", row.ID, queued.Kind, sent.Kind)
+	case isTaskEnd(queued) && !sameTaskEnd(sent.TaskFinished, *queued.TaskFinished):
+		return fmt.Errorf("outbox row %d holds the end of task %s and saved another end", row.ID, queued.TaskFinished.Task)
+	}
+	return nil
+}
+
+// sameTaskEnd says whether sent names the task end queued names: the same task, generation, end,
+// cancellation and mark. Whether its close was freed is no part of the end.
+func sameTaskEnd(sent *record.NoticeTaskFinished, queued record.NoticeTaskFinished) bool {
+	return sent != nil && sent.Task == queued.Task && sent.Generation == queued.Generation && sent.Ended == queued.Ended &&
+		sent.Mark == queued.Mark && (sent.Cancellation == nil) == (queued.Cancellation == nil) &&
+		(sent.Cancellation == nil || *sent.Cancellation == *queued.Cancellation)
 }
 
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
@@ -549,6 +609,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			}
 			return
 		}
+		r.freeUndeliveredTaskFinishedClose(ctx, row, err)
 		if r.endsLeftover(ctx, row, err) {
 			return
 		}
@@ -1060,11 +1121,62 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 			}
 		}
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		retried, err := r.records.RetryLeasedOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		if err != nil || !retried {
+			return err
+		}
+		return r.markNoticeFailsForItself(ctx, tx, row, cause)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// markNoticeFailsForItself marks what a notice row sends at its next attempt (record's
+// MarkNoticeFailsForItself), in the commit that schedules its retry, where its attempt failed for
+// what it holds (noticeFailsForItself), so that the later notices to its architect no longer wait
+// for it while that stands (earlierNoticeFor). retryAt calls it only where that commit's retry took
+// the row: an attempt whose lease was lost or taken by another attempt, or whose row is gone,
+// scheduled no retry, and it writes no mark and no log line. The row holds one mark, of what it
+// sends next, and the first retry that marks a given state of the row logs it.
+func (r *outbox) markNoticeFailsForItself(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
+	if !noticeFailsForItself(row, cause) {
+		return nil
+	}
+	first, err := r.records.MarkNoticeFailsForItself(ctx, tx, row.ID)
+	if err != nil || !first {
+		return err
+	}
+	pg.OnCommit(ctx, func() {
+		r.logger().Warn(noticeFailsForItselfLine, "row", row.ID, "issue", row.Issue, "attempts", row.Attempts+1,
+			"error", storetext.FarSideError(cause.Error()))
+	})
+	return nil
+}
+
+const noticeFailsForItselfLine = "outbox notice fails for what it holds: it is retried on its own, " +
+	"and the later notices to its architect do not wait for it until it has something else to send"
+
+// noticeFailsForItself says whether a notice row's attempt failed for what the row sent, a failure
+// that a later notice to the same architect would not meet: a publish that something on the way to
+// the listener refused as too large, with no reason of the listener's (notify.ErrRequestTooLarge; a
+// refusal the listener gives a reason for is ErrMessageRefused, which ends the row, or frees the
+// close of a task end), or a first publication saved on the row that the row cannot use
+// (firstPublishUnreadable). The row is retried on its own, and the notices behind it skip it while
+// it would send the same thing again (markNoticeFailsForItself). A refused publish drops the saved
+// publication (noteRefusal), so the row's next attempt composes its notice again under a new key.
+// That attempt may go, after the notices that passed the row. Once it has saved what it composed,
+// the notices behind wait for the row again, until an attempt of it fails for what it holds once
+// more. A saved publication the row cannot use stays until a person repairs or clears it. A failure
+// that would meet every notice to the architect alike is no such failure: a holder that is gone or
+// does not answer, a listener or bus that does not answer, the wake pacing, a read that failed. A
+// notice behind such a failure keeps its place.
+func noticeFailsForItself(row record.OutboxRow, err error) bool {
+	if row.Kind != record.OutboxKindNotice || errors.Is(err, wait.ErrWaiting) {
+		return false
+	}
+	var unreadable firstPublishUnreadable
+	return errors.Is(err, notify.ErrRequestTooLarge) || errors.As(err, &unreadable)
 }
 
 func permanentRefusal(row record.OutboxRow, err error) bool {
@@ -1107,17 +1219,28 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	}
 }
 
+// messageRefused says whether a row's attempt failed for a refusal of the message itself, which no
+// later attempt can change, so the row ends. A notice that the way to its listener refused for its
+// length (notify.ErrRequestTooLarge) is no such refusal, also where the refusal is a refusal of the
+// message too: it is retried on its own (noticeFailsForItself), as a 413 with no reason of the
+// listener's is.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	if kind == record.OutboxKindReportReturn {
 		return errors.Is(err, notify.ErrRefused)
+	}
+	if kind == record.OutboxKindNotice && errors.Is(err, notify.ErrRequestTooLarge) {
+		return false
 	}
 	var refused notify.ErrMessageRefused
 	return (kind.WaitsForRole() || kind == record.OutboxKindAgentMessage) && errors.As(err, &refused)
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
+	if row.FirstPublishErr != nil {
+		return firstPublishUnreadable{fmt.Errorf("outbox row %d: %w", row.ID, row.FirstPublishErr)}
+	}
 	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage {
-		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
+		if err := validateFirstPublish(row, *row.FirstPublish); err != nil {
 			return err
 		}
 	}
@@ -1501,6 +1624,20 @@ type finishedWith struct {
 // errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
 // the outbox and queued no other, so the start runs again.
 var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
+
+// holdsWaitWord keeps the word of a wait that a run declared in the outbox while a stop of its claim holds: the run's wait
+// has ended, so nothing would queue that word again. It answers nil for a word that the wait no longer calls for. The word
+// of a wait on a person ends under the stop instead, and the read of the issue after the lift queues it again (keepStop).
+func (r *outbox) holdsWaitWord(ctx context.Context, issue string, payload record.SuperviseRequest, token claim.Token) error {
+	if payload.WaitID == "" || carriesPersonWait(payload) {
+		return nil
+	}
+	current, err := r.waitTimeCurrent(ctx, issue, token, payload.WaitID)
+	if err != nil || !current {
+		return err
+	}
+	return wait.Routine(wait.Errorf("the word that wait %s ended waits until the stop of %s is lifted", payload.WaitID, token))
+}
 
 // endsStopped ends the start of an architect that a stop of its claim ended.
 func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
@@ -2653,7 +2790,18 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	return nil, nil
 }
 
+// notice runs one attempt of a notice row. A task end is settled only on the proof its attempt
+// records (keepTaskEnd); every other notice settles as its delivery returns.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	if !isTaskEnd(payload) {
+		return r.deliverAndSettleNotice(ctx, row, payload)
+	}
+	outcome := &taskEndOutcome{}
+	err := r.deliverAndSettleNotice(withTaskEndOutcome(ctx, outcome), row, payload)
+	return r.keepTaskEnd(ctx, row, payload, outcome, err)
+}
+
+func (r *outbox) deliverAndSettleNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
 	}
@@ -2683,7 +2831,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
-		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
+		// The row is gone, or this attempt no longer holds its lease: what deleted the row took the
+		// end with it, and a row that stands keeps the end for the attempt that holds it or the next.
+		taskEndOutcomeOf(ctx).settle()
+		r.log.Info("outbox notice finished without publishing: the attempt no longer holds its row's lease, as the row is gone or another attempt took it",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return nil
 	}
 	if errors.Is(err, errGoalCheckEnded) {
@@ -2698,7 +2850,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {
-		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+		if taskEndSleeps(ctx, payload, taskEndSleep{cause: "it has no architect: " + err.Error(), level: slog.LevelWarn}) {
+			r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+		}
 		return nil
 	}
 	if err != nil {
@@ -2707,6 +2861,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.ownerRuns(tree.coming))
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
+	}
+	if sentTo, ok := taskEndSentTo(row, payload); ok && sentTo != architect {
+		return r.resendTaskEnd(ctx, row, payload, tree, sentTo)
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
@@ -2802,8 +2959,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+		if taskEndSleeps(ctx, payload, taskEndSleep{cause: "its architect stopped with its finished tree", architect: architect, level: slog.LevelInfo}) {
+			r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+		}
 		return nil
 	}
 	if payload.Kind == "carried-gate-opened" && architectEnded(tree, held.State) == "" {
@@ -2866,7 +3025,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	if payload.GoalCheck != nil {
-		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
+		link := tree.goalPlanWords
+		if link == "" {
+			link = r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
+		}
 		if link != "" {
 			var current *record.GoalCheck
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2903,6 +3065,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"row", row.ID, "issue", row.Issue)
 			return nil
 		}
+		composed.Topic = topic
+	}
+	if isTaskEnd(payload) {
 		composed.Topic = topic
 	}
 	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding, nil)
@@ -3983,6 +4148,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
 	}
+	if ended, err := r.retainedWaitWord(ctx, row, payload); ended || err != nil {
+		return err
+	}
 	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
 		return err
 	}
@@ -4127,7 +4295,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "start":
 		var stop int64
 		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if carriesPersonWait(payload) {
+			if payload.WaitID != "" {
 				return store.ClaimStopHolds(ctx, tx, token)
 			}
 			var err error
@@ -4138,6 +4306,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if stopped {
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
@@ -4329,9 +4500,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.queueStartWords(row, payload, token)
 		}
 		underStop := machine.Claim().StopHolds()
-		if underStop && carriesPersonWait(payload) {
+		if underStop && payload.WaitID != "" {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
 			return endsStopped(payload, token)
 		}
 		lifts := payload.Role == claim.RoleArchitect && underStop
@@ -4428,6 +4602,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
+			}
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
 			}
 			return endsStopped(payload, token)
 		}

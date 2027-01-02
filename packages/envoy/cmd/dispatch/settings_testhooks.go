@@ -35,41 +35,40 @@ import (
 func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
-	BlockIndexTestWake        bool
-	ApplicationName           *string
-	ExtraLeaseCaller          string
-	MigrateTestRetryBudget    time.Duration
-	DeliveryShortHolds        bool
-	IntakeTakeDeadline        clock.Deadline
-	CIRepairPassLimit         time.Duration
-	DeliveryStandbyReports    bool
-	CIOverdueAfter            time.Duration
-	SafeDeleteHooks           *safedeletehooks.Switches
-	CoverageStatementTimeout  time.Duration
-	OIDCGiveUp                clock.Deadline
-	BrokerTokenGiveUp         clock.Deadline
-	CreateStaged              bool
-	DeliveryCommit            string
-	GoingFrozenSearch         *core.GoingFrozenSearch
-	RoomFaults                roombus.FaultSettings
-	EmbedderOff               bool
-	PoolBudget                int
-	PoolIdle                  time.Duration
-	MigrateWaitOnce           bool
-	SearchIndexBackground     bool
-	ReconcileAtStart          bool
-	CIReconcileAtStart        bool
-	ArchitectureImportAtStart bool
-	MergeBotFast              bool
-	SearchFillShortHold       bool
-	ListenerRosterUncached    bool
-	IndexBuildJobOff          bool
-	OpenAPIOnFirstRequest     bool
-	RoomOutageRenewalPeriod   time.Duration
-	LargeTableBytes           int64
-	SmallIndexBuildBudget     time.Duration
-	ExtraMigrations           string
-	RetiredIndexes            []string
+	BlockIndexTestWake       bool
+	ApplicationName          *string
+	ExtraLeaseCaller         string
+	MigrateTestRetryBudget   time.Duration
+	DeliveryShortHolds       bool
+	IntakeTakeDeadline       clock.Deadline
+	CIRepairPassLimit        time.Duration
+	DeliveryStandbyReports   bool
+	CIOverdueAfter           time.Duration
+	SafeDeleteHooks          *safedeletehooks.Switches
+	CoverageStatementTimeout time.Duration
+	OIDCGiveUp               clock.Deadline
+	BrokerTokenGiveUp        clock.Deadline
+	CreateStaged             bool
+	DeliveryCommit           string
+	GoingFrozenSearch        *core.GoingFrozenSearch
+	RoomFaults               roombus.FaultSettings
+	EmbedderOff              bool
+	PoolBudget               int
+	PoolIdle                 time.Duration
+	MigrateWaitOnce          bool
+	SearchIndexBackground    bool
+	ReconcileAtStart         bool
+	CIReconcileAtStart       bool
+	MergeBotFast             bool
+	SearchFillShortHold      bool
+	ListenerRosterUncached   bool
+	IndexBuildJobOff         bool
+	OpenAPIOnFirstRequest    bool
+	RoomOutageRenewalPeriod  time.Duration
+	LargeTableBytes          int64
+	SmallIndexBuildBudget    time.Duration
+	ExtraMigrations          string
+	RetiredIndexes           []string
 }
 
 var testSettingRows = []setting{
@@ -136,8 +135,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process."},
 	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
-	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
-		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
+	{Name: "DISPATCH_TEST_TABLE_COPY_INTERVAL", Default: "`30s`", Required: "no",
+		Description: "Every wait of a job that copies an old table into a new one in a test process: before its first step, after a step that met a lock, failed or found a difference, and between two looks at the open transactions, instead of the 30 seconds, 2 seconds, 1 minute, 1 hour and 5 seconds that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
 	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
@@ -305,6 +304,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
+		{"DISPATCH_TEST_TABLE_COPY_INTERVAL", &boot.TableCopyInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
@@ -480,7 +480,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},

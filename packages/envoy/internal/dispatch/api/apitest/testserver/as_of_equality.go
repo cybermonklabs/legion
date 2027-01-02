@@ -80,7 +80,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfSessionWrite(t, handler, http.MethodPut, "/api/v2/issues/"+w.child+"/claim", map[string]any{})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
 	}, "alice")
@@ -252,12 +252,12 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
 	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written after the cut.\n")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 		"summary": "The handbook after the cut",
 	}, "alice")
@@ -628,7 +628,7 @@ func (w *AsOfWorld) ResolvedAnswerShown(read apitest.AsOfRead, answer apitest.As
 }
 
 type AsOfComparison struct {
-	Route   string
+	Route   core.ApiRouteForTest
 	Cut     asof.Cut
 	World   *AsOfWorld
 	Window  func(cut asof.Cut, then, asOf any) []string
@@ -667,7 +667,7 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.Cut))
 	}
 	absent := apitest.AbsentPointers(asOf.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := ValidAbsent(c.Route, DeclaredAbsent(c.Route), absent); err != nil {
+	if err := ValidAbsent(c.Route.Method+" "+c.Route.Pattern, c.Route.AbsentFields, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := apitest.DecodeAsOfBody(then.Body)

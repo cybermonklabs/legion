@@ -1,0 +1,5 @@
+kind: Added
+body: '**The NATS auth service admits the wake-advisories subscriber, which watches how long the wake readers leave a wake unread.** A `wake-advisories/-/*` entry of BROKER_NATS_SERVICES signs it in with a grant that makes only the twelve consumers of its pool (`natsgrant.WakeAdvisoriesPool`), each on the create subject that names its one wake filter, answers their flow control, and hears its own inbox (`natslayout.WakeAdvisoriesInbox()`, `_INBOX.notifications.wake-advisories`) and, for each reader that BROKER_NATS_WAKE_READERS names, the reader''s acknowledgements and its MSG_TERMINATED and MAX_DELIVERIES advisories. cipherd refuses BROKER_NATS_WAKE_READERS when it names a consumer that is no wake reader of a project of BROKER_NATS_LEGION_PROJECTS and not the session watch''s reader, or names one twice, and refuses the entry while the variable is unset or empty. The account layout carries the two advisories of the notification stream''s consumers from JETSTREAM to CLIENTS, where it places the subscriber.'
+time: 2027-01-01T15:23:39.000000Z
+custom:
+  Issue: INFRA-9380

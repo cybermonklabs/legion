@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "../../api/types";
+import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "@legion/contracts";
 import { compiledBlockSchema } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 

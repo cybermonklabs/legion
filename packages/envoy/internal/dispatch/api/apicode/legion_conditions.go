@@ -14,6 +14,10 @@ var (
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
 	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
+
+	// TaskHandbackCensusDiffers is a hand back of a task that is closed or held by another
+	// attempt, or whose launches or binding differ from the one unstarted launch it names.
+	TaskHandbackCensusDiffers = Condition{"task closed, held by another attempt, or its launches or binding differ from the hand back"}
 )
 
 // The conditions of the plan version an issue's workflow selected, which a close, a check read and
@@ -106,8 +110,11 @@ var (
 	StepInputInvalid       = Condition{"step input invalid"}
 	StepOfAnotherIssue     = Condition{"step of another issue"}
 	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// DesignGateWriterNotTheDaemon is the documents of a design gate written by any caller but the
+	// Legion daemon of the issue's project.
+	DesignGateWriterNotTheDaemon = Condition{"design gates written by another than the project's daemon"}
+	PlanInputInvalid             = Condition{"plan input invalid"}
+	PlanOfAnotherIssue           = Condition{"plan of another issue"}
 )
 
 var (

@@ -27,9 +27,10 @@ const (
 const loadWait = 45 * time.Second
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
-// divisor. The Go heap grows to about twice what is live before a collection, and the caches need
-// room beside it.
-const OpenDocumentsShare = 4
+// divisor. The Go heap grows to as much as twice what is live before a collection, and the caches
+// need room beside it. The runs that measured a third cover a process with 24 GiB that holds up to
+// about 4 GiB beside its documents.
+const OpenDocumentsShare = 3
 
 // OpenDocumentsUnknownMemory is the limit on open documents where no memory limit is known.
 const OpenDocumentsUnknownMemory = 1 << 30

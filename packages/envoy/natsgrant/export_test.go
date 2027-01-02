@@ -3,6 +3,10 @@ package natsgrant
 // HeldEntryStream is heldEntryStream, the stream an entry of the held operator's grant names.
 var HeldEntryStream = heldEntryStream
 
+// OverlapsFlowControlForm is overlapsFlowControlForm, whether a grant that allows a subject could answer the flow
+// control of the retired store.
+var OverlapsFlowControlForm = overlapsFlowControlForm
+
 // OperatorHeldShared is operatorHeldShared, the held entries that name no stream.
 func OperatorHeldShared() []string {
 	return operatorHeldShared()
