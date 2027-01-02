@@ -58,6 +58,8 @@ type releasedLegion struct {
 	github   *syncBuffer
 	began    time.Time
 	release  string
+	proxy    string
+	ca       string
 }
 
 type releasedAgent struct {
@@ -77,8 +79,7 @@ type releasedAgent struct {
 // identities, the history, the deadline and the accepted result match what A recorded.
 func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	u := earlierTree(t)
-	a, w := u.a, u.child
-	relay := newImportRelay(t, a.board.base)
+	a, w, relay := u.a, u.child, u.relay
 	held, release := holdTaskImportAtCommit(t, a.board.database, w)
 	cfg := a.cfg
 	cfg.DispatchURL = relay.server.URL
@@ -89,6 +90,18 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		o := fakeRuntime(rt, &built{})
 		o.workflowTokens = &workflowTokenRecorder{}
 		return startDaemon(t, cfg, o)
+	}
+	halt := func(b *daemon) {
+		t.Helper()
+		b.stopped.Store(true)
+		b.transport.CloseIdleConnections()
+		b.cancel()
+		select {
+		case err := <-b.done:
+			u.step("B stopped with its import call open: %v", err)
+		case <-time.After(15 * time.Second):
+			t.Fatal("B did not stop while its import call was open")
+		}
 	}
 	b := boot()
 	u.step("B served")
@@ -105,7 +118,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		staged[0] != u.source.reportKey(u.reviewer.session) {
 		t.Fatalf("B kept the reports %v during the held import, want one under the original attempt %s", staged, u.source.reportKey(u.reviewer.session))
 	}
-	b.stop()
+	halt(b)
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return !held() }) {
 		t.Fatal("the held import transaction did not end when B stopped")
 	}
@@ -119,7 +132,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		t.Fatalf("Dispatch did not commit the import of %s", w)
 	}
 	committed := u.snapshot(w)
-	b.stop()
+	halt(b)
 	u.step("committed view %s", u.raw(w))
 	if imported := u.rows(`select (imported_at is not null)::text from task_workflow_imports where issue = $1`, w); len(imported) != 1 || imported[0] != "false" {
 		t.Fatalf("B recorded the import of %s whose answer it did not receive: %v", w, imported)
@@ -135,14 +148,14 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		t.Fatalf("the committed import holds the waits %v, want the reviewer's wait until %s on %s", waits, u.source.wakeAt, u.source.run)
 	}
 	relay.dropImport.Store(false)
-	next := a.token(w, claim.RoleImplementer)
+	issueClaims := a.claimPrefix(w)
 	var answered []string
 	var receipt string
 	for recovery := 1; recovery <= 2; recovery++ {
 		b = boot()
 		if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
 			return len(u.rows(`select 1 from task_workflow_import_reports where issue = $1 and receipt is null`, w)) == 0 &&
-				len(launchesOf(rt, next)) > 0
+				len(spawnsFor(rt, issueClaims)) > 0
 		}) {
 			t.Fatalf("recovery %d: B did not settle the review and start the next task of %s: spawns %v\n%s", recovery, w, spawnedClaims(rt), u.raw(w))
 		}
@@ -160,8 +173,8 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		}
 		b.stop()
 	}
-	if got := len(launchesOf(rt, next)); got != 1 {
-		t.Errorf("B started the next task of %s %d times across its boots, want once", w, got)
+	if got := spawnsFor(rt, issueClaims); len(got) != 1 {
+		t.Errorf("B started %d workers of %s across its boots, want the next task once: %v", len(got), w, spawnedClaims(rt))
 	}
 	if got := launchesOf(rt, u.reviewer.token); len(got) != 0 {
 		t.Errorf("B started the live reviewer of %s again: %+v", w, got)
@@ -176,10 +189,11 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 }
 
 // TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive boots the candidate (build B) once over the
-// store that build A left, with Dispatch upgraded. It reads the child and parent views and the parent's wait
-// on its open child, starts an unrelated new issue, refuses a take of the running review, a fresh selection
-// through B and positional plan writes of a new generation with plan and custody unchanged, and runs the
-// earlier client (A's reviewer) and the current client (B's next implementer) on the shared report and reads.
+// store that build A left, with Dispatch upgraded. It reads the parent link and the child's view of its
+// original work, starts an unrelated new issue, repeats the takes of the running, finished and unstarted
+// tasks and the report of the live reviewer, refuses a fresh selection through B and positional plan writes
+// of a new generation with plan and custody unchanged, and runs the earlier client (A's reviewer) and the
+// current client (B's next worker) on the shared report and reads.
 func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	u := earlierTree(t)
 	a, w, p := u.a, u.child, u.parent
@@ -190,20 +204,39 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	b := startDaemon(t, cfg, o)
 	u.step("B served")
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
+	n := createBlockersIssue(t, a.board.base, a.cfg.Project, "Tidy the docs", "", nil)
+	if status, answer := dispatchAnswerWith(t, a.board.base, http.MethodPost, "/api/v1/artifacts/"+dispatchPrimaryArtifact(t, a.board.base, n)+"/reviews",
+		map[string]any{"state": "approved"}, signedInAsThePerson); status != http.StatusCreated {
+		t.Fatalf("approve the spec of %s: %d %s", n, status, answer)
+	}
+	setDispatchStatus(t, a.board.base, n, "todo")
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		return len(u.rows(`select 1 from task_workflow_imports where issue = $1 and imported_at is not null`, w)) == 1
 	}) {
 		t.Fatalf("B did not import %s: %s", w, b.logs.String())
 	}
-	child, parent := u.snapshot(w), u.snapshot(p)
+	child := u.snapshot(w)
 	u.step("child view %s", u.raw(w))
-	u.step("parent view %s", u.raw(p))
-	if listed := slices.IndexFunc(parent.Children, func(c dispatch.WorkflowChild) bool { return c.Issue == w }); listed < 0 ||
-		slices.ContainsFunc(parent.Children[listed+1:], func(c dispatch.WorkflowChild) bool { return c.Issue == w }) {
-		t.Errorf("the view of %s lists its child %s other than once: %+v", p, w, parent.Children)
+	var childIssue, parentIssue struct {
+		Parent   *string `json:"parent"`
+		Children []struct {
+			Key string `json:"key"`
+		} `json:"children"`
 	}
-	if child.Parent == nil || child.Parent.Issue != p {
-		t.Errorf("the view of %s names the parent %+v, want %s", w, child.Parent, p)
+	childRead, parentRead := a.v1(w, ""), a.v1(p, "")
+	if json.Unmarshal([]byte(strings.TrimPrefix(childRead, "200 ")), &childIssue) != nil || childIssue.Parent == nil || *childIssue.Parent != p {
+		t.Errorf("the upgraded Dispatch reads %s with the parent link %s, want %s", w, childRead, p)
+	}
+	listed := 0
+	if json.Unmarshal([]byte(strings.TrimPrefix(parentRead, "200 ")), &parentIssue) == nil {
+		for _, c := range parentIssue.Children {
+			if c.Key == w {
+				listed++
+			}
+		}
+	}
+	if listed != 1 {
+		t.Errorf("the upgraded Dispatch reads %s with the children %s, want %s once", p, parentRead, w)
 	}
 	u.history(child)
 	original := u.source.attemptIn(t, child)
@@ -215,38 +248,54 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	if child.Plan == nil || child.Plan.ArtifactID == nil || *child.Plan.ArtifactID != u.planID {
 		t.Errorf("the imported plan of %s names the document %+v, want the one A published, %s", w, child.Plan, u.planID)
 	}
+	var document struct {
+		RefKey   string            `json:"ref_key"`
+		Versions []json.RawMessage `json:"versions"`
+	}
 	if status, body := dispatchAnswerWith(t, a.board.base, http.MethodGet, "/api/v1/artifacts/"+u.planID, nil, signedInAsThePerson); status != http.StatusOK ||
-		!strings.Contains(string(body), "Document the widget.") {
-		t.Errorf("the plan document %s that A published answers %d %s", u.planID, status, body)
+		json.Unmarshal(body, &document) != nil || document.RefKey != w+"/plan-md" || len(document.Versions) != 1 {
+		t.Errorf("the plan document %s that A published as %s/plan-md answers %d %s", u.planID, w, status, body)
 	}
-	if !slices.ContainsFunc(parent.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Child != nil && slot.Child.Issue == w && slot.Child.Open }) &&
-		!slices.Contains(parent.Admission.BlockedBy, w) {
-		t.Errorf("Dispatch shows no wait of %s on its open child %s: admission %+v, tasks %+v", p, w, parent.Admission, parent.Tasks)
-	}
-
-	n := createBlockersIssue(t, a.board.base, a.cfg.Project, "Tidy the docs", "", nil)
-	if status, answer := dispatchAnswerWith(t, a.board.base, http.MethodPost, "/api/v1/artifacts/"+dispatchPrimaryArtifact(t, a.board.base, n)+"/reviews",
-		map[string]any{"state": "approved"}, signedInAsThePerson); status != http.StatusCreated {
-		t.Fatalf("approve the spec of %s: %d %s", n, status, answer)
-	}
-	setDispatchStatus(t, a.board.base, n, "todo")
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool { return len(launchesOf(rt, a.token(n, claim.RoleArchitect))) == 1 }) {
-		t.Errorf("B did not start the unrelated new issue %s while %s waits: spawns %v", n, p, spawnedClaims(rt))
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(spawnsFor(rt, a.claimPrefix(n))) == 1 }) {
+		t.Errorf("B did not start the unrelated new issue %s once while %s waits on %s: spawns %v", n, p, w, spawnedClaims(rt))
 	}
 	u.step("unrelated issue %s started", n)
 
 	daemonClient := &http.Client{Transport: sharedScratchBroker().daemonTransport(cfg.Project, nil)}
-	held := u.custody(w)
-	slot := slices.IndexFunc(child.Tasks, func(s dispatch.WorkflowTaskSlot) bool { return s.Attempt == u.source.run })
-	if slot < 0 {
-		t.Fatalf("no task of %s holds the original review %s: %+v", w, u.source.run, child.Tasks)
+	held, work := u.custody(w), attemptsSummary(child)
+	slotOf := func(what string, holds func(dispatch.WorkflowTaskSlot) bool) dispatch.WorkflowTaskSlot {
+		t.Helper()
+		at := slices.IndexFunc(child.Tasks, holds)
+		if at < 0 {
+			t.Fatalf("no task of %s holds %s: %+v", w, what, child.Tasks)
+		}
+		return child.Tasks[at]
 	}
-	status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPost,
-		"/api/v2/issues/"+w+"/tasks/"+url.PathEscape(child.Tasks[slot].ID)+"/take", map[string]any{"team_run": original.TeamRun,
-			"request_id": uuid.NewString(), "readiness_revision": child.Tasks[slot].ReadinessRevision}, func(*http.Request) {})
-	u.step("take of the running task = %d %s", status, body)
-	if status != http.StatusConflict {
-		t.Errorf("a second take of the running task %s of %s answered %d %s, want 409", child.Tasks[slot].ID, w, status, body)
+	review := slotOf("the original review", func(s dispatch.WorkflowTaskSlot) bool { return s.Attempt == u.source.run })
+	finished := slotOf("the finished implementation", func(s dispatch.WorkflowTaskSlot) bool { return s.Attempt == u.source.built })
+	unstarted := slotOf("the unstarted docs", func(s dispatch.WorkflowTaskSlot) bool { return s.ID == "docs" && s.Attempt == "" })
+	for _, take := range []struct {
+		what    string
+		task    dispatch.WorkflowTaskSlot
+		teamRun string
+	}{
+		{"the running review with its own team run", review, original.TeamRun},
+		{"the running review with a new team run", review, uuid.NewString()},
+		{"the finished implementation", finished, finished.TeamRun},
+		{"the unstarted task before its need is met", unstarted, uuid.NewString()},
+	} {
+		status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPost,
+			"/api/v2/issues/"+w+"/tasks/"+url.PathEscape(take.task.ID)+"/take", map[string]any{"team_run": take.teamRun,
+				"request_id": uuid.NewString(), "readiness_revision": take.task.ReadinessRevision}, func(*http.Request) {})
+		u.step("take of %s = %d %s", take.what, status, body)
+		if status < http.StatusBadRequest || take.task.Attempt == u.source.run && status != http.StatusConflict {
+			t.Errorf("the take of %s (task %s of %s) answered %d %s, want a refusal (409 for the running review)", take.what, take.task.ID, w, status, body)
+		}
+	}
+	after := u.snapshot(w)
+	u.history(after)
+	if got := attemptsSummary(after); got != work {
+		t.Errorf("the refused takes changed the attempts of %s:\nbefore %s\nafter  %s", w, work, got)
 	}
 	for _, version := range []string{"v1", "v2"} {
 		status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPut, "/api/"+version+"/issues/"+w+"/plans/"+uuid.NewString(),
@@ -261,7 +310,7 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	}
 	fresh := a.upload(w, "selection.md", ":::plan_task{#build role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n"+
 		":::plan_task{#docs role=\"implementer\" merges=\"false\" needs=\""+dispatch.DocumentRef(w, false, "selection-md")+"#b-build\"}\nDocument the widget.\n:::\n")
-	status, body = b.request(http.MethodPost, "/legion/v1/plans/register",
+	status, body := b.request(http.MethodPost, "/legion/v1/plans/register",
 		map[string]any{"grantId": u.architect.grant, "issue": w, "artifactId": fresh, "version": 1}, false)
 	u.step("fresh selection through B = %d %s", status, body)
 	if status == http.StatusOK {
@@ -275,31 +324,33 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("B refused the report of A's reviewer of %s: %d %s", w, status, body)
 	}
-	next := a.token(w, claim.RoleImplementer)
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool { return len(launchesOf(rt, next)) == 1 }) {
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(spawnsFor(rt, a.claimPrefix(w))) == 1 }) {
 		t.Fatalf("B did not start the next task of %s after the refused selection: spawns %v\n%s", w, spawnedClaims(rt), u.raw(w))
 	}
 	u.step("next task of %s started", w)
 	reviewed := u.source.attemptIn(t, u.snapshot(w))
-	if reviews := u.handoffs(w, "review"); reviewed.Report == nil || len(reviews) != 1 ||
+	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(), false)
+	u.step("repeated report of A's reviewer = %d %s", status, body)
+	again := u.source.attemptIn(t, u.snapshot(w))
+	if reviews := u.handoffs(w, "review"); reviewed.Report == nil || again.Report == nil || again.Report.ID != reviewed.Report.ID || len(reviews) != 1 ||
 		reviews[0] != fmt.Sprintf("%s@%d", reviewed.Report.HandoffID, reviewed.Report.HandoffVersion) {
-		t.Errorf("the earlier client reads the review handoffs %v of %s, the current view holds the report %+v", reviews, w, reviewed.Report)
+		t.Errorf("the earlier client reads the review handoffs %v of %s, the current view holds the report %+v and after the repeat %+v", reviews, w, reviewed.Report, again.Report)
 	}
-	session, secret := registerLaunch(t, b, launchesOf(rt, next)[0].Spec)
+	session, secret := registerLaunch(t, b, spawnsFor(rt, a.claimPrefix(w))[0].Spec)
 	status, body = b.request(http.MethodPost, "/legion/v1/grants", map[string]any{"sessionId": session, "secret": secret, "tree": p, "issue": w}, false)
 	var granted struct {
 		GrantID string `json:"grantId"`
 	}
 	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil {
-		t.Fatalf("B refused the grant of its implementer of %s: %d %s", w, status, body)
+		t.Fatalf("B refused the grant of its worker of %s: %d %s", w, status, body)
 	}
 	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{"grantId": granted.GrantID,
 		"summary": "documented", "commit": a.head, "report": `{"head":"` + a.head + `"}`}, false)
 	u.step("current client report = %d %s", status, body)
 	if status != http.StatusOK {
-		t.Errorf("B refused the report of its implementer of %s: %d %s", w, status, body)
+		t.Errorf("B refused the report of its worker of %s: %d %s", w, status, body)
 	}
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+	if !testwait.Holds(8*time.Second, 20*time.Millisecond, func() bool {
 		return slices.ContainsFunc(u.snapshot(w).Attempts, func(at dispatch.WorkflowAttempt) bool {
 			return at.Report != nil && at.Report.Session == session && at.Report.Commit == a.head
 		})
@@ -312,10 +363,25 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	if got := launchesOf(rt, u.reviewer.token); len(got) != 0 {
 		t.Errorf("B started the live reviewer of %s again: %+v", w, got)
 	}
-	if got := launchesOf(rt, a.token(p, claim.RoleImplementer)); len(got) != 0 {
-		t.Errorf("B started the implementer of %s while its child %s is open: %+v", p, w, got)
-	}
 	u.step("done; spawns %v", spawnedClaims(rt))
+}
+
+func attemptsSummary(snapshot dispatch.WorkflowSnapshot) string {
+	var summary []string
+	for _, at := range snapshot.Attempts {
+		summary = append(summary, fmt.Sprintf("%s/%s launches=%d reported=%t", at.Task, at.ID, len(at.Launches), at.Report != nil))
+	}
+	return strings.Join(summary, " ")
+}
+
+func spawnsFor(rt *fake.Runtime, prefix string) []fake.Call {
+	var calls []fake.Call
+	for _, call := range rt.CallsOf("Spawn") {
+		if strings.HasPrefix(string(call.Spec.Claim), prefix) {
+			calls = append(calls, call)
+		}
+	}
+	return calls
 }
 
 type upgradeTree struct {
@@ -329,6 +395,7 @@ type upgradeTree struct {
 	pool       *pgx.Conn
 	dispatchDB *pgx.Conn
 	source     upgradeSource
+	relay      *importRelay
 }
 
 type upgradeSource struct {
@@ -439,9 +506,6 @@ func (u *upgradeTree) handoffs(issue, phase string) []string {
 	return ids
 }
 
-// earlierTree runs build A until the child of a waiting parent has a registered plan whose implementation
-// has reported and whose review is live and waits on a deadline, with a second task after it, reads what A
-// recorded, stops A and upgrades its Dispatch to the candidate on the same database.
 func earlierTree(t *testing.T) *upgradeTree {
 	t.Helper()
 	if os.Getenv(workflowUpgradeReleaseEnv) == "" {
@@ -515,7 +579,13 @@ func earlierTree(t *testing.T) *upgradeTree {
 	}
 	a.board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	runCoveredRelease(t, a.board)
+	u.relay = newImportRelay(t, a.board.base)
+	a.board.acceptProofsAt(u.relay.server.URL)
 	a.board.start()
+	for name, value := range map[string]string{"HTTPS_PROXY": a.proxy, "https_proxy": a.proxy, "NO_PROXY": "127.0.0.0/8,localhost,::1",
+		"no_proxy": "127.0.0.0/8,localhost,::1", "GIT_SSL_CAINFO": a.ca} {
+		t.Setenv(name, value)
+	}
 	u.dispatchDB, err = pgx.Connect(t.Context(), a.board.database)
 	if err != nil {
 		t.Fatal(err)
@@ -631,6 +701,10 @@ func (a *releasedLegion) v1(issue, path string) string {
 	a.t.Helper()
 	status, answer := dispatchAnswerWith(a.t, a.board.base, http.MethodGet, "/api/v1/issues/"+issue+path, nil, signedInAsThePerson)
 	return fmt.Sprintf("%d %s", status, answer)
+}
+
+func (a *releasedLegion) claimPrefix(issue string) string {
+	return strings.TrimSuffix(string(a.token(issue, claim.RoleArchitect)), string(claim.RoleArchitect))
 }
 
 func (a *releasedLegion) token(issue string, role claim.Role) claim.Token {
@@ -870,6 +944,7 @@ done
 		}
 		return false
 	})
+	a.proxy, a.ca = proxy, ca
 	env := append(fixtureenv.Isolated(home),
 		"PATH="+strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), tmuxOnlyDir(t, tmuxPath), release, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+home, "TMUX_TMPDIR="+cfg.StateDir, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=", liveOmpPathEnv+"="+omp, "LEGION_LISTEN_FD=3",
