@@ -38,6 +38,7 @@ Use a server that offers it, or run the check and record a fresh result.
 ## Refusals
 
 - `CARRY_SOURCE_NOT_IN_PULL_REQUEST` means Dispatch did not observe both commits on the same open or merged pull request for the issue.
+
 - `CARRY_RANGE_NOT_CONFIRMED` means Dispatch could not confirm a destination-only range for one current pull request head.
   This includes ambiguous pull requests, missing source ancestry, and ordinary work.
   Run the check again at the current head and record a fresh result.
