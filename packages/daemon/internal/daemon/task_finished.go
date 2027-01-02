@@ -302,7 +302,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 	}
 	var queued, recorded bool
 	var silenced, namedLate int
-	var toldFrom *time.Time
+	var firstRead *taskEndsFirstRead
 	var warn []dispatch.WorkflowTaskSlot
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A task end is queued also where the root is done: an end outlives its root's close, and
@@ -312,7 +312,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			return err
 		}
 		recorded = true
-		if toldFrom, err = w.firstReadOfTaskEnds(ctx, tx, snapshot.Issue); err != nil {
+		if firstRead, err = w.firstReadOfTaskEnds(ctx, tx, snapshot.Issue); err != nil {
 			return err
 		}
 		for _, slot := range unidentified {
@@ -362,7 +362,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 					continue
 				}
 			}
-			if toldFrom != nil && (end.at == nil || !end.at.After(*toldFrom)) {
+			if firstRead.silences(end.at) {
 				silenced++
 				continue
 			}
@@ -392,7 +392,11 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindNotice)
 	}
 	if err == nil && silenced != 0 {
-		w.log.Info(taskEndsBeforeTakeOverLine, "issue", snapshot.Issue, "ends", silenced, "told_from", *toldFrom)
+		told := []any{"issue", snapshot.Issue, "ends", silenced, "told_from", firstRead.toldFrom}
+		if firstRead.importedAt != nil {
+			told = append(told, "imported_at", *firstRead.importedAt)
+		}
+		w.log.Info(taskEndsBeforeTakeOverLine, told...)
 	}
 	if err == nil && namedLate != 0 {
 		w.log.Info(taskCancellationNamedLateLine, "issue", snapshot.Issue, "ends", namedLate)
@@ -464,10 +468,21 @@ func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) 
 	return err
 }
 
-func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*time.Time, error) {
-	var toldFrom time.Time
-	err := tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`,
-		taskEndsToldFromSource, w.dispatchProject).Scan(&toldFrom)
+type taskEndsFirstRead struct {
+	toldFrom   time.Time
+	importedAt *time.Time
+}
+
+func (r *taskEndsFirstRead) silences(at *time.Time) bool {
+	return r != nil && (r.importedAt != nil || at == nil || !at.After(r.toldFrom))
+}
+
+func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*taskEndsFirstRead, error) {
+	var read taskEndsFirstRead
+	err := tx.QueryRow(ctx, `select p.processed_at, i.imported_at from processed_events p
+		left join task_workflow_imports i on i.issue = $3 and i.imported_at >= p.processed_at
+		where p.source = $1 and p.event_id = $2`,
+		taskEndsToldFromSource, w.dispatchProject, issue).Scan(&read.toldFrom, &read.importedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -478,7 +493,7 @@ func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, is
 	if err != nil || !first {
 		return nil, err
 	}
-	return &toldFrom, nil
+	return &read, nil
 }
 
 func recordTaskEndsToldFrom(ctx context.Context, tx pgx.Tx, project string, startedAt time.Time) error {
