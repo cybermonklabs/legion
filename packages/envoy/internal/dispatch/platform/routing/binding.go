@@ -196,6 +196,14 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
+	return binding
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
@@ -477,8 +485,8 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
 
@@ -489,8 +497,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 

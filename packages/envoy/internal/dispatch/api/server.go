@@ -413,6 +413,7 @@ func (s *server) background() Background {
 		Mux:     s.mux,
 		Chain:   s.operationChain,
 		Request: s.requestValue,
+		Server:  s.Server,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -428,7 +429,8 @@ func (s *server) background() Background {
 // the api role. They register on Mux, so that a going run reaches an operation as it reaches a row
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
-// the server registered with holds. Request is what the handler of an operation reads of r.
+// the server registered with holds. Request is what the handler of an operation reads of r. Server is
+// the server itself, for an operation whose handler is still in a package under api.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -521,6 +523,7 @@ type Background struct {
 	Mux              RouteMux
 	Chain            func(facts routing.OperationFacts) func(http.Handler) http.Handler
 	Request          func(r *http.Request) *routing.Request
+	Server           *core.Server
 	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
 	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered

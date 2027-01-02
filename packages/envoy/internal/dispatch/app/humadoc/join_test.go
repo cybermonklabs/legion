@@ -125,8 +125,8 @@ func TestTheJoinedDocumentHoldsBothParts(t *testing.T) {
 	}; !slices.Equal(stated, want) {
 		t.Errorf("the joined document states %q, want each operation of both parts once, %q", stated, want)
 	}
-	if strings.Count(string(joined), `"Note": {`) != 1 || strings.Index(string(read.Components.Schemas["Note"]), `"array"`) > strings.Index(string(read.Components.Schemas["Note"]), `"null"`) {
-		t.Errorf("the schema both parts hold is %s, want it once, from Huma's part", read.Components.Schemas["Note"])
+	if strings.Count(string(joined), `"Note": {`) != 1 || strings.Index(string(read.Components.Schemas["Note"]), `"array"`) < strings.Index(string(read.Components.Schemas["Note"]), `"null"`) {
+		t.Errorf("the schema both parts hold is %s, want it once, as the rows wrote it", read.Components.Schemas["Note"])
 	}
 	if read.Components.Schemas["Label"] == nil || !strings.HasSuffix(string(joined), "}\n") {
 		t.Errorf("the joined document holds no Label or does not end as the old one does:\n%s", joined)
