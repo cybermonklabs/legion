@@ -12,16 +12,16 @@ import "./overview.css";
 function Overview(props: SurfaceProps) {
   const observedAt = props.queryParameters.get("observedAt");
   return (
-    <>
-      {props.selection.scope.kind !== "experiments" && (
-        <OverviewCounts selection={props.selection} observedAt={observedAt} />
-      )}
-      <StuckWork
-        selection={props.selection}
-        observedAt={observedAt}
-        onWindowRead={props.onWindowRead}
-      />
-    </>
+    <StuckWork
+      selection={props.selection}
+      observedAt={observedAt}
+      onWindowRead={props.onWindowRead}
+      counts={
+        props.selection.scope.kind === "experiments" ? undefined : (
+          <OverviewCounts selection={props.selection} observedAt={observedAt} />
+        )
+      }
+    />
   );
 }
 

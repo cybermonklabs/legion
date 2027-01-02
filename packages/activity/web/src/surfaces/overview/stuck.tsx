@@ -1,143 +1,190 @@
-// biome-ignore-all lint/a11y/noRedundantRoles: Keep table semantics when rows stack on phones.
 import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId } from "react";
+import { type ReactNode, useEffect, useId } from "react";
 import {
   type StuckOverview,
   stuckOverviewPath,
   stuckOverviewSchema,
 } from "../../../../server/surfaces/overview/stuck-contract";
 import { activityPageOptions } from "../../pages";
-import { DataAge, LoadError, receiptTime, surfaceDataText } from "../../receipt";
+import { LoadError } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
-import { formatCount, Period, Timestamp } from "./layout";
-import { holdAge } from "./present";
+import { formatCount } from "./layout";
+import { formatUtc } from "./present";
 
 type Row = StuckOverview["rows"][number];
+type Wait = Row["waitsOn"];
 
-function StuckRow({ row, asOf }: { row: Row; asOf: number }) {
-  const { item, waitsOn: wait, lastMovedAt, lastMovedBy, lastMovedReason, nextActor } = row;
-  const name = item.kind === "issue" ? item.key : `${item.repo} #${item.number}`;
-  const source = item.kind === "issue" ? "Dispatch" : "GitHub";
+/** A row with the rows it blocks, which stand under it. */
+type Listed = { row: Row; blocks: Row[] };
+
+/** The groups, each by what would move its items. A row's wait kind chooses its group. */
+const groups = [
+  { id: "person", label: "Waits for a person", kinds: ["ask", "review", "changes_requested"] },
+  { id: "agent", label: "Agent stopped", kinds: ["agent"] },
+  { id: "check", label: "Check failed", kinds: ["check"] },
+  { id: "merge", label: "Approved, not merged", kinds: ["merge", "queue"] },
+  { id: "blocked", label: "Blocked by another issue", kinds: ["blocker"] },
+  { id: "idle", label: "Nobody on it", kinds: ["unclaimed", "none"] },
+] as const;
+const groupOf = (kind: Wait["kind"]) =>
+  groups.find(({ kinds }) => (kinds as readonly string[]).includes(kind)) ?? groups[5];
+
+/** The first words of a label, so that a wait never takes a line of its own. */
+const firstWords = (text: string, words: number) => {
+  const cut = text.split(/\s+/).slice(0, words).join(" ");
+  return cut.length < text.length ? `${cut}…` : cut;
+};
+
+/** What the row waits on, in two to five words. The whole of the server's words is the tooltip. */
+function waitWords({ kind, label }: Wait) {
+  switch (kind) {
+    case "check":
+      return /check/i.test(label) ? "Check failed" : `${firstWords(label, 3)} failed`;
+    case "ask":
+      return "Waits for an answer";
+    case "agent":
+      return "Agent stopped";
+    case "queue":
+      return "In the merge queue";
+    case "merge":
+      return "Approved, not merged";
+    case "review":
+      return "Needs review";
+    case "unclaimed":
+      return "Nobody claimed it";
+    case "none":
+      return "Nothing to wait on";
+    default:
+      return firstWords(label, 5);
+  }
+}
+
+/** How long the wait has lasted at the read's time, in one or two characters and a unit. */
+function age(since: string | null, asOf: number) {
+  if (since === null) return "—";
+  const minutes = Math.floor(Math.max(0, asOf - Date.parse(since)) / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)} m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
+}
+
+/** Everything the records say about one cell, for the tooltip of that cell. */
+const notes = (...parts: (string | null)[]) => parts.filter((part) => part !== null).join(" ");
+
+function StuckRow({ row, asOf, under }: { row: Row; asOf: number; under?: boolean }) {
+  const { item, waitsOn: wait, nextActor, lastMovedAt, lastMovedBy, lastMovedReason } = row;
+  const name = item.kind === "issue" ? item.key : `#${item.number}`;
   return (
-    <tr role="row">
-      <th scope="row" role="rowheader">
-        <a className="text-link overview-item-title" href={item.href} data-source-link>
-          {name}
-          {item.title && <> {item.title}</>}
-          <span className="overview-muted"> · {source}</span>
+    <li className="stuck-row" data-under={under ? "" : undefined} data-wait={wait.kind}>
+      <a
+        className="stuck-item text-link"
+        href={item.href}
+        data-source-link
+        title={item.title ?? name}
+      >
+        <span className="stuck-key">{name}</span>
+        {item.title && <span className="stuck-title"> {item.title}</span>}
+      </a>
+      {wait.href ? (
+        <a
+          className="stuck-wait text-link"
+          href={wait.href}
+          data-source-link
+          title={notes(wait.label, wait.reason)}
+        >
+          {waitWords(wait)}
         </a>
-        {item.kind === "pull" && item.issueKeys.length > 0 && (
-          <p className="overview-muted">Credited to {item.issueKeys.join(", ")}</p>
-        )}
-      </th>
-      <td role="cell">
-        <span className="overview-stuck-mobile-label" aria-hidden="true">
-          Waiting on
+      ) : (
+        <span className="stuck-wait" title={notes(wait.label, wait.reason)}>
+          {waitWords(wait)}
         </span>
-        {wait.kind === "check" && wait.label !== "Failed check" && (
-          <span className="overview-gap">Failed check</span>
+      )}
+      <span
+        className="stuck-age"
+        title={notes(
+          wait.since === null ? wait.timeReason : `Waiting since ${formatUtc(wait.since)}.`,
+          wait.sinceBasis,
+          `Last moved ${formatUtc(lastMovedAt)}: ${lastMovedBy}.`,
+          lastMovedReason
         )}
-        {wait.href ? (
-          <a className="text-link" href={wait.href} data-source-link>
-            {wait.label}
-            <span className="overview-muted"> · {source}</span>
-          </a>
-        ) : (
-          wait.label
-        )}
-        {wait.reason && <p className="overview-gap">{wait.reason}</p>}
-      </td>
-      <td role="cell">
-        <span className="overview-stuck-mobile-label" aria-hidden="true">
-          Wait started
+      >
+        {age(wait.since, asOf)}
+      </span>
+      {nextActor.href ? (
+        <a
+          className="stuck-who text-link"
+          href={nextActor.href}
+          data-source-link
+          title={notes(nextActor.basis, nextActor.reason)}
+        >
+          {nextActor.label}
+        </a>
+      ) : (
+        <span className="stuck-who" title={notes(nextActor.basis, nextActor.reason)}>
+          {nextActor.label ?? "—"}
         </span>
-        {wait.since === null ? (
-          <span className="overview-gap">{wait.timeReason}</span>
-        ) : (
-          <>
-            {holdAge(asOf - Date.parse(wait.since))}
-            <span className="overview-gap">
-              <Timestamp at={wait.since} />
-            </span>
-            {wait.sinceBasis && <span className="overview-gap">{wait.sinceBasis}</span>}
-          </>
-        )}
-      </td>
-      <td role="cell">
-        <span className="overview-stuck-mobile-label" aria-hidden="true">
-          Last movement
-        </span>
-        <Timestamp at={lastMovedAt} />
-        <span className="overview-gap">{lastMovedBy}</span>
-        {lastMovedReason && <p className="overview-gap">{lastMovedReason}</p>}
-      </td>
-      <td role="cell">
-        <span className="overview-stuck-mobile-label" aria-hidden="true">
-          Next actor
-        </span>
-        {nextActor.label &&
-          (nextActor.href ? (
-            <a className="text-link" href={nextActor.href} data-source-link>
-              {nextActor.label}
-            </a>
-          ) : (
-            nextActor.label
-          ))}
-        {nextActor.basis && <span className="overview-gap">{nextActor.basis}</span>}
-        {nextActor.reason && <p className="overview-gap">{nextActor.reason}</p>}
-      </td>
-    </tr>
+      )}
+    </li>
   );
 }
 
-function StuckSummary({ page }: { page: StuckOverview }) {
-  const { receipt } = page;
-  const clipped = receipt.coverage.some(
-    ({ source, state }) => source === "read model" && state === "partial"
-  );
-  const surfaceAge = surfaceDataText(receipt.surfaceData).age;
+/** The key of the issue a blocked row waits for, from the wait's own words. */
+function blockerKey(row: Row) {
+  if (row.waitsOn.kind !== "blocker") return null;
+  return /([A-Z][A-Z0-9]*-\d+)\s*$/.exec(row.waitsOn.label)?.[1] ?? null;
+}
+
+/**
+ * The rows by group, each group with the rows it holds: a blocked row stands under the row that
+ * blocks it, wherever that row is listed, so that one repair visibly frees several. Groups with
+ * the most held-up work first, and the longest wait first inside a group.
+ */
+export function groupRows(rows: readonly Row[]) {
+  const byKey = new Map<string, Row>();
+  for (const row of rows) if (row.item.kind === "issue") byKey.set(row.item.key, row);
+  const blocks = new Map<Row, Row[]>();
+  const own: Row[] = [];
+  for (const row of rows) {
+    const key = blockerKey(row);
+    const blocker = key === null ? undefined : byKey.get(key);
+    if (blocker && blocker !== row) blocks.set(blocker, [...(blocks.get(blocker) ?? []), row]);
+    else own.push(row);
+  }
+  const waited = (row: Row) =>
+    row.waitsOn.since === null ? Number.MAX_SAFE_INTEGER : Date.parse(row.waitsOn.since);
+  const listed = own
+    .map((row): Listed => ({ row, blocks: blocks.get(row) ?? [] }))
+    .sort((a, b) => waited(a.row) - waited(b.row));
+  return groups
+    .map(({ id, label }) => ({
+      id,
+      label,
+      rows: listed.filter(({ row }) => groupOf(row.waitsOn.kind).id === id),
+    }))
+    .map((group) => ({
+      ...group,
+      held: group.rows.reduce((sum, { blocks: under }) => sum + 1 + under.length, 0),
+    }))
+    .filter(({ held }) => held > 0)
+    .sort((a, b) => b.held - a.held);
+}
+
+/** The page's title: how many items are stuck, and the rule in a few words. */
+function StuckTitle({ page, id }: { page: StuckOverview; id: string }) {
+  const { recordedCount, countReason, notes: pageNotes } = page;
+  const gaps = [countReason, ...pageNotes].join(" ");
   return (
-    <>
-      <div className="overview-stuck-count-line">
-        <p className="overview-stuck-count">
-          {page.recordedCount === null
-            ? "Stuck work is not known for this selection"
-            : page.recordedCount === 0
-              ? "No recorded stuck work"
-              : `${formatCount(page.recordedCount)} recorded stuck ${page.recordedCount === 1 ? "item" : "items"}`}
-          {page.recordedCount !== null && (
-            <span className="overview-stuck-bound" data-lower-bound="">
-              Lower bound
-            </span>
-          )}
-        </p>
-        <p className="overview-gap">{page.countReason}</p>
-        {page.notes.map((note) => (
-          <p key={note} className="overview-gap">
-            {note}
-          </p>
-        ))}
-      </div>
-      <p className="overview-stuck-rule">
-        Stuck: no record moved it for {page.inactivityMs / 3_600_000} h before{" "}
-        <Timestamp at={page.asOf} />.
-      </p>
-      <p className="overview-muted overview-stuck-data">
-        {clipped ? "Available window" : "Selected window"} <Period {...page.receipt.window} />.{" "}
-        {surfaceAge ?? (
-          <>
-            {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
-            <time dateTime={receipt.publishedAt}>
-              {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
-            </time>
-            .
-          </>
-        )}{" "}
-        <DataAge receipt={receipt} />
-      </p>
-      {receipt.refreshError && <p className="form-error">Refresh failed: {receipt.refreshError}</p>}
-    </>
+    <h2 id={id} className="stuck-title">
+      {recordedCount === null ? (
+        <span title={gaps}>Not known</span>
+      ) : (
+        <span className="stuck-count" title={gaps}>
+          {formatCount(recordedCount)}+ stuck
+        </span>
+      )}
+      <span className="stuck-rule">nothing moved for {page.inactivityMs / 3_600_000} h</span>
+    </h2>
   );
 }
 
@@ -145,7 +192,11 @@ export function StuckWork({
   selection,
   observedAt,
   onWindowRead,
-}: Pick<SurfaceProps, "selection" | "onWindowRead"> & { observedAt: string | null }) {
+  counts,
+}: Pick<SurfaceProps, "selection" | "onWindowRead"> & {
+  observedAt: string | null;
+  counts?: ReactNode;
+}) {
   const heading = useId();
   const client = useQueryClient();
   const options = activityPageOptions(
@@ -162,43 +213,67 @@ export function StuckWork({
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
   const rows = query.data?.pages.flatMap((page) => page.rows) ?? [];
+  const asOf = first ? Date.parse(first.asOf) : 0;
+  const published = first ? new Date(first.receipt.publishedAt).toISOString().slice(11, 16) : null;
 
   return (
     <main className="overview overview-stuck" data-overview-ready={first ? "" : undefined}>
-      <header className="overview-stuck-heading">
-        <h2 id={heading}>Stuck work</h2>
-        {first && <StuckSummary page={first} />}
+      <header className="stuck-head">
+        {first ? (
+          <StuckTitle page={first} id={heading} />
+        ) : (
+          <h2 id={heading} className="stuck-title">
+            Stuck
+          </h2>
+        )}
+        <span className="stuck-data">
+          {first?.receipt.refreshError ? (
+            <span className="form-error" title={first.receipt.refreshError}>
+              Refresh failed
+            </span>
+          ) : (
+            published && `Data from ${published}`
+          )}
+        </span>
       </header>
+      {counts}
       {query.isPending && (
         <p className="loading" role="status">
-          Loading stuck work…
+          Loading…
         </p>
       )}
-      {first && rows.length > 0 && (
-        <div className="overview-stuck-list">
-          <table className="overview-stuck-table" role="table" aria-labelledby={heading}>
-            <thead role="rowgroup">
-              <tr role="row">
-                <th scope="col">Item</th>
-                <th scope="col">Waiting on</th>
-                <th scope="col">Wait started</th>
-                <th scope="col">Last movement</th>
-                <th scope="col">Next actor</th>
-              </tr>
-            </thead>
-            <tbody role="rowgroup">
-              {rows.map((row) => (
-                <StuckRow key={row.item.href} row={row} asOf={Date.parse(first.asOf)} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {first?.recordedCount === null && <p className="stuck-empty">{first.countReason}</p>}
+      {first && first.recordedCount !== null && rows.length === 0 && (
+        <p className="stuck-empty">Nothing is stuck.</p>
+      )}
+      {rows.length > 0 && (
+        <section className="stuck-list" aria-labelledby={heading}>
+          {groupRows(rows).map((group) => (
+            <section key={group.id} className="stuck-group" data-group={group.id}>
+              <h3>
+                {group.label} <span className="stuck-group-count">{formatCount(group.held)}</span>
+              </h3>
+              <ul>
+                {group.rows.map(({ row, blocks: under }) => (
+                  <li key={row.item.href} className="stuck-entry">
+                    <ul>
+                      <StuckRow row={row} asOf={asOf} />
+                      {under.map((blocked) => (
+                        <StuckRow key={blocked.item.href} row={blocked} asOf={asOf} under />
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </section>
       )}
       {query.error && (
         <LoadError
           error={query.error}
           reload={() => void client.resetQueries({ queryKey: options.queryKey, exact: true })}
-          action={first ? "Reload Overview" : "Retry"}
+          action={first ? "Reload" : "Retry"}
         />
       )}
       {query.hasNextPage && !query.error && (
@@ -209,7 +284,7 @@ export function StuckWork({
             pending={query.isFetchingNextPage}
             onClick={() => void query.fetchNextPage()}
           >
-            Load more stuck work
+            Load more
           </Button>
         </div>
       )}

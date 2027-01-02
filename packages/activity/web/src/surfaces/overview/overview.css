@@ -29,116 +29,108 @@
   margin-block-start: 8px;
 }
 .overview-stuck {
-  overflow-wrap: anywhere;
+  font-size: 0.875rem;
 }
-.overview-stuck-heading {
-  display: grid;
+.stuck-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 8px;
-  margin-block-end: 16px;
+  margin-block-end: 6px;
 }
-.overview-stuck-heading h2 {
-  font-size: 0.8125rem;
-  font-weight: 650;
-  color: var(--color-text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.overview-stuck-count {
-  font-size: 1.5rem;
+.stuck-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 1.25rem;
   font-weight: 680;
-  line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
-.overview-stuck-count-line {
+.stuck-rule,
+.stuck-data {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.stuck-empty {
+  color: var(--color-text-muted);
+  margin-block: 8px;
+}
+.stuck-list {
   display: grid;
-  gap: 4px;
-  max-width: 72ch;
+  gap: 14px;
+  margin-block-start: 10px;
 }
-.overview-stuck-rule {
-  color: var(--color-text-muted);
+.stuck-group > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-block-end: 4px;
+  border-block-end: 1px solid var(--color-border);
   font-size: 0.8125rem;
-  line-height: 1.4;
-  max-width: 72ch;
+  font-weight: 650;
 }
-.overview-stuck-bound {
-  margin-inline-start: 8px;
+.stuck-group-count {
   color: var(--color-text-muted);
-  font-size: 0.8125rem;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.stuck-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 15rem) 3.5rem minmax(0, 11rem);
+  align-items: baseline;
+  gap: 12px;
+  height: 40px;
+  padding-inline: 2px;
+  border-block-end: 1px solid color-mix(in oklch, var(--color-border) 55%, transparent);
+}
+.stuck-row > * {
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 40px;
 }
-.overview-stuck-list {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+.stuck-row[data-under] .stuck-item {
+  padding-inline-start: 18px;
 }
-.overview-stuck-table {
-  width: 100%;
-  table-layout: fixed;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-.overview-stuck-table :is(th, td) {
-  padding: 10px clamp(8px, 1.2vw, 16px);
-  text-align: start;
-  vertical-align: top;
-}
-.overview-stuck-table thead {
+.stuck-row[data-under] .stuck-item::before {
+  content: "↳";
+  position: absolute;
+  margin-inline-start: -18px;
   color: var(--color-text-muted);
-  font-size: 0.8125rem;
 }
-.overview-stuck-table thead th:first-child {
-  width: 25%;
+.stuck-key {
+  font-weight: 600;
 }
-.overview-stuck-table thead th:nth-child(2) {
-  width: 27%;
+.stuck-title-text {
+  color: var(--color-text);
 }
-.overview-stuck-table tbody tr > * {
-  border-block-start: 1px solid var(--color-border);
+.stuck-age {
+  color: var(--color-text-muted);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
 }
-.overview-stuck-table tbody th {
-  font-weight: 400;
-}
-.overview-stuck-mobile-label {
-  display: none;
-}
-@media (width < 660px) {
-  .overview-stuck-table,
-  .overview-stuck-table tbody {
-    display: block;
-  }
-  .overview-stuck-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .overview-stuck-table tbody tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 12px;
-    padding: 12px;
-  }
-  .overview-stuck-table tbody tr + tr {
-    border-block-start: 1px solid var(--color-border);
-  }
-  .overview-stuck-table tbody tr > * {
-    padding: 0;
-    border: 0;
-  }
-  .overview-stuck-table tbody :is(th, td:nth-child(2), td:last-child) {
-    grid-column: 1 / -1;
-  }
-  .overview-stuck-mobile-label {
-    display: block;
-    color: var(--color-text-muted);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
+.stuck-who {
+  color: var(--color-text-muted);
 }
 @media (width < 660px) {
   .overview {
     padding-top: 14px;
+  }
+  .stuck-row {
+    grid-template-columns: minmax(0, 1fr) 3.5rem;
+    height: 56px;
+    align-content: center;
+  }
+  .stuck-row > * {
+    line-height: 1.5;
+  }
+  .stuck-row .stuck-wait {
+    grid-row: 2;
+  }
+  .stuck-row .stuck-who {
+    grid-row: 2;
+    text-align: end;
   }
 }

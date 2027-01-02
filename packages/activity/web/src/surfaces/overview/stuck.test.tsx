@@ -73,10 +73,48 @@ async function mountOverview(
   };
 }
 
-test("the selected issue's Overview shows recorded stuck work without waiting on other Overview reads", async () => {
+/** The page's own lines: the title, the rule and the data line. */
+function headLine(container: HTMLElement) {
+  const title = container.querySelector(".stuck-title");
+  if (!title) throw new Error("No stuck title");
+  return {
+    title: title.textContent ?? "",
+    gaps: title.querySelector("[title]")?.getAttribute("title") ?? "",
+    data: container.querySelector(".stuck-data")?.textContent ?? "",
+  };
+}
+
+/** The groups of the list, in the order the page shows them, each with its rows' text. */
+function groupsOf(container: HTMLElement) {
+  return [...container.querySelectorAll(".stuck-group")].map((group) => ({
+    id: group.getAttribute("data-group") ?? "",
+    heading: group.querySelector("h3")?.textContent ?? "",
+    rows: [...group.querySelectorAll(".stuck-row")].map((row) => ({
+      item: row.querySelector(".stuck-item")?.textContent ?? "",
+      wait: row.querySelector(".stuck-wait")?.textContent ?? "",
+      waitHref: row.querySelector(".stuck-wait")?.getAttribute("href") ?? null,
+      waitNotes: row.querySelector(".stuck-wait")?.getAttribute("title") ?? "",
+      age: row.querySelector(".stuck-age")?.textContent ?? "",
+      ageNotes: row.querySelector(".stuck-age")?.getAttribute("title") ?? "",
+      who: row.querySelector(".stuck-who")?.textContent ?? "",
+      whoNotes: row.querySelector(".stuck-who")?.getAttribute("title") ?? "",
+      under: row.hasAttribute("data-under"),
+    })),
+  }));
+}
+
+const rowOf = (container: HTMLElement, key: string) =>
+  groupsOf(container)
+    .flatMap(({ id, rows }) => rows.map((row) => ({ ...row, group: id })))
+    .find(({ item }) => item.startsWith(key)) ??
+  (() => {
+    throw new Error(`No row for ${key}`);
+  })();
+
+test("the selected issue's Overview lists stuck work without waiting on the counts line", async () => {
   const fixture = await overviewFixture();
-  // The counts row above the list reads /api/overview and then its check-in. Neither answers in
-  // this test, so the list shows with both pending: the stuck list never waits on the other reads.
+  // The counts line reads /api/overview and then its check-in. Neither answers in this test, so
+  // the list shows with both pending: the stuck list never waits on the other reads.
   const counts = new Set(["/api/overview", "/api/overview/checkin"]);
   const never = new Promise<void>(() => undefined);
   const view = await mountOverview(fixture, {
@@ -84,176 +122,94 @@ test("the selected issue's Overview shows recorded stuck work without waiting on
   });
   try {
     const screen = within(view.mounted.container);
-    const list = await screen.findByRole("table", { name: /stuck work/i });
-    const issue = within(list).getByRole("link", { name: /DEMO-2/ });
-    const blocker = within(list).getByRole("link", { name: /DEMO-6/ });
+    const issue = await screen.findByRole("link", { name: /DEMO-2/ });
     expect(issue.getAttribute("href")).toBe("dispatch://DEMO-2");
-    expect(blocker.getAttribute("href")).toBe("dispatch://DEMO-6");
-    const dates = [...list.querySelectorAll("time")].map((time) => time.dateTime);
-    expect(dates).toContain("2026-12-16T22:00:00.000Z");
-    expect(dates).toContain("2026-12-23T18:30:00.000Z");
     expect(view.mounted.container.querySelector("[data-overview-ready]")).not.toBeNull();
     const stuckReads = view.reads.filter(({ pathname }) => pathname === "/api/overview/stuck");
     expect(stuckReads).toHaveLength(1);
     expect(stuckReads[0]?.searchParams.get("root")).toBe("DEMO-2");
-    // The counts row was read and has no answer: every count still says it is loading.
     expect(view.reads.some(({ pathname }) => pathname === "/api/overview")).toBe(true);
-    const row = view.mounted.container.querySelector("[data-overview-facts]");
-    expect(row?.getAttribute("data-overview-facts")).toBe("loading");
-    const reasons = [...(row?.querySelectorAll("[data-fact-reason]") ?? [])];
-    expect(reasons.map((reason) => reason.textContent)).toEqual(Array(6).fill("Loading…"));
   } finally {
     view.close();
     fixture.close();
   }
 });
 
-test("each stuck line shows its wait, wait start, last movement and next actor with their reasons, and the page states the rule", async () => {
+test("the list groups the items by what would move them, and each item is one line", async () => {
   const fixture = await overviewFixture();
   seedStuckWork(fixture);
   const undo = fixture.flip.pullsBehind(Date.parse("2026-12-23T21:05:00.000Z"));
   const view = await mountOverview(fixture);
   try {
     const screen = within(view.mounted.container);
-    const list = await screen.findByRole("table", { name: /stuck work/i });
-    const row = (name: RegExp) => {
-      const header = within(list).getByRole("rowheader", { name });
-      const found = header.closest("tr");
-      if (!found) throw new Error(`No row for ${name}`);
-      return found;
-    };
-    const link = (scope: HTMLElement, name: RegExp | string) =>
-      within(scope).getByRole("link", { name }).getAttribute("href");
+    await screen.findByText(/stuck$/);
+    const container = view.mounted.container;
+    const page = container.querySelector("main")?.textContent ?? "";
 
-    const main = view.mounted.container.querySelector("main");
-    if (!main) throw new Error("No Overview main element");
-    const page = main.textContent ?? "";
-    // The rule is stated in a few words, and no sentence explains the page itself.
-    expect(page).toContain("Stuck: no record moved it for 2 h before");
-    expect(page).not.toContain("count as movement");
-    expect(page).not.toContain("The full count is not given");
-    expect(main.querySelector("details")).toBeNull();
-    const count = main.querySelector(".overview-stuck-count");
-    expect(count?.textContent).toMatch(/^\d+ recorded stuck itemsLower bound$/);
-    const countLine = count?.parentElement?.textContent ?? "";
-    expect(countLine).toContain(
+    // The title counts the items and states the rule in a few words; the gaps are its tooltip.
+    const head = headLine(container);
+    expect(head.title).toMatch(/^\d+\+ stucknothing moved for 2 h$/);
+    expect(head.gaps).toContain(
       "The store could not verify that it has every pull request credit."
     );
-    expect(countLine).toContain(
-      "The last pull request refresh is older than this read model's generation"
-    );
-    expect(page).not.toMatch(/unknown/i);
+    expect(head.data).toMatch(/^Data from \d\d:\d\d$/);
 
-    const blocked = row(/DEMO-2 /);
-    expect(blocked.textContent).toContain("Blocked by DEMO-6");
-    expect(blocked.textContent).toContain("When both issues were open with this prerequisite.");
-    expect(blocked.textContent).toContain("Comment in Dispatch");
-    expect(link(blocked, "Session holder-six")).toBe("dispatch://agent/holder-six");
-    expect(blocked.textContent).toContain("Holds the claim on DEMO-6.");
+    // None of the words the design forbids is on the page.
+    for (const word of [
+      "Lower bound",
+      "recorded",
+      "read model",
+      "credited to",
+      "could not verify",
+      "Next actor",
+      "Wait started",
+      "min old",
+    ])
+      expect(page).not.toContain(word);
 
-    const asked = row(/DEMO-70/);
-    expect(link(asked, /Open ask/)).toBe("dispatch://DEMO-70/ask/ask-70");
-    expect(asked.textContent).toContain("When the ask opened.");
-    // The age is measured from the read's `asOf` (21:00), never from the wall clock.
-    expect(asked.textContent).toContain("for 5 h");
-    expect(asked.textContent).toContain("Ask opened in Dispatch");
-    expect(link(asked, "owner@example.com")).toBe("dispatch://person/owner@example.com");
-    expect(asked.textContent).toContain(
-      "Assignee of DEMO-70. The ask names no recipient, so it waits on the issue's assignee."
-    );
+    // Groups, the most held-up work first, and no empty group.
+    const groups = groupsOf(container);
+    expect(groups.map(({ heading }) => heading)).toEqual([
+      "Waits for a person 4",
+      "Agent stopped 2",
+      "Approved, not merged 2",
+      "Nobody on it 2",
+      "Check failed 1",
+      "Blocked by another issue 1",
+    ]);
 
-    const review = row(/DEMO-71/);
-    expect(review.textContent).toContain("Needs review");
-    expect(review.textContent).toContain("When the issue entered review.");
-    expect(review.textContent).toContain("Status change in Dispatch");
-    expect(review.textContent).toContain("The saved records do not name a requested reviewer.");
+    // The blocker of DEMO-2 is not in this scope, so the row stands in its own group.
+    const blocked = rowOf(container, "DEMO-2");
+    expect(blocked.group).toBe("blocked");
+    expect(blocked.under).toBe(false);
+    expect(blocked.wait).toBe("Blocked by DEMO-6");
 
-    const unclaimed = row(/DEMO-72/);
-    expect(unclaimed.textContent).toContain("No claim recorded");
-    expect(unclaimed.textContent).toContain("When the last claim was released.");
-    expect(link(unclaimed, "owner@example.com")).toBe("dispatch://person/owner@example.com");
-    expect(unclaimed.textContent).toContain(
-      "Assignee of DEMO-72. No recorded claim names a holder."
-    );
+    // Every row says its wait in a few words, its age, and who can move it.
+    const asked = rowOf(container, "DEMO-70");
+    expect(asked.wait).toBe("Waits for an answer");
+    expect(asked.waitHref).toBe("dispatch://DEMO-70/ask/ask-70");
+    expect(asked.age).toBe("5 h");
+    expect(asked.who).toBe("owner@example.com");
+    // What the cells used to explain is the tooltip now.
+    expect(asked.ageNotes).toContain("Waiting since 23 Dec 16:00 UTC.");
+    expect(asked.whoNotes).toContain("Assignee of DEMO-70.");
 
-    const stopped = row(/DEMO-73/);
-    expect(link(stopped, /Agent stopped: session stopped-agent/)).toBe(
-      "dispatch://agent/stopped-agent"
-    );
-    expect(stopped.textContent).toContain("The session's last transcript step that Activity read.");
-    expect(stopped.textContent).toContain(
-      "Transcript step of session stopped-agent, which holds the claim"
-    );
-    expect(link(stopped, "Session stopped-agent")).toBe("dispatch://agent/stopped-agent");
-    expect(stopped.querySelector('time[datetime="2026-12-23T16:00:00.000Z"]')).not.toBeNull();
-
-    const unread = row(/DEMO-74/);
-    expect(unread.textContent).toContain("Claimed by session unread-agent; transcript not read");
-    expect(unread.textContent).not.toContain("Agent stopped");
-    expect(unread.textContent).toContain(
-      "Session not read: No issue link in the read model's window"
-    );
-    expect(unread.textContent).toContain("The session's last Dispatch record on this issue.");
-    expect(unread.textContent).toContain(
-      "A transcript step of session unread-agent, which holds the claim, may be missing."
-    );
-
-    const old = row(/DEMO-75/);
-    expect(old.textContent).toContain("No wait recorded");
-    expect(old.textContent).toContain("The issue records do not establish a current wait.");
-    expect(old.textContent).toContain(
-      "Comments and documents before 2026-12-16 21:00 UTC are not kept"
-    );
-    expect(link(old, "person@example.com")).toBe("dispatch://person/person@example.com");
-    expect(old.textContent).toContain("Holds the claim on DEMO-75.");
-
-    const check = row(/example\/overview #12/);
-    expect(check.textContent).toContain("Failed check");
-    expect(link(check, /unit tests/)).toBe(
+    expect(rowOf(container, "DEMO-71").wait).toBe("Needs review");
+    expect(rowOf(container, "DEMO-72").wait).toBe("Nobody claimed it");
+    expect(rowOf(container, "DEMO-73").wait).toBe("Agent stopped");
+    expect(rowOf(container, "DEMO-74").wait).toBe("Agent stopped");
+    expect(rowOf(container, "DEMO-75").wait).toBe("Nothing to wait on");
+    expect(rowOf(container, "#12").wait).toBe("unit tests failed");
+    expect(rowOf(container, "#12").waitHref).toBe(
       "https://github.com/example/overview/actions/runs/812/job/4012"
     );
-    expect(check.textContent).toContain("When the failed check started.");
-    expect(link(check, "lead@example.com")).toBe("dispatch://person/lead@example.com");
-    expect(check.textContent).toContain(
-      "Holds the claim on DEMO-2, which this pull request is credited to."
-    );
-    expect(check.textContent).toContain(
-      "The saved pull records do not name the pull request's author."
-    );
-
-    const changes = row(/example\/overview #13/);
-    expect(changes.textContent).toContain("Changes requested by sample-reviewer");
-    expect(changes.textContent).toContain("When the change request was submitted.");
-    expect(changes.textContent).toContain("Review");
-
-    const queued = row(/example\/overview #14/);
-    expect(queued.textContent).toContain("In the merge queue");
-    expect(queued.querySelector('time[datetime="2026-12-23T18:00:00.000Z"]')).not.toBeNull();
-    expect(queued.textContent).toContain(
-      "When Activity received GitHub's record of the queue action. GitHub gave no time for it, so the wait began at or before this."
-    );
-    expect(link(queued, "Merge queue")).toBe("https://github.com/example/overview/pull/14");
-    expect(queued.textContent).toContain(
-      "GitHub's merge queue acts next on this pull request, not a person."
-    );
-
-    const approved = row(/example\/overview #15/);
-    expect(approved.textContent).toContain("Approved, not in GitHub's merge queue");
-    expect(approved.textContent).toContain(
-      "Activity reads GitHub's merge queue and auto-merge only, not a merge bot's queue."
-    );
-    expect(approved.textContent).toContain("When the approval was submitted.");
-    expect(link(approved, "lead@example.com")).toBe("dispatch://person/lead@example.com");
-
-    const unapproved = row(/example\/overview #16/);
-    expect(unapproved.textContent).toContain("No approval recorded");
-    expect(unapproved.querySelector('time[datetime="2026-12-22T15:00:00.000Z"]')).not.toBeNull();
-    expect(unapproved.textContent).toContain(
-      "The first saved record of the current head commit. No earlier head is saved, so the commit can be older."
-    );
-    expect(unapproved.textContent).toContain(
-      "The saved pull records do not name a requested reviewer."
-    );
+    expect(rowOf(container, "#13").wait).toBe("Changes requested by sample-reviewer");
+    expect(rowOf(container, "#14").wait).toBe("In the merge queue");
+    expect(rowOf(container, "#15").wait).toBe("Approved, not merged");
+    expect(rowOf(container, "#16").wait).toBe("Needs review");
+    // The ages come from the read's own time (21:00), never from the wall clock.
+    expect(rowOf(container, "DEMO-2").age).toBe("6 d");
+    expect(rowOf(container, "#12").age).toBe("4 h");
   } finally {
     view.close();
     undo();
@@ -261,46 +217,28 @@ test("each stuck line shows its wait, wait start, last movement and next actor w
   }
 });
 
-test("the stuck page states a failed refresh and old data as plain lines", async () => {
+test("the page says when the data is from, and that a refresh failed", async () => {
   const fixture = await overviewFixture();
   const view = await mountOverview(fixture, {
     editStuck: (body) => {
       const receipt = body.receipt as Record<string, unknown>;
-      // 179.5 minutes, which the page rounds up to 180.
-      const old = new Date(Date.now() - 180 * 60_000 + 30_000).toISOString();
-      return {
-        ...body,
-        receipt: {
-          ...receipt,
-          refreshError: "store timed out",
-          publishedAt: old,
-          dataThrough: old,
-          ageLimitSeconds: 600,
-        },
-      };
+      return { ...body, receipt: { ...receipt, refreshError: "store timed out" } };
     },
   });
   try {
     const screen = within(view.mounted.container);
-    await screen.findByRole("table", { name: /stuck work/i });
-    const main = view.mounted.container.querySelector("main");
-    if (!main) throw new Error("No Overview main element");
-    expect(main.querySelector("details.coverage")).toBeNull();
-    expect(screen.getByText("Refresh failed: store timed out")).not.toBeNull();
-    const data = main.querySelector(".overview-stuck-data");
-    if (!data) throw new Error("No data line on the stuck page");
-    // The publish time ends its own sentence before the age sentence starts.
-    expect(data.textContent).toMatch(
-      /Last good data: .* UTC\. Old data: 180 min old\. In normal running, at most 10 min old\.$/
-    );
-    expect(data.querySelector("strong.data-old")).not.toBeNull();
+    await screen.findByText(/stuck$/);
+    expect(headLine(view.mounted.container).data).toBe("Refresh failed");
+    expect(
+      view.mounted.container.querySelector(".stuck-data .form-error")?.getAttribute("title")
+    ).toBe("store timed out");
   } finally {
     view.close();
     fixture.close();
   }
 });
 
-test("an experiment scope shows the stuck page with the reason it lists nothing, not a coverage panel", async () => {
+test("an experiment scope shows the reason it lists nothing, and no counts line", async () => {
   const fixture = await overviewFixture();
   seedStuckWork(fixture);
   const view = await mountOverview(fixture, {
@@ -308,17 +246,45 @@ test("an experiment scope shows the stuck page with the reason it lists nothing,
   });
   try {
     const screen = within(view.mounted.container);
-    const count = await screen.findByText("Stuck work is not known for this selection");
-    expect(count.parentElement?.textContent).toContain(
+    await screen.findByText("Not known");
+    expect(view.mounted.container.querySelector(".stuck-empty")?.textContent).toContain(
       "Issue and pull records do not establish which work belongs to this experiment."
     );
-    const main = view.mounted.container.querySelector("main");
-    expect(main?.querySelector("details.coverage")).toBeNull();
-    expect(main?.querySelector("table")).toBeNull();
-    expect(main?.textContent).not.toMatch(/unknown|partial coverage|No recorded stuck work/i);
+    expect(headLine(view.mounted.container).title).toContain("Not known");
+    expect(view.mounted.container.querySelector(".stuck-row")).toBeNull();
     const overviewReads = view.reads.filter(({ pathname }) => pathname.startsWith("/api/overview"));
     expect(overviewReads.map(({ pathname }) => pathname)).toEqual(["/api/overview/stuck"]);
     expect(overviewReads[0]?.searchParams.get("experiment")).toBe("case-one");
+  } finally {
+    view.close();
+    fixture.close();
+  }
+});
+
+test("a blocked item stands under the item that blocks it, in that item's group", async () => {
+  const fixture = await overviewFixture();
+  seedStuckWork(fixture);
+  const view = await mountOverview(fixture, { scope: { kind: "roots", roots: ["DEMO-1"] } });
+  try {
+    await within(view.mounted.container).findByText(/stuck$/);
+    const container = view.mounted.container;
+    const blocker = rowOf(container, "DEMO-6");
+    const blocked = rowOf(container, "DEMO-2");
+    expect(blocker.under).toBe(false);
+    expect(blocked.under).toBe(true);
+    expect(blocked.group).toBe(blocker.group);
+    expect(blocked.wait).toBe("Blocked by DEMO-6");
+    // The control: with the blocker out of the list, the row stands in its own group.
+    const alone = await mountOverview(fixture, { scope: { kind: "roots", roots: ["DEMO-2"] } });
+    try {
+      await within(alone.mounted.container).findByText(/stuck$/);
+      expect(rowOf(alone.mounted.container, "DEMO-2")).toMatchObject({
+        group: "blocked",
+        under: false,
+      });
+    } finally {
+      alone.close();
+    }
   } finally {
     view.close();
     fixture.close();
@@ -330,18 +296,6 @@ const loopReason = (count: number) =>
   count === 1
     ? "1 issue in the read model has parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Its ancestors are unknown."
     : `${count} issues in the read model have parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Their ancestors are unknown.`;
-
-/** The count line and the reason line the page shows beside it. */
-function stuckCount(container: HTMLElement) {
-  const count = container.querySelector(".overview-stuck-count");
-  if (!count) throw new Error("No stuck-work count");
-  const marker = count.querySelector("[data-lower-bound]")?.textContent ?? "";
-  return {
-    count: (count.textContent ?? "").slice(0, (count.textContent ?? "").length - marker.length),
-    marker,
-    reason: count.nextElementSibling?.textContent ?? "",
-  };
-}
 
 // Each state of the issue-snapshot receipt in which the snapshots do not prove which issues
 // belong to the selection.
@@ -388,16 +342,20 @@ const gaps = [
 ] as const;
 
 for (const { state, build, reason } of gaps) {
-  test(`with ${state}, a root with no recorded issue shows stuck work as not known with the reason, never 0`, async () => {
+  test(`with ${state}, a root with no listed issue says the count is not known, never 0`, async () => {
     const fixture = await build();
     const view = await mountOverview(fixture, { scope: { kind: "roots", roots: ["DEMO-99"] } });
     try {
       const screen = within(view.mounted.container);
-      await screen.findByText("Stuck work is not known for this selection");
-      expect(stuckCount(view.mounted.container).reason).toContain(reason);
-      const main = view.mounted.container.querySelector("main");
-      expect(main?.querySelector("table")).toBeNull();
-      expect(main?.textContent).not.toMatch(/No recorded stuck work|\b0 recorded/);
+      await screen.findByText("Not known");
+      expect(view.mounted.container.querySelector(".stuck-empty")?.textContent).toContain(reason);
+      const head = headLine(view.mounted.container);
+      expect(head.title).toContain("Not known");
+      expect(head.title).not.toMatch(/\d+\+ stuck/);
+      expect(view.mounted.container.querySelector(".stuck-row")).toBeNull();
+      expect(view.mounted.container.querySelector("main")?.textContent).not.toContain(
+        "Nothing is stuck."
+      );
     } finally {
       view.close();
       fixture.close();
@@ -405,20 +363,13 @@ for (const { state, build, reason } of gaps) {
   });
 }
 
-/** The issue keys that start the stuck list's item cells. */
-function listedIssues(list: HTMLElement) {
-  return [...list.querySelectorAll("tbody tr")].map(
-    (row) => (row.querySelector("td, th")?.textContent ?? "").split(" ")[0]
-  );
-}
-
-test("control: with a complete issue-snapshot receipt the list holds DEMO-6 and gives no snapshot reason", async () => {
+test("control: with a complete issue-snapshot receipt the list holds DEMO-6 and its count says no snapshot gap", async () => {
   const fixture = await overviewFixture();
   const view = await mountOverview(fixture, { scope: { kind: "roots", roots: ["DEMO-1"] } });
   try {
-    const list = await within(view.mounted.container).findByRole("table", { name: /stuck work/i });
-    expect(listedIssues(list)).toContain("DEMO-6");
-    expect(stuckCount(view.mounted.container).reason).not.toMatch(/snapshot|top-level issue/);
+    await within(view.mounted.container).findByText(/stuck$/);
+    expect(rowOf(view.mounted.container, "DEMO-6").item).toContain("DEMO-6");
+    expect(headLine(view.mounted.container).gaps).not.toMatch(/snapshot|top-level issue/);
   } finally {
     view.close();
     fixture.close();
@@ -426,18 +377,20 @@ test("control: with a complete issue-snapshot receipt the list holds DEMO-6 and 
 });
 
 for (const { state, build, reason } of gaps.slice(2)) {
-  test(`with ${state}, the recorded stuck items show the reason beside their count, and the issue that leaves the tree is not listed`, async () => {
+  test(`with ${state}, the items are listed with the gap in the count's tooltip, and the issue that leaves the tree is not listed`, async () => {
     const fixture = await build();
     const view = await mountOverview(fixture, { scope: { kind: "roots", roots: ["DEMO-1"] } });
     try {
-      const screen = within(view.mounted.container);
-      const list = await screen.findByRole("table", { name: /stuck work/i });
-      const { count, reason: shown } = stuckCount(view.mounted.container);
-      const rows = list.querySelectorAll("tbody tr").length;
+      await within(view.mounted.container).findByText(/stuck$/);
+      const container = view.mounted.container;
+      const rows = container.querySelectorAll(".stuck-row").length;
       expect(rows).toBeGreaterThan(0);
-      expect(count).toBe(`${rows} recorded stuck ${rows === 1 ? "item" : "items"}`);
-      expect(shown).toContain(reason);
-      expect(listedIssues(list)).not.toContain("DEMO-6");
+      const head = headLine(container);
+      expect(head.title).toContain(`${rows}+ stuck`);
+      expect(head.gaps).toContain(reason);
+      expect(
+        [...container.querySelectorAll(".stuck-item")].map((item) => item.textContent)
+      ).not.toContain(expect.stringContaining("DEMO-6 "));
     } finally {
       view.close();
       fixture.close();
