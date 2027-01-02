@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import type { Comment, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { ThreadPane } from "./ThreadPane";
@@ -174,4 +175,72 @@ test("the pane hands its turn actions to the thread it draws", async () => {
   await userEvent.setup().click(line);
   expect(await screen.findByText("Pin comment-2")).toBeTruthy();
   expect(screen.getByText("Pin comment-1").closest("[data-inbox-turn-actions]")).not.toBeNull();
+});
+
+async function drawnOnPage(): Promise<HTMLElement> {
+  serveThread();
+  const { container } = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client()}>
+        <NoTooltips>
+          <ThreadBody thread={THREAD} />
+        </NoTooltips>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByText("Agreed.", { selector: "[data-inbox-thread-turn] *" });
+  return container;
+}
+
+function turnOf(container: HTMLElement, id: string): HTMLElement {
+  const turn = container.querySelector<HTMLElement>(`[data-inbox-thread-turn="${id}"]`);
+  if (turn === null) throw new Error(`the thread draws no turn ${id}`);
+  return turn;
+}
+
+function answered(container: HTMLElement): string {
+  const quote = [...container.querySelectorAll("form span")].find((span) =>
+    (span.textContent ?? "").startsWith("Replying to ")
+  );
+  return (quote?.textContent ?? "").trim();
+}
+
+test("the Inbox draws no Reply on the posts of a thread", async () => {
+  const container = await drawnBody();
+
+  expect(within(container).queryAllByRole("button", { name: "Reply" })).toHaveLength(0);
+});
+
+test("on the one page a post's Reply makes the box answer that post, and a second press or Escape takes it back to the first post", async () => {
+  const container = await drawnOnPage();
+  const user = userEvent.setup();
+  const replyOf = (id: string) =>
+    within(turnOf(container, id)).getByRole("button", { name: "Reply" });
+  expect(replyOf("comment-1").hasAttribute("aria-label")).toBe(false);
+  expect(replyOf("comment-1").hasAttribute("title")).toBe(false);
+  expect(answered(container)).toBe("Replying to alice");
+
+  await user.click(replyOf("comment-2"));
+  await waitFor(() => expect(answered(container)).toBe("Replying to bob"));
+  await user.click(replyOf("comment-2"));
+  await waitFor(() => expect(answered(container)).toBe("Replying to alice"));
+
+  await user.click(replyOf("comment-2"));
+  await waitFor(() => expect(answered(container)).toBe("Replying to bob"));
+  await user.click(within(container).getByRole("textbox", { name: "Reply" }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(answered(container)).toBe("Replying to alice"));
+
+  const createComment = spyOn(api, "createComment").mockResolvedValue(
+    comment("comment-3", "Thanks.", { reply_to: "comment-1" }) as never
+  );
+  restores.push(createComment);
+  await user.click(replyOf("comment-2"));
+  await user.type(within(container).getByRole("textbox", { name: "Reply" }), "Thanks.");
+  await user.click(within(container).getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  expect(createComment.mock.calls[0]?.[1]).toMatchObject({
+    body: "Thanks.",
+    reply_to: "comment-2",
+  });
 });

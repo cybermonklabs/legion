@@ -629,9 +629,12 @@ test("beside a written spec, a plan of which no step names a requirement does no
 
 test("where the issue draws no tree, the written plan does not wait for its blocks", async () => {
   readBlocks = () => new Promise(() => {});
-  openPlan(`/issues/${KEY}/plan?conversation=today`);
+  const { drawWords } = openPlan(`/issues/${KEY}/plan?conversation=today`);
   await waitFor(() => expect(onScreen()).toEqual(["plan"]));
-  expect(screen.getByText("Loading tasks…")).not.toBeNull();
+  await waitFor(() => {
+    drawWords();
+    expect(screen.getByText("Loading tasks…")).not.toBeNull();
+  });
 });
 
 test("a plan on the screen stays there while its first step comes to name a requirement, which comes above it with the step's words", async () => {
