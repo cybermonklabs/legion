@@ -553,6 +553,34 @@
     "needs": "nothing"
   },
   {
+    "name": "typed block: a new question has text after its options",
+    "stored": "Before.\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "refusal": "?",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a question gets a second list",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\n1. more\n:::\n\nAfter.\n",
+    "refusal": "?",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a block beside a question with text after its options changes",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter that.\n",
+    "refusal": "?",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a requirement gets a list",
+    "stored": "Before.\n\n:::requirement{#r1}\nThe page lists every open question.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::requirement{#r1}\nThe page lists every open question.\n\n* more\n:::\n\nAfter.\n",
+    "refusal": "?",
+    "needs": "more"
+  },
+  {
     "name": "id: a typed block takes the id of a far one",
     "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
     "uploaded": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nThird after.\n\nFirst after.\n",

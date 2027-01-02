@@ -45,6 +45,9 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 	for _, s := range stretches {
 		r.cut(s)
 	}
+	if err := r.readWords(ctx, stretches); err != nil {
+		return Reading{}, err
+	}
 	for {
 		var unread []*stretch
 		for _, s := range stretches {
@@ -171,6 +174,7 @@ type stretch struct {
 	read       bool
 	blocks     []*pmdoc.Node
 	written    doctext.Writing
+	words      []doctext.Change
 	grew       doctext.Counts
 }
 
@@ -207,15 +211,22 @@ func (s *stretch) piece(text string, notes []string) doctext.Piece {
 	if l.table != nil {
 		piece.Markdown = l.table.head + piece.Markdown
 	}
-	if len(notes) > 0 && strings.Contains(piece.Markdown, "[^") {
-		own := pmdoc.DefinedFootnoteLabels(piece.Markdown)
-		for _, label := range notes {
-			if !slices.Contains(own, label) && !slices.Contains(piece.Footnotes, label) {
-				piece.Footnotes = append(piece.Footnotes, label)
-			}
+	piece.Footnotes = definedOutside(piece.Markdown, notes)
+	return piece
+}
+
+func definedOutside(text string, notes []string) []string {
+	if len(notes) == 0 || !strings.Contains(text, "[^") {
+		return nil
+	}
+	own := pmdoc.DefinedFootnoteLabels(text)
+	var outside []string
+	for _, label := range notes {
+		if !slices.Contains(own, label) && !slices.Contains(outside, label) {
+			outside = append(outside, label)
 		}
 	}
-	return piece
+	return outside
 }
 
 func (s *stretch) take(reading, old doctext.Reading) bool {
@@ -292,13 +303,13 @@ func (l *level) filledFrom(block int) int {
 	return block
 }
 
-// largeNeighbour is the size in bytes from which a letter stands for an unchanged block beside a
-// part, since reading the block would cost more than the part.
-const largeNeighbour = 1024
+// largeBlock is the size in bytes from which a block is not read whole where less of it can answer: a
+// letter stands for it beside a changed part, and a change in it is read with the words around it.
+const largeBlock = 1024
 
 func (l *level) lettered(block int) bool {
 	place := l.places[block]
-	return l.table == nil && place.End-place.Start >= largeNeighbour && place.Kind != "footnote_definition"
+	return l.table == nil && place.End-place.Start >= largeBlock && place.Kind != "footnote_definition"
 }
 
 func (l *level) beside(block int) string {
@@ -342,10 +353,13 @@ func bare(block *pmdoc.Node) *pmdoc.Node {
 }
 
 func (s *stretch) changes() []doctext.Change {
-	if s.inner == nil {
+	if s.inner == nil && s.words == nil {
 		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written, Grew: s.grew}}
 	}
-	block := []*pmdoc.Node{s.block()}
+	block := s.blocks
+	if s.inner != nil {
+		block = []*pmdoc.Node{s.block()}
+	}
 	unwritten, grew := false, doctext.Counts{}
 	s.leaves(func(leaf *stretch) {
 		unwritten = unwritten || !leaf.written.Same
@@ -358,8 +372,15 @@ func (s *stretch) changes() []doctext.Change {
 	}
 	var out []doctext.Change
 	s.leaves(func(leaf *stretch) {
-		within, written := leaf.replacement()
-		out = append(out, doctext.Change{From: s.from, To: s.to, Blocks: block, Written: written, Inside: &within, Grew: leaf.grew})
+		changes := leaf.words
+		if changes == nil {
+			within, written := leaf.replacement()
+			changes = []doctext.Change{{Written: written, Inside: &within, Grew: leaf.grew}}
+		}
+		for _, change := range changes {
+			change.From, change.To, change.Blocks = s.from, s.to, block
+			out = append(out, change)
+		}
 	})
 	return out
 }

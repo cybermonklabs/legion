@@ -2,9 +2,11 @@ package docupload_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/docupload"
@@ -146,5 +148,102 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	}
 	if _, got := assemble(stored, reading); got != text {
 		t.Error("the text put together is not the uploaded text")
+	}
+}
+
+type wordsEditor struct {
+	doctext.Codec
+	t        *testing.T
+	declines bool
+}
+
+func (e wordsEditor) Editor() (doctext.Editor, bool) { return e, true }
+
+// Edit answers each changed place of a paragraph without marks with the ten letters on each side.
+func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
+	type span struct {
+		From int `json:"from"`
+		To   int `json:"to"`
+	}
+	type change struct {
+		span
+		With string `json:"with"`
+	}
+	var request struct {
+		Op     string `json:"op"`
+		Blocks []struct {
+			Markdown  string   `json:"markdown"`
+			Changes   []change `json:"changes"`
+			PieceOnly bool     `json:"pieceOnly"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(encoded, &request); err != nil {
+		return nil, err
+	}
+	if request.Op != "upload blocks" || len(request.Blocks) != 1 || !request.Blocks[0].PieceOnly {
+		e.t.Errorf("the request is %s", encoded)
+	}
+	if e.declines {
+		return []byte(`{"parts": [{"same": false}]}`), nil
+	}
+	type node struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	type piece struct {
+		Start    int    `json:"start"`
+		Inner    span   `json:"inner"`
+		Written  span   `json:"written"`
+		Markdown string `json:"markdown"`
+		Content  []node `json:"content"`
+	}
+	units := utf16.Encode([]rune(request.Blocks[0].Markdown))
+	words := func(from, to int) string { return string(utf16.Decode(units[from:to])) }
+	var pieces []piece
+	for _, one := range request.Blocks[0].Changes {
+		around := span{one.From - 10, one.To + 10}
+		text := words(around.From, one.From) + one.With + words(one.To, around.To)
+		pieces = append(pieces, piece{Start: 1, Inner: around, Written: around, Markdown: text, Content: []node{{"text", text}}})
+	}
+	return json.Marshal(map[string]any{"parts": []any{map[string]any{"same": true, "pieces": pieces}}})
+}
+
+func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
+	t.Parallel()
+	var sentences []string
+	for index := range 200 {
+		sentences = append(sentences, fmt.Sprintf("Sentence %d has a caf\u00e9 and a \U0001f600 in it.", index))
+	}
+	paragraph := strings.Join(sentences, " ")
+	sentences[20], sentences[150] = "Sentence 20 is another one.", "Sentence 150 is a \U0001f600 alone."
+	changed := strings.Join(sentences, " ")
+	for _, test := range []struct {
+		name, before, after string
+		declines            bool
+		pieces, changes     int
+	}{
+		{name: "a block of the document", before: "Before.\n\n", after: "\n\nAfter.\n", changes: 2},
+		{name: "a block of a typed block", before: "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst.\n\n", after: "\n\nLast.\n:::\n", changes: 2},
+		{name: "words that the editor's code cannot cut out", before: "Before.\n\n", after: "\n\nAfter.\n", declines: true, pieces: 2, changes: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stored, text := storedText(t, test.before+paragraph+test.after), test.before+changed+test.after
+			codec := &counted{Codec: wordsEditor{Codec: doctext.Go(), t: t, declines: test.declines}}
+			reading, err := docupload.Read(t.Context(), codec, stored, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(codec.pieces) != test.pieces || len(reading.Changes) != test.changes {
+				t.Errorf("read %d pieces for %d changes, want %d for %d (the whole text: %q)", len(codec.pieces), len(reading.Changes), test.pieces, test.changes, reading.Why)
+			}
+			tree, got := assemble(stored, reading)
+			if got != text {
+				t.Errorf("stores %q, want %q", got, text)
+			}
+			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(tree) {
+				t.Errorf("the blocks are not those of the whole text (%v)", err)
+			}
+		})
 	}
 }

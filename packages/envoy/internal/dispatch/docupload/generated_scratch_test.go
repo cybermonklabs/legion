@@ -154,33 +154,8 @@ func TestGeneratedUploads(t *testing.T) {
 			continue
 		}
 		text := g.changed(stored.Markdown)
-		got, err := docupload.Read(t.Context(), codec, stored, text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Whole != nil {
-			counts["whole: "+got.Why]++
-			if got.Why == "a changed part does not read as it does in the document" && got.Whole.Refused == nil {
-				counts["needless"]++
-			}
-			continue
-		}
-		counts["parts"]++
-		readings, err := codec.Read(t.Context(), []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		whole := readings[0]
-		tree, parts := assemble(stored, got)
-		problem := ""
-		switch {
-		case whole.Refused != nil:
-			problem = fmt.Sprintf("the whole text is refused: %v", whole.Refused)
-		case withoutEmpty(strings.TrimRight(whole.Written.Markdown, "\n")+"\n") != withoutEmpty(parts):
-			problem = fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", whole.Written.Markdown, parts)
-		case !(&pmdoc.Node{Type: "doc", Children: filled(whole.Blocks)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}):
-			problem = "the blocks differ"
-		}
+		kind, problem := compared(t, codec, stored, text)
+		counts[kind]++
 		if problem != "" {
 			if counts["different"]++; counts["different"] <= 6 {
 				t.Errorf("pair %d: %s\nstored %q\nnew    %q", pair, problem, stored.Markdown, text)
@@ -235,4 +210,131 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		return stored, true
 	}
 	return nil, false
+}
+
+func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (kind, problem string) {
+	got, err := docupload.Read(t.Context(), codec, stored, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Whole != nil {
+		if got.Why == "a changed part does not read as it does in the document" && got.Whole.Refused == nil {
+			return "needless whole", ""
+		}
+		return "whole: " + got.Why, ""
+	}
+	kind = "parts"
+	for _, change := range got.Changes {
+		if change.Inside != nil {
+			kind = "parts inside a block"
+		}
+	}
+	readings, err := codec.Read(t.Context(), []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := readings[0]
+	if whole.Refused != nil {
+		return kind, fmt.Sprintf("the whole text is refused: %v", whole.Refused)
+	}
+	tree, parts := assemble(stored, got)
+	if withoutEmpty(strings.TrimRight(whole.Written.Markdown, "\n")+"\n") != withoutEmpty(parts) {
+		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", whole.Written.Markdown, parts)
+	}
+	if !(&pmdoc.Node{Type: "doc", Children: filled(whole.Blocks)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
+		return kind, "the blocks differ"
+	}
+	return kind, ""
+}
+
+var largeWords = strings.Fields("the page shows each open question with its *own* answer and **two** links to `code` or [a place](https://example.com/p) while nobody waits for caf\u00e9 \U0001f600 numbers 12 and 7, so it ends here. Then a new sentence begins_here with snake_case words (in brackets) or \\* stars; \"quotes\" too")
+
+func (g *generator) sentence(words int) string {
+	out := make([]string, words)
+	for index := range out {
+		out[index] = largeWords[g.IntN(len(largeWords))]
+	}
+	return "Say " + strings.Join(out, " ") + "."
+}
+
+func (g *generator) large() string {
+	items := func(marker string) string {
+		var out []string
+		for range 12 + g.IntN(30) {
+			out = append(out, marker+g.sentence(4+g.IntN(20)))
+			if g.IntN(6) == 0 {
+				out = append(out, strings.Repeat(" ", len(marker))+"- "+g.sentence(5))
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	switch g.IntN(7) {
+	case 0, 1:
+		return g.sentence(150 + g.IntN(300))
+	case 2:
+		return items("- ")
+	case 3:
+		return items("1. ")
+	case 4:
+		return "> " + g.sentence(200) + "\n>\n> " + g.sentence(20)
+	case 5:
+		return ":::callout{#c" + fmt.Sprint(g.IntN(1000000)) + " kind=\"note\"}\n" + g.sentence(200) + "\n\n" + items("- ") + "\n\n" + g.sentence(10) + "\n:::"
+	}
+	rows := []string{"| Name | Words |", "| --- | --- |"}
+	for range 10 + g.IntN(20) {
+		rows = append(rows, "| "+g.sentence(3)+" | "+g.sentence(30)+" |")
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (g *generator) wordsChanged(text string) string {
+	for range 1 + g.IntN(3) {
+		spaces := strings.Count(text, " ")
+		at, skip := 0, g.IntN(spaces)
+		for range skip {
+			at += strings.IndexByte(text[at:], ' ') + 1
+		}
+		end := at
+		for range g.IntN(4) {
+			if space := strings.IndexByte(text[end:], ' '); space >= 0 {
+				end += space + 1
+			}
+		}
+		with := []string{"", "new ", "two new words ", "**bold** ", "a\n", "\n\n", "- ", "x", "*", "`", "[^1] ", "1. ", "| ", "\\"}[g.IntN(14)]
+		text = text[:at] + with + text[end:]
+	}
+	return text
+}
+
+func TestGeneratedLargeBlocks(t *testing.T) {
+	g := newGenerator(t)
+	var codec doctext.Codec = doctext.Go()
+	if *engine {
+		codec = bunOf(t)
+	}
+	counts := map[string]int{}
+	for pair := *firstPair; pair < *firstPair+uint64(*pairs); pair++ {
+		g.Rand = rand.New(rand.NewPCG(pair, 11))
+		blocks := make([]string, 3+g.IntN(4))
+		for index := range blocks {
+			blocks[index] = g.large()
+		}
+		markdown := strings.Join(blocks, "\n\n") + "\n"
+		stored, ok := storedOf(markdown)
+		if ok && *engine {
+			stored, ok = respelled(t, codec, stored.Markdown)
+		}
+		if !ok {
+			counts["no stored text"]++
+			continue
+		}
+		text := g.wordsChanged(stored.Markdown)
+		kind, problem := compared(t, codec, stored, text)
+		if counts[kind]++; problem != "" {
+			if counts["different"]++; counts["different"] <= 4 {
+				t.Errorf("pair %d, read in %s: %s\nstored %q\nnew    %q", pair, kind, problem, stored.Markdown, text)
+			}
+		}
+	}
+	t.Logf("%v", counts)
 }

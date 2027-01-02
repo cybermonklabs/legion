@@ -15,6 +15,8 @@ type goCopy struct{}
 
 func (goCopy) Writer() int { return 0 }
 
+func (goCopy) Editor() (Editor, bool) { return nil, false }
+
 func (c goCopy) Read(ctx context.Context, pieces []Piece) ([]Reading, error) {
 	readings := make([]Reading, len(pieces))
 	for index, piece := range pieces {
@@ -44,6 +46,11 @@ func (c goCopy) read(piece Piece) Reading {
 	tree, err := parse(piece)
 	if err != nil {
 		return Reading{Refused: err}
+	}
+	if piece.Source == Sent {
+		if err := pmdoc.AskWrittenContentError(tree); err != nil {
+			return Reading{Refused: err}
+		}
 	}
 	reading := Reading{Blocks: tree.Children}
 	if !piece.WriteBack {

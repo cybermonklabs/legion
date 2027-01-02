@@ -56,6 +56,14 @@ func bunOf(t testing.TB) *bunCodec {
 
 func (*bunCodec) Writer() int { return 1001 }
 
+func (c *bunCodec) Editor() (doctext.Editor, bool) { return c, true }
+
+func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.call(json.RawMessage(request))
+}
+
 func (*bunCodec) Write(context.Context, []doctext.Run) ([]doctext.Writing, error) {
 	return nil, errors.New("unused")
 }

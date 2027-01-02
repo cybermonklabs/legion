@@ -15,6 +15,12 @@ type Codec interface {
 	Writer() int
 	Read(ctx context.Context, pieces []Piece) ([]Reading, error)
 	Write(ctx context.Context, runs []Run) ([]Writing, error)
+	Editor() (Editor, bool)
+}
+
+// Editor answers requests that only the editor's own code has an answer for.
+type Editor interface {
+	Edit(ctx context.Context, request []byte) ([]byte, error)
 }
 
 // Source says who made a text. The zero value is refused.
