@@ -73,6 +73,7 @@ const ISSUE_PATCH_COMMANDS = [
 ];
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
+const COMMENTS_FLAT = "/api/v2/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
 const SOURCE_MAP = "/assets/index-DLtac49P.js.map";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
@@ -583,7 +584,7 @@ function standInDispatch() {
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (method === "POST" && (path === COMMENTS || path === COMMENTS_V1)) {
+    if (method === "POST" && [COMMENTS, COMMENTS_V1, COMMENTS_FLAT].includes(path)) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
       });
@@ -1083,8 +1084,8 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
-  const keys = [randomUUID(), randomUUID()];
-  const paths = [COMMENTS, COMMENTS_V1];
+  const paths = [COMMENTS, COMMENTS_V1, COMMENTS_FLAT];
+  const keys = paths.map(() => randomUUID());
   const body = JSON.stringify({
     body: "Shipped, café 😀.",
     actor: { kind: "session", id: SESSION },
@@ -1105,7 +1106,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
     );
   }
 
-  expect(answers.map((answer) => answer.status)).toEqual([201, 201]);
+  expect(answers.map((answer) => answer.status)).toEqual([201, 201, 201]);
   expect(answers.map((answer) => answer.headers["idempotency-key"])).toEqual(keys);
   expect(JSON.parse(answers[0]?.body.toString("utf8") ?? "")).toEqual({
     comment: { id: "c-1", issue_key: "DSP-1" },
@@ -1114,6 +1115,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
     ["POST", COMMENTS],
     ["POST", COMMENTS_V1],
+    ["POST", COMMENTS_FLAT],
   ]);
   for (const [index, asked] of dispatch.received.entries()) {
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
@@ -1126,7 +1128,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
     expect(claims["ath"]).toBe(accessTokenHash(token));
   }
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers["dpop"] ?? "", 1)["jti"]);
-  expect(new Set(jtis).size).toBe(2);
+  expect(new Set(jtis).size).toBe(3);
 
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
@@ -2122,6 +2124,21 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
       send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
+    },
+    {
+      what: "POST /api/v2/comments with no Idempotency-Key",
+      send: sent("POST", COMMENTS_FLAT, json, body),
+      names: "comment",
+    },
+    {
+      what: "POST /api/v2/comments/x with an Idempotency-Key",
+      send: sent("POST", `${COMMENTS_FLAT}/x`, keyed(), body),
+      names: "api",
+    },
+    {
+      what: "POST /api/v1/comments with an Idempotency-Key",
+      send: sent("POST", "/api/v1/comments", keyed(), body),
+      names: "api",
     },
     {
       what: "POST /api/v1/issues/DSP-1/messages with an Idempotency-Key",
