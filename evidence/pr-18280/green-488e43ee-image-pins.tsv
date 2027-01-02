@@ -1,0 +1,8 @@
+runner	component	image
+portable-expected	test	us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2
+portable-expected	postgres	us-central1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+portable-expected	nats	us-central1-docker.pkg.dev/theorem-agent-infra/dockerhub/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+issue-volume	worker	ghcr.io/cybermonklabs/legion-worker@sha256:5d8749c8ae1bd4d98f8333ecf3c6e4eacd79de850e2c50fbb8caffe234753fce
+issue-volume	gvisor-probe	ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+issue-volume	kind-node	ghcr.io/cybermonklabs/legion/ci@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+issue-volume	postgres	ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
