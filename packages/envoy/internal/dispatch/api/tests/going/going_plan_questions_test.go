@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -218,6 +219,50 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 			}
 			listener.requireAsked(t, tc.asked...)
 			requireClaimHolder(t, w.Db, issue, tc.held)
+		})
+	}
+}
+
+// TestAClaimRowPromisesAnUndoOnlyWhereUndoCanGiveTheClaimBack: Undo releases a claim or takes it
+// again for the person who undoes, and never claims an issue for another. A claim row, and the run
+// that made it, promise an Undo only where that reaches the claim the issue had before the change.
+func TestAClaimRowPromisesAnUndoOnlyWhereUndoCanGiveTheClaimBack(t *testing.T) {
+	t.Parallel()
+	alice := "user:" + apitest.CommandWitnessAlice
+	for _, tc := range []struct {
+		name, method, holder string
+		undoes               bool
+		undone               string
+	}{
+		{"a claim of an issue a gone session held", http.MethodPut, "session:s-gone", false, alice},
+		{"a claim of a free issue", http.MethodPut, "", true, ":"},
+		{"a release of the person's own claim", http.MethodDelete, alice, true, alice},
+		{"a release of another person's claim", http.MethodDelete, "user:carol", false, ":"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newClaimQuestionListener(t)
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Claimed before the change")
+			apitest.SeedExec(t, w.Db, "give the issue's claim to its holder before the change", questionClaimSQL, issue, tc.holder)
+			path, _ := w.Propose(t, "Change the claim",
+				apitest.CommandCall(t, tc.method, "/api/v2/issues/"+issue+"/claim", map[string]any{}))
+			plan := w.ReadPlan(t, path)
+			if plan.Rows[0].Undoable != tc.undoes {
+				t.Errorf("the row says it can be undone: %t, want %t", plan.Rows[0].Undoable, tc.undoes)
+			}
+			apitest.RequireCommandStatus(t, "approve the change", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			w.PlannerCarriesOut(t, time.Hour)
+			run := w.Reaches(t, path, "done")
+			w.RequireRowsDone(t, run, 1)
+			if run.Undoable != tc.undoes {
+				t.Errorf("the run offers an Undo: %t, want %t", run.Undoable, tc.undoes)
+			}
+			undone := w.Undo(t, path, http.StatusOK)
+			if len(undone.Lines) != 1 || len(undone.Lines[0].Fields) != 1 || undone.Lines[0].Fields[0].OK != tc.undoes {
+				t.Errorf("the Undo answered %+v, want the claim taken back: %t", undone.Lines, tc.undoes)
+			}
+			requireClaimHolder(t, w.Db, issue, tc.undone)
 		})
 	}
 }

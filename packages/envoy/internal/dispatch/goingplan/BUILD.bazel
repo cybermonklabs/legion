@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
