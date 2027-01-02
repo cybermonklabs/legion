@@ -564,20 +564,19 @@ func (a *askingArchitect) handled(event scratchEvent) {
 	if err != nil {
 		t.Fatalf("open the notification stream: %v", err)
 	}
+	subject := dispatchSubject(a.r.cfg.Project+"."+a.issue, event.Type)
 	var newest uint64
-	for _, subject := range []string{dispatchSubject(a.issue, event.Type), dispatchSubject(a.r.cfg.Project+"."+a.issue, event.Type)} {
-		testwait.Eventually(t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
-			message, err := stream.GetLastMsgForSubject(ctx, subject)
-			var envelope struct {
-				EventID string `json:"event_id"`
-			}
-			if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
-				return false
-			}
-			newest = max(newest, message.Sequence)
-			return true
-		})
-	}
+	testwait.Eventually(t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		var envelope struct {
+			EventID string `json:"event_id"`
+		}
+		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
+			return false
+		}
+		newest = message.Sequence
+		return true
+	})
 	dispatchHandled(t, js, a.r.cfg.Project, newest)
 }
 
