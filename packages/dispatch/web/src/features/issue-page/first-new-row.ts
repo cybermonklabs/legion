@@ -3,7 +3,7 @@ import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef 
 import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { ENTRY_CONTROLS } from "../shell/roving";
+import { ENTRY_CONTROLS } from "../../lib/roving";
 import { bringOnScreen, inRoom } from "./identity-block";
 
 export function controlOrRow(row: HTMLElement): HTMLElement {
