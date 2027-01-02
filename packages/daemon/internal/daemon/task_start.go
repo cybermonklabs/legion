@@ -586,6 +586,11 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		}
 	}
 	if err == nil {
+		held, readErr := s.w.bootStore.TaskLaunchBranch(ctx, s.launch)
+		if readErr != nil {
+			return true, readErr
+		}
+		s.binding.Branch = issueLaunchBranch(s.launch.Issue, held)
 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
 	}
 	if err != nil {
@@ -668,10 +673,12 @@ func (s *taskStart) reviewPull() *dispatch.WorkflowPull {
 // Dispatch. It answers false when Dispatch refused the text and the launch is settled.
 func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (delivery supervise.RequestDeliver, bound bool, err error) {
 	w, launch := s.w, s.launch
-	branch, err := w.taskLaunchBranch(ctx, s.snapshot, s.attempt, launch, *s.confirmed.Placement)
+	branch, held, err := w.taskLaunchBranch(ctx, s.snapshot, s.attempt, launch, *s.confirmed.Placement)
 	if err != nil {
 		return delivery, false, err
 	}
+	named := s.binding.Branch == held
+	s.binding.Branch = held
 	roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
 	if step.ByCommand {
 		roleType = string(s.served.def.Type)
@@ -681,13 +688,19 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	if err != nil {
 		return delivery, false, err
 	}
-	if step.ByCommand {
-		saved, err := w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
+	if step.ByCommand || step.Do == taskgraph.AttachProcess && !named {
+		what, saved := "bind task text for", report.Confirmation{}
+		if step.ByCommand {
+			saved, err = w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
+		} else {
+			what = "name the branch of"
+			saved, err = s.client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, s.binding)
+		}
 		if taskCustodyRefusal(err) {
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 			var refused *dispatch.Error
 			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return delivery, false, errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
+				return delivery, false, errors.Join(fmt.Errorf("%s %s attempt %s launch %d: %w", what, launch.Issue, launch.Attempt, launch.Launch, err),
 					w.custodyRefusals.refused(ctx, s.c.Token, launch, err))
 			}
 			return delivery, false, w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, launch, err)
@@ -698,7 +711,9 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		if saved.Placement == nil || *saved.Placement != *s.confirmed.Placement {
 			return delivery, false, store.ErrTaskCustodyChanged
 		}
-		s.confirmed, text = saved, saved.TaskText.Text
+		if step.ByCommand {
+			s.confirmed, text = saved, saved.TaskText.Text
+		}
 	}
 	delivery = supervise.RequestDeliver{Claim: s.c.Token, ID: launch.BindingID, Task: text, PlanTask: s.slot.Key,
 		TaskLaunch: &s.launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}

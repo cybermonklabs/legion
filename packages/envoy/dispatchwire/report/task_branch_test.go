@@ -69,3 +69,36 @@ func TestATaskKeepsTheBranchThatItsFirstLaunchGot(t *testing.T) {
 		t.Errorf("beside a task imported on legion/ACME-1.b, the branches are %v", branches)
 	}
 }
+
+// The branch that the daemon named for a launch (TaskBranchStart.Branch) stands over the order of the
+// launches. Dispatch confirmed the launch of attempt a, which was taken with the id a before a rename,
+// but its answer was lost. So the daemon launched the new task a next and named legion/ACME-1.a for it,
+// as it held no branch for the first launch. Dispatch counts the first launch first, but the new task
+// keeps the branch that the daemon named, and the first launch gets the branch of its key, as the
+// daemon names it when it confirms that launch again. The control is the same launches with no branch
+// named, where the order decides.
+func TestABranchThatTheDaemonNamedForALaunchStandsOverTheOrderOfTheLaunches(t *testing.T) {
+	t.Parallel()
+	start := func(key, branch string) TaskBranchStart {
+		return TaskBranchStart{TaskKey: key, Plan: "plan", ID: "a", Generation: 1, Place: "ACME-1", Produces: true, Branch: branch}
+	}
+	old, added := TaskBranchOwner{"default/a", "plan"}, TaskBranchOwner{"default/a-added", "plan"}
+	keyed := TaskBranch("ACME-1", "default/a", 1)
+	for _, tc := range []struct {
+		name               string
+		starts             []TaskBranchStart
+		wantOld, wantAdded string
+	}{
+		{"control: no launch names a branch", []TaskBranchStart{start("default/a", ""), start("default/a-added", "")},
+			"legion/ACME-1.a", TaskBranch("ACME-1", "default/a-added", 1)},
+		{"the new task a named legion/ACME-1.a after the answer to the first launch was lost",
+			[]TaskBranchStart{start("default/a", ""), start("default/a-added", "legion/ACME-1.a")}, keyed, "legion/ACME-1.a"},
+		{"the first launch named the branch of its key when it was confirmed again",
+			[]TaskBranchStart{start("default/a", keyed), start("default/a-added", "legion/ACME-1.a")}, keyed, "legion/ACME-1.a"},
+	} {
+		branches := TaskBranches("ACME-1", tc.starts)
+		if branches[old] != tc.wantOld || branches[added] != tc.wantAdded {
+			t.Errorf("%s: the branches are %v, want %s for the first task and %s for the new task a", tc.name, branches, tc.wantOld, tc.wantAdded)
+		}
+	}
+}

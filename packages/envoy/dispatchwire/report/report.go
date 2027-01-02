@@ -98,6 +98,7 @@ type Binding struct {
 	ReadinessRevision int64     `json:"readiness_revision,omitempty" minimum:"1"`
 	RoleType          string    `json:"role_type,omitempty"`
 	TaskText          *TaskText `json:"task_text,omitempty" description:"For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."`
+	Branch            string    `json:"branch,omitempty" description:"For a task that pushes work: the branch that the daemon's brief names for the launch, a branch of the issue. Dispatch keeps the first branch that a confirmation names for a launch, and reads the task's branch from it before the order of the launches."`
 	WorkerKey         *string   `json:"worker_key_thumbprint,omitempty" pattern:"^[A-Za-z0-9_-]{43}$" description:"The worker key thumbprint that the broker confirmed for this session. Omit it when reserving a launch or confirming a legacy worker."`
 }
 
@@ -436,9 +437,6 @@ var (
 	laterTaskGive  = regexp.MustCompile(`^([2-9]|[1-9][0-9]+)$`)
 )
 
-// isTaskSlug reports whether a task's id stands in its branch as it is: 1 to 40 lowercase letters,
-// digits and hyphens that start with a letter or a digit, and none of "lock", "removing" and
-// "join", which the daemon's other branches take.
 func isTaskSlug(id string) bool {
 	return taskBranchSlug.MatchString(id) && !slices.Contains([]string{"lock", "removing", "join"}, id)
 }
@@ -500,8 +498,9 @@ func IsTaskBranch(issue, id, branch string) bool {
 // TaskBranchStart is one launch of a task of an issue, as the daemon names the task's branch at it
 // (packages/daemon/internal/taskbranch.Choose): the task's key and plan, its id and its plan's
 // generation at that launch, the place that the launch was confirmed on, whether that placement
-// assigns a pull request, whose head branch the launch then works on, and whether the task pushes
-// work (IsProducerTask), as the daemon names a branch only for such a task.
+// assigns a pull request, whose head branch the launch then works on, whether the task pushes work
+// (IsProducerTask), as the daemon names a branch only for such a task, and the branch that the
+// daemon named for the launch (Binding.Branch), empty until it names one.
 type TaskBranchStart struct {
 	TaskKey     string
 	Plan        string
@@ -510,6 +509,7 @@ type TaskBranchStart struct {
 	Place       string
 	PullRequest bool
 	Produces    bool
+	Branch      string
 }
 
 // TaskBranchOwner is a task of a plan: its key and the plan.
@@ -520,11 +520,16 @@ type TaskBranchOwner struct {
 
 // TaskBranches names the branch of each task of issue from its launches, in the order they
 // started, as the daemon names it. A task that a launch was placed on a branch of the issue
-// (IsIssueBranch) keeps that branch. Else the first launch of the task in its plan that pushes work
-// on no assigned pull request gives it the branch of its id at that launch (TaskBranch), or the
-// branch of its key where another task already holds that branch, as after a rename gave a new task
-// the old task's id. So a rename, a later launch and a task added later move no task to another
-// branch. A task that pushes no work, such as a tester, holds no branch but one it was placed on.
+// (IsIssueBranch) keeps that branch. Else a task keeps the first branch that the daemon named for a
+// launch of it (TaskBranchStart.Branch), as the daemon names the branch that it recorded first for a
+// task. Else the first launch of the task in its plan that pushes work on no assigned pull request
+// gives it the branch of its id at that launch (TaskBranch), or the branch of its key where another
+// task already holds that branch, as after a rename gave a new task the old task's id. So a rename, a
+// later launch and a task added later move no task to another branch. The branches that the daemon
+// named come before that order, as the order can be other than the daemon's: the answer to a launch's
+// confirmation can be lost, and the daemon then starts another launch before it names a branch for
+// the first one. A task that pushes no work, such as a tester, holds no branch but one it was placed
+// on.
 func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]string {
 	branches := make(map[TaskBranchOwner]string)
 	held := make(map[string]string)
@@ -538,6 +543,12 @@ func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]st
 		owner := TaskBranchOwner{start.TaskKey, start.Plan}
 		if _, named := branches[owner]; !named && IsIssueBranch(issue, start.Place) {
 			hold(owner, start.Place)
+		}
+	}
+	for _, start := range starts {
+		owner := TaskBranchOwner{start.TaskKey, start.Plan}
+		if _, named := branches[owner]; !named && start.Branch != "" {
+			hold(owner, start.Branch)
 		}
 	}
 	for _, start := range starts {

@@ -1120,6 +1120,7 @@ type taskConfirmationTestClient struct {
 	team             string
 	acceptedRevision int64
 	confirmations    int
+	branches         []string
 	reviewBase       string
 }
 
@@ -1133,6 +1134,7 @@ func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue,
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
 	c.confirmations++
+	c.branches = append(c.branches, binding.Branch)
 	return report.Confirmation{ReportWriteRoute: "reports", ReviewBase: c.reviewBase,
 		Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
 			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil

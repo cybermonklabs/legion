@@ -329,10 +329,6 @@ for (const winner of ["original", "correction"] as const) {
   });
 }
 
-// Dispatch keeps one report for each launch, so the receipt it keeps answers each later call of the
-// launch: one with other text, and one with a changed body and pull request, as the late-completion
-// live test repeats a tester's report (late_completion_live_test.go). Each asks again under the kept
-// report's key, so Dispatch answers the receipt it holds, and nothing new is saved.
 test("a kept receipt answers a later call of the launch with other text or a changed body", async () => {
   const session = reporting("ses_second_report_after_receipt");
   const probe = {
@@ -381,10 +377,6 @@ test("a refusal answers only its own report, so the corrected report goes to Dis
   expect(keys[2]).toBe(keys[0]);
 });
 
-// A report that names no pull request waits for Dispatch, and the agent reports again with the pull
-// request, which is a different report: it waits beside the first. Dispatch takes the first. A repeat
-// of the first gets its receipt under its key, and the report with the pull request hears Dispatch's
-// conflict.
 test("a kept receipt answers its own report again while a different report of the launch waits for Dispatch", async () => {
   const session = reporting("ses_repeat_beside_pending");
   const probe = {

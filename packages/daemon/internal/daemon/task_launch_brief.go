@@ -63,16 +63,24 @@ type taskTextOptions struct {
 }
 
 func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
-	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, error) {
+	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, string, error) {
 	if !taskbranch.ProducesWork(taskLaunchDefinition(snapshot, attempt)) {
-		return nil, nil
+		return nil, "", nil
 	}
 	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
-	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+	held, err := w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+	return &chosen, issueLaunchBranch(launch.Issue, held), err
+}
+
+func issueLaunchBranch(issue, branch string) string {
+	if !report.IsIssueBranch(issue, branch) {
+		return ""
+	}
+	return branch
 }
 
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
