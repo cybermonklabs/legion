@@ -166,6 +166,12 @@ def daemon_test_parts(daemon_test_env):
 
     plugin_pack(name = "daemon_plugin_releases")
 
+    restored_turn_caps = go_case_cap(
+        "legacy_restored_turn_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        None,
+    )
     with_tools_test(
         name = "legacy_restored_turn_test",
         size = "small",
@@ -177,7 +183,7 @@ def daemon_test_parts(daemon_test_env):
             anchored(["TestAnInstalledLegacyRoleRelaunchesAfterTheRestoredTurnEnds"]),
             "-test.v",
         ],
-        data = [
+        data = restored_turn_caps.data + [
             ":daemon_plugin_releases",
             ":rig_binary",
             "//:go_work",
@@ -202,12 +208,12 @@ def daemon_test_parts(daemon_test_env):
             "LEGION_TEST_RESTORED_TURN_EARLIER_PI_LEGION": "$(rlocationpath @restored_turn_earlier_pi_legion//file)",
             "LEGION_TEST_RESTORED_TURN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
             "LEGION_TEST_RESTORED_TURN_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
-        },
+        } | restored_turn_caps.env,
         services = [
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["x86_64"],
+        tags = ["go-case-cap", "x86_64"],
         test = "//bazel/go:wrapper.sh",
         timeout = "short",
         tools = [

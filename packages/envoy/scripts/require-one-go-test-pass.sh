@@ -18,8 +18,9 @@ while (($# > 0)); do
   esac
 done
 one='^\^([A-Za-z0-9_]+)\$$'
-if ! [[ "$run" =~ $one ]]; then
-  echo "require-one-go-test-pass: the inner ran -test.run '$run', not one test as ^<Test>\$" >&2
+grouped='^\^\(([A-Za-z0-9_]+)\)\$$'
+if ! [[ "$run" =~ $one || "$run" =~ $grouped ]]; then
+  echo "require-one-go-test-pass: the inner ran -test.run '$run', not one exact test as ^<Test>\$ or ^(<Test>)\$" >&2
   exit 2
 fi
 test=${BASH_REMATCH[1]}

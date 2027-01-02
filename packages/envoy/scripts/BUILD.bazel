@@ -879,6 +879,15 @@ sh_binary(
     ],
 )
 
+with_tools_test(
+    name = "require_one_go_test_pass_test",
+    size = "small",
+    args = ["$(rootpath :require_one_go_test_pass)"],
+    data = [":require_one_go_test_pass"],
+    test = "require-one-go-test-pass.test.sh",
+    tools = ["jq"],
+)
+
 tool_harness_test(
     name = "release_source_test",
     size = "small",
