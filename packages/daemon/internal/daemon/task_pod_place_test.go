@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -141,17 +142,80 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 	}
 }
 
+const placeRepository = "acme/widgets"
+
+func placeImplementer(id, agent string) dispatch.WorkflowTask {
+	return dispatch.WorkflowTask{ID: id, Role: "implementer", Type: "implementation", Agent: agent, Repository: placeRepository}
+}
+
+func placeChecker(id, agent string) dispatch.WorkflowTask {
+	task := ofPlan("checker", stepplan.TypeReview)
+	task.ID, task.BlockID, task.Agent, task.Repository = id, id, agent, placeRepository
+	return task
+}
+
+// placeSwap is a pod whose only place holds an idle agent that reported its task, and the ready task of
+// another agent that takes that place.
+type placeSwap struct {
+	r        *issueRig
+	st       *store.Store
+	w        *workflowRuntime
+	client   *placeTextClient
+	first    *supervise.Machine
+	old      store.SavedTaskLaunch
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+	lost     chan string
+}
+
+// newPlaceSwap has the agent of left report its task in the pod's only place, and readies next, which
+// attests the reports of inputs.
+func newPlaceSwap(t *testing.T, left, next dispatch.WorkflowTask, inputs ...dispatch.WorkflowAttempt) placeSwap {
+	t.Helper()
+	ctx := t.Context()
+	lost := make(chan string, 4)
+	p := placeSwap{st: taskCustodyTestStore(t), r: newIssueRig(t), lost: lost}
+	byCommand := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
+	p.r.sup.store, p.r.sup.deps.Store = p.st, p.st
+	p.r.sup.deps.Runtime = builtPodRuntime{Runtime: p.r.rt, slots: []claim.Agent{"architect", "place-1"}}
+	p.r.sup.deps.TaskClaim, p.r.sup.deps.TaskProcessHeld = p.st.HasTaskClaim, p.st.TaskProcessHeld
+	p.r.sup.deps.Specs = planRoleSpecs(t, p.r.project, claim.RolesByCommand, byCommand)
+	p.r.sup.deps.SessionLost = func(_ supervise.Claim, _ supervise.SessionLoss, detail string) { lost <- detail }
+	if _, err := p.st.OpenTreeLifecycle(ctx, p.r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	var earlier dispatch.WorkflowAttempt
+	p.first, earlier = worksInPodPlace(t, p.r, p.st, left)
+	old, found, err := p.st.LatestTaskLaunch(ctx, custodyTestIssue, earlier.TaskKey, earlier.ID)
+	if err != nil || !found || old.Session == "" {
+		t.Fatalf("the earlier agent's launch = %+v, found %t, %v, want one that holds its session", old, found, err)
+	}
+	p.old = old
+	take, err := p.st.ReserveTaskTake(ctx, custodyTestIssue, next.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	p.slot = dispatch.WorkflowTaskSlot{ID: next.ID, Key: next.ID, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: next.ID, TeamRun: take.TeamRun, Definition: next, Current: true}
+	for _, input := range inputs {
+		attempt.Inputs = append(attempt.Inputs, dispatch.WorkflowInput{Attempt: input.ID, Attests: true})
+	}
+	p.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Tasks: []dispatch.WorkflowTaskSlot{p.slot},
+		Attempts: append([]dispatch.WorkflowAttempt{earlier, attempt}, inputs...)}
+	p.client = &placeTextClient{custodyPlacementClient: custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}}
+	p.w = &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, records: record.NewStore(), dispatch: p.client, dispatchProject: "LEGION",
+		projectID: p.r.project, outbox: &outbox{supervisor: p.r.sup}, log: quietLogger(),
+		agentProgramOf: agentPrograms(func(role claim.Role) bool { return slices.Contains(byCommand, role) }, onClaudeCode)}
+	p.w.taskIssues = &taskIssueQueue{work: p.w, life: ctx}
+	p.w.taskIssues.soon.Store(custodyTestIssue, true)
+	return p
+}
+
 func TestAnAgentThatTakesThePlaceOfAnotherRunsAsItsOwnRole(t *testing.T) {
 	t.Parallel()
-	const repo = "acme/widgets"
-	builder := func(id, agent string) dispatch.WorkflowTask {
-		return dispatch.WorkflowTask{ID: id, Role: "implementer", Type: "implementation", Agent: agent, Repository: repo}
-	}
-	checker := func(id, agent string) dispatch.WorkflowTask {
-		task := ofPlan("checker", stepplan.TypeReview)
-		task.ID, task.BlockID, task.Agent, task.Repository = id, id, agent, repo
-		return task
-	}
 	implements := []string{"Push first."}
 	reviews := []string{"post a review on GitHub", `"verdict"`}
 	for _, tc := range []struct {
@@ -162,58 +226,28 @@ func TestAnAgentThatTakesThePlaceOfAnotherRunsAsItsOwnRole(t *testing.T) {
 		asks       []string
 		never      string
 	}{
-		{name: "an implementer takes the place of a reviewer of the plan", left: checker("earlier", "first-checker"), next: builder("build", "builder"),
+		{name: "an implementer takes the place of a reviewer of the plan", left: placeChecker("earlier", "first-checker"), next: placeImplementer("build", "builder"),
 			served: claim.RoleImplementer, asks: implements, never: `"verdict"`},
-		{name: "a reviewer of the plan takes the place of an implementer", left: builder("earlier", "first-builder"), next: checker("build", "second-checker"),
+		{name: "a reviewer of the plan takes the place of an implementer", left: placeImplementer("earlier", "first-builder"), next: placeChecker("build", "second-checker"),
 			servesAs: claim.RoleReviewer, served: claim.RoleReviewer, asks: reviews, never: "Push first."},
-		{name: "a new reviewer of the plan takes the place of another", left: checker("earlier", "first-checker"), next: checker("build", "second-checker"),
+		{name: "a new reviewer of the plan takes the place of another", left: placeChecker("earlier", "first-checker"), next: placeChecker("build", "second-checker"),
 			servesAs: claim.RoleReviewer, served: claim.RoleReviewer, asks: reviews, never: "Push first."},
-		{name: "a new implementer takes the place of another", left: builder("earlier", "first-builder"), next: builder("build", "second-builder"),
+		{name: "a new implementer takes the place of another", left: placeImplementer("earlier", "first-builder"), next: placeImplementer("build", "second-builder"),
 			served: claim.RoleImplementer, asks: implements, never: `"verdict"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			st := taskCustodyTestStore(t)
-			r := newIssueRig(t)
-			byCommand := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
-			r.sup.store, r.sup.deps.Store = st, st
-			r.sup.deps.Runtime = builtPodRuntime{Runtime: r.rt, slots: []claim.Agent{"architect", "place-1"}}
-			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Specs = planRoleSpecs(t, r.project, claim.RolesByCommand, byCommand)
-			lost := make(chan string, 4)
-			r.sup.deps.SessionLost = func(_ supervise.Claim, _ supervise.SessionLoss, detail string) { lost <- detail }
-			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
-				t.Fatal(err)
-			}
-			first, earlier := worksInPodPlace(t, r, st, tc.left)
-			old, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, earlier.TaskKey, earlier.ID)
-			if err != nil || !found || old.Session == "" {
-				t.Fatalf("the earlier agent's launch = %+v, found %t, %v, want one that holds its session", old, found, err)
-			}
-			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, tc.next.ID, 5)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-				t.Fatal(err)
-			}
-			slot := dispatch.WorkflowTaskSlot{ID: tc.next.ID, Key: tc.next.ID, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Tasks: []dispatch.WorkflowTaskSlot{slot},
-				Attempts: []dispatch.WorkflowAttempt{earlier, {ID: custodyTestAttempt, TaskKey: tc.next.ID, TeamRun: take.TeamRun, Definition: tc.next, Current: true}}}
-			client := &placeTextClient{custodyPlacementClient: custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}}
-			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup},
-				log: quietLogger(), agentProgramOf: agentPrograms(func(role claim.Role) bool { return slices.Contains(byCommand, role) }, onClaudeCode)}
-			w.taskIssues = &taskIssueQueue{work: w, life: ctx}
-			w.taskIssues.soon.Store(custodyTestIssue, true)
+			p := newPlaceSwap(t, tc.left, tc.next)
+			r, st, client, old := p.r, p.st, p.client, p.old
 			spawned, resumed := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			if err := p.w.launchSelectedTask(ctx, p.snapshot, p.slot); err != nil {
 				t.Fatalf("start the task of %s in the place of %s: %v", tc.next.Agent, tc.left.Agent, err)
 			}
-			testwait.Returns(t, "the place's machine to settle", first.Wait)
-			if detail := testwait.Receive(t, "the end of the earlier agent's session", lost); detail == "" {
+			testwait.Returns(t, "the place's machine to settle", p.first.Wait)
+			if detail := testwait.Receive(t, "the end of the earlier agent's session", p.lost); detail == "" {
 				t.Error("the earlier agent's session ended without a reason")
 			}
 			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, tc.next.ID, custodyTestAttempt)
@@ -268,11 +302,54 @@ func TestAnAgentThatTakesThePlaceOfAnotherRunsAsItsOwnRole(t *testing.T) {
 	}
 }
 
+func TestARefusedStartInThePlaceOfAnotherAgentTellsTheArchitectTheRoleOfTheTask(t *testing.T) {
+	t.Parallel()
+	reported := func(id, commit string) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: "input-" + id, Definition: dispatch.WorkflowTask{ID: id, Role: "implementer", Repository: placeRepository},
+			Report: &report.Receipt{Facts: report.Facts{Commit: commit}}}
+	}
+	for _, tc := range []struct {
+		name       string
+		left, next dispatch.WorkflowTask
+	}{
+		{name: "an implementer in the place of a reviewer of the plan", left: placeChecker("earlier", "first-checker"), next: placeImplementer("build", "builder")},
+		{name: "a reviewer of the plan in the place of an implementer", left: placeImplementer("earlier", "first-builder"), next: placeChecker("build", "second-checker")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPlaceSwap(t, tc.left, tc.next, reported("a", strings.Repeat("1", 40)), reported("b", strings.Repeat("2", 40)))
+			p.client.shows = &p.snapshot
+			spawned := len(p.r.rt.CallsOf("Spawn"))
+
+			if err := p.w.launchSelectedTask(t.Context(), p.snapshot, p.slot); err != nil {
+				t.Fatalf("start the task of %s, whose inputs name no one commit, in the place of %s: %v", tc.next.Agent, tc.left.Agent, err)
+			}
+			if spawns := len(p.r.rt.CallsOf("Spawn")) - spawned; spawns != 0 {
+				t.Errorf("the refused start made %d new processes, want none", spawns)
+			}
+			notices := noticesOfKind(t, p.st.Pool(), custodyTestIssue, "worker-died")
+			if len(notices) != 1 || notices[0].Role != claim.Role(tc.next.Role) ||
+				notices[0].Reason != "Task "+tc.next.ID+", attempt "+custodyTestAttempt+", launch 1." ||
+				notices[0].Failure == nil || !strings.Contains(notices[0].Failure.Detail, "attests inputs a, b") {
+				t.Fatalf("the architect was told %+v, want one notice that names the %s of the refused task, not the %s that held the place", notices, tc.next.Role, tc.left.Role)
+			}
+		})
+	}
+}
+
 type placeTextClient struct {
 	custodyPlacementClient
+	shows *dispatch.WorkflowSnapshot
 	mu    sync.Mutex
 	sent  []report.Binding
 	saved []string
+}
+
+func (c *placeTextClient) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if c.shows == nil || issue != c.shows.Issue {
+		return c.custodyPlacementClient.WorkflowSnapshot(ctx, issue)
+	}
+	return *c.shows, nil
 }
 
 func (c *placeTextClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
