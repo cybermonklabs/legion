@@ -1,0 +1,26 @@
+Run at this head, 0ce1b6cf5c, on the cluster with `bazel test`, in four groups: 20270102T111255Z-0ce1b6cf5c59-e4a8, 20270102T111255Z-0ce1b6cf5c59-e303, 20270102T111254Z-0ce1b6cf5c59-6e7f and 20270102T113448Z-0ce1b6cf5c59-fb96. All 51 planted cases end as they should. 48 of them are those of my last pass at 293517314b, and each fails or passes in the same tests as there.
+
+Why a new run: this head merges main at cd01f1d739 into db28236ccc. One import in store/store_test.go was settled by hand, and that file reads the kinds of each test database of package store.
+
+- A new node kind, link kind or declared command with no statement is refused by name: node_none ("node/courier has no line in ..."), link_none and graph_link_none (the same for link/escorted_by), command_none ("dispatch_mute does not say which job it does").
+- With the statement of an existing one, too: node_copy ("node/comment and node/courier say the same thing"), link_copy (link/escorted_by and link/followed_by), command_copy (dispatch_mute and dispatch_unfollow).
+- A command with a statement of its own that names no nearest one is refused: command_alone ("dispatch_mute is a new command").
+- Commands that stand in a list and have no declaration are refused when they name no nearest one, give no reason, name a command that does not exist, or have the sentence of another command.
+- The lines settled by hand: with the read of the kinds taken out of store_test.go, store_table_classes_test fails at TestAKindLeftInACopyOfTheTemplateFailsItsTest (store_unplugged). On the unchanged tree it passes.
+- A kind that a test of graphstore or of refs leaves in its database is refused by name (left_in_database, left_by_a_small_test).
+- main brings no migration in these 48 commits. I searched its change and found no new kind, table, view or `dispatch` command, and no test that makes a database past the read of the kinds.
+
+The unchanged tree: 13 of the 14 test targets pass in all four groups. The other one, bun_test_dispatch, passes in two. In the two others it was red beside 13 other targets:
+- Once its tests say that the time budget of the target was used up. I ran the file of these tests by itself: all 35 pass. With a budget used up from the start, the same tests fail.
+- Once it is only a time-out, and no test is named. That it had the same cause is my conclusion, not something that the log shows.
+- In the cases that must pass it takes 20 to 23 s. The architect read `ci` at this head: it passed.
+
+Not seen, and named as non-goals in version 5 of the spec: a command that dispatch-cli.ts handles before its parser and that stands in no list (cli_branch passes the tests), and two different sentences that mean one thing. The reviewer of a pull request judges both.
+
+Open on purpose, and not a pass of R1: `issues` and `parent-approve` do not say their job in their first sentence at this head. The tests cannot see that. A small pull request of this issue gives both sentences back after this one, and the issue does not close before it.
+
+Carried: 37 older cases, from my results up to 31bc6d59 at 293517314b. Their patches fit this head, and the merge changes none of the files that they plant in. From 293517314b to db28236ccc only two lines of an import rule changed (d3a090fc).
+
+Programs: branch legion/INFRA-10502.tester-scratch.
+
+Rests on: packages/envoy/internal/dispatch/statements/, graphstore/, blockwire/, toolspec/, refs/, store/migrations/, store/type_statements_test.go, store/store_test.go, store/storetest/, store/table_statements.txt, packages/envoy/checks/graph-kinds, packages/contracts/src/dispatch-tools, packages/contracts/src/dispatch-route-tools, packages/envoy-client/src/dispatch-cli.ts, dispatch-command.ts with its help and test, dispatch-architect-command-list.ts, dispatch-architect-commands.ts, dispatch-launcher-commands.ts, dispatch-login-command.ts, and .github/scripts/ci-required.py.

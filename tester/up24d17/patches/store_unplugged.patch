@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/dispatch/store/store_test.go b/packages/envoy/internal/dispatch/store/store_test.go
+index 32ae05b1e28..ff717f68219 100644
+--- a/packages/envoy/internal/dispatch/store/store_test.go
++++ b/packages/envoy/internal/dispatch/store/store_test.go
+@@ -26,7 +26,6 @@ import (
+ 	pgparser "github.com/wasilibs/go-pgquery/parser"
+ 
+ 	"github.com/sjawhar/envoy/clock"
+-	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+ 	"github.com/sjawhar/envoy/internal/pgmigrate"
+@@ -1707,7 +1706,6 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+ func isolatedDatabase(t testing.TB, admin url.URL, template string) string {
+ 	t.Helper()
+ 	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+-	kindstest.Check(t, databaseURL)
+ 	return databaseURL
+ }
+ 
