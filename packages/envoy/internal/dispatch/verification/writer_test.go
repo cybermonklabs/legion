@@ -854,7 +854,6 @@ func TestAPullRequestMovingOffAHeadRedecidesTheForksLeftThere(t *testing.T) {
 	r.claim(2, false)
 	r.claim(3, false)
 	r.reader.pass(issue1, 1, head1)
-	r.reader.pass(issue1, 1, head2)
 	r.reader.pass(issue2, 2, head1)
 	r.reader.failCheck(issue3, 3, head1)
 	r.clearMarks()
