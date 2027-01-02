@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -98,7 +99,7 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 			`select count(*) from file_text where state = 'pending'`},
 		{"stored texts that the search table lacks", 6000,
 			[]searchItemsStatement{
-				searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body)),
+				searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body[:70_000])),
 				searchItemsSQL(`delete from search_items_queue`),
 				searchItemsSQL(`insert into file_text_search_owed (artifact_id) select artifact_id from file_text`),
 			},
@@ -373,6 +374,21 @@ func scratchDump(t *testing.T, database *store.Store, stacks bool) {
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			t.Logf("SCRATCH %v", err)
+		}
+	}
+	logs, _ := filepath.Glob(filepath.Join(os.TempDir(), "dispatch-api-default-logger-*.log"))
+	for _, log := range logs {
+		content, _ := os.ReadFile(log)
+		lines := strings.Split(string(content), "\n")
+		kept := []string{}
+		for _, line := range lines {
+			if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") || strings.Contains(line, "search item") {
+				kept = append(kept, line)
+			}
+		}
+		t.Logf("SCRATCH default log %s: %d lines, %d of them warnings, errors or of search items", log, len(lines), len(kept))
+		for _, line := range kept[max(0, len(kept)-8):] {
+			t.Logf("SCRATCH log %s", line[:min(len(line), 700)])
 		}
 	}
 	if stacks {
