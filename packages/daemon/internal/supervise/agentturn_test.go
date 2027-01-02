@@ -39,29 +39,44 @@ func TestATurnOfAnAgentWithoutAShimConnectionSendsNothingAndHoldsNoDelivery(t *t
 	h.wantPrompts(0)
 }
 
-func TestOnlyAnAgentRunReportsIdleWithoutATaskAndOnlyWhenItsTurnEnds(t *testing.T) {
+func TestATurnWithoutATaskReportsItsEndForAnAgentRunOrWhereItIsAskedFor(t *testing.T) {
 	t.Parallel()
-	for _, agentRun := range []bool{false, true} {
+	for _, tc := range []struct {
+		agentRun, asked bool
+		want            int
+	}{
+		{},
+		{agentRun: true, want: 1},
+		{asked: true, want: 1},
+		{agentRun: true, asked: true, want: 1},
+	} {
 		h := newHarness(t)
 		h.readyWithoutAShim()
-		h.m.deps.AgentRun = func(_ claim.Token, _ uint64) bool { return agentRun }
+		h.m.deps.AgentRun = func(_ claim.Token, _ uint64) bool { return tc.agentRun }
 		var idle int
 		h.m.OnDurableState(func(_ Claim, state ClaimState) {
 			if state == StateIdle {
 				idle++
 			}
 		})
+		if h.m.ReportTurnEnd() {
+			t.Fatal("an agent at rest takes the request to report the end of its turn")
+		}
 		h.must(StreamTurnStart{Claim: testToken})
-		h.must(StreamTurnEnd{Claim: testToken})
-		for range 3 {
+		if tc.asked && !h.m.ReportTurnEnd() {
+			t.Fatal("an agent in its turn refuses the request to report its end")
+		}
+		for range 4 {
 			h.must(StreamTurnEnd{Claim: testToken})
 		}
-		want := 0
-		if agentRun {
-			want = 1
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
+		want := tc.want
+		if tc.agentRun {
+			want++
 		}
 		if idle != want {
-			t.Fatalf("agent run=%t reported idle %d times, want %d", agentRun, idle, want)
+			t.Fatalf("agent run=%t, asked=%t: reported idle %d times after two turns, want %d", tc.agentRun, tc.asked, idle, want)
 		}
 	}
 }

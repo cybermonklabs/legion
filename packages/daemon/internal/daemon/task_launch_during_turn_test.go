@@ -726,6 +726,50 @@ func TestATypedTaskStillWaitsForTheEndOfTheTurn(t *testing.T) {
 	}
 }
 
+// TestTheFirstTaskOfAnArchitectStartsAtTheEndOfItsTurn: an issue's architect gets its acceptance while it still works on a
+// message. That turn does no task and nothing else happens on the issue, so the end of the turn alone has to start the
+// task.
+func TestTheFirstTaskOfAnArchitectStartsAtTheEndOfItsTurn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newTurnTaskRig(t, claim.RoleImplementer, false)
+	architect, err := claim.AgentToken(r.rig.project, custodyTestIssue, claim.Agent(claim.RoleArchitect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := fake.NewConn()
+	r.rig.conns.Register(architect, conn)
+	machine, _, err := createPinnedForTest(t, r.rig.sup, ctx, supervise.Claim{Token: architect, Project: r.rig.project,
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: architect}); err != nil {
+		t.Fatal(err)
+	}
+	r.rig.sayReady(architect, machine)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
+		t.Fatal(err)
+	}
+	process := machine.Claim()
+	r.nextBecomesCurrent(func(_ *dispatch.WorkflowSnapshot, task *dispatch.WorkflowTask) {
+		task.Agent, task.Role = "owner", string(claim.RoleArchitect)
+	})
+	r.looks()
+	if launch := r.next(); launch.Session != "" || len(conn.Prompts()) != 0 {
+		t.Fatalf("in the turn the task has the launch %+v and the daemon typed %+v, want neither", launch, conn.Prompts())
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: architect}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the daemon to type the architect's task after the turn", func() bool { return len(conn.Prompts()) != 0 })
+	launch, prompts := r.next(), conn.Prompts()
+	if launch.Claim != architect || launch.Session != process.Session || launch.ProcessGeneration != process.Generation ||
+		len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID {
+		t.Fatalf("after the turn the launch is %+v and the daemon typed %+v, want the task typed once to the session %q", launch, prompts, process.Session)
+	}
+}
+
 // TestANextTaskThatNeedsAnotherProcessWaitsForTheEndOfTheTurn: a task that the running process cannot do binds nothing and
 // ends nothing in the turn. After the turn the daemon ends that process and starts one for the task, as for each agent at rest.
 func TestANextTaskThatNeedsAnotherProcessWaitsForTheEndOfTheTurn(t *testing.T) {
