@@ -3172,7 +3172,12 @@ func TestAFailedSaveWhoseCleanUpWritesTheIndexNotesItsPagesAgain(t *testing.T) {
 // writes first, with the control whose write does
 // (controls/round12/validator-held-after-the-key-at-write.patch): the index names p4, p3 and p1, p2
 // evicted, and the later validator loads no answer for p2, whose read is then a full GET, 1 charged
-// and 1 request, where main's was 0 and 1.
+// and 1 request, where main's was 0 and 1. In the last row b loads p2 and then p1 again, so
+// validator.used names p3, p2 and p1; a's write must name p2, p1 and p3, the index must name p4,
+// p3 and p1, p2 evicted, as main's LRU, which read p3, p1, p2, p1 and p3, named them, and the later
+// validator must load p1's answer (readAgain). Fails with the control whose write puts the held
+// p1 back first (controls/round13/validator-held-read-again.patch): the write names p1, p2 and p3,
+// the index names p4, p3 and p2, and p1's next read is a full GET, 1 charged, where main's was 0.
 func TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads(t *testing.T) {
 	t.Parallel()
 	index := ListingValidator(nil, "").(*listingValidator).indexKeys(0, 0)
@@ -3181,10 +3186,12 @@ func TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads(t *testing.T) {
 		name   string
 		failed string
 		write  bool
+		again  bool
 	}{
 		{name: "its read of the index fails and it saves", failed: index},
 		{name: "its read of validator.used fails and it saves", failed: used},
 		{name: "its read of the index fails and it writes, then saves", failed: index, write: true},
+		{name: "b reads p1 again, and a writes, then saves", failed: index, write: true, again: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -3215,25 +3222,30 @@ func TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads(t *testing.T) {
 				t.Fatalf("UNKNOWN: after a's failed write validator.used names %x, want %x, p3: the write landed", got, []uint64{p3})
 			}
 			loadPage(t, b, 2)
+			named, written, placed, kept := []uint64{p3, p2}, []uint64{p1, p2, p3}, []uint64{p4, p3, p2}, 2
+			if row.again {
+				loadPage(t, b, 1)
+				named, written, placed, kept = []uint64{p3, p2, p1}, []uint64{p2, p1, p3}, []uint64{p4, p3, p1}, 1
+			}
 			FlushListingValidator(ctx, b)
-			if got, want := usedNames(t, raw, b, "after b's second write"), []uint64{p3, p2}; !slices.Equal(got, want) {
-				t.Fatalf("UNKNOWN: after b's second write validator.used names %x, want %x", got, want)
+			if got := usedNames(t, raw, b, "after b's second write"); !slices.Equal(got, named) {
+				t.Fatalf("UNKNOWN: after b's second write validator.used names %x, want %x", got, named)
 			}
 			loadPage(t, a, 3)
 			if row.write {
 				FlushListingValidator(ctx, a)
-				if got, want := usedNames(t, raw, a, "after a's write"), []uint64{p1, p2, p3}; !slices.Equal(got, want) {
-					t.Errorf("checkpoint written: after a's write validator.used names %x, want %x: p1, read before the lease passed, then p2, which b read after, then p3", got, want)
+				if got := usedNames(t, raw, a, "after a's write"); !slices.Equal(got, written) {
+					t.Errorf("checkpoint written: after a's write validator.used names %x, want %x: the pages in the order of their last reads, a held page b read again at b's place", got, written)
 				}
 			}
 			if _, err := a.Save(ctx, usedPageRead(4), []byte("page"), 0); err != nil {
 				t.Fatalf("UNKNOWN: a's Save of p4: %v", err)
 			}
-			if got, want := indexPages(t, a), []uint64{p4, p3, p2}; !slices.Equal(got, want) {
-				t.Errorf("checkpoint placed: after a's Save of p4 the index names %x, want %x: p4, p3, then p2, which b read after a read p1; p1 evicted, as main's LRU evicted it", got, want)
+			if got := indexPages(t, a); !slices.Equal(got, placed) {
+				t.Errorf("checkpoint placed: after a's Save of p4 the index names %x, want %x: p4, p3, then the page read last of the rest; the other evicted, as main's LRU evicted it", got, placed)
 			}
-			if !keptOn(t, state, 2) {
-				t.Errorf("checkpoint kept: a validator started after a's Save of p4 loads no answer for p2: its next read is a full GET, 1 charged, where main's LRU answered 304")
+			if !keptOn(t, state, kept) {
+				t.Errorf("checkpoint kept: a validator started after a's Save of p4 loads no answer for p%d: its next read is a full GET, 1 charged, where main's LRU answered 304", kept)
 			}
 		})
 	}
