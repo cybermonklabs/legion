@@ -1,0 +1,20 @@
+Fault: Send the authored check worktree to the old pull head while leaving the report placement and review revision at the merge.
+Expect: TestProductionCensusOmittedRoleReviewer reads the old pull head in the opened worktree.
+
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -225,6 +225,13 @@
+ 		}
+ 		if task.usesTaskWorktree() {
+ 			worktree := task.taskWorktree(c.Issue)
++			if task.Definition.Check != nil {
++				for _, pull := range task.Snapshot.PullRequests {
++					if pull.Merge == task.Placement.Revision && pull.Repository == task.Placement.Repository {
++						worktree.Revision = pull.Head
++					}
++				}
++			}
+ 			spec.TaskWorktree = &worktree
+ 		}
+ 		if task.Placement.Workspace == "pod" && task.PodUID == "" {
