@@ -102,6 +102,18 @@ jobs:
           RUN rm -rf /opt/legion/role-files
           USER 1000:1000
           EOF
+          docker build --builder default -q -t worker:lack - <<'EOF'
+          FROM worker:without
+          USER root
+          RUN rm -rf /opt/legion/role-files/tester/omp/skills/ce-dogfood
+          USER 1000:1000
+          EOF
+          docker build --builder default -q -t worker:norole - <<'EOF'
+          FROM worker:without
+          USER root
+          RUN rm -rf /opt/legion/role-files/tester/omp
+          USER 1000:1000
+          EOF
           for image in once without half; do
             echo "IMAGE $image: $(docker run --rm --entrypoint /bin/bash "worker:$image" -c 'ls -m /opt/legion | tr "\n" " "')"
           done
@@ -128,12 +140,19 @@ jobs:
           probe=(probe-image --skip-agent-models)
           check "with its plugins and no flag" once 0 "$ok" --entrypoint legion worker:once "${probe[@]}"
           check "with its plugins and both flags" once 0 "$ok" --entrypoint legion worker:once "${probe[@]}" "${plugins[@]}"
-          check "with one plugin gone and no flag" half 1 "manifest at /opt/legion/pi-envoy/package.json could not be read" --entrypoint legion worker:half "${probe[@]}"
+          check "with one plugin gone and no flag" half 1 "but no pi-envoy loaded from /opt/legion/pi-envoy" --entrypoint legion worker:half "${probe[@]}"
           check "without plugins and no flag" without 0 "$ok" --entrypoint legion worker:without "${probe[@]}"
           check "without plugins, as the boot run of a daemon" without 0 "$ok" -e LEGION_IMAGE_PROBE_RUN=boot --entrypoint legion worker:without "${probe[@]}"
           check "without plugins and both flags" without 1 "manifest at /opt/legion/pi-legion/package.json could not be read" --entrypoint legion worker:without "${probe[@]}" "${plugins[@]}"
           check "without plugins and one flag" without 2 "go together" --entrypoint legion worker:without "${probe[@]}" --plugin-root /opt/legion/pi-legion
           check "without plugins and another contract" without 1 "this daemon requires 1:" --entrypoint legion worker:without "${probe[@]}" --daemon-api-version 1
           check "without plugins and without role files" bare 1 "holds no plugin, and /opt/legion/role-files" --entrypoint legion worker:bare "${probe[@]}"
+          check "without plugins, and the tester lacks a skill that its prompt names" lack 1 "the role files of the tester in /opt/legion/role-files/tester/omp, as its pod has them, finds no skill ce-dogfood" --entrypoint legion worker:lack "${probe[@]}"
+          if grep -qF "role files of the architect" "$RUNNER_TEMP/probe.log"; then
+            echo "FAIL the architect, whose role files hold ce-dogfood, was refused too"; fail=1
+          else
+            echo "PASS the architect, whose role files hold ce-dogfood, was not refused"
+          fi
+          check "without plugins, and without the role files of the tester" norole 1 "holds no <role>/omp for the tester," --entrypoint legion worker:norole "${probe[@]}"
           echo "CHECKS $fail"
           exit $fail
