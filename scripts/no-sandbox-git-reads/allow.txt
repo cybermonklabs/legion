@@ -317,7 +317,7 @@ packages/daemon/internal/daemon/composed_workflows_worker_live_test.go	git rev-p
 packages/daemon/internal/daemon/delivery_rank_base_live_test.go	git cat-file -C=p.root	1	locates a test revision
 packages/daemon/internal/daemon/delivery_rank_base_live_test.go	git show-ref -C=p.root	1	locates a test revision
 packages/daemon/internal/daemon/goal_check_live_test.go	git fetch -C=r.rt.workDir(repo.full(), r.key)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/goal_check_live_test.go	git show "--git-dir="+repo.git.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/goal_check_live_test.go	git show --git-dir=repo.git.Dir()	1	reads or prepares the test rig repository or its fixture origin
 packages/daemon/internal/daemon/idle_rig_workspace_test.go	git fast-import	1	seeds the test origin
 packages/daemon/internal/daemon/prod_run_live_test.go	git show-ref -C=repo.Dir()	1	reads or prepares the test rig repository or its fixture origin
 packages/daemon/internal/daemon/prod_run_live_test.go	git for-each-ref -C=repo.Dir()	1	reads or prepares the test rig repository or its fixture origin
@@ -334,27 +334,27 @@ packages/daemon/internal/launcher/gitpack_test.go	git update-ref	1	prepares a te
 packages/daemon/internal/launcher/gitpack_test.go	git <dynamic>	1	prepares a test repository
 packages/daemon/internal/launcher/reviewclonereplay/launch.go	git rev-parse	1	identifies the replay tool's build inputs
 packages/daemon/internal/launcher/watchman_test.go	jj <dynamic>	1	tests the role's Watchman integration using a disposable checkout
-packages/daemon/internal/repocache/server_test.go	git cat-file "--git-dir="+gitDir	1	checks a cache test's object store
-packages/daemon/internal/repocache/server_test.go	git pack-objects "--git-dir="+gitDir	1	creates a pack for the test cache
+packages/daemon/internal/repocache/server_test.go	git cat-file --git-dir=gitDir	1	checks a cache test's object store
+packages/daemon/internal/repocache/server_test.go	git pack-objects --git-dir=gitDir	1	creates a pack for the test cache
 packages/daemon/internal/repocache/server_test.go	git show-index	1	checks a cache test's pack index
-packages/daemon/internal/repocache/verified_test.go	git <dynamic> "--git-dir=" + dir	1	sets up and checks a cache test's object store
+packages/daemon/internal/repocache/verified_test.go	git <dynamic> --git-dir=dir	1	sets up and checks a cache test's object store
 packages/daemon/internal/runtime/sandbox/boundary_test.go	git clone	1	prepares a provisioning test repository
 packages/daemon/internal/runtime/sandbox/manifest_test.go	git credential	1	test client of the role's credential helper
 packages/daemon/internal/testbin/testbin.go	jj config	1	tests which features the host's Jujutsu supports
-packages/daemon/internal/workspace/bookmark_test.go	git merge-base "--git-dir="+run.remote	1	checks ancestry in a provisioning fixture
+packages/daemon/internal/workspace/bookmark_test.go	git merge-base --git-dir=run.remote	1	checks ancestry in a provisioning fixture
 packages/daemon/internal/workspace/bookmark_test.go	git rev-parse -C=other	1	checks a provisioned branch
-packages/daemon/internal/workspace/fetch_test.go	git gc "--git-dir="+cache	1	packs a test cache
-packages/daemon/internal/workspace/fetch_test.go	git cat-file "--git-dir="+cache	1	checks an object in a test cache
-packages/daemon/internal/workspace/fetch_test.go	git pack-objects "--git-dir="+cache	1	packs a test cache
+packages/daemon/internal/workspace/fetch_test.go	git gc --git-dir=cache	1	packs a test cache
+packages/daemon/internal/workspace/fetch_test.go	git cat-file --git-dir=cache	1	checks an object in a test cache
+packages/daemon/internal/workspace/fetch_test.go	git pack-objects --git-dir=cache	1	packs a test cache
 packages/daemon/internal/workspace/fetch_test.go	git cat-file	1	checks or constructs a repository used by a workspace test
 packages/daemon/internal/workspace/isolation_test.go	git credential	1	exercises the credential helper with a local fixture and test token
 packages/daemon/internal/workspace/keptdownload_test.go	git pack-objects	3	checks or constructs a repository used by a workspace test
 packages/daemon/internal/workspace/keptdownload_test.go	git <dynamic>	1	checks or constructs a repository used by a workspace test
 packages/daemon/internal/workspace/virtual_halfbuilt_test.go	git cat-file	1	checks or constructs a repository used by a workspace test
-packages/daemon/internal/workspace/virtual_test.go	git config "--git-dir="+filepath.Join(clone, ".git")	1	checks that a provisioned test clone has no file monitor configured
-packages/daemon/internal/workspace/virtual_test.go	git cat-file "--git-dir="+gitDir	1	checks that an old tree was not fetched into a test clone
+packages/daemon/internal/workspace/virtual_test.go	git config --git-dir=filepath.Join(clone, ".git")	1	checks that a provisioned test clone has no file monitor configured
+packages/daemon/internal/workspace/virtual_test.go	git cat-file --git-dir=gitDir	1	checks that an old tree was not fetched into the test clone
 packages/daemon/internal/workspace/virtual_test.go	git rev-parse	1	selects or creates a history branch in a test clone
-packages/daemon/internal/workspace/virtual_treeless_test.go	git cat-file "--git-dir="+gitDir	1	counts object types in the test cache fetch and its control
+packages/daemon/internal/workspace/virtual_treeless_test.go	git cat-file --git-dir=gitDir	1	counts object types in the test cache fetch and its control
 packages/daemon/stockgit/stockgit.go	git <dynamic> -C=dir	1	runs the separately scoped stock Git workflow
 packages/daemon/stockgit/stockgit_test.go	git <dynamic>	1	prepares a test repository
 packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	git <dynamic> cwd=cwd	1	prepares a test repository
