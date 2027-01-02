@@ -9,6 +9,7 @@ import {
   type SearchResponse,
   type SearchResult,
 } from "@legion/contracts";
+import type { SearchRead } from "../dispatch-http";
 import { type SearchAnswerRead, searchAnswer } from "../search-answer";
 import { fakeSearchResponse } from "./fake-search-response";
 
@@ -125,7 +126,7 @@ describe("searchAnswer: degraded wording", () => {
   });
 
   test("names the degraded reason on a legacy no-paging response too", () => {
-    const search: Exclude<SearchAnswerRead, SearchResponse> = {
+    const search: Exclude<SearchAnswerRead, SearchRead> = {
       results: [hit],
       took_ms: 5,
       degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,

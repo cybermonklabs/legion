@@ -181,6 +181,26 @@ function routeKey(method: string, route: string): string {
 }
 
 const ISSUE_READ = /^\/api\/v2(\/issues\/[^/]+)$/;
+const EVENT_LOG = /^\/api\/v2(\/(?:issues|artifacts)\/[^/]+\/events)$/;
+
+function asEventPageV2(exchange: Exchange, url: URL): Exchange {
+  const items = jsonBody<readonly unknown[]>(exchange);
+  const limit = Number(url.searchParams.get("limit"));
+  const absent = absentOf(exchange).map((pointer) => `/items${pointer}`);
+  const kept = exchange.headers.flatMap((name, at) =>
+    at % 2 === 1 || name.toLowerCase() === DISPATCH_AS_OF_ABSENT_HEADER.toLowerCase()
+      ? []
+      : [name, exchange.headers[at + 1] ?? ""]
+  );
+  return {
+    ...exchange,
+    route: `${url.pathname}${url.search}`,
+    headers: absent.length === 0 ? kept : [...kept, DISPATCH_AS_OF_ABSENT_HEADER, absent.join(",")],
+    body_base64: Buffer.from(
+      JSON.stringify({ items, total: items.length, limit, offset: 0 })
+    ).toString("base64"),
+  };
+}
 
 function asIssueReadV2(exchange: Exchange, url: URL): Exchange {
   const read = issueReadV2(jsonBody<RecordedIssue>(exchange), url.searchParams);
@@ -256,6 +276,10 @@ export function replay(
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
     }
     const key = routeKey(method, route);
+    const eventLog = EVENT_LOG.exec(url.pathname)?.[1];
+    if (eventLog !== undefined && !recorded.has(key)) {
+      return asEventPageV2(lookup(method, `/api/v1${eventLog}${url.search}`), url);
+    }
     const exchange = recorded.get(key);
     if (exchange === undefined) {
       throw regenerationError(`No captured HTTP response for ${key}`);

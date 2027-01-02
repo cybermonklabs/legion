@@ -709,7 +709,7 @@ export async function searchCommand(
     .search(
       query,
       {
-        ...(project ? { project } : {}),
+        ...(project === undefined ? {} : { project }),
         ...(limit === undefined ? {} : { limit }),
         ...(offset === undefined ? {} : { offset }),
         ...(kind === undefined ? {} : { kind }),

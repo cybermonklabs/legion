@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { DispatchEvent, SearchResponse } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_SEARCH_NOT_FILLED,
+  type DispatchEvent,
+  type SearchResponse,
+} from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import {
   type CreatedIssue,
@@ -12,7 +16,12 @@ import {
   startDispatchStack,
 } from "../../test/dispatch-stack";
 import { bearerCredential } from "../bearer";
-import { DispatchClient, DispatchServiceError, type SearchOptions } from "../dispatch-http";
+import {
+  type AsOfRead,
+  DispatchClient,
+  DispatchServiceError,
+  type SearchOptions,
+} from "../dispatch-http";
 
 const PERSON = "alice";
 const SESSION = "session-log-and-search-live";
@@ -29,6 +38,8 @@ const asInV1 = (event: DispatchEvent): unknown =>
         ),
       }
     : event;
+
+const measured = { took_ms: 0, search_id: "", filters: {} };
 
 const asked: string[] = [];
 
@@ -62,6 +73,14 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
 
   const comment = (body: string): Promise<unknown> =>
     asPerson("POST", `/api/v1/issues/${issue.key}/comments`, { body });
+
+  async function databaseTime(): Promise<string> {
+    if (stack === undefined) throw new Error("the Dispatch stack did not start");
+    const [clock] = await stack.readDatabase<[{ readonly now: Date }]>(
+      (database) => database`select now() as now`
+    );
+    return clock.now.toISOString();
+  }
 
   beforeAll(async () => {
     stack = await startDispatchStack({ work: directories.stack });
@@ -122,13 +141,12 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
 
   test("each search answers what the v1 route answers, and each refusal says the same", async () => {
     asked.length = 0;
-    const measured = { took_ms: 0, search_id: "", filters: {} };
     const addressOf = (query: string, options: SearchOptions): string => {
       const { kind = [], ...rest } = options;
-      const asked = new URLSearchParams({ q: query });
-      for (const [name, value] of Object.entries(rest)) asked.set(name, String(value));
-      for (const named of kind) asked.append("kind", named);
-      return `/api/v1/search/results?${asked}`;
+      const members = new URLSearchParams({ q: query });
+      for (const [name, value] of Object.entries(rest)) members.set(name, String(value));
+      for (const named of kind) members.append("kind", named);
+      return `/api/v1/search/results?${members}`;
     };
     await until(
       "every item that holds the word is found",
@@ -173,11 +191,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
   });
 
   test("the command reads the log and a search now and as they stood before a later comment", async () => {
-    if (stack === undefined) throw new Error("the Dispatch stack did not start");
-    const [clock] = await stack.readDatabase<[{ readonly now: Date }]>(
-      (database) => database`select now() as now`
-    );
-    const now = clock.now.toISOString();
+    const now = await databaseTime();
     await comment("The astrolabe lamp went out.");
 
     const present = await cli("read", ["--issue", issue.key, "--events", "3"]);
@@ -192,5 +206,68 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
     const then = await runAs(SESSION, "search", [...query, "--as-of", now]);
     expect(`${then.stdout}${then.stderr}`).toMatch(/burned night 6|AS_OF_SEARCH_NOT_FILLED/);
     expect(then.stdout).not.toContain("went out.");
+  });
+
+  test("each log and a search at a past time answer what the v1 routes answer then, without a later comment", async () => {
+    const { artifact } = await asPerson<{ artifact: { id: string } }>(
+      "POST",
+      `/api/v1/projects/${PROJECT}/artifacts`,
+      { name: "log.md", content: "# Log\n\nThe astrolabe lamp was trimmed.\n" }
+    );
+    const cut = await databaseTime();
+    const past = { asOf: cut };
+    const atCut = `as_of=${encodeURIComponent(cut)}`;
+    await comment("The binnacle came later.");
+    await asPerson("POST", `/api/v1/artifacts/${artifact.id}/comments`, {
+      body: "The binnacle came later here too.",
+    });
+    asked.length = 0;
+    for (const [path, read] of [
+      [`issues/${issue.key}`, (at: AsOfRead) => client.getIssueEvents(issue.key, 0, 200, at)],
+      [
+        `artifacts/${artifact.id}`,
+        (at: AsOfRead) => client.getArtifactEvents(artifact.id, 0, 200, at),
+      ],
+    ] as const) {
+      const now = await read({});
+      const then = await read(past);
+      expect(then.length, path).toBeGreaterThan(0);
+      expect(then.map(({ seq }) => seq)).toEqual(now.slice(0, then.length).map(({ seq }) => seq));
+      expect(JSON.stringify(now), path).toContain("binnacle");
+      expect(JSON.stringify(then), path).not.toContain("binnacle");
+      expect<unknown>(then.map(asInV1), path).toEqual(
+        await asMachine("GET", `/api/v1/${path}/events?after=0&limit=200&${atCut}`)
+      );
+    }
+
+    await until(
+      "a search at the present finds both later comments",
+      async () => (await client.search("binnacle")).total >= 2
+    );
+    for (const query of ["astrolabe", "binnacle"]) {
+      const then = await until("the table of past text reaches the cut", () =>
+        client.search(query, {}, past).catch((error: unknown) => {
+          if (
+            error instanceof DispatchServiceError &&
+            error.code === DISPATCH_AS_OF_SEARCH_NOT_FILLED
+          )
+            return undefined;
+          throw error;
+        })
+      );
+      expect(then.total > 0, query).toBe(query === "astrolabe");
+      const v1 = await asMachine<SearchResponse>(
+        "GET",
+        `/api/v1/search/results?q=${query}&${atCut}`
+      );
+      expect<unknown>({ ...then, ...measured }, query).toEqual({ ...v1, ...measured });
+    }
+    expect(new Set(asked)).toEqual(
+      new Set([
+        `/api/v2/issues/${issue.key}/events`,
+        `/api/v2/artifacts/${artifact.id}/events`,
+        "/api/v2/search-results",
+      ])
+    );
   });
 });

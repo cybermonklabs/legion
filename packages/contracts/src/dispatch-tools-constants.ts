@@ -1,5 +1,6 @@
-import type { GraphNode, paths } from "./dispatch-api.generated";
+import type { GraphNode } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
+import type { paths } from "./dispatch-api-v2.generated";
 import { goTrimSpace } from "./go-blank";
 
 export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;
@@ -25,7 +26,7 @@ export const PRIORITY_SCHEDULING =
   "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
 
 type SearchKindParameter = NonNullable<
-  NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
+  NonNullable<paths["/api/v2/search-results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
 
 export const SEARCH_KINDS = SEARCH_RESULT_KINDS satisfies readonly SearchKindParameter[];
