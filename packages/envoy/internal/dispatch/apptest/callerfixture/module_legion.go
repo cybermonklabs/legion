@@ -66,6 +66,7 @@ var _ = callerRequestRows.Add("callerRequestRows", map[string]CallerRequest{
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": callerTaskWrite,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":    callerWorkflowWait,
+	"POST /api/internal/issues/{key}/waits/{id}/end":                  callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/import":                        callerWorkflowImport,
 	"PUT /api/v2/issues/{key}/workflow/import/continuation":           callerWorkflowImport,
 })

@@ -138,8 +138,8 @@ const TaskTextStale = "the task text was written from a plan or from review inpu
 // SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
 type SavedTaskText struct {
 	Text    string     `json:"text,omitempty"`
-	BoundAt *time.Time `json:"bound_at,omitempty" description:"When Dispatch saved the text with the launch."`
-	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+	BoundAt *time.Time `json:"bound_at,omitempty" description:"When Dispatch saved the text with the launch." doc:"When Dispatch saved the text with the launch."`
+	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works." doc:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
 // AgentTask is the task that a session's worker is to do now, with the identity that its report and its
@@ -273,15 +273,34 @@ type Receipt struct {
 	HandoffVersion int    `json:"handoff_version,omitempty"`
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
-	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
+	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task." doc:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
 	// ReceivedAt is nil where Dispatch sends no time: json decodes a missing key to nil, and
 	// omitempty encodes nil as no key, so a reader never takes a zero time for a receipt time.
-	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
+	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time." doc:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
 	Facts
 }
 
 func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) bool {
 	return r.ID != "" && r.Issue == issue && r.Run == run && r.Launch == launch && r.Session == session
+}
+
+// Settlement says what became of an accepted report: applied, or returned to its worker with the reason.
+type Settlement struct {
+	State  string `json:"state" required:"true" enum:"applied,returned"`
+	Reason string `json:"reason,omitempty" doc:"Why the report is returned, which its worker reads. A return needs it."`
+}
+
+// The states of LaunchStop, beside CheckoutMismatch.
+const (
+	LaunchRetired   = "retired"
+	LaunchCancelled = "cancelled"
+	LaunchSealed    = "sealed"
+)
+
+// LaunchStop ends the right of a launch to report, and says why.
+type LaunchStop struct {
+	State     string `json:"state" required:"true" enum:"retired,cancelled,checkout_mismatch,sealed"`
+	BindingID string `json:"binding_id,omitempty" doc:"The binding of the launch. checkout_mismatch needs it, and no other state takes it."`
 }
 
 type Retirement struct {
