@@ -57,6 +57,10 @@ func (*serviceSeams) runAfterForkRead(string) {}
 
 func (*serviceSeams) runBeforePublish(*liveWrite) {}
 
+func (*serviceSeams) runReadsUploadWhole() bool { return false }
+
+func (*serviceSeams) runAfterUploadParts(bool) {}
+
 func (*serviceSeams) runAfterSettleAuthorsTake(string) {}
 
 func (*serviceSeams) runAfterSettleRead(string) {}

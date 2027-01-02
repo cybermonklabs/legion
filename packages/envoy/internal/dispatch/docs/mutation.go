@@ -372,7 +372,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		ledgerFrom(ctx).stageRemovedMarks(write, removed)
 	}
 	judge := func(previous, written renderedTree) ([]pmdoc.StoredMisread, error) {
-		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growth{before: previous.markdown, after: written.markdown, unchanged: previous.markdown == written.markdown, margin: margin, anchors: anchorWatch{before: previous.tree, after: written.tree}, serverState: func() bool {
+		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growth{before: previous.markdown, after: written.markdown, measured: written.measured(), unchanged: previous.markdown == written.markdown, margin: margin, anchors: anchorWatch{before: previous.tree, after: written.tree}, serverState: func() bool {
 			return previous.tree != nil && written.tree.EqualOutsideServerState(previous.tree)
 		}}, was, written, opts.refuse)
 	}
@@ -829,6 +829,14 @@ type renderedTree struct {
 
 	otherTree    bool
 	droppedLinks int
+}
+
+func (r renderedTree) measured() func() pmdoc.DocumentSize {
+	reading := r.layout.Reading()
+	if !reading.Known() {
+		return nil
+	}
+	return func() pmdoc.DocumentSize { return reading.Size(r.markdown) }
 }
 
 //carry:part version_writes.go
