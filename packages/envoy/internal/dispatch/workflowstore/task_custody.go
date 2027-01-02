@@ -409,6 +409,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 			}
 		}
 	}
+	if held := w.Attempt(previous); held != nil && held.TaskKey == slot.Key {
+		stored.PlanTask = PlanTask(held.Definition)
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
 		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
