@@ -319,3 +319,144 @@ func TestMergeBotBrokerProbeRequestsOnTheWire(t *testing.T) {
 		})
 	}
 }
+
+const wireStartOutage = 10
+
+// TestManyRepositoryBrokerOutagesOnTheWire checks that Dispatch's merge-bot and label starts with
+// many repositories, through the broker probe stand's proxy, send no more GitHub requests and
+// broker grant requests than main on the review's two many-repository outages, with a write every
+// minute: 30 land-mode repositories whose checks profile goes unanswered after the start's
+// outage, and 40 gated repositories in a flapping label outage, where acme/a answers and acme/b
+// does not until second 365, then acme/a stops answering and the rest answer. Main's counts are
+// the least of 3 runs of this test at main, or, for the flapping rows' GitHub requests at 1 and 2
+// hours, main's least from its longest waits, 77 and 137, which are lower. The recovery must go
+// on too: each row needs the start's reads and at least one read for each 2 minutes after the
+// writer opens, less one.
+func TestManyRepositoryBrokerOutagesOnTheWire(t *testing.T) {
+	const flip = 365 * time.Second
+	for _, row := range []struct {
+		name       string
+		window     time.Duration
+		labels     bool
+		mainGitHub int
+		mainGrants int
+	}{
+		{"checks-30-1h", time.Hour, false, 67, 44},
+		{"checks-30-2h", 2 * time.Hour, false, 130, 75},
+		{"flapping-40-485s", 485 * time.Second, true, 26, 5},
+		{"flapping-40-1h", time.Hour, true, 77, 32},
+		{"flapping-40-2h", 2 * time.Hour, true, 137, 64},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			withWireProbeStand(t, func(t *testing.T, stand *wireProbeStand, boot bootConfig, app *auth.AppConfig) {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				type result struct {
+					write func() error
+					err   error
+				}
+				opened := make(chan result, 1)
+				broker := brokerOf(t, boot)
+				start := time.Now()
+				if row.labels {
+					gated := []string{"acme/a", "acme/b"}
+					for i := 1; i <= 38; i++ {
+						gated = append(gated, fmt.Sprintf("acme/c%02d", i))
+					}
+					stand.readStatus = func(repo, _ string) int {
+						flipped := time.Since(start) >= flip
+						if repo == gated[0] && flipped || repo == gated[1] && !flipped {
+							return http.StatusServiceUnavailable
+						}
+						return http.StatusOK
+					}
+					go func() {
+						labels, err := newMergeWindowLabels(ctx, broker, app, boot.GitHubAPIBase, gated, wireWriterOptions()...)
+						opened <- result{func() error {
+							_, err := labels.AddHeld(ctx, gated[0], 7)
+							return err
+						}, err}
+					}()
+				} else {
+					repos := []string{brokerBotRepo}
+					for i := 1; i < 30; i++ {
+						repo := fmt.Sprintf("acme/land-%02d", i)
+						repos = append(repos, repo)
+						boot.MergeBotModes[repo] = mergebot.ModeLand
+					}
+					stand.grantStatus = func(call int) int {
+						if call <= wireStartOutage {
+							return http.StatusServiceUnavailable
+						}
+						return http.StatusOK
+					}
+					stand.readStatus = func(_, profile string) int {
+						if profile == brokertokens.GITHUB_DISPATCH_CHECKS {
+							return http.StatusBadGateway
+						}
+						return http.StatusOK
+					}
+					go func() {
+						writer, err := openMergeBotWriter(ctx, clock.Real(), boot, app, repos, broker, slog.New(slog.DiscardHandler), wireWriterOptions()...)
+						bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil)
+						opened <- result{func() error {
+							_, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, false)
+							return err
+						}, err}
+					}()
+				}
+				var write func() error
+				writes := 0
+				openedAt, openedIn := "never", row.window
+				for at := time.Minute; at < row.window; at += time.Minute {
+					time.Sleep(time.Until(start.Add(at)))
+					synctest.Wait()
+					if write == nil {
+						select {
+						case r := <-opened:
+							if r.err != nil {
+								t.Fatalf("the start ended before the outage window: %v", r.err)
+							}
+							write, openedIn = r.write, time.Since(start)
+							openedAt = openedIn.String()
+						default:
+						}
+					}
+					if write != nil {
+						writes++
+						if err := write(); err == nil {
+							t.Error("a write was sent during the outage")
+						}
+					}
+				}
+				time.Sleep(time.Until(start.Add(row.window)))
+				synctest.Wait()
+				counts, dialed, unexpected, brokerCalls, grants := stand.counts()
+				stop()
+				if write == nil {
+					if r := <-opened; !errors.Is(r.err, context.Canceled) {
+						t.Errorf("start at the end of the window = %v, want it canceled", r.err)
+					}
+				}
+				synctest.Wait()
+				t.Logf("WIRE path=%s window=%s github{%s} direct_dials=%d broker_grants=%d broker=%v write_attempts=%d opened=%s",
+					row.name, row.window, counts, len(dialed), grants, brokerCalls, writes, openedAt)
+				if len(unexpected) > 0 || len(dialed) > 0 {
+					t.Errorf("requests past the probe GETs: through the proxy %v, direct dials %v", unexpected, dialed)
+				}
+				startReads := 0
+				if row.labels {
+					startReads = 2 * brokerStartupProbeCap
+				}
+				least := startReads + int((row.window-openedIn)/brokerRecoverySpacing) - 1
+				if counts.total == 0 || grants == 0 || counts.total < least {
+					t.Errorf("%s: the stand counted %d GitHub requests and %d grant requests, want at least %d: the start's %d reads and a read for each %s after the writer opened at %s, less one",
+						row.name, counts.total, grants, least, startReads, brokerRecoverySpacing, openedAt)
+				}
+				if counts.total > row.mainGitHub || grants > row.mainGrants {
+					t.Errorf("%s: %d GitHub requests and %d broker grant requests, want at most main's %d and %d", row.name, counts.total, grants, row.mainGitHub, row.mainGrants)
+				}
+			})
+		})
+	}
+}

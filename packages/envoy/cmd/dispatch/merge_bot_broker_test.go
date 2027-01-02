@@ -630,8 +630,9 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	}
 }
 
-func brokerUnavailable(w http.ResponseWriter) {
-	http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
+var brokerOutages = map[string]func(http.ResponseWriter){
+	"a closed connection": func(http.ResponseWriter) { panic(http.ErrAbortHandler) },
+	"HTTP 503":            func(w http.ResponseWriter) { http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable) },
 }
 
 const brokerWaitLine = "dispatch: the secrets broker does not answer; the start waits and asks again"
@@ -642,6 +643,38 @@ func awaitBrokerWait(t *testing.T, logged *logtest.Buffer, ended <-chan error) {
 		written, _ := logged.Snapshot()
 		return written, strings.Contains(written, brokerWaitLine)
 	})
+}
+
+func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
+	for outage, answer := range brokerOutages {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, then refused=%t", outage, refused), func(t *testing.T) {
+				// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
+				rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+				rig.GitHub(brokerGitHubHost)
+				if refused {
+					rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
+				}
+				resume := rig.StopAnswering(answer)
+				var logged logtest.Buffer
+				boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
+				broker := brokerOf(t, boot)
+				ended := make(chan error, 1)
+				go func() {
+					_, err := openMergeBotWriter(t.Context(), clock.Real(), boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+					ended <- err
+				}()
+				awaitBrokerWait(t, &logged, ended)
+				resume()
+				switch err := <-ended; {
+				case !refused && err != nil:
+					t.Fatalf("the start after the broker answered again = %v; want a writer:\n%s", err, logged.String())
+				case refused && (err == nil || !strings.Contains(err.Error(), "requester-not-listed")):
+					t.Fatalf("the start after the broker refused %s = %v; want its refusal", brokertokens.GITHUB_MERGE_BOT_STAGE, err)
+				}
+			})
+		}
+	}
 }
 
 func TestMergeBotStartParksUnansweredProfiles(t *testing.T) {
@@ -811,23 +844,76 @@ func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
 	})
 }
 
-func TestMergeBotDeferredHourlyProbesGetTheirTurn(t *testing.T) {
+func recoveryReads(stand *brokerProbeStand) []string {
+	var reads []string
+	for _, call := range stand.probeCalls() {
+		reads = append(reads, call.what+" "+call.profile)
+	}
+	return reads
+}
+
+func profileReads(repo string, profiles ...string) []string {
+	reads := make([]string, len(profiles))
+	for i, profile := range profiles {
+		reads[i] = "GET /repos/" + repo + " " + profile
+	}
+	return reads
+}
+
+// TestMergeBotRecoveryAsksTheParkedProfilesInTheStartsOrder checks that recovery asks the parked
+// profiles in the order main's start asks them, one repository after another, and that a try
+// stops at the first profile that fails. While the first repository's checks profile goes
+// unanswered, each try asks that profile alone, as main's start asks it again and never reaches
+// the repositories after it; the try after it answers confirms the rest.
+func TestMergeBotRecoveryAsksTheParkedProfilesInTheStartsOrder(t *testing.T) {
 	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
-		stand.readStatus = func(_, _ string) int { return http.StatusBadGateway }
-		repos := make([]string, 32)
-		for i := range repos {
-			repos[i] = fmt.Sprintf("acme/repo-%02d", i)
-			boot.MergeBotModes[repos[i]] = mergebot.ModeStage
+		const other, third = "acme/other", "acme/third"
+		boot.MergeBotModes[other] = mergebot.ModeLand
+		boot.MergeBotModes[third] = mergebot.ModeLand
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		var checksDown atomic.Bool
+		checksDown.Store(true)
+		stand.readStatus = func(_, profile string) int {
+			if profile == brokertokens.GITHUB_DISPATCH_CHECKS && checksDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
 		}
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		_ = awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), repos...)
-		time.Sleep(2*time.Hour + 3*time.Minute)
-		synctest.Wait()
-		for _, repo := range repos {
-			if !slices.ContainsFunc(stand.probeCalls()[10:], func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
-				t.Errorf("deferred hourly try did not reach %s", repo)
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other, third)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		parked := time.Now()
+		want := profileReads(brokerBotRepo, mergeBotLandProfiles...)
+		for try := 1; try <= 10; try++ {
+			time.Sleep(time.Until(parked.Add(time.Duration(try) * brokerRecoverySpacing)))
+			if _, err := tokens.StagingAccess(ctx, third, false); err == nil {
+				t.Fatal("a write took a grant while a parked profile goes unanswered")
 			}
+			synctest.Wait()
+			if try > 1 {
+				want = append(want, profileReads(brokerBotRepo, brokertokens.GITHUB_DISPATCH_CHECKS)...)
+			}
+			if got := recoveryReads(stand); !slices.Equal(got, want) {
+				t.Fatalf("after %d tries the recovery read %v, want %v: the first try stops at %s's checks profile and each later try asks it alone",
+					try, got, want, brokerBotRepo)
+			}
+		}
+		checksDown.Store(false)
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, third, false); err != nil {
+			t.Fatalf("the first write after the checks profile answers = %v, want its grant", err)
+		}
+		want = append(want, profileReads(brokerBotRepo, brokertokens.GITHUB_DISPATCH_CHECKS)...)
+		want = append(want, profileReads(other, mergeBotLandProfiles...)...)
+		want = append(want, profileReads(third, mergeBotLandProfiles...)...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the try after the checks profile answers read %v in all, want %v: the rest of the parked profiles in the start's order", got, want)
 		}
 	})
 }
@@ -866,6 +952,9 @@ func TestMergeBotDemandSharesTheRecoverySpacing(t *testing.T) {
 	})
 }
 
+// TestMergeBotAnswerWakesOtherParkedRepositories checks service recovery: the try that gets the
+// first answer after an outage goes on to every parked repository in the start's order, as main's
+// start goes on once the broker answers, so the first write after the outage takes its grant.
 func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
 		const other = "acme/other"
@@ -874,7 +963,7 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 		boot.MergeBotModes[other] = mergebot.ModeStage
 		boot.MergeBotModes[third] = mergebot.ModeStage
 		stand.readStatus = func(_, _ string) int {
-			if len(stand.probeCalls()) <= 10 {
+			if len(stand.probeCalls()) <= brokerStartupProbeCap {
 				return http.StatusBadGateway
 			}
 			return http.StatusOK
@@ -883,30 +972,31 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 		defer stop()
 		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other, third)
 		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
-		time.Sleep(2 * time.Minute)
-		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "is still parked") {
-			t.Fatalf("the first answered recovery confirmed %s while two repositories stay parked, and its write = %v, want it held as main's start holds it", brokerBotRepo, err)
-		}
-		time.Sleep(20 * time.Minute)
-		synctest.Wait()
-		for _, repo := range []string{other, third} {
-			if !slices.ContainsFunc(stand.probeCalls(), func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
-				t.Errorf("service recovery did not probe %s before its first hourly try", repo)
-			}
-		}
+		time.Sleep(brokerRecoverySpacing)
 		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
-			t.Errorf("after service recovery confirmed every repository, the write of %s = %v, want its grant", brokerBotRepo, err)
+			t.Fatalf("the first write after the outage = %v, want its grant after its try confirmed every parked repository", err)
+		}
+		var want []string
+		for _, repo := range []string{brokerBotRepo, other, third} {
+			want = append(want, profileReads(repo, mergeBotStageProfiles...)...)
+		}
+		if got := recoveryReads(stand)[brokerStartupProbeCap:]; !slices.Equal(got, want) {
+			t.Fatalf("the first try after the outage read %v, want every parked profile in the start's order: %v", got, want)
 		}
 	})
 }
 
+// TestMergeBotRecoveryRefusalLeavesTheRepositoryParked checks the named limit for a refusal after
+// the start: the profile stays parked and every write stays held, as main's start refuses to
+// run, and Dispatch asks it again at most once an hour. Writes within the hour after the refusal
+// ask the broker nothing, and the try at the hour's end confirms it.
 func TestMergeBotRecoveryRefusalLeavesTheRepositoryParked(t *testing.T) {
 	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
 		stand.grantStatus = func(call int) int {
 			switch {
-			case call <= 10:
+			case call <= brokerStartupProbeCap:
 				return http.StatusServiceUnavailable
-			case call == 11:
+			case call == brokerStartupProbeCap+1:
 				return http.StatusForbidden
 			default:
 				return http.StatusOK
@@ -916,13 +1006,84 @@ func TestMergeBotRecoveryRefusalLeavesTheRepositoryParked(t *testing.T) {
 		defer stop()
 		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
 		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
-		time.Sleep(2 * time.Minute)
+		time.Sleep(brokerRecoverySpacing)
 		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
 			t.Fatalf("staging after a recovery refusal = %v, want the repository still parked with the refusal", err)
 		}
-		time.Sleep(2 * time.Minute)
+		refused := time.Now()
+		for time.Since(refused) < time.Hour-time.Minute {
+			if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
+				t.Fatalf("staging %s after the refusal = %v, want it held with the refusal", time.Since(refused), err)
+			}
+			time.Sleep(time.Minute)
+		}
+		time.Sleep(time.Until(refused.Add(time.Hour - time.Second)))
+		synctest.Wait()
+		if got, want := stand.grantCount(), brokerStartupProbeCap+1; got != want {
+			t.Fatalf("writes within the hour after the refusal left %d grant requests with the start's, want %d: a refused profile is asked at most once an hour", got, want)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got, want := stand.grantCount(), brokerStartupProbeCap+1+len(mergeBotLandProfiles); got != want {
+			t.Fatalf("the try at the hour's end left %d grant requests with the start's, want %d: the demand the hour held is tried at its end", got, want)
+		}
 		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
 			t.Fatalf("staging after a later served recovery = %v", err)
+		}
+	})
+}
+
+// TestRecoveryAsksTheMergeBotsProfilesBeforeTheLabelProfile checks that recovery asks the merge
+// bot's parked profiles before the label profile, in the order of main's start, which opens the
+// merge bot's writer before the label writer. While a label read goes unanswered, the write stays
+// held; once it answers, the next try reads only the gated list.
+func TestRecoveryAsksTheMergeBotsProfilesBeforeTheLabelProfile(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const labelOnly = "acme/label-only"
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		var labelDown atomic.Bool
+		labelDown.Store(true)
+		stand.readStatus = func(repo, _ string) int {
+			if repo == labelOnly && labelDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		writer, err := openMergeBotWriterWith(ctx, probes, boot, app, []string{brokerBotRepo})
+		if err != nil {
+			t.Fatalf("merge bot writer blocked startup at the cap: %v", err)
+		}
+		if _, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, labelOnly}); err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), labelOnly) {
+			t.Fatalf("a write while %s's label read goes unanswered = %v, want it parked with that read's failure", labelOnly, err)
+		}
+		labels := profileReads(brokerBotRepo, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
+		labels = append(labels, profileReads(labelOnly, brokertokens.GITHUB_MERGE_WINDOW_LABEL)...)
+		want := append(profileReads(brokerBotRepo, mergeBotLandProfiles...), labels...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the first try read %v, want the merge bot's profiles and then the gated list: %v", got, want)
+		}
+		labelDown.Store(false)
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("a write after %s answers = %v, want its grant", labelOnly, err)
+		}
+		want = append(want, labels...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the tries read %v, want the second to read only the gated list: %v", got, want)
 		}
 	})
 }
@@ -948,7 +1109,7 @@ func TestAConfirmedRepositoryWritesNothingWhileAnotherIsParked(t *testing.T) {
 		confirmed := func(repo string) bool {
 			writer.probes.mu.Lock()
 			defer writer.probes.mu.Unlock()
-			return writer.probes.parked[strings.ToLower(repo)] == nil
+			return writer.probes.parkedFor(repo) == nil
 		}
 		if !confirmed(brokerBotRepo) || confirmed(other) {
 			t.Fatalf("control: the start confirmed %s %t and %s %t, want the first confirmed and the second parked",
@@ -1265,6 +1426,7 @@ func TestMergeBotBrokerProbeRequests(t *testing.T) {
 }
 
 func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
@@ -1278,8 +1440,9 @@ func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
 }
 
 func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
-	rig.StopAnswering(brokerUnavailable)
+	rig.StopAnswering(brokerOutages["HTTP 503"])
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	broker := brokerOf(t, boot)
 	jittered := false
@@ -1339,7 +1502,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	db := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
-	resume := rig.StopAnswering(brokerUnavailable)
+	resume := rig.StopAnswering(brokerOutages["HTTP 503"])
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	rig.GitHub(github.Listener.Addr().String())

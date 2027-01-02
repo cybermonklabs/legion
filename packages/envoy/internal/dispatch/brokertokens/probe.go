@@ -42,32 +42,6 @@ func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []st
 	return failed
 }
 
-// ProbeEach asks for one grant of profile and reads each repository with it. It answers the
-// grant's failure, or else the result of each repository that it read: nil for a read that
-// passed. A refused read does not end the probe; a read that no one answered ends it, and the
-// repositories after that one are not in the answer.
-func (c *Client) ProbeEach(ctx context.Context, apiBase string, repos []string, profile string) (map[string]error, error) {
-	if apiBase == "" {
-		apiBase = gitHubAPI
-	}
-	apiBase = strings.TrimRight(apiBase, "/")
-	client := c.HTTPClient()
-	defer client.CloseIdleConnections()
-	grant, err := c.Grant(ctx, profile)
-	if err != nil {
-		return nil, err
-	}
-	read := make(map[string]error, len(repos))
-	for _, repo := range repos {
-		err := readRepository(WithGrant(ctx, grant), client, apiBase, repo, grant.Placeholder)
-		read[repo] = err
-		if err != nil && (Unanswered(err) || ctx.Err() != nil) {
-			break
-		}
-	}
-	return read, nil
-}
-
 type readRefused struct {
 	target string
 	status int

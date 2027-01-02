@@ -169,8 +169,7 @@ func (p *mergeBrokerProbes) askProfile(ctx context.Context, repos []string, prof
 		if p.unanswered == brokerStartupProbeCap {
 			p.capCause = err
 			p.parkedAt = p.clock.Now()
-			p.nextTry = p.parkedAt.Add(brokerRecoverySpacing)
-			p.lastUnanswered = true
+			p.lastTry = p.parkedAt
 			return errBrokerProbeCap
 		}
 		if !wait {
