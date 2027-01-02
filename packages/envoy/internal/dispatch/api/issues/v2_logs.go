@@ -19,7 +19,6 @@ import (
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
 type issueEventsV2Query struct {
-	core.AsOfQuery          `dispatch:"private"`
 	core.OwnerEventsV2Query `dispatch:"private"`
 }
 
@@ -52,7 +51,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	query := core.V2Query[issueEventsV2Query](r).OwnerEventsV2Query
+	query := core.V2Query[core.OwnerEventsV2Query](r)
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
 		s.listIssueEventsAtTheCut(w, r, cut, query)
 		return

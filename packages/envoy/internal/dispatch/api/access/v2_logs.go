@@ -19,7 +19,6 @@ var (
 )
 
 type eventLogV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	After          *string           `query:"after"`
 	Before         *string           `query:"before"`

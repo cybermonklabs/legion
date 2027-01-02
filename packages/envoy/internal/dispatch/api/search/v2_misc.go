@@ -88,7 +88,6 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription()) + searchRerankDescription
 
 type searchResultsV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Q              string     `query:"q"`
 	Project        []string   `query:"project"`

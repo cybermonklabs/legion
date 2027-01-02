@@ -16,7 +16,6 @@ import (
 )
 
 type artifactEventsV2Query struct {
-	core.AsOfQuery          `dispatch:"private"`
 	core.OwnerEventsV2Query `dispatch:"private"`
 }
 
@@ -73,6 +72,6 @@ func (s *Server) artifactEventsReadOf(r *http.Request, q core.Queryer) (core.Own
 		}
 		return core.Owner{}, core.OwnerEventsRead{}, err
 	}
-	read, err := core.OwnerEventsReadOf(r, core.V2Query[artifactEventsV2Query](r).OwnerEventsV2Query, last)
+	read, err := core.OwnerEventsReadOf(r, core.V2Query[core.OwnerEventsV2Query](r), last)
 	return owner, read, err
 }
