@@ -6,12 +6,11 @@
 #
 # The name after --program must be the program that the implementer runs: only the conversations of Claude Code and Oh My
 # Pi can be read. CASE is through or other, the two controls, or lost-answer, killed, killed-daemon-down,
-# killed-launcher, late-report, wait-lost-answer, wait-killed, wait-killed-daemon-down,
-# wait-killed-launcher, refused, replaced, replaced-waiting, lost-disk-counted, lost-disk, lost-disk-unread, no-answer or
-# no-answer-pull; the
-# guide scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run plants the fault of that name in the
-# case, and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or
-# of the watch after a save that gets no final answer.
+# killed-launcher, late-report, wait-lost-answer, wait-killed, wait-killed-daemon-down, wait-killed-launcher, refused,
+# replaced, replaced-waiting, lost-disk-counted, lost-disk, lost-disk-unread, no-answer or no-answer-pull; the guide
+# scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run plants the fault of that name in the case,
+# and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or of
+# the watch after a save that gets no final answer.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
