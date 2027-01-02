@@ -50,7 +50,13 @@ function buildOf(port: number): Promise<Build> {
 }
 
 /** The names in the namespace of the services, one for each of Envoy's programs that signs in. */
-export const hubAccounts = ["catchup", "role-service", "session-move", "fanout"] as const;
+export const hubAccounts = [
+  "catchup",
+  "role-service",
+  "session-move",
+  "fanout",
+  "dispatch-listener",
+] as const;
 type HubAccount = (typeof hubAccounts)[number];
 
 /** The row of the role service for the daemon of the project, which sends as itself. */
@@ -134,6 +140,7 @@ export async function startHub(own: HubSettings) {
     roles: token("role-service", party("role-service")),
     move: token("session-move", party("session-move")),
     fanout: token("fanout", party("fanout")),
+    dispatchListener: token("dispatch-listener", party("dispatch-listener")),
   };
   const hasMailboxes = way !== "listener";
 
@@ -141,14 +148,14 @@ export async function startHub(own: HubSettings) {
   async function serve() {
     await stores("log");
     await topology();
-    await stores(way === "mailbox" ? "roles-to-service" : "roles-to-listener");
+    await stores(hasMailboxes ? "roles-to-service" : "roles-to-listener");
     const { version, git_commit } = await buildOf(clients[0]);
     const build = { Version: version, GitCommit: git_commit };
     const shared = { PATH: process.env.PATH ?? "", HOME: keys, TMPDIR: directory };
-    const begin = async (name: string, env: (port: number) => Settings) => {
+    const begin = async (name: string, env: (port: number) => Settings, runs = name) => {
       const port = await freePort();
       await processes.start(name, {
-        argv: [program(name)],
+        argv: [program(runs)],
         env: { ...shared, ...env(port) },
         healthy: answers(`http://127.0.0.1:${port}/readyz`),
         within: 180,
@@ -179,6 +186,22 @@ export async function startHub(own: HubSettings) {
       ENVOY_ROLE_LISTEN_ADDR: `127.0.0.1:${port}`,
       ENVOY_ROLE_TRUSTED_SCOPES: JSON.stringify([trustedDaemon(own.project)]),
     }));
+    // Dispatch asks this listener about sessions at DISPATCH_SESSION_DELIVERY=envoy.
+    if (hasMailboxes)
+      await begin(
+        "dispatch-listener",
+        (port) => ({
+          NATS_URLS: list,
+          NATS_SERVICE_TOKEN_FILE: tokens.dispatchListener.file,
+          ENVOY_LISTEN_HOST: "127.0.0.1",
+          PORT: `${port}`,
+          ENVOY_API_TOKEN: crypto.randomUUID(),
+          ENVOY_MACHINE_ID: "agent-system-dispatch",
+          ENVOY_NO_SESSION_CONSUMER_GRANT: "true",
+          ENVOY_DISPATCH_ENDPOINTS: "on",
+        }),
+        "listener"
+      );
   }
 
   const broker: BrokerHub = {
@@ -190,6 +213,7 @@ export async function startHub(own: HubSettings) {
     services: {
       "webhook-listener/agent-system/*": own.listener,
       "dispatch/agent-system-dispatch/*": own.dispatch,
+      "dispatch-listener/agent-system-dispatch/*": party("dispatch-listener"),
       "daemon/-/-": own.daemon,
       "catchup-answer/-/*": party("catchup"),
       "catchup-store/-/*": party("catchup"),
@@ -208,7 +232,7 @@ export async function startHub(own: HubSettings) {
       ...(hasMailboxes && { native_nats_urls: urls() }),
       nats_daemon_service_token_file: "/var/run/legion-broker/hub",
       scoped_nats_intake: true,
-      ...(way === "mailbox" && { role_service: true }),
+      ...(hasMailboxes && { role_service: true }),
       runtime: { kubernetes: { pod: { env: { NATS_AUTH: "broker" } } } },
     };
   };
@@ -221,8 +245,8 @@ export async function startHub(own: HubSettings) {
     listenerEnv: { NATS_SERVICE_TOKEN_FILE: tokens.listener.file },
     dispatchEnv: {
       NATS_SERVICE_TOKEN_FILE: tokens.dispatch.file,
-      DISPATCH_ROLE_DELIVERY: way === "mailbox" ? "service" : "listener",
-      ...(hasMailboxes && { DISPATCH_NATIVE_NATS_URLS: list }),
+      DISPATCH_ROLE_DELIVERY: hasMailboxes ? "service" : "listener",
+      ...(hasMailboxes && { DISPATCH_NATIVE_NATS_URLS: list, DISPATCH_SESSION_DELIVERY: "envoy" }),
     },
     daemonConfig,
     described: {
