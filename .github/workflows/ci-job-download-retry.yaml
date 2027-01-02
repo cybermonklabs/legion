@@ -1,6 +1,8 @@
 name: Download retry proof
 
 on:
+  push:
+    branches: ['download-retry-proof/**']
   workflow_dispatch:
     inputs:
       lanes:
