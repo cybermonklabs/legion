@@ -173,7 +173,30 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
+
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
