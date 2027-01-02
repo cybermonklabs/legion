@@ -1,0 +1,29 @@
+name: Restore Gazelle's built programs
+description: >-
+  Gives Bazel the Go programs that Gazelle would otherwise build from source before a job's first action
+  (gazelle-tools.sh). Run it before setup-bazel, with timeout-minutes and continue-on-error on the step:
+  Bazel then finds the whole entry or none.
+runs:
+  using: composite
+  steps:
+    - name: Name the entry
+      id: entry
+      shell: bash
+      run: |
+        key=$(bash "$GITHUB_ACTION_PATH/gazelle-tools.sh" key)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the entry where Bazel does not read
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/gazelle-tools
+        key: bazel-gazelle-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.entry.outputs.key }}
+
+    # A restore that fails while it unpacks reports no hit. Bazel would accept a part of the entry.
+    - name: Move the entry into Bazel's cache
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        mkdir -p /tmp/legion-bazel/repository-cache/contents
+        mv /tmp/legion-bazel/gazelle-tools/* /tmp/legion-bazel/repository-cache/contents/

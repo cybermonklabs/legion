@@ -91,3 +91,42 @@ jobs:
         run: |
           echo "::error::The exact repository cache key was not found after save."
           exit 1
+
+      # ci does not restore the whole cache, only this one entry of it (.github/actions/gazelle-tools).
+      - name: Name Gazelle's built programs
+        if: '!cancelled()'
+        id: gazelle-tools
+        run: |
+          key=$(bash .github/actions/gazelle-tools/gazelle-tools.sh key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Look up Gazelle's built programs
+        if: '!cancelled() && steps.gazelle-tools.outputs.key'
+        id: gazelle-saved
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gazelle-tools
+          key: &gazelle_tools_key bazel-gazelle-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.gazelle-tools.outputs.key }}
+          lookup-only: true
+
+      - if: >-
+          !cancelled() && steps.published.outputs.cache-hit == 'true' &&
+          steps.gazelle-saved.outcome == 'success' && steps.gazelle-saved.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
+
+      - name: Pack Gazelle's built programs
+        if: >-
+          !cancelled() && steps.gazelle-saved.outcome == 'success' &&
+          steps.gazelle-saved.outputs.cache-hit != 'true'
+        id: gazelle-pack
+        run: bash .github/actions/gazelle-tools/gazelle-tools.sh pack
+
+      - name: Save Gazelle's built programs on main
+        if: >-
+          !cancelled() && steps.gazelle-pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gazelle-tools
+          key: *gazelle_tools_key

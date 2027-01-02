@@ -228,6 +228,13 @@ jobs:
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
         run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "${LEGION_PASSED_SHA:-$LEGION_BASE_SHA}"
 
+      # Without the entry, Bazel builds the programs itself. An older comparison base has no such action.
+      - name: Restore Gazelle's built programs
+        if: hashFiles('.github/actions/gazelle-tools/action.yml') != ''
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: ./.github/actions/gazelle-tools
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'

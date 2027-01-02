@@ -741,6 +741,24 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "gazelle_tools_test",
+    size = "small",
+    src = ".github/scripts/gazelle-tools.test.sh",
+    data = [
+        ".github/actions/gazelle-tools/action.yml",
+        ".github/actions/gazelle-tools/gazelle-tools.sh",
+        ".github/actions/setup-bazel/go-version.sh",
+        ".github/workflows/repository-cache.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "day_old_release_test",
     size = "small",
     src = ".github/scripts/day-old-release.test.sh",
