@@ -711,7 +711,7 @@ func (s *Server) cutWithAttributionLocked(g *grantWatch, call *carriedCall, why 
 	if person, _ := attribution.PersonAndKind(); person != "none" {
 		request = request.WithContext(attribution.Context(request.Context()))
 	}
-	fields := append(s.callFields(call.id, call.info.callFor(call.chosen), request, why.status, why.why), "code", why.code)
+	fields := s.callFields(call.id, call.info.callFor(call.chosen), request, why.status, why.why)
 	go func() {
 		s.log.Info(call.message, fields...)
 		call.end(why)

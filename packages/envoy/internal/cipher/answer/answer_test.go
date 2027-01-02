@@ -192,7 +192,7 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 			want := map[string]any{
 				"answer_id": id, "status": int64(row.status), "code": row.wantCode, "method": http.MethodPost, "route": "",
 				"caller_class": answer.CallerSession, "caller": "enrollment-1", "secrets": []string{"FIRST_SECRET", "SECOND_SECRET"},
-				"secrets_count": int64(2),
+				"secrets_count": int64(2), "person": "none", "member_kind": "unknown", "reason": row.wantCode,
 			}
 			for key, value := range want {
 				if got, err := json.Marshal(line[key]); err != nil || string(got) != mustJSON(t, value) {
@@ -762,13 +762,15 @@ func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 	line.Secrets.Note("A_SECRET")
 	want := []any{
 		"answer_id", line.ID, "status", line.Status, "code", line.Code, "method", line.Method, "route", "",
-		"caller_class", line.CallerClass, "caller", line.Caller, "secrets", []string{"A_SECRET"}, "secrets_count", 1, "hint", line.Hint,
+		"caller_class", line.CallerClass, "caller", line.Caller, "person", "none", "member_kind", "unknown",
+		"secrets", []string{"A_SECRET"}, "secrets_count", 1, "hint", line.Hint,
 	}
 	want = append(append(append(want, wantExtras...), "correlation_id", line.Correlation), wantTrailing...)
+	want = append(want, "reason", "REQUEST_NOT_ALLOWED")
 
 	got := line.Fields(extras, trailing...)
 	if len(got) != len(want) {
-		t.Fatalf("Fields answered %d values, want %d: the line's 20, %d extras, correlation_id's 2 and %d trailing", len(got), len(want), 2*pairs, 2*pairs)
+		t.Fatalf("Fields answered %d values, want %d including %d extras and %d trailing values", len(got), len(want), 2*pairs, 2*pairs)
 	}
 	for i := range want {
 		if !reflect.DeepEqual(got[i], want[i]) {

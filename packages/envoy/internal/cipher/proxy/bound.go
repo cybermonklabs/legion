@@ -1395,8 +1395,7 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	rec.note(code)
 	ownAnswer(w, code)
 	if !answer.Refused(status, code) {
-		fields := append(s.callFields(rec.ID(), c, r, status, reason), "code", code)
-		s.log.Info(callMessage, fields...)
+		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}

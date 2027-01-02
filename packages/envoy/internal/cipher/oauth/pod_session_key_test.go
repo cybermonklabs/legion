@@ -87,6 +87,7 @@ func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 	want := map[string]any{
 		"level": "WARN", "msg": message, "principal": kubernetes.Principal(account), "pod": issuePod, "session": roleB,
 		"bound_thumbprint": thumbprint(t, kB), "presented_thumbprint": thumbprint(t, kA),
+		"person": "none", "member_kind": "unknown", "reason": "the registration of the pod for the session is bound to another key",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the refusal's line = %v, want %v", got, want)

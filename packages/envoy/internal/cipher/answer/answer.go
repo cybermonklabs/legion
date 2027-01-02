@@ -243,7 +243,7 @@ func (rec *Recorder) ID() string {
 	return rec.id
 }
 
-// RefusalFields returns the attribution and correlation for a supplemental refusal log.
+// RefusalFields returns the attribution and reason for a supplemental refusal log.
 func (rec *Recorder) RefusalFields(reason string) []any {
 	return rec.RefusalFieldsFor("", reason)
 }
@@ -264,14 +264,7 @@ func (rec *Recorder) RefusalFieldsFor(person, reason string) []any {
 	if reason == "" {
 		reason = "unknown"
 	}
-	fields := []any{"person", Clip(person), "member_kind", kind, "reason", Clip(reason)}
-	if rec != nil {
-		fields = append(fields, "answer_id", rec.id)
-		if rec.correlation != "" {
-			fields = append(fields, "correlation_id", rec.correlation)
-		}
-	}
-	return fields
+	return []any{"person", Clip(person), "member_kind", kind, "reason", Clip(reason)}
 }
 
 func (rec *Recorder) Arrived(clk clock.Clock) time.Time {

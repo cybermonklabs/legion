@@ -82,6 +82,7 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 		want = append(want, map[string]any{
 			"level": slog.LevelWarn, "msg": heldMessage, "service": "legion-daemon", "registrar": otherDaemonAccount, "holder": daemonAccount,
 			"account": ciphertest.ExchangeRolesAccount, "pod": pod, "session": session,
+			"person": "none", "member_kind": "unknown", "reason": "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 		})
 	}
 
@@ -150,6 +151,7 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 	wantWarned := []map[string]any{{
 		"level": slog.LevelWarn, "msg": notThisRegistrarsMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": podB, "session": session, "registrar": otherDaemonAccount, "holder": daemonAccount,
+		"person": "ada@example.com", "member_kind": "unknown", "reason": "the session name belongs to another daemon",
 	}}
 	if logged := loggedAs(capture, notThisRegistrarsMessage); !reflect.DeepEqual(logged, wantWarned) {
 		t.Errorf("%s's refused trade under %s logged %v, want exactly %v", podB, session, logged, wantWarned)
@@ -188,6 +190,7 @@ func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
 	wantWarned := []map[string]any{{
 		"level": slog.LevelWarn, "msg": boundToNoDaemonMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": pod, "session": session, "registrar": daemonAccount,
+		"person": "ada@example.com", "member_kind": "unknown", "reason": "the session name is bound to no daemon",
 	}}
 	if logged := loggedAs(capture, boundToNoDaemonMessage); !reflect.DeepEqual(logged, wantWarned) {
 		t.Errorf("%s's refused trade under %s, a name bound to no daemon, logged %v, want exactly %v", pod, session, logged, wantWarned)
