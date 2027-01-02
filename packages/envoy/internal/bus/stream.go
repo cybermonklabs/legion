@@ -161,11 +161,9 @@ const (
 // the merge-state bucket, which that listener opens too and Dispatch's merge-state reader writes
 // (internal/mergestate), and the spent-proof bucket, which every listener opens at its start so an
 // edge listener, whose grant creates no bucket, finds it (cmd/listener/brokerauth.go). The
-// listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener and
-// the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here is
-// both kept and granted.
-// A bucket named here is granted to the host and Dispatch users too; the note on that file's
-// ListenerBuckets loop (listenerGrant) says where what that widens is written down.
+// listener's keeper raises each of them (WithKeptBuckets), and natsgrant's listenerGrant, which
+// Dispatch's users build on too, grants each one's calls, so a bucket named here is both kept and
+// granted.
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
@@ -608,8 +606,8 @@ const (
 // subject, so a session on that grant can neither answer a request made of another session nor
 // guess the subject of one. The relay moves a frame only on a reply whose subject names the
 // session the frame was sent to (sessionRelays.onReply), and logs the first reply that names
-// another at WARN, then at most one a minute. A holder of the shared session user or of a host
-// user reads every session's relay subject and may publish to every _INBOX. subject, so none of
+// another at WARN, then at most one a minute. A holder of the shared session user
+// reads every session's relay subject and may publish to every _INBOX. subject, so none of
 // this holds against it: the relay reads the session a reply subject names, not who published the
 // reply. sessionID is one subject token, as every session with a consumer's is
 // (SessionConsumerName).
