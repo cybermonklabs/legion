@@ -18,6 +18,7 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
+  KnownSession,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -657,11 +658,11 @@ export function agentMessageRequest(
 
 export function interruptRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
+  input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
 ) {
   return writeRequest(
     "post",
-    "/api/v1/agents/{session_id}/interrupts",
+    "/api/v2/agents/{session_id}/interrupts",
     { session_id: sessionID },
     input
   );
@@ -2003,7 +2004,7 @@ export class DispatchApiClient {
   }
 
   getSessionAskCounts() {
-    return this.read("/api/v1/me/asks/by-session", {});
+    return this.read("/api/v2/me/asks/by-session", {});
   }
 
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
@@ -2022,7 +2023,7 @@ export class DispatchApiClient {
     if (!this.#statesRouteAbsent) {
       try {
         const page = await this.read(
-          "/api/v1/agents/states",
+          "/api/v2/agents/states",
           {},
           { id: [...sessions], role: [...roles] }
         );
@@ -2040,14 +2041,15 @@ export class DispatchApiClient {
     const rows: AgentPodRow[] = [];
     for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
       const id = sessions.slice(start, start + KNOWN_SESSIONS_MAX);
-      const page = await same(() => this.read("/api/v1/agents/pods", {}, { id }));
+      const page = await same(() => this.read("/api/v2/agents/pods", {}, { id }));
       rows.push(...(page.items ?? []));
     }
     return rows;
   }
 
-  getKnownSessions(sessions: readonly string[]) {
-    return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
+  async getKnownSessions(sessions: readonly string[]): Promise<KnownSession[]> {
+    const page = await this.read("/api/v2/known-sessions", {}, { id: [...sessions] });
+    return page.items ?? [];
   }
 
   createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
@@ -2288,7 +2290,7 @@ export class DispatchApiClient {
 
   interruptAgent(
     sessionID: string,
-    input: Body<"/api/v1/agents/{session_id}/interrupts", "post">,
+    input: Body<"/api/v2/agents/{session_id}/interrupts", "post">,
     bounds: WriteBounds
   ) {
     return this.send(interruptRequest(sessionID, input), bounds);
