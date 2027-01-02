@@ -3,7 +3,6 @@
 import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
 import { createAsk, createIssue, createProject } from "./api";
 import { asTester } from "./ask-card";
-import { setDecisions } from "./fake-decider-helpers";
 import { nextFrames } from "./frames";
 import { panel } from "./going-agent-helpers";
 import { bar, box, closeBar, openBar, storedRun } from "./going-plan-helpers";
@@ -454,7 +453,6 @@ async function fixedChange(
 }
 
 async function planInTheBar(page: Page, words: string): Promise<void> {
-  await setDecisions({ picks: {}, yes: ["op:priority"] });
   await openBar(page);
   await box(page).fill(words);
   await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
