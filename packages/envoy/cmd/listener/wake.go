@@ -303,6 +303,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 // storeSharedWake answers the envelope that the shared subject holds under the wake's key, which is
 // another listener's where that one stored it first. It reads that one only where a copy of it is next.
 func storeSharedWake(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, report wakeReport, copied bool) (stored contracts.Envelope, held bool, err error) {
+	// arch: sends id=listener-daemon-wake in="Envoy listener" to="Legion daemon" via="NATS (JetStream)" crosses="Agent, role, and followed-topic wake reports" when="dispatch_url on the daemon"
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return contracts.Envelope{}, false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)

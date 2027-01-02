@@ -453,6 +453,7 @@ func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Value
 		return 0, nil, errors.New(upstreamReason(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// arch: sends id=broker-azure in="Secrets broker" to="Other outside services" via="HTTPS OAuth" crosses="Azure federated workload assertion and access token acquired by the broker proxy" direction="two-way" when="an Azure exchange rule in BROKER_PROFILES_FILE"
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))

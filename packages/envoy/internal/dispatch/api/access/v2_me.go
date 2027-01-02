@@ -100,6 +100,7 @@ func (s *Server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// arch: receives id=web-credentials at="Dispatch server"
 	s.createAgentTokenFrom(w, r, actor, core.V2Body[createAgentTokenInput](r))
 }
 

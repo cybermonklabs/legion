@@ -193,6 +193,7 @@ func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
 		return held, nil
 	}
 	delete(c.grants, profile)
+	// arch: sends id=dispatch-broker-github in="Dispatch server" to="Secrets broker" via="HTTP or HTTPS, and an HTTP proxy (forward or CONNECT)" crosses="GitHub credential profile requests and GitHub calls carried by Airlock" direction="two-way" when="DISPATCH_MERGE_BOT_MODES or DISPATCH_MERGE_WINDOW_CI_GATE"
 	release, err := c.session.AirlockGrant(ctx, profile)
 	if release.Registered {
 		clear(c.grants)

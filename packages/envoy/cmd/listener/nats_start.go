@@ -99,5 +99,6 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 
 func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[startingListener], start *natsStart, issuers func(*listenerwire.Health)) {
 	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
+	// arch: receives id=kube-listener-probe at="Envoy listener" from="Kubernetes" via="Kubernetes exec, then HTTP over container loopback" crosses="Kubelet runs curl in the Envoy listener container to check startup, liveness and readiness" direction="two-way"
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }
