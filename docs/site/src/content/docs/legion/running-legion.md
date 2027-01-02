@@ -714,13 +714,13 @@ Dispatch read them, delete the files, then install every App from
 
   - The parameter cache: a pod made in the last 10 to 25 ms can be missing from the API server's cache of parameters, so the policy lets its eviction through, and only the API server's own UID precondition then stops an eviction that names another pod's UID.
   - The empty namespace: in a namespace where the API server caches no pod, the policy finds no parameter and refuses every eviction with a 422 that says "no params found".
-- **A ServiceAccount for controller exec**, unique to the project and named in
-  `runtime.kubernetes.pod.controller_service_account`.
+- **A ServiceAccount for controller exec**, named in `runtime.kubernetes.pod.controller_service_account`.
+  Use a dedicated account for each project, distinct from the account its issue pods use.
   Apply the admission policy and binding before granting its Role.
   Substitute the project label, namespace and ServiceAccount name for `<PROJECT>`, `<NAMESPACE>` and `<CONTROLLER_ACCOUNT>`.
-  The Role allows the controller to read a named pod and open the WebSocket or SPDY exec stream, including while the daemon is offline.
-  `legion controller exec` checks the live pod's project label before opening the stream.
-  Admission can miss a newly created pod before its parameter cache sees it, so direct exec requests can pass the label policy during that window.
+  The Role allows the controller to open WebSocket or SPDY exec streams, including while the daemon is offline.
+  Admission checks the target pod's project label.
+  A newly created or just replaced pod may be missing from the policy's cache briefly, so an exec request can pass the label check during that window.
 
   ```yaml
   apiVersion: admissionregistration.k8s.io/v1
@@ -746,7 +746,6 @@ Dispatch read them, delete the files, then install every App from
   kind: Role
   metadata: {name: legion-controller-<PROJECT>-exec, namespace: <NAMESPACE>}
   rules:
-  - {apiGroups: [""], resources: ["pods"], verbs: ["get"]}
   - {apiGroups: [""], resources: ["pods/exec"], verbs: ["get", "create"]}
   ---
   apiVersion: rbac.authorization.k8s.io/v1

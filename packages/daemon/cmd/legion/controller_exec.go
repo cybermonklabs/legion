@@ -6,13 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
-	kubeerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 	kubev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
@@ -46,16 +42,9 @@ func newControllerExecCommand(stderr io.Writer) *cobra.Command {
 		return nil
 	}
 	cmd.RunE = func(cmd *cobra.Command, argv []string) error {
-		project := os.Getenv("LEGION_PROJECT")
-		if project == "" {
-			return errors.New("LEGION_PROJECT is not set: run this command in the controller's own session")
-		}
 		config, err := rest.InClusterConfig()
 		if err != nil {
 			return fmt.Errorf("load the pod's Kubernetes credentials: %w", err)
-		}
-		if err := checkControllerExecPod(cmd.Context(), config, *namespace, *pod, project); err != nil {
-			return err
 		}
 		streams := remotecommand.StreamOptions{
 			Stdin:  cmd.InOrStdin(),
@@ -65,22 +54,6 @@ func newControllerExecCommand(stderr io.Writer) *cobra.Command {
 		return controllerExec(cmd.Context(), config, *namespace, *pod, *container, argv, streams)
 	}
 	return cmd
-}
-
-func checkControllerExecPod(ctx context.Context, config *rest.Config, namespace, pod, project string) error {
-	client, err := kubev1.NewForConfig(config)
-	if err != nil {
-		return err
-	}
-	target, err := client.Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("read the exec target pod: %w", err)
-	}
-	if target.Labels["legion.dev/project"] != project {
-		return kubeerrors.NewForbidden(schema.GroupResource{Resource: "pods"}, pod,
-			fmt.Errorf("the %s controller may exec only into pods labelled legion.dev/project=%s", project, project))
-	}
-	return nil
 }
 
 func controllerExec(ctx context.Context, config *rest.Config, namespace, pod, container string, argv []string, streams remotecommand.StreamOptions) error {
