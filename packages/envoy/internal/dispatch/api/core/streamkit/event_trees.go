@@ -1,4 +1,4 @@
-package core
+package streamkit
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -22,7 +23,7 @@ func AttachEventTrees(events []model.Event, reader *texttrees.Reader) {
 	}
 	for index := range events {
 		event := &events[index]
-		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
+		EventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
 			reader.Into(mode, func(tree json.RawMessage) {
 				if event.Trees == nil {
 					event.Trees = make(map[string]json.RawMessage, 1)
@@ -41,9 +42,9 @@ func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 	return events[0].Trees
 }
 
-type eventTextVisit = func(path, text string, mode pmdoc.DisplayMode)
+type EventTextVisit = func(path, text string, mode pmdoc.DisplayMode)
 
-func eventPayloadTexts(event model.Event, visit eventTextVisit) {
+func EventPayloadTexts(event model.Event, visit EventTextVisit) {
 	read := eventTextsReader(event)
 	if read == nil {
 		return
@@ -53,7 +54,7 @@ func eventPayloadTexts(event model.Event, visit eventTextVisit) {
 	}
 }
 
-func eventTextsReader(event model.Event) func(raw json.RawMessage, visit eventTextVisit) {
+func eventTextsReader(event model.Event) func(raw json.RawMessage, visit EventTextVisit) {
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
 		return reviewEventPayloadTexts
@@ -68,7 +69,7 @@ func eventTextsReader(event model.Event) func(raw json.RawMessage, visit eventTe
 	}
 	switch family, _, _ := strings.Cut(event.Type, "."); family {
 	case "ask":
-		return func(raw json.RawMessage, visit eventTextVisit) { askEventPayloadTexts(event, raw, visit) }
+		return func(raw json.RawMessage, visit EventTextVisit) { askEventPayloadTexts(event, raw, visit) }
 	case "comment", "suggestion":
 		return commentEventPayloadTexts
 	case "message":
@@ -77,38 +78,38 @@ func eventTextsReader(event model.Event) func(raw json.RawMessage, visit eventTe
 	return nil
 }
 
-func reviewEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func reviewEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	var payload model.ArtifactReviewEventPayload
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "reason", Deref(payload.Reason))
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "reason", sightkit.Deref(payload.Reason))
 }
 
-func renameEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func renameEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	var payload model.ArtifactRenamedEventPayload
 	_ = json.Unmarshal(raw, &payload)
 	if approval := payload.Artifact.Approval; approval != nil {
-		visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".artifact.approval", "reason", Deref(approval.Reason))
+		visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".artifact.approval", "reason", sightkit.Deref(approval.Reason))
 	}
 }
 
-func issueEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func issueEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	var payload model.IssueEventPayload
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", Deref(payload.Reason))
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".components", "reason", Deref(payload.Components.Reason))
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", sightkit.Deref(payload.Reason))
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".components", "reason", sightkit.Deref(payload.Components.Reason))
 }
 
-func planEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func planEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	var payload model.PlanRecordedEventPayload
 	_ = json.Unmarshal(raw, &payload)
 	for index, task := range payload.Tasks {
 		at := eventPayloadPrefix + ".tasks." + strconv.Itoa(index)
 		visitText(visit, pmdoc.DisplayLatest, at, "text", task.Text)
-		visitText(visit, pmdoc.DisplayLatest, at, "role_prompt", Deref(task.RolePrompt))
+		visitText(visit, pmdoc.DisplayLatest, at, "role_prompt", sightkit.Deref(task.RolePrompt))
 	}
 }
 
-func nodeEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func nodeEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	var payload model.NodeChangedEventPayload
 	_ = json.Unmarshal(raw, &payload)
 	for index, node := range payload.Nodes {
@@ -116,7 +117,7 @@ func nodeEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 	}
 }
 
-func commentEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func commentEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	texts := eventPostTextsOf(raw, true)
 	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", texts.body)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", texts.askQuestion)
@@ -124,7 +125,7 @@ func commentEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 	visitReplyBlockText(visit, texts.replyBlock)
 }
 
-func messageEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func messageEventPayloadTexts(raw json.RawMessage, visit EventTextVisit) {
 	texts := eventPostTextsOf(raw, false)
 	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", texts.body)
 	quoted := texts.replyBody
@@ -135,7 +136,7 @@ func messageEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 	visitReplyBlockText(visit, texts.replyBlock)
 }
 
-func visitReplyBlockText(visit eventTextVisit, block *model.ReplyBlock) {
+func visitReplyBlockText(visit EventTextVisit, block *model.ReplyBlock) {
 	if block == nil {
 		return
 	}
@@ -143,7 +144,7 @@ func visitReplyBlockText(visit eventTextVisit, block *model.ReplyBlock) {
 	visitText(visit, mode, eventPayloadPrefix+".reply_block", "text", excerpt)
 }
 
-func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit eventTextVisit) {
+func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit EventTextVisit) {
 	var err error
 	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 		slog.Warn("dispatch: read the texts of an event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
@@ -177,23 +178,23 @@ func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit eventTex
 	}
 }
 
-func visitSelectedLabels(visit eventTextVisit, path string, selected []string) {
+func visitSelectedLabels(visit EventTextVisit, path string, selected []string) {
 	for index, label := range selected {
 		visitText(visit, pmdoc.DisplayLatest, path+".selected", strconv.Itoa(index), label)
 	}
 }
 
-func visitRewriteTexts(visit eventTextVisit, original model.TextWording) {
+func visitRewriteTexts(visit EventTextVisit, original model.TextWording) {
 	const path = eventPayloadPrefix + ".rewrite.original"
 	visitText(visit, pmdoc.DisplayLatest, path, "body", original.Body)
 	visitAskContentTexts(visit, path, texttrees.AskContent{Options: original.Options})
 }
 
-func visitAskContentTexts(visit eventTextVisit, path string, content texttrees.AskContent) {
+func visitAskContentTexts(visit EventTextVisit, path string, content texttrees.AskContent) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
 }
 
-func visitText(visit eventTextVisit, mode pmdoc.DisplayMode, path, name, text string) {
+func visitText(visit EventTextVisit, mode pmdoc.DisplayMode, path, name, text string) {
 	if text == "" {
 		return
 	}

@@ -7,27 +7,6 @@ package core
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
-var HoldLegionIssueToSightForTest = holdLegionIssueToSight
-
-type LegionIssueStateForTest = legionIssueState
-
-type LegionIssueWaitingLineForTest = legionIssueWaitingLine
-
-type LegionIssueWaitingOnForTest = legionIssueWaitingOn
-
-var LiveRefusalForTest = LiveRefusal
-
-const LiveSocketCredentialExpiredReasonForTest = liveSocketCredentialExpiredReason
-
-type LiveStreamFrameFieldsForTest struct {
-	Frame any
-	From  *LiveSubscriptionStream
-}
-
-func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
-	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
 var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken

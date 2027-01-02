@@ -1,4 +1,4 @@
-package core
+package streamkit
 
 import (
 	"encoding/json"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/live"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/eventkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,7 +19,7 @@ type QueuedLiveEvent struct {
 }
 
 func EncodeLiveEvent(event model.Event) ([]byte, error) {
-	payload, err := EventAnswerPayload(event)
+	payload, err := eventkit.EventAnswerPayload(event)
 	if err != nil {
 		return nil, err
 	}

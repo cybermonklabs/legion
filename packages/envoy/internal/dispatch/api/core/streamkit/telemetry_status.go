@@ -1,4 +1,4 @@
-package core
+package streamkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"

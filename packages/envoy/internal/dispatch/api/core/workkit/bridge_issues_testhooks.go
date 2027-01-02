@@ -133,3 +133,9 @@ var StatusGroupForTest = StatusGroup
 const StoreRouteRosterQueryForTest = StoreRouteRosterQuery
 
 type UpdateIssueInputForTest = UpdateIssueInput
+
+func RosterCacheForgetForTest(v *RosterCache) {
+	v.Mu.Lock()
+	defer v.Mu.Unlock()
+	v.Fetched, v.Built.Sent = RouteRoster{}, time.Time{}
+}

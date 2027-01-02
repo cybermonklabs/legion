@@ -16,19 +16,7 @@ type CheckStateCIFieldsForTest struct {
 	Result *displaymodel.CheckResult
 }
 
-func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
-
-func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
-
 func DeliveryLiveSpecIssueForTest(v *deliveryLiveSpec) string { return v.issue }
-
-func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan struct{} {
-	return &v.ReaderEpoch
-}
-
-const TelemetryNotConfiguredForTest = telemetryNotConfigured
-
-const ViewMaxWaitForTest = viewMaxWait
 
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,8 +15,6 @@ import (
 // names has a package of its own.
 
 var ArtifactVersionsStatementForTest = artifactVersionsStatement
-
-var CardWaitingForTest = cardWaiting
 
 // CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
 // sample that is not implicit names the program of each of its deploys.
@@ -35,8 +32,6 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 	return &CloseCheckRead{Comparisons: CloseCheckComparisons{Deploys: deploys}}
 }
 
-var EventPayloadJSONForTest = eventPayloadJSON
-
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
@@ -53,23 +48,8 @@ type IssueWriteCallFieldsForTest struct {
 
 func KeyedRouteReplayForTest(v *KeyedRoute) KeyedReplay { return v.Replay }
 
-type LegionBoardIssueFieldsForTest struct {
-	Key   string
-	State legion.IssueState
-}
-
-var LegionBoardPopulationCardForTest = (*legionBoardPopulation).card
-
-type LegionBoardPopulationForTest = legionBoardPopulation
-
-var LegionIssueStateOfForTest = legionIssueStateOf
-
 func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
 	return &IssueWriteCall{AdviceRoute: f.AdviceRoute, Comment: f.Comment, Fields: f.Fields, Key: f.Key, Outliving: f.Outliving, Writer: f.Writer}
-}
-
-func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIssue {
-	return &legionBoardIssue{key: f.Key, state: f.State}
 }
 
 func NewRecoverableWriteForTest(f RecoverableWriteFieldsForTest) *RecoverableWrite[StatusChangeRecovery] {
@@ -98,12 +78,6 @@ func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now
 func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.Built.Sent }
-
-func RosterCacheForgetForTest(v *RosterCache) {
-	v.Mu.Lock()
-	defer v.Mu.Unlock()
-	v.Fetched, v.Built.Sent = RouteRoster{}, time.Time{}
-}
 
 func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.Hooks.Waiting }
 

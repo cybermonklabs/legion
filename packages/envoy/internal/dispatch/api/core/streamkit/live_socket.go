@@ -1,4 +1,4 @@
-package core
+package streamkit
 
 import (
 	"context"
@@ -6,21 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"log/slog"
-
 	"sync"
 	"time"
 
 	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/statekit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -30,7 +27,7 @@ const (
 	liveSocketWriteWait = 10 * time.Second
 	LiveSocketCloseWait = time.Second
 
-	liveSocketMaxAgeReason            = "max age"
+	LiveSocketMaxAgeReason            = "max age"
 	liveSocketCredentialExpiredReason = "credential expired"
 )
 
@@ -209,7 +206,7 @@ func (socket *LiveSocket) CloseUnserved(code int, reason string) {
 }
 
 func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	ticker := clock.NewTicker(pings, DefaultStreamHeartbeat, false)
+	ticker := clock.NewTicker(pings, statekit.DefaultStreamHeartbeat, false)
 	defer ticker.Stop()
 	var taken LiveStreamFrame
 	for {
@@ -238,7 +235,7 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 		case <-socket.Full:
 			continue
 		case <-aged:
-			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason))
+			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, LiveSocketMaxAgeReason))
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")
@@ -311,7 +308,7 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 }
 
 func (socket *LiveSocket) closeForCaller(ctx context.Context) {
-	if errors.Is(context.Cause(ctx), ErrCredentialExpired) {
+	if errors.Is(context.Cause(ctx), callerkit.ErrCredentialExpired) {
 		socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 	} else {
 		socket.close(gws.ClosePolicyViolation, "")

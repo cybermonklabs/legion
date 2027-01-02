@@ -1,6 +1,6 @@
 //go:build !testhooks
 
-package core
+package streamkit
 
 import (
 	"github.com/sjawhar/envoy/clock"

@@ -101,10 +101,6 @@ func EventActorHidden(kind string, actor model.Actor, source string, viewer mode
 	return eventkit.EventActorHidden(kind, actor, source, viewer)
 }
 
-func EventAnswerPayload(event model.Event) (any, error) {
-	return eventkit.EventAnswerPayload(event)
-}
-
 func EventLogSightSQL(viewerParam string, conversation string) string {
 	return eventkit.EventLogSightSQL(viewerParam, conversation)
 }

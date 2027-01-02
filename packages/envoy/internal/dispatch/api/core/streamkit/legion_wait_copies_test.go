@@ -1,4 +1,4 @@
-package core
+package streamkit
 
 import (
 	"encoding/json"

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -71,8 +70,6 @@ type CheckStatePullRequestFieldsForTest struct {
 
 var DeclaredRouteForTest = declaredRoute
 
-const DeliveryCauseChangeForTest = deliveryCauseChange
-
 var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
 
 func DeliveryHubClockForTest(v *DeliveryHub) *HubClock { return &v.Clock }
@@ -83,27 +80,11 @@ func DeliveryHubGenerationForTest(v *DeliveryHub) *hubGeneration { return v.gene
 
 func DeliveryHubMuForTest(v *DeliveryHub) *sync.Mutex { return &v.mu }
 
-func DeliveryHubNoteCauseForTest(v *deliveryHubNote) string { return v.cause }
-
-func DeliveryHubNoteEventIDForTest(v *deliveryHubNote) int64 { return v.eventID }
-
-type DeliveryHubNoteForTest = deliveryHubNote
-
-func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
-
-func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
-
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.Observe }
 
 func DeliveryLiveClassesOutForTest(v *deliveryLiveClasses) []string { return v.out }
 
 func DeliveryLiveClassesWholeForTest(v *deliveryLiveClasses) map[string][]string { return v.whole }
-
-func DeliveryLiveEncodedBodyForTest(v *deliveryLiveEncoded) json.RawMessage { return v.body }
-
-type DeliveryLiveEncodedForTest = deliveryLiveEncoded
-
-func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
 
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
@@ -114,8 +95,6 @@ func DeliveryLiveSpecKindForTest(v *deliveryLiveSpec) string { return v.kind }
 func DeliveryLiveSpecProjectForTest(v *deliveryLiveSpec) string { return v.project }
 
 var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
-
-type DeliverySubscriptionForTest = DeliverySubscription
 
 func DeliveryViewComputingForTest(v *deliveryView) bool { return v.computing }
 
@@ -129,10 +108,6 @@ var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
-var EncodeLiveEventForTest = EncodeLiveEvent
-
-var EventDisplayTreesForTest = eventDisplayTrees
-
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
 	Kept     bool
@@ -145,56 +120,7 @@ func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
-
-func HubHeardEventsForTest(v *hubHeard) bool { return v.events }
-
-func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
-
-func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
-
-type HubTimerForTest = HubTimer
-
 type KeyedRouteForTest = KeyedRoute
-
-type LegionBoardCardForTest = legionBoardCard
-
-type LegionBoardResponseForTest = LegionBoardResponse
-
-const LegionBoardTelemetryDaysForTest = legionBoardTelemetryDays
-
-type LegionBoardTelemetryForTest = legionBoardTelemetry
-
-const LegionBoardViewForTest = LegionBoardView
-
-type LegionIssueReadForTest = legionIssueRead
-
-const LegionIssueViewForTest = legionIssueView
-
-type LiveKindFieldsForTest struct {
-	Resumes bool
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *dispatchwire.LiveError)
-}
-
-type LiveKindForTest = LiveKind
-
-func LiveSocketCtxForTest(v *LiveSocket) context.Context { return v.Ctx }
-
-type LiveSocketForTest = LiveSocket
-
-func LiveSocketQueueForTest(v *LiveSocket) chan any { return v.Queue }
-
-var LiveSocketSetAllForTest = (*LiveSocketSet).all
-
-func LiveSocketStreamForTest(v *LiveSocket) *chan LiveStreamFrame { return &v.Stream }
-
-type LiveStreamerForTest = LiveStreamer
-
-type LiveSubscriptionForTest = LiveSubscription
-
-type LiveSubscriptionStreamFieldsForTest struct {
-	Socket *LiveSocket
-}
 
 var LoadArtifactRowByIDForTest = LoadArtifactRowByID
 
@@ -215,22 +141,12 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-var NatsExitWaitArmForTest = (*NatsExitWait).Arm
-
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 	return &HeldRequestKey{Headers: f.Headers, Kept: f.Kept, Recovery: f.Recovery, Response: f.Response, Status: f.Status}
-}
-
-func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
-	return &LiveKind{Resumes: f.Resumes, Start: f.Start}
-}
-
-func NewLiveSubscriptionStreamForTest(f LiveSubscriptionStreamFieldsForTest) *LiveSubscriptionStream {
-	return &LiveSubscriptionStream{Socket: f.Socket}
 }
 
 func NewMountForTest(f MountFieldsForTest) *Mount {
@@ -277,10 +193,6 @@ type PastAnswerFieldsForTest struct {
 	Misnamed       func(route string, problem string)
 	Route          string
 }
-
-type QueuedLiveEventForTest = QueuedLiveEvent
-
-func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
 
 type ReasoningCallerFieldsForTest struct {
 	Proving  model.Actor
@@ -366,11 +278,7 @@ type SuggestionSourceFieldsForTest struct {
 	Kind       string
 }
 
-const TelemetryConfiguredForTest = telemetryConfigured
-
 var V1LegacyRegistryForTest = v1LegacyRegistry
-
-const ViewQuietForTest = viewQuiet
 
 var WriteErrorForTest = WriteError
 

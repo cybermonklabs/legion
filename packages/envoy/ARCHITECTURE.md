@@ -805,6 +805,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `core/messagekit` holds the shapes of comments, messages and reviews, and who reads them; it needs no `Server`.
   `core/statekit` holds the state that a server keeps for each group of routes, and what each group needs from outside; it needs no `Server`.
   `core/workkit` holds the rules of issues and plans that several subjects ask; it needs no `Server`.
+  `core/streamkit` holds the live socket, its hub and the Legion board; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.

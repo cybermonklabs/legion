@@ -128,6 +128,10 @@ func RosterCacheFetchedForTest(v *workkit.RosterCache) *workkit.RouteRoster {
 	return workkit.RosterCacheFetchedForTest(v)
 }
 
+func RosterCacheForgetForTest(v *workkit.RosterCache) {
+	workkit.RosterCacheForgetForTest(v)
+}
+
 func RosterCacheMuForTest(v *workkit.RosterCache) *sync.Mutex {
 	return workkit.RosterCacheMuForTest(v)
 }

@@ -2,12 +2,8 @@ package core
 
 import (
 	"context"
-	"errors"
 	"log"
 	"log/slog"
-	"maps"
-	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -111,22 +107,15 @@ func (g *hubGeneration) nextWakeLocked() (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
-type deliveryViewRead struct {
-	body              deliveryLiveEncoded
-	issues, ancestors map[string]struct{}
-	times             deliveryRecomputeTimes
-	marks             map[string]int
-}
-
 func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
 	h.mu.Lock()
 	spec := view.spec
 	h.mu.Unlock()
-	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
+	h.hooks.Note(deliveryHubNote{What: "recompute begin", View: spec.key, Cause: cause})
 
 	read, err := h.read(g, view, spec)
-	h.hooks.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause})
+	h.hooks.Note(deliveryHubNote{What: "recompute read", View: spec.key, Cause: cause})
 
 	code, message, refused := liveReadRefusal(err)
 	var checked checkedSubs
@@ -163,18 +152,16 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
 		view.countMark(deliveryMarkRetry)
 	default:
-		view.body, view.issues, view.ancestors = &read.body, read.issues, read.ancestors
+		view.body, view.issues, view.ancestors = &read.Body, read.Issues, read.Ancestors
 		sending := time.Now()
 		sent = h.sendLocked(g, view, checked, now)
-		read.times.diff = time.Since(sending)
+		read.Times.Diff = time.Since(sending)
 	}
 	h.recheckHeardLocked(g, view, now)
 	subscribers := len(view.subs)
 	h.mu.Unlock()
-	h.finishRecompute(spec, cause, started, subscribers, sent, read.times, read.marks)
+	h.finishRecompute(spec, cause, started, subscribers, sent, read.Times, read.Marks)
 }
-
-var errViewLeft = errors.New("no subscriber of the live view may be sent its body")
 
 func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec) (deliveryViewRead, error) {
 	ctx := g.readContext()
@@ -192,24 +179,24 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	if spec.reader != nil {
 		ctx = model.WithSocketReader(ctx, *spec.reader)
 	}
-	h.hooks.note(deliveryHubNote{what: "recompute position", view: spec.key})
+	h.hooks.Note(deliveryHubNote{What: "recompute position", View: spec.key})
 	h.mu.Lock()
 	view.reading = true
 	for sub := range view.subs {
 		sub.awaitsRead = false
 	}
 	view.dirty, view.immediate = false, false
-	read.marks, view.marks = view.marks, nil
+	read.Marks, view.marks = view.marks, nil
 	h.mu.Unlock()
 	now := h.Clock.Now()
 	body, err := spec.classes().read(h, ctx, spec, now, &read)
-	read.times.read = time.Since(started) - read.times.compute
+	read.Times.Read = time.Since(started) - read.Times.Compute
 	if err != nil {
 		return read, err
 	}
 	started = time.Now()
-	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
-	read.times.encode = time.Since(started) - read.times.revision
+	read.Body, read.Times.Revision, err = encodeDeliveryBody(spec.kind, body)
+	read.Times.Encode = time.Since(started) - read.Times.Revision
 	return read, err
 }
 
@@ -222,11 +209,11 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
+	read.Issues, read.Ancestors = board.IssueKeys(), board.Ancestors()
 	computing := time.Now()
 	body := LegionBoardCompute(board, now)
-	read.times.compute = time.Since(computing)
-	read.times.board = board.times
+	read.Times.Compute = time.Since(computing)
+	read.Times.Board = board.Times
 	return body, nil
 }
 
@@ -239,36 +226,16 @@ func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	return answer, nil
 }
 
-type deliveryRecomputeTimes struct {
-	read, compute, encode, revision, diff time.Duration
-	board                                 legionBoardReadTimes
-}
-
 func (h *DeliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-	board := times.board
-	other := times.read - board.cards - board.priority - board.telemetry
+	board := times.Board
+	other := times.Read - board.Cards - board.Priority - board.Telemetry
 	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_telemetry_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
 		spec.kind, cause, time.Since(started).Milliseconds(), subscribers, sent,
-		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
-		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
+		ms(times.Read), ms(times.Compute), ms(times.Encode), ms(times.Revision), ms(times.Diff),
+		ms(board.Cards), ms(board.Priority), ms(board.Telemetry), ms(board.Wait), ms(other),
 		recomputeMarks(marks))
-	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause})
-}
-
-func recomputeMarks(marks map[string]int) string {
-	if len(marks) == 0 {
-		return "none"
-	}
-	var field []byte
-	for _, kind := range slices.Sorted(maps.Keys(marks)) {
-		if len(field) > 0 {
-			field = append(field, ',')
-		}
-		field = append(append(field, kind...), ':')
-		field = strconv.AppendInt(field, int64(marks[kind]), 10)
-	}
-	return string(field)
+	h.hooks.Note(deliveryHubNote{What: "recompute end", View: spec.key, Cause: cause})
 }
 
 func (h *DeliveryHub) sendLocked(g *hubGeneration, view *deliveryView, checked checkedSubs, now time.Time) int {
@@ -293,8 +260,8 @@ func (h *DeliveryHub) answerLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = apicode.Code{}
 	if sub.needsSnapshot {
-		sub.conn.Send(view.body.snapshot(sub.id))
-		sub.revs, sub.needsSnapshot = view.body.revs, false
+		sub.conn.Send(view.body.Snapshot(sub.id))
+		sub.revs, sub.needsSnapshot = view.body.Revs, false
 		return true
 	}
 	delta, changed := diffDeliveryBody(*view.body, sub.revs)
@@ -303,6 +270,6 @@ func (h *DeliveryHub) answerLocked(sub *deliverySub) bool {
 	}
 	delta.Sub, delta.Seq = sub.id, deliveryLiveSeq
 	sub.conn.Send(delta)
-	sub.revs = view.body.revs
+	sub.revs = view.body.Revs
 	return true
 }

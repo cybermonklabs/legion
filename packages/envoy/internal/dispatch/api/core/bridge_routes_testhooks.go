@@ -21,8 +21,6 @@ func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
-var AttachEventTreesForTest = AttachEventTrees
-
 func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
 type CallerKindFactsFieldsForTest struct {
