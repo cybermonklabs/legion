@@ -156,6 +156,32 @@ func TestAnIDThatNoListOfGrantsGivesReachesNoBroker(t *testing.T) {
 	}
 }
 
+func TestAGrantRelaysNoRefusalOfWhatDispatchItselfSends(t *testing.T) {
+	t.Parallel()
+	rig := newGrantsBroker(t, "")
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	refused := func(method, path, relay, code string) {
+		t.Helper()
+		canary := apitest.PlantedCanary()
+		rig.StatusByRoute[relay], rig.BodyByRoute[relay] = http.StatusBadRequest, `{"code":"`+code+`","error":"`+canary+`"}`
+		response := apitest.DispatchRequest(t, handler, method, path, nil, "alice")
+		apitest.RequireRefused(t, response, http.StatusBadGateway, apicode.AgentSecretsRefusalUndeclared.Name())
+		if strings.Contains(response.Body.String(), canary) {
+			t.Errorf("%s %s passes on the broker's words: %s", method, path, response.Body)
+		}
+	}
+	for at, codes := range [][]string{
+		{"APPROVER_IS_GROUP", "APPROVER_REQUIRED", "INVALID_REVOKE", "GRANT_ID_INPUT"},
+		{"APPROVER_IS_GROUP", "APPROVER_REQUIRED", "INVALID_REVOKE", "CREDENTIAL_ID_INPUT"},
+		{"PERSON_REQUIRED", "INVALID_REVOKE", "SIGNIN_ID_INPUT"},
+	} {
+		for _, code := range codes {
+			refused(http.MethodDelete, "/api/v2/me/grants/"+grantEnds[at].id, grantEnds[at].relay, code)
+		}
+	}
+	refused(http.MethodGet, "/api/v2/me/grants", "GET /v1/grants", "APPROVER_REQUIRED")
+}
+
 func TestARestrictedMemberEndsNoGrantOfASecret(t *testing.T) {
 	t.Parallel()
 	rig := newGrantsBroker(t, "")

@@ -125,9 +125,9 @@ func grantsOf(ctx context.Context, client *cipher.Client, login string) ([]grant
 		call brokercall.Call
 		into any
 	}{
-		{client.Grants, brokercall.Grants, &secrets},
-		{client.MachineLogins, brokercall.MachineLogins, &logins},
-		{client.SignIns, brokercall.SignIns, &signIns},
+		{client.Grants, grants.ListCredentials, &secrets},
+		{client.MachineLogins, grants.ListMachineLogins, &logins},
+		{client.SignIns, grants.ListSignIns, &signIns},
 	} {
 		said, err := list.read(ctx, login)
 		if err != nil {

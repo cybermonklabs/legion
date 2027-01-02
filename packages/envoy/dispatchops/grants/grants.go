@@ -39,14 +39,15 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"The list is not the set of what the caller may end: DELETE /me/grants/{id} decides that by its own rule. " + brokercall.RelayText + ".",
 	},
 	Policy: routing.Policy{
-		Kind:     routing.KindCollection,
-		Key:      "{id}",
-		Caller:   routing.Caller{Kind: routing.CallerPerson},
-		Sight:    routing.SightOwn,
-		Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		List:     resource.Bounds,
-		Orders:   Pages.Orders(),
-		Refusals: brokercall.Refusals(slices.Concat(resource.ListRefusals, Pages.Refusals()), listCalls...),
+		Kind:          routing.KindCollection,
+		Key:           "{id}",
+		Caller:        routing.Caller{Kind: routing.CallerPerson},
+		Sight:         routing.SightOwn,
+		OnRequestPool: true,
+		Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		List:          resource.Bounds,
+		Orders:        Pages.Orders(),
+		Refusals:      brokercall.Refusals(slices.Concat(resource.ListRefusals, Pages.Refusals()), listCalls...),
 	},
 	Answers: routing.AnswerForm{Refusals: brokercall.RefusalAnswers(listCalls...)},
 })
@@ -77,18 +78,33 @@ var End = routing.Declare(Operations, routing.Operation[EndInput, EndAnswer]{
 	Answers: routing.AnswerForm{Refusals: brokercall.RefusalAnswers(EndCredential, EndMachineLogin, EndSignIn)},
 })
 
-var listCalls = []brokercall.Call{brokercall.Grants, brokercall.MachineLogins, brokercall.SignIns}
+var listCalls = []brokercall.Call{ListCredentials, ListMachineLogins, ListSignIns}
 
-// The calls that end a grant of each kind. A grant that the broker doesn't have is one refusal, whatever
-// kind its id names.
+// The calls that list and end the grants of each kind.
 var (
-	EndCredential   = brokercall.RevokeGrant
-	EndMachineLogin = missingAsGrant(brokercall.RevokeMachineLogin)
-	EndSignIn       = missingAsGrant(brokercall.RevokeSignIn)
+	ListCredentials   = relayed(brokercall.Grants)
+	ListMachineLogins = relayed(brokercall.MachineLogins)
+	ListSignIns       = relayed(brokercall.SignIns)
+	EndCredential     = ending(brokercall.RevokeGrant)
+	EndMachineLogin   = ending(brokercall.RevokeMachineLogin)
+	EndSignIn         = ending(brokercall.RevokeSignIn)
 )
 
-func missingAsGrant(call brokercall.Call) brokercall.Call {
+// ending has one refusal for a grant that the broker doesn't have, whatever kind its id names.
+func ending(call brokercall.Call) brokercall.Call {
 	call.Missing = brokercall.RevokeGrant.Missing
+	return relayed(call)
+}
+
+// relayed is call without the refusals of what Dispatch alone puts into it: the person, the body, and the
+// id, which goes to the broker only as a UUID. No next request of the caller's can answer one of them.
+func relayed(call brokercall.Call) brokercall.Call {
+	for _, own := range []apicode.Code{
+		apicode.ApproverIsGroup, apicode.ApproverRequired, apicode.PersonRequired, apicode.InvalidRevoke, apicode.RequestTooLarge,
+		apicode.GrantIDInput, apicode.CredentialIDInput, apicode.SigninIDInput,
+	} {
+		call = call.Without(own)
+	}
 	return call
 }
 

@@ -63,8 +63,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
 	},
 	"GET /api/v2/me/grants": {
-		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
-		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
+		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodGet, "/v1/grants", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
 	"DELETE /api/v2/me/grants/{id}": {
 		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{grant}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving},
