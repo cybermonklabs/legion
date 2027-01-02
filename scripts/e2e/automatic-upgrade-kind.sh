@@ -20,7 +20,8 @@ transcript_to "$evidence/transcript.log"
 
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 nats_version=v2.15.4
-test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
+upgrade_test=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
+test_name=$upgrade_test
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
@@ -38,12 +39,20 @@ declare -A control_reason=(
   [discard-pushed]="the successor's workspace does not hold pushed work "
   [old-workspace-hold]="the restored workspace hold kept the original pod "
 )
-usage() { echo "usage: $0 [--positive | --all-published | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
+usage() { echo "usage: $0 [--positive | --all-published | --test <GoTestName> | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive all-published controller-minute replace-unsafe discard-task discard-work discard-pushed old-workspace-hold)
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;
   --all-published) runs=(all-published) ;;
+  --test)
+    if [ "$#" -ne 2 ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$upgrade_test" ]; then
+      usage
+      exit 2
+    fi
+    test_name=$2
+    runs=("$test_name")
+    ;;
   --control)
     if [ -z "${2:-}" ] || [ -z "${control_step[${2:-}]:-}" ]; then
       usage
@@ -209,10 +218,11 @@ note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name
 pass
 
 run_driver() {
-  local name=$1 control='' published=0 out status host binary="$work/automatic-upgrade.test"
+  local name=$1 control='' published=0 out status host missing binary="$work/automatic-upgrade.test"
   local -a proof_status
   case "$name" in
     positive) ;;
+    "$test_name") ;;
     all-published) published=1 ;;
     old-workspace-hold) control=$name; binary="$work/old-workspace-hold.test" ;;
     *) control=$name ;;
@@ -251,9 +261,13 @@ run_driver() {
   [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
   status=${proof_status[0]}
   if [ -z "$control" ]; then
-    [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
+    [ "$status" -eq 0 ] || fail "the driver failed (exit $status); see $out/proof.log"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
       fail "the driver printed no --- PASS line for $missing: it skipped, or -test.run matched no test; its output is in $out/proof.log"
+    if [ "$test_name" != "$upgrade_test" ]; then
+      note "the named test $test_name passed: $out/proof.log"
+      return
+    fi
     jq -e --argjson published "$published" '
       [.steps[] | select(.ok) | .name] as $steps |
       $steps == [
