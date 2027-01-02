@@ -2729,7 +2729,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	for {
 		stopped := false
 		rule := facts.Rule.OrMain()
-		held := record.HoldersOf(issues, pending.withSlots(slots))
+		held := record.HoldersOf(issues, slots)
 		opened, resumed := false, false
 		moves.round()
 		for at, candidate := range line {
