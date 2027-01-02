@@ -100,9 +100,7 @@ async function takeBackInTheConversation(
 
 async function takeBackPublished(askId: string): Promise<boolean> {
   const published = await sql(`
-    select coalesce(bool_and(
-      (case when d.id is not null then d.published_at else e.published_at end) is not null
-    ), false)
+    select coalesce(bool_and(d.published_at is not null), false)
     from events e left join event_delivery_state d on d.id = e.id
     where e.type = 'ask.opened' and e.payload->>'id' = ${sqlLiteral(askId)}
       and e.payload ? 'withdrawn_answer'

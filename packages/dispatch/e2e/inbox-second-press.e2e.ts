@@ -14,6 +14,8 @@ import { expectRootFont, setDefaultFont } from "./default-font";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, openThread, seedAskThread } from "./inbox-threads";
+import { watchWrites } from "./keyed-writes";
+import { pauseClock } from "./page-clock";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, test } from "./test";
@@ -364,13 +366,14 @@ test("a tap on Approve like the tap on Reply never approves the request as its d
 });
 
 // SLOW(>=2s): seeds a document, holds a reply on it, and waits out the hold.
-// If this test fails because it is brittle, delete it.
 test("a tap on Approve like the tap on Reply never approves the request as the reply lands", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
   const asked = await approval("Ledger");
+  await page.clock.install();
+  const approvals = watchWrites(page, "POST", `/api/v1/asks/${asked}/answer`);
   await page.goto(`/?item=${asked}`);
   await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -378,16 +381,41 @@ test("a tap on Approve like the tap on Reply never approves the request as the r
     if (route.request().method() === "POST") await held;
     await route.continue();
   });
+  const landed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/issues\/[^/]+\/comments(\?|$)/.test(response.url())
+  );
   const replied = await replyByTap(page, asked);
+  expect(approvals).toHaveLength(0);
+  await pauseClock(page);
   release();
+  expect((await landed).ok()).toBe(true);
+  await expect(inboxPane(page).getByText("Reply sent", { exact: true })).toBeVisible();
 
-  const spot = await approveFreeBeside(page, asked, replied);
+  const approve = paneApprove(page, asked);
+  const beforeHoldEnds = 990;
+  await page.clock.runFor(beforeHoldEnds);
+  await expect(approve).toHaveAttribute("aria-disabled", "true");
+  await expect(approve).toHaveAttribute("aria-busy", "true");
+  const box = await boxOf(approve);
+  const spot = { x: box.x + 4, y: box.y + box.height / 2 };
+  expect(Math.hypot(spot.x - replied.x, spot.y - replied.y)).toBeLessThan(100);
+  expect(
+    await approve.evaluate(
+      (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+      spot
+    )
+  ).toBe(true);
   await POINTERS.tap(page, spot);
-  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  await page.clock.runFor(AFTER_THE_HOLD_MS - beforeHoldEnds);
   expect(await stateOf(asked)).toBe("open");
+  expect(approvals).toHaveLength(0);
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
 
   await POINTERS.tap(page, spot);
   await expect.poll(() => stateOf(asked)).toBe("answered");
+  expect(approvals).toHaveLength(1);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

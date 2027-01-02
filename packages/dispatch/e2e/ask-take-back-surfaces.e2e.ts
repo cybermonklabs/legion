@@ -277,10 +277,15 @@ for (const width of WIDTHS) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(`${buildIssuePath({ key: seeded.key, kind: "threads" })}?threads=1`);
       const panel = page.getByRole("tabpanel", { name: /^Threads\b/ });
-      await panel.getByText(QUESTION).filter({ visible: true }).first().click();
+      await panel
+        .getByRole("list", { name: "Threads" })
+        .getByText(QUESTION, { exact: true })
+        .click();
+      const record = buildIssuePath({ key: seeded.key, kind: "threads", record: seeded.askId });
+      await expect(page).toHaveURL((address) => address.pathname === record);
       const how = `the classic Threads tab at ${width} px`;
-      await cardTakeBack(page.locator("body"), seeded, 1, how);
-      await cardClearSelection(page.locator("body"), seeded, 1, how);
+      await cardTakeBack(panel, seeded, 1, how);
+      await cardClearSelection(panel, seeded, 1, how);
     } finally {
       await alice.close();
     }
