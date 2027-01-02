@@ -425,7 +425,6 @@ go_test_part(
     ],
     data = _ENVOY_TEST_DATA + [
         "//:go_work",
-        "//packages/envoy:go_import_tree",
         "//packages/envoy:go_tree",
     ],
     tools = [
