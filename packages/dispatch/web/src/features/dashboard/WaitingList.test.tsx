@@ -1,6 +1,6 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -8,8 +8,11 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { api } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -24,6 +27,7 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { DashboardNames } from "./useDashboardNames";
@@ -31,6 +35,16 @@ import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
+
+const spies: { mockRestore: () => void }[] = [];
+let getAsk: Mock<typeof api.getAsk>;
+beforeEach(() => {
+  getAsk = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
+  spies.push(getAsk);
+});
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore();
+});
 
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();
@@ -89,6 +103,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
   const view = render(list(items, NAMES));
   return {
     ...view,
+    client,
     redraw: (next: readonly WaitingItem[], names = NAMES) => view.rerender(list(next, names)),
   };
 }
@@ -435,5 +450,66 @@ test("Show the next five gives its focus to the heading when no item is left at 
     expect(screen.getByRole("heading", { name: DASHBOARD_WORDS.parts.waiting })).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a reply thread whose question opens again leaves the list and hands the focus it held to that question's first option, and leaves a focus held elsewhere where it is", async () => {
+  const id = "ask-reopened";
+  const options = [{ label: "Ship" }, { label: "Hold" }];
+  const answered = answeredAsk({ id, issue_key: ISSUE.key, options });
+  const reopened = { ...answered, answer: null, state: "open" as const };
+  getAsk.mockImplementation(async () => thread(answered));
+  spies.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const threadItem: WaitingItem = {
+    at: "2026-11-25T11:00:00Z",
+    id,
+    kind: "thread",
+    row: replyRow(id, {
+      issue: { key: ISSUE.key, title: ISSUE.title },
+      kind: "ask",
+      ref: `dispatch://${ISSUE.key}/ask/${id}`,
+    }),
+  };
+  const questionItem: WaitingItem = {
+    ask: {
+      ...(asksOpenBody[0] as unknown as IssueAskRow),
+      id,
+      issue_key: ISSUE.key,
+      multiple: false,
+      options,
+    },
+    at: "2026-11-25T11:00:00Z",
+    id,
+    kind: "question",
+  };
+  for (const heldIn of ["the thread", "a control elsewhere"] as const) {
+    const view = drawList([threadItem], "today");
+    try {
+      const body = await waitFor(() => {
+        const found = screen
+          .getByTestId(`dashboard-item-thread-${id}`)
+          .querySelector<HTMLElement>("[data-ask-body]");
+        if (found === null) throw new Error("the reply thread draws no ask body yet");
+        return found;
+      });
+      const elsewhere = screen.getByRole("button", { name: "a control elsewhere" });
+      act(() => (heldIn === "the thread" ? body : elsewhere).focus());
+      act(() => {
+        view.client.setQueryData(askThreadQuery(id).queryKey, thread(reopened));
+      });
+      view.redraw([questionItem]);
+      const first = await waitFor(() => {
+        const found = screen
+          .getByTestId(`dashboard-item-question-${id}`)
+          .querySelector<HTMLElement>("fieldset input");
+        if (found === null) throw new Error("the reopened question draws no option yet");
+        return found;
+      });
+      await afterFrameAndTasks();
+      if (heldIn === "the thread") expect(first, heldIn).toHaveFocus();
+      else expect(elsewhere, heldIn).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
   }
 });

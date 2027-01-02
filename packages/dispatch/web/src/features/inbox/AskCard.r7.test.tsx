@@ -812,6 +812,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
 test("an ask body with no card around it is in hand the same way, and Enter puts the cursor in its answer box", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
   const { view } = renderCard(
     <KeymapProvider>
       <DashboardAskBody ask={ask} />
@@ -826,6 +827,7 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
     expect(screen.getByRole("textbox", { name: "Reply or answer" })).toHaveFocus();
   } finally {
     view.unmount();
+    getAsk.mockRestore();
   }
 });
 

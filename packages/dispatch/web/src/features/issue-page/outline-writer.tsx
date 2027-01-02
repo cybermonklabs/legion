@@ -44,10 +44,12 @@ export interface OutlineWriter {
   readonly answerNode: (node: TreeNode) => void;
   readonly changeAnswer: (node: TreeNode) => void;
   readonly clear: () => void;
+  readonly clearPick: (node: TreeNode) => void;
   readonly documentQuote: IssueDocumentQuote;
   readonly land: (landing: Landing) => void;
   readonly landed: () => void;
   readonly landing: HeldLanding | undefined;
+  readonly issueKey: string;
   readonly focus: () => void;
   readonly kind: WriterKind;
   readonly pick: (node: TreeNode, label: string) => void;
@@ -58,6 +60,7 @@ export interface OutlineWriter {
   readonly setKind: (kind: WriterKind) => void;
   readonly setReply: (reply: ReplyTarget | null) => void;
   readonly statement: StatementTarget | undefined;
+  readonly takenBack: (askId: string) => void;
   readonly writeOnIssue: () => void;
   readonly edit: (id: string, body: string) => void;
   readonly editing: { readonly body: string; readonly id: string } | undefined;
@@ -339,6 +342,16 @@ export function OutlineWriterProvider({
     },
     [answering, openOtherDraft, sendKey, setReply, store]
   );
+  const clearPick = useCallback((node: TreeNode) => {
+    setAnswer((held) => (held?.nodeId === node.id ? { ...held, selected: [] } : held));
+  }, []);
+  const takenBack = useCallback((askId: string) => {
+    setAnswer((held) => {
+      if (held?.askId !== askId) return held;
+      const { replacing: _gone, ...open } = held;
+      return { ...open, selected: [] };
+    });
+  }, []);
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     if (documentQuote.active) {
@@ -386,10 +399,12 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      clearPick,
       documentQuote,
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,
@@ -402,6 +417,7 @@ export function OutlineWriterProvider({
       setKind,
       setReply,
       statement,
+      takenBack,
       writeOnIssue,
     }),
     [
@@ -409,10 +425,12 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      clearPick,
       documentQuote,
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,
@@ -424,6 +442,7 @@ export function OutlineWriterProvider({
       sendKey,
       setReply,
       statement,
+      takenBack,
       writeOnIssue,
     ]
   );

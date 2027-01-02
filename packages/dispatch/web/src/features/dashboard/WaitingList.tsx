@@ -2,6 +2,7 @@ import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -15,6 +16,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { focusFirstOption } from "../ask-body/ClearSelection";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -245,6 +247,38 @@ function itemKey(item: WaitingItem): string {
   return `${item.kind}-${item.id}`;
 }
 
+const WAITING_ITEM = "[data-waiting-item]";
+
+/** Once a reply thread that held the focus leaves because its question waits on the reader again
+ *  (a take-back reopens it), the focus goes to that question's first option. */
+function useFocusOnReopened(
+  shown: readonly WaitingItem[],
+  section: { readonly current: HTMLElement | null }
+): void {
+  const focusedItem = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const heard = (event: Event) => {
+      const item =
+        event.target instanceof Element ? event.target.closest<HTMLElement>(WAITING_ITEM) : null;
+      focusedItem.current = item?.dataset.waitingItem;
+    };
+    document.addEventListener("focusin", heard);
+    return () => document.removeEventListener("focusin", heard);
+  }, []);
+  useLayoutEffect(() => {
+    const was = focusedItem.current;
+    if (was === undefined || shown.some((item) => itemKey(item) === was)) return;
+    focusedItem.current = undefined;
+    const reopened = shown.find((item) => item.kind === "question" && was === `thread-${item.id}`);
+    const active = document.activeElement;
+    if (reopened === undefined || (active !== null && active !== document.body)) return;
+    focusFirstOption(
+      section.current?.querySelector(`[data-waiting-item="${CSS.escape(itemKey(reopened))}"]`) ??
+        null
+    );
+  });
+}
+
 export function WaitingList({
   active = true,
   drawn,
@@ -269,6 +303,7 @@ export function WaitingList({
   const committed = useRef<readonly WaitingItem[]>([]);
   const focusedRow = useRef<HTMLLIElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const section = useRef<HTMLElement>(null);
   const canKeep = (reply: EditedReply) =>
     active &&
     items !== undefined &&
@@ -302,6 +337,7 @@ export function WaitingList({
   useLayoutEffect(() => {
     committed.current = shown;
   });
+  useFocusOnReopened(shown, section);
   const holdRowsThrough = useEffectEvent(holdThroughPress);
   useLayoutEffect(() => {
     const row = focusedRow.current;
@@ -340,7 +376,7 @@ export function WaitingList({
     releaseReply(item);
   };
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
+    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3" ref={section}>
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
@@ -377,6 +413,7 @@ export function WaitingList({
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
               data-testid={`dashboard-item-${itemKey(item)}`}
+              data-waiting-item={itemKey(item)}
               key={itemKey(item)}
               ref={itemKey(item) === heldKey ? focusedRow : undefined}
             >

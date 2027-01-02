@@ -138,6 +138,22 @@ function serve(store: Store): void {
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "getAsk").mockImplementation(async (id) => {
+      const ask = store.asks.find((row) => row.id === id);
+      if (ask === undefined) throw new ApiError(404, { error: "no such ask" });
+      return {
+        answers: [],
+        ask,
+        claimant: null,
+        edits: [],
+        followers: [],
+        replies: [],
+        route: null,
+        route_holder: null,
+        route_status: null,
+        route_status_reason: null,
+      } as never;
+    }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
     }),

@@ -531,26 +531,31 @@ test("switching from Dashboard to Threads blurs an ask item's DOM focus but keep
       />
     );
   }
-  await atViewWithFramesHeld(
-    async ({ frames, view }) => {
-      const answer = view
-        .getByTestId(`dashboard-item-question-${ask.id}`)
-        .querySelector<HTMLElement>("[data-ask-answer]");
-      if (answer === null) throw new Error("the question's item draws no answer box");
-      await blurThenSwitchToThreads({
-        control: view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false }),
-        frames,
-        id: ask.id,
-        target: answer,
-        view,
-      });
-    },
-    {
-      children: <FocusedNodeProbe />,
-      preset: "dashboard",
-      views: { dashboard: AskDashboard, threads: Threads },
-    }
-  );
+  const getAsk = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
+  try {
+    await atViewWithFramesHeld(
+      async ({ frames, view }) => {
+        const answer = view
+          .getByTestId(`dashboard-item-question-${ask.id}`)
+          .querySelector<HTMLElement>("[data-ask-answer]");
+        if (answer === null) throw new Error("the question's item draws no answer box");
+        await blurThenSwitchToThreads({
+          control: view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false }),
+          frames,
+          id: ask.id,
+          target: answer,
+          view,
+        });
+      },
+      {
+        children: <FocusedNodeProbe />,
+        preset: "dashboard",
+        views: { dashboard: AskDashboard, threads: Threads },
+      }
+    );
+  } finally {
+    getAsk.mockRestore();
+  }
 });
 
 test.each(["before its frame", "after its frame queued its task"] as const)(

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
+import { askThreadQuery } from "../../api/queries";
 import type { AskWithTrees, IssueAskRow } from "../../api/types";
+import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
 import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
 import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
@@ -18,13 +20,14 @@ export function DashboardAskBody({
   palette?: AskPalette;
   quote?: AskBodyProps["quote"];
 }): ReactNode {
+  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
     getAskThread,
-    readThread: false,
+    readThread: nearScreen,
   });
   return (
-    <div {...authorText}>
+    <div ref={nearRef} {...authorText}>
       {}
       <CachedNaming.Provider value={true}>
         <AskBody
