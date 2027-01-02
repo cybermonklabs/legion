@@ -30,6 +30,8 @@ type documentWords struct {
 	clock    clock.Clock
 	pace     documentWordsPace
 
+	reading sync.Mutex
+
 	mutex       sync.Mutex
 	saved       documentWordsList
 	first       documentWordsList
@@ -92,6 +94,32 @@ func (w *documentWords) storeOne(ctx context.Context, fills bool) (more bool, ne
 }
 
 func (w *documentWords) take(ctx context.Context, list *documentWordsList, first bool) (document store.DocumentWithoutWordRows, next time.Time, err error) {
+	w.reading.Lock()
+	defer w.reading.Unlock()
+	if beside, reads := w.startRead(list); reads {
+		due, err := w.database.DocumentsWithoutWordRows(ctx, first, beside...)
+		w.endRead(list, due, err)
+		if err != nil {
+			return document, time.Time{}, err
+		}
+	}
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	switch {
+	case w.allFailed() || len(list.due) == 0 && !list.stale:
+		return document, w.failedUntil, nil
+	case len(list.due) == 0:
+		return document, list.readAt.Add(documentWordsReadGap), nil
+	}
+	document, list.due = list.due[0], list.due[1:]
+	return document, time.Time{}, nil
+}
+
+func (w *documentWords) allFailed() bool {
+	return len(w.failed) >= store.DocumentsWithoutWordRowsLimit
+}
+
+func (w *documentWords) startRead(list *documentWordsList) (beside []string, reads bool) {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 	now := w.clock.Now()
@@ -99,28 +127,26 @@ func (w *documentWords) take(ctx context.Context, list *documentWordsList, first
 		w.failed, w.failedUntil = nil, time.Time{}
 		w.saved.stale, w.first.stale = true, true
 	}
-	if len(w.failed) >= store.DocumentsWithoutWordRowsLimit {
-		return document, w.failedUntil, nil
+	if w.allFailed() || len(list.due) > 0 || !list.stale || now.Before(list.readAt.Add(documentWordsReadGap)) {
+		return nil, false
 	}
-	if len(list.due) == 0 && list.stale {
-		if again := list.readAt.Add(documentWordsReadGap); now.Before(again) {
-			return document, again, nil
-		}
-		if list.due, err = w.database.DocumentsWithoutWordRows(ctx, first, w.failed...); err != nil {
-			return document, time.Time{}, err
-		}
-		list.readAt = now
-		list.stale = len(list.due) == store.DocumentsWithoutWordRowsLimit
-		list.done = len(list.due) == 0 && len(w.failed) == 0
-		if w.saved.done && w.first.done {
-			w.retry.Reset()
-		}
+	list.stale, list.readAt = false, now
+	return slices.Clone(w.failed), true
+}
+
+func (w *documentWords) endRead(list *documentWordsList, due []store.DocumentWithoutWordRows, err error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	if err != nil {
+		list.stale = true
+		return
 	}
-	if len(list.due) == 0 {
-		return document, w.failedUntil, nil
+	list.due = due
+	list.stale = list.stale || len(due) == store.DocumentsWithoutWordRowsLimit
+	list.done = len(due) == 0 && len(w.failed) == 0
+	if w.saved.done && w.first.done {
+		w.retry.Reset()
 	}
-	document, list.due = list.due[0], list.due[1:]
-	return document, time.Time{}, nil
 }
 
 func (w *documentWords) giveBack(document store.DocumentWithoutWordRows) {

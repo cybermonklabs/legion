@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -497,6 +498,8 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 	first := seedPrimaryDocument(t, database, "DEM-3", "The belaying pin lies aft.")
 	wordless := seedPrimaryDocument(t, database, "DEM-4", "The anchor lies aft.")
 	takeVersionWordsOut(t, database, wordless)
+	lost := seedPrimaryDocument(t, database, "DEM-5", "The orlop lies below.")
+	asReplica(t, database, `delete from artifact_versions where artifact_id = $1::uuid`, lost)
 	for _, read := range []struct {
 		name   string
 		first  bool
@@ -513,6 +516,32 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 		}
 		if !slices.Equal(got, read.want) {
 			t.Errorf("%s: %v, want %v", read.name, got, read.want)
+		}
+	}
+}
+
+func TestADocumentWithoutRowsIsFoundByTheKeyOfItsVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openTestStore(t)
+	seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+	asReplica(t, database, `
+		with made as (
+		  insert into document_search (artifact_id, number, created_at, search)
+		  select gen_random_uuid(), 1, now(), 'marlinspik:1' from generate_series(1, 5000) returning artifact_id)
+		insert into artifact_versions (artifact_id, number, markdown, authors, search) select artifact_id, 1, 'The marlinspike.', '[]', 'marlinspik:1' from made`)
+	execFixture(t, ctx, database, "count the rows", `analyze document_search, artifact_versions`)
+	for _, first := range []bool{true, false} {
+		rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", strconv.FormatBool(first), "$2", "'{}'", "$3", strconv.Itoa(DocumentsWithoutWordRowsLimit)).Replace(documentsWithoutWordRowsQuery))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := strings.Join(plan, "\n"); !strings.Contains(text, "SubPlan") || strings.Contains(text, "Seq Scan on artifact_versions") || strings.Contains(text, "Join") {
+			t.Errorf("the read of the documents without rows, first %t, does not look each version up by its key:\n%s", first, text)
 		}
 	}
 }

@@ -24,17 +24,20 @@ type DocumentWithoutWordRows struct {
 // DocumentsWithoutWordRowsLimit is how many documents one read of DocumentsWithoutWordRows answers at most.
 const DocumentsWithoutWordRowsLimit = 32
 
-const documentsWithoutWordRowsQuery = `
+var documentsWithoutWordRowsQuery = `
 	select d.artifact_id::text, d.number, d.words_version is null
 	  from document_search d
 	 where d.search is not null and d.words_version is distinct from d.number and (d.words_version is null) = $1
 	   and d.artifact_id <> all($2::uuid[])
+	   and (select ` + versions.SearchOf("v") + ` is not null from artifact_versions v where v.artifact_id = d.artifact_id and v.number = d.number)
 	 limit $3`
 
 // DocumentsWithoutWordRows reads documents whose newest version has its search words and not its rows in document_words,
 // DocumentsWithoutWordRowsLimit at most, and leaves out those of beside. With first it reads the documents of the first
 // fill, and without it those that were saved since. It reads document_search whole where it finds few: each save and each
-// step changes what it looks for, so an index for it would cost every one of these writes more than the read costs.
+// step changes what it looks for, so an index for it would cost every one of these writes more than the read costs. A
+// document whose newest version is gone or has no words by now is left out, because StoreDocumentWords cannot store it,
+// and it would stand before the others in each read.
 func (s *Store) DocumentsWithoutWordRows(ctx context.Context, first bool, beside ...string) ([]DocumentWithoutWordRows, error) {
 	rows, err := s.Pool.Query(ctx, documentsWithoutWordRowsQuery, first, append([]string{}, beside...), DocumentsWithoutWordRowsLimit)
 	if err != nil {

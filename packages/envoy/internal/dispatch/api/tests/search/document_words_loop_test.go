@@ -5,11 +5,13 @@ package search_test
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -93,6 +95,55 @@ func TestOnlyTheFirstBuilderOfAProcessFillsDocumentWords(t *testing.T) {
 	apitest.RestAfter(t, r.Run, 1, "the second builder's rest")
 	r.requireCount(t, documentsBehind, 0, "the documents whose rows are of an older version")
 	r.requireCount(t, documentsWithoutRows, without, "the documents without rows beside the second builder")
+}
+
+func TestTwoBuildersShareTheDocumentsOfTheirProcess(t *testing.T) {
+	t.Parallel()
+	const saved, documents = store.DocumentsWithoutWordRowsLimit + 8, 3 * store.DocumentsWithoutWordRowsLimit
+	r := versionWordsRun{database: newSearchAtCutWorld(t, "VWL", "Stow the marlinspike", "The marlinspike notes.").database, clock: clocktest.New(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))}
+	r.seedDocuments(t, saved)
+	look, storeOne := search.DocumentWordsForTest(r.database, r.clock)
+	storeEvery := func(what string) {
+		t.Helper()
+		for range 2 + documents/store.DocumentsWithoutWordRowsLimit {
+			look()
+			var builders sync.WaitGroup
+			for index := range search.VersionWordsBuilders {
+				builders.Go(func() {
+					for more := true; more; {
+						more, _ = storeOne(t.Context(), index == 0)
+					}
+				})
+			}
+			builders.Wait()
+			r.clock.Advance(time.Second)
+		}
+		r.requireCount(t, documentsWithoutRows, 0, "the documents without rows after "+what)
+		r.requireCount(t, documentsBehind, 0, "the documents whose rows are of an older version after "+what)
+		r.requireCount(t, `select count(*) from document_search d where (select count(*) from document_words w where w.no = d.words_no) is distinct from length(d.search)`, 0,
+			"the documents with another number of rows than words after "+what)
+		r.requireCount(t, `select count(*) from document_words w where not exists (select from document_search d where d.words_no = w.no)`, 0, "the rows of no document after "+what)
+	}
+	storeEvery("the first fill")
+	apitest.SeedExec(t, r.database, "the next version of each document", `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select d.artifact_id, d.number + 1, 'The sextant lies forward.', '[]' from document_search d join artifacts a on a.id = d.artifact_id where a.slug like 'rows-%'`)
+	r.requireCount(t, documentsBehind, saved, "the documents whose rows are of an older version, after a save of each")
+	apitest.SeedExec(t, r.database, "more documents", `
+		with made as (
+		  insert into artifacts (slug, name, kind, created_by, project_key)
+		  select 'more-' || n, 'more-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}', 'VWL' from generate_series(1, $1::int) n returning id)
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'The marlinspike lies aft.', '[]' from made`, documents-saved)
+	storeEvery("saves and new documents")
+}
+
+func TestADocumentWithoutItsNewestVersionHoldsUpNoOther(t *testing.T) {
+	r := startVersionWords(t, func(r versionWordsRun) {
+		lost := r.upload("lost.md", "# Lost\n\nThe marlinspike lies aft.\n")
+		r.seedDocuments(t, 3)
+		pastTheTriggers(t, r.database, `delete from artifact_versions where artifact_id = '`+lost+`'`)
+	}, search.VersionWordsLoopForTest)
+	apitest.RestAfter(t, r.Run, 1, "the builder's rest beside a document whose newest version is gone")
+	r.requireCount(t, documentsWithoutRows, 1, "the documents without rows beside the one whose newest version is gone")
 }
 
 func TestADocumentWhoseRowsCannotBeStoredIsLeftOut(t *testing.T) {

@@ -1709,7 +1709,8 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 ## Document words
 
 `document_words` holds a row for each word of a document's newest version, with the places of the word there.
-A search at a past time that looks for a few words in thousands of documents then reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+A search that looks for a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+No search reads the table yet.
 
 - The rows of a document share a number, `no`, which `document_search.words_no` names.
   `document_search.words_version` names the version that the rows were made from.
@@ -1723,7 +1724,7 @@ A search at a past time that looks for a few words in thousands of documents the
 - `dispatch_document_words(words)` is the one way for a request to read the table.
   It answers the given words of each document whose rows count, as a `tsvector` with their places, where the policies of `document_search` show the document to the caller.
   It gives no row for a document that none of the words is in, and none for a document whose rows do not count: a reader takes that document's words from `document_search`.
-  It holds the rule of those policies as text, because it runs as the owner of the tables: a change of the policies changes the function in the same migration.
+  It runs as the owner of the tables, so it holds the rule of those policies itself: `RowSecurityDocumentWordsSQL` renders it from the same classes, and a change of the classes needs a migration that creates the function again.
 
 - The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
   A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
@@ -1740,8 +1741,8 @@ A search at a past time that looks for a few words in thousands of documents the
   PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
 
 - `words_no` and `words_version` have no index.
-  The step writes both for each version, and with an index none of these writes stays in its page.
-  On a full copy of the production database, the slowest of them took 695 ms with such an index and 71 ms without one.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
 
 ## Event delivery state
 

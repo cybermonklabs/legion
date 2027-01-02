@@ -69,6 +69,21 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	}
 }
 
+func TestTheFunctionOfDocumentWordsIsTheRenderedOne(t *testing.T) {
+	rendered, err := RowSecurityDocumentWordsSQL(RowSecurityClasses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "migrations/20270101230000_document_words.up.sql"
+	held, err := migrationFiles.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(held), rendered) {
+		t.Errorf("%s does not hold dispatch_document_words as it is rendered from the classes of the tables. Once main holds the migration, a new one has to create the function again:\n%s", path, rendered)
+	}
+}
+
 func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
 	up, err := RowSecurityTextSearchSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
