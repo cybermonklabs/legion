@@ -713,14 +713,15 @@ To see that, read `num_deleted` in the `state` of the stream's info; it is absen
 A number deleted among the newest 20,000 can hold up fan-out's first start until the stream's first number has passed it.
 
 The Job changes one more part of that configuration, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
-The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`.
+The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>` and `private.*.notifications.legion.wake`.
+The last one takes the wakes of a private project's Legion daemon.
 Follow this order on each hub:
 
 1. Update each auth service that answers the hub, since it gives the Job the right to update the stream.
    On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
-2. Raise the hub to [login level](#the-login-level) 1 or higher.
-   Each of these levels denies the four lanes to every login but those that write them.
-   Without it any client that may publish `notifications.>` can write them, and the services that read the lanes trust what they find.
+2. Raise the hub to [login level](#the-login-level) 1 or higher, and to 4 or higher before you name `private.*.notifications.legion.wake`.
+   Each of these levels denies the first four lanes to every login but those that write them, and each level from 4 on denies the last one too.
+   Without it any client that may publish on a lane's subjects can write it, and the services that read the lanes trust what they find.
 3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener.
    An earlier listener lets a session follow the records of refused messages.
 4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job, and run it while no listener starts.

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `ENVOY_TOPOLOGY_ADD_LANES` takes one more lane, `private.*.notifications.legion.wake`. The notification
+  stream then keeps the wakes of a private project's Legion daemon. A stream that an earlier release made
+  lacks it, and nothing else tells of a wake that is lost there.
+
+  Raise the hub to login level 4 or higher first, since those levels deny the lane to every login but the
+  one that writes it. Then run the topology Job once while no listener starts.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9504

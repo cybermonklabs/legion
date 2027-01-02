@@ -5,12 +5,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const addLanesEnvVar = "ENVOY_TOPOLOGY_ADD_LANES"
 
-var addableLanes = []string{native.SessionListPrefix + "*", native.NoticePrefix + ">", native.DeadLetterPrefix + "*.*", native.BrokerWakePrefix + ">"}
+var addableLanes = []string{native.SessionListPrefix + "*", native.NoticePrefix + ">", native.DeadLetterPrefix + "*.*", native.BrokerWakePrefix + ">", bus.PrivateLegionWakeSubjects()}
 
 func lanesToAdd(setting, set string) ([]string, error) {
 	setting = strings.TrimSpace(setting)
