@@ -625,7 +625,7 @@ function pageColor(name: keyof typeof PAGE_COLORS): ColorPair {
   return PAGE_COLORS[name];
 }
 
-export const pagePaperBg = "bg-page-paper";
+export const pagePaperBg = "bg-page-paper/50";
 export const pageHairBorder = "border-page-hair";
 export const pagePaneBg = "bg-page-pane";
 export const pageMarkBg = "bg-page-mark";
