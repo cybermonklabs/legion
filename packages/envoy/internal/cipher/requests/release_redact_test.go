@@ -455,10 +455,10 @@ func refusalOfTheJudge(reason string) string {
 // is encoded again with its keys in sorted order, and a number keeps its digits. The policy's denial
 // keeps each secret's name in both copies of its detail, while a person's detail of that shape is
 // read whole. A text exactly as long as a cut leaves one (400 runes for a reason, 2,000 for the
-// judge's answers and errors, and the reason inside the judge's refusal) loses its last word,
-// where the cut may have left a GitHub token 35 characters after its prefix, which no rule finds;
-// one rune shorter, it keeps it. Names, ids and decisions are left as stored. (The values are
-// fixtures.)
+// judge's answers and errors, and 400 or 1,892 for the reason inside the judge's refusal) loses
+// its last word, where the cut may have left a GitHub token 35 characters after its prefix, which
+// no rule finds; one rune shorter, it keeps it. Names, ids and decisions are left as stored. (The
+// values are fixtures.)
 func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 	t.Parallel()
 	quoted := "auth=" + shaped("Xk29", "Lm7Qa4", "Zr81Vw") + ",mode=fast"
@@ -546,6 +546,11 @@ func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 			"the judge's refusal of a reason a cut ended inside a credential",
 			denied(judgeActor, refusalOfTheJudge(padded(record.MaxReasonRunes, cutToken)), false),
 			denied(judgeActor, refusalOfTheJudge(cutOff(record.MaxReasonRunes)), true),
+		},
+		{
+			"the judge's refusal of a reason its own 1,892-rune cut ended inside a credential",
+			denied(judgeActor, refusalOfTheJudge(padded(1892, cutToken)), false),
+			denied(judgeActor, refusalOfTheJudge(cutOff(1892)), true),
 		},
 		{
 			"texts one rune shorter than a cut",

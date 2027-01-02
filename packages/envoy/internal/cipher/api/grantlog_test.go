@@ -614,11 +614,13 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 // TestGrantLogHidesACredentialInAnAuditRowsFreeText: the grant log answers each audit row's free
 // text with each credential replaced by [redacted], and each event says in redacted whether this
 // read replaced anything in it. A judged row whose reason and answers quote a token, a judged row
-// whose not_applied quotes one, and a release whose call reason and command hold credentials (a
-// #21764 assignment before a comma, a #21980 cookie after an escaped quote), answer none of them
-// and true. A clean judged row answers its detail as stored, in the order of the database's keys,
-// and false, and so does a release whose call reason the write already redacted. The audit rows
-// keep what was written. (The credentials are fixtures.)
+// whose not_applied quotes one, a judged row whose model answer a deleted line break joined to a
+// curl login (the judge's write deletes the \n between DENY and curl, so DENYcurl -u joe:… is
+// stored), and a release whose call reason and command hold credentials (a #21764 assignment
+// before a comma, a #21980 cookie after an escaped quote), answer none of them and true. A clean
+// judged row answers its detail as stored, in the order of the database's keys, and false, and so
+// does a release whose call reason the write already redacted. The audit rows keep what was
+// written. (The credentials are fixtures.)
 func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 	t.Parallel()
 	ts, reviewToken, _ := newGrantLogServer(t)
@@ -626,6 +628,7 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 	quoted, hidden := "auth="+token+",mode=fast", "auth=[redacted],mode=fast"
 	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
 	cookie := "Zq81" + "LmPw" + "Hk3q"
+	login := "Wq27" + "pL9x" + "Tn4d"
 	insert := func(kind, detail string) int64 {
 		t.Helper()
 		var id int64
@@ -639,13 +642,14 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 	cleanID := insert("request.judged", `{"verdict":"allow","reason":"the request names its own repository","raw_answer":"ALLOW","calls":[{"key":"AUTO_TOKEN","verdict":"allow","raw_answer":"ALLOW"}]}`)
 	usedID := insert("grant.used", `{"names":["AUTO_TOKEN"],"reason":"publish the docs site","call_reason":"retry with `+quoted+`","command":["sh","-c","curl -u joe:p\\\"q -b \"a=1; sid=`+cookie+`\" https://x.test"]}`)
 	notAppliedID := insert("request.judged", `{"verdict":"grant","applied":false,"not_applied":"the decision was refused: `+quoted+`"}`)
+	joinedID := insert("request.judged", `{"verdict":"deny","raw_answer":"DENYcurl -u joe:`+login+` https://x.test"}`)
 	writtenID := insert("grant.used", `{"names":["AUTO_TOKEN"],"reason":"publish the docs site","call_reason":"retry with [redacted]","command":["make","docs"]}`)
 
 	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
 	}
-	if strings.Contains(string(body), token) || strings.Contains(string(body), cookie) {
+	if strings.Contains(string(body), token) || strings.Contains(string(body), cookie) || strings.Contains(string(body), login) {
 		t.Errorf("the grant log answers a credential: %s", body)
 	}
 	var page struct {
@@ -662,7 +666,7 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 		}
 		events[id] = event
 	}
-	for id, want := range map[int64]bool{quotedID: true, cleanID: false, usedID: true, notAppliedID: true, writtenID: false} {
+	for id, want := range map[int64]bool{quotedID: true, cleanID: false, usedID: true, notAppliedID: true, joinedID: true, writtenID: false} {
 		var redacted *bool
 		if err := json.Unmarshal(events[id]["redacted"], &redacted); err != nil || redacted == nil || *redacted != want {
 			t.Errorf("event %d's redacted = %s, want %t", id, events[id]["redacted"], want)
@@ -703,6 +707,16 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 	}
 	if notApplied.NotApplied != "the decision was refused: "+hidden {
 		t.Errorf("the not-applied row's detail = %s, want its not_applied as %q", events[notAppliedID]["raw"], "the decision was refused: "+hidden)
+	}
+
+	var joined struct {
+		RawAnswer string `json:"raw_answer"`
+	}
+	if err := json.Unmarshal(events[joinedID]["raw"], &joined); err != nil {
+		t.Fatalf("decode the joined row's detail: %v", err)
+	}
+	if want := "DENYcurl -u [redacted] https://x.test"; joined.RawAnswer != want {
+		t.Errorf("the joined row's detail = %s, want its raw_answer as %q", events[joinedID]["raw"], want)
 	}
 
 	for _, id := range []int64{cleanID, writtenID} {

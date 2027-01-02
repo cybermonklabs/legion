@@ -189,18 +189,22 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 }
 
 // TestAReleaseRecordsNoPieceOfACredentialInItsCallsReason: the reason a session's call gave is
-// read through the detector whole, before the broker deletes its line breaks and tabs and cuts it
-// to record.MaxReasonRunes (callReasonOf), so neither the grant.used row nor the release record
-// holds 8 bytes of a credential in it: a curl login after a line break or a tab, which the cleaning
-// deletes, and a GitHub token the cut runs through, which 361 runes before it leave 35 characters
-// after its prefix. The control is a reason of readable words longer than the cut, recorded as the
-// cut leaves it, with no mark. (The values are fixtures.)
+// read through the detector whole, as sent and again with the runes the broker deletes gone, before
+// the broker cuts it to record.MaxReasonRunes (callReasonOf), so neither the grant.used row nor the
+// release record holds 8 bytes of a credential in it, the whole credential or either half of a
+// split one: a curl login after a line break or a tab, which the cleaning deletes; a GitHub token
+// the cut runs through, which 361 runes before it leave 35 characters after its prefix; and a
+// GitHub token whose 36-character body a tab or an invisible rune (U+200B) splits after 18
+// characters, which the cleaning joins, in a short reason and, for the invisible rune, where the
+// cut runs through it too. The control is a reason of readable words longer than the cut, recorded
+// as the cut leaves it, with no mark. (The values are fixtures.)
 func TestAReleaseRecordsNoPieceOfACredentialInItsCallsReason(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	capture := captureRecords(m)
 	_, grantID := grantOf(t, m, enr, key, "publish the docs site", "AUTO_TOKEN")
 	token := credentialstest.SecretOf("a GitHub token")
+	splitBy := func(blank string) string { return token[:4+18] + blank + token[4+18:] }
 	lastCallReason := func(t *testing.T, said string) (row, logged string) {
 		t.Helper()
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Reason: said}); err != nil {
@@ -219,6 +223,9 @@ func TestAReleaseRecordsNoPieceOfACredentialInItsCallsReason(t *testing.T) {
 		{"a curl login after a line break", "run this\ncurl -u joe:" + "demo12345" + " https://example.com/a", "demo12345"},
 		{"a curl login after a tab", "run curl\t-u joe:" + "demo12345" + " https://example.com/a", "demo12345"},
 		{"a GitHub token the cut runs through", padded(record.MaxReasonRunes+1, token), token},
+		{"a GitHub token whose body a tab splits", "retry with " + splitBy("\t"), token},
+		{"a GitHub token whose body an invisible rune splits", "retry with " + splitBy("\u200b"), token},
+		{"a GitHub token whose body an invisible rune splits, which the cut runs through", strings.Replace(padded(record.MaxReasonRunes+1, token), token, splitBy("\u200b"), 1), token},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			row, logged := lastCallReason(t, c.said)
