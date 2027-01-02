@@ -67,6 +67,7 @@ var lineRows = []lineRow{
 	{"m4", "mergeowner", "as m1, and the daemon restarts after Dispatch's own retro and before the merge", "merge"},
 	{"m5", "mergerwaits", "as m1, and the merger had no launch before the move", ""},
 	{"m7", "retroopen", "as m1, and the old retro is still open", ""},
+	{"g2", "reopened", "the retro of generation 1 is done, the issue was closed and a person reopened it; generation 2 plans", ""},
 	{"p1", "testerpush", "as m1, and the tester pushed a second commit before it passed the work at it", ""},
 	{"p3", "pushbetween", "as m1, and a second commit was pushed between the tester's pass and the review", ""},
 	{"c4", "norecord", "control: at the merge, and the tester's pass has no record anywhere", ""},
@@ -157,7 +158,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		if len(k.facts.Heads) > 1 {
 			deliver("synchronize", made.Add(time.Second))
 		}
-		if k.stands == "verify" {
+		if k.stands == "verify" || k.stands == "reopened" {
 			k.r.github.merged(k.r.number)
 			deliver("closed", time.Now().UTC())
 		}
@@ -181,6 +182,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		}
 	}
 	k.carried("just after the import")
+	k.retroRows("just after the import")
 	switch {
 	case merges:
 		if restart == "retro" {
@@ -252,6 +254,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 	if k.stands == "stopped" || k.stands == "stoppedbeside" {
 		k.check("the-stopped-task-starts-nothing", len(k.stopped) == 0, "%q", k.stopped)
 	}
+	k.retroRows("at the end")
 	k.check("no-finished-step-starts-again", len(k.again) == 0, "%q", k.again)
 	k.check("never-two-active-mergers", k.mergers < 2, "the most mergers without a report and with a launch at one time: %d", k.mergers)
 	k.finish()
