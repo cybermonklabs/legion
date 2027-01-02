@@ -1,4 +1,4 @@
-package main
+package natslogin
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := refuseSessionPathSettings(config.NATSSessionPaths{Rules: row.rules, Install: row.install})
+			err := RefuseSettings(config.NATSSessionPaths{Rules: row.rules, Install: row.install})
 			if (err != nil) != (row.names != nil) {
 				t.Fatalf("the settings gave %v, want refused %v", err, row.names != nil)
 			}
@@ -62,9 +62,9 @@ func TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether(t *testing.T) {
 
 func TestThePathAndTheListOfASignInAreWrittenTogether(t *testing.T) {
 	t.Parallel()
-	paths := newSessionPaths(nil, "public", config.NATSSessionPaths{}, false, nil)
-	if paths.store.Writes == nil || paths.store.Writes != paths.lists.Writes {
-		t.Fatalf("the paths go out with the writes in %p and the lists with those in %p, want one place for both", paths.store.Writes, paths.lists.Writes)
+	paths := NewPaths(nil, "public", config.NATSSessionPaths{}, false, nil)
+	if paths.Store.Writes == nil || paths.Store.Writes != paths.Lists.Writes {
+		t.Fatalf("the paths go out with the writes in %p and the lists with those in %p, want one place for both", paths.Store.Writes, paths.Lists.Writes)
 	}
 }
 
@@ -84,19 +84,24 @@ func TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics(t *testin
 		t.Cleanup(conn.Release)
 		held = append(held, conn)
 	}
-	paths := newSessionPaths(pool, "unread", config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered}}, false, nil)
-	tokens := paths.inTokens()
+	paths := NewPaths(pool, "unread", config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered}}, false, nil)
 	reads := map[string]func(context.Context) error{
-		"a token's path":       func(ctx context.Context) error { _, err := tokens.Tell(ctx, sessionpath.TokenRequest{}); return err },
-		"an introspected path": func(ctx context.Context) error { _, err := tokens.Stored(ctx, sessionpath.Login{}); return err },
-		"a listener's path":    func(ctx context.Context) error { _, err := tokens.Serves(ctx, sessionpath.Login{}); return err },
-		"a token's list": func(ctx context.Context) error {
-			_, err := tokens.ListDiffers(ctx, "ses_a", sessionlist.List{})
+		"a token's path": func(ctx context.Context) error { _, err := paths.Tell(ctx, sessionpath.TokenRequest{}); return err },
+		"an introspected path": func(ctx context.Context) error {
+			_, err := paths.Standing(paths.Store.Stored)(ctx, sessionpath.Login{})
 			return err
 		},
-		"a sign-in's path": func(ctx context.Context) error { _, _, err := paths.atTheHub(ctx, sessionpath.Login{}); return err },
+		"a listener's path": func(ctx context.Context) error {
+			_, err := paths.Standing(paths.Store.Serves)(ctx, sessionpath.Login{})
+			return err
+		},
+		"a token's list": func(ctx context.Context) error {
+			_, err := paths.ListDiffers(ctx, "ses_a", sessionlist.List{})
+			return err
+		},
+		"a sign-in's path": func(ctx context.Context) error { _, _, err := paths.AtTheHub(ctx, sessionpath.Login{}); return err },
 		"a sign-in's list": func(ctx context.Context) error {
-			_, _, err := paths.holdList(ctx, "ses_a", sessionlist.List{}, time.Minute)
+			_, _, err := paths.HoldList(ctx, "ses_a", sessionlist.List{}, time.Minute)
 			return err
 		},
 	}
@@ -125,7 +130,7 @@ func TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics(t *testin
 	again.Release()
 	for name, login := range map[string]*pgxpool.Pool{"paths": nil, "login": pool} {
 		registry := metrics.New()
-		watchPathPool(registry, pool, login)
+		WatchPool(registry, pool, login)
 		scraped := httptest.NewRecorder()
 		registry.Handler().ServeHTTP(scraped, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		for sample, value := range map[string]string{

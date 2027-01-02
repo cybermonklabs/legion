@@ -168,7 +168,7 @@ func describeUnusableStoredSession(ctx context.Context, r refusedStoredSession) 
 	return d, rows.Err()
 }
 
-func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login *loginDatabase, registry *metrics.Registry, log *slog.Logger) {
+func logUnusableStoredSessions(ctx context.Context, broker, login *pgxpool.Pool, ready <-chan struct{}, registry *metrics.Registry, log *slog.Logger) {
 	var value atomic.Int64
 	value.Store(-1)
 	registry.NewOptionalGaugeFunc("broker_unusable_stored_session_names",
@@ -208,15 +208,15 @@ func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login 
 	go func() {
 		own := storedSessions{broker, storedSessionColumns}
 		select {
-		case <-login.ready:
+		case <-ready:
 		default:
 			census(own)
 			select {
-			case <-login.ready:
+			case <-ready:
 			case <-ctx.Done():
 				return
 			}
 		}
-		census(own, storedSessions{login.Pool, loginStoredSessionColumns})
+		census(own, storedSessions{login, loginStoredSessionColumns})
 	}()
 }

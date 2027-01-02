@@ -1,14 +1,14 @@
 # nats-people-ends-one-read-at-a-time: one read of the ended pods is under way at a time, so one that hangs holds up every service.
 # package: ./cmd/cipherd/
 # must fail: TestAReadThatHangsHoldsUpNoOtherService/of-an-end
---- a/packages/envoy/cmd/cipherd/main.go
-+++ b/packages/envoy/cmd/cipherd/main.go
-@@ -637,7 +637,7 @@
- 		}
- 		startCut := func() {}
- 		if cfg.NATS.ServerNames != nil {
--			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(connectionsOfALook)
- 			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
- 			fatal(err)
- 			startCut = sync.OnceFunc(func() { cut.run(ctx) })
+--- a/packages/envoy/internal/cipher/natslogin/login.go
++++ b/packages/envoy/internal/cipher/natslogin/login.go
+@@ -93,7 +93,7 @@
+ 		Program:             l.options.Program,
+ 	}
+ 	if l.Ends != nil {
+-		deps.Ended = ends.Store{Pool: l.Ends, Schema: l.Database.Schema}.IsEndedTogether(EndsPoolSize - connectionsOfALook)
++		deps.Ended = ends.Store{Pool: l.Ends, Schema: l.Database.Schema}.IsEndedTogether(connectionsOfALook)
+ 	}
+ 	return deps
+ }

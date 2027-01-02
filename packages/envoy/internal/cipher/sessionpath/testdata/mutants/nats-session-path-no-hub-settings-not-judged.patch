@@ -3,13 +3,13 @@
 # must fail: TestACopyWithoutAHubRefusesToStart/with-paths-that-do-not-go-together
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -209,7 +209,9 @@
+@@ -211,7 +211,9 @@
  	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
  	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
  	fatal(refuseHoldReadWithoutOperator(cfg))
--	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
+-	fatal(natslogin.RefuseSettings(cfg.NATS.SessionPaths))
 +	if cfg.NATS.Enabled() {
-+		fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
++		fatal(natslogin.RefuseSettings(cfg.NATS.SessionPaths))
 +	}
  	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
  	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
