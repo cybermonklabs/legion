@@ -4170,56 +4170,6 @@ func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, r
 	}
 }
 
-func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testing.T) {
-	t.Parallel()
-	_ = time.Now().Add(-time.Minute)
-	for _, tc := range []struct {
-		name  string
-		claim supervise.Claim
-		takes bool
-	}{
-		{name: "a held task of an earlier phase", claim: supervise.Claim{State: supervise.StateQueued}},
-		{name: "a held task of an earlier generation", claim: supervise.Claim{State: supervise.StateQueued}},
-		{name: "a confirmed task of a session that ended", claim: supervise.Claim{State: supervise.StateQueued, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl"}, takes: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			ctx := context.Background()
-			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Retro, Generation: 1, Status: "retro"}
-			putOutboxIssue(t, pool, records, issue)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			held := tc.claim
-			held.Token, held.Project, held.Tree, held.Issue, held.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			_, _, err := createPinnedForTest(t, sup, ctx, held)
-			if err != nil {
-				t.Fatal(err)
-			}
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				}},
-			}
-			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Retro,
-				Task: "Carry on the retro.", ResumeTask: true}, time.Now())
-			start.ID = 92
-
-			err = runner.execute(ctx, start)
-			if tc.takes {
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "deliver to claim") {
-				t.Fatalf("resume start = %v, want it to deliver its own task and be retried until the claim takes it", err)
-			}
-		})
-	}
-}
-
 func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

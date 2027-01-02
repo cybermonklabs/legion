@@ -81,7 +81,7 @@ func TestADecisionThatAStartOfTheRunBeforeNamedIsToldToTheReadmittedArchitect(t 
 		t.Fatalf("%s keeps %#v, want %s standing, held by no start, once the run whose start named it ended", r.key, kept, ref)
 	}
 
-	before := len(r.said)
+	before := len(r.sent)
 	r.bringUp()
 	if heard := r.heard()[before:]; len(heard) != 1 || !strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(heard[0], ref) {
 		t.Fatalf("the re-admitted architect heard %q, want generation 2's task alone without %s", heard, ref)
