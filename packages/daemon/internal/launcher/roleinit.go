@@ -348,8 +348,8 @@ func (c RoleCover) requiredUnder(root string) []string {
 // the same as the program's, so such a command reads and writes the role's private, state,
 // agent-secrets and gh directories and the issue's disk.
 //
-// Preloads says that Argv starts Oh My Pi itself and not the shim, so role-init gives it the preload that the
-// environment names, as the shim does (shimwire.PreloadedAgentEnv).
+// Preloads says that Argv starts Oh My Pi, so role-init gives it the preload that the
+// environment names (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -371,7 +371,7 @@ const (
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
 
 	PreloadsFlag      = "preloads"
-	PreloadsFlagUsage = "this role-init starts Oh My Pi itself and no shim, so it gives it the preload that its environment names"
+	PreloadsFlagUsage = "this role-init starts Oh My Pi, so it gives it the preload that its environment names"
 
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
@@ -450,7 +450,7 @@ func (c RoleInitConfig) validate() error {
 	case c.StatusFD < roleStatusFD:
 		return fmt.Errorf("role-init: status descriptor %d is not one the launcher passes", c.StatusFD)
 	case len(c.Argv) == 0:
-		return errors.New("role-init: no shim argv")
+		return errors.New("role-init: no agent argv")
 	}
 	return nil
 }
@@ -488,20 +488,20 @@ func LayOutRole(dir, role string) (RoleCover, error) {
 	return cover, nil
 }
 
-func CheckRoleNamespaces(dir string, shim ...string) error {
-	return checkRoleNamespaces(dir, nil, shim...)
+func CheckRoleNamespaces(dir string, program ...string) error {
+	return checkRoleNamespaces(dir, nil, program...)
 }
 
-func checkRoleNamespaces(dir string, launch roleInitLauncher, shim ...string) error {
-	if len(shim) == 0 {
-		return errors.New("role namespaces: no shim argv")
+func checkRoleNamespaces(dir string, launch roleInitLauncher, program ...string) error {
+	if len(program) == 0 {
+		return errors.New("role namespaces: no program to run")
 	}
 	const role = "probe"
 	cover, err := LayOutRole(dir, role)
 	if err != nil {
 		return fmt.Errorf("role namespaces: make the probe's layout: %w", err)
 	}
-	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: shim, launch: launch}
+	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: program, launch: launch}
 	var output bytes.Buffer
 	process, err := newRoleProcess(cfg, os.Environ(), &output, &output)
 	if err != nil {
@@ -514,12 +514,12 @@ func checkRoleNamespaces(dir string, launch roleInitLauncher, shim ...string) er
 	_ = process.status.Close()
 	waitErr := process.cmd.Wait()
 	if status := parseStatus(raw); waitErr != nil || status == nil || status.ExitStatus() != 0 || status.Signaled() {
-		shim := "none, it never ran or never ended"
+		exit := "none, it never ran or never ended"
 		if status != nil {
-			shim = fmt.Sprintf("%+v", exitOfStatus(*status, cfg.Generation))
+			exit = fmt.Sprintf("%+v", exitOfStatus(*status, cfg.Generation))
 		}
-		return fmt.Errorf("role namespaces: a role generation over a probe layout under %s did not run its shim to a clean exit (role-init: %v; the shim's exit: %s): %s",
-			dir, waitErr, shim, strings.TrimSpace(output.String()))
+		return fmt.Errorf("role namespaces: a role generation over a probe layout under %s did not run its program to a clean exit (role-init: %v; the program's exit: %s): %s",
+			dir, waitErr, exit, strings.TrimSpace(output.String()))
 	}
 	return nil
 }

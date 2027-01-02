@@ -503,10 +503,6 @@ type LauncherStart struct {
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
-	ResumeFile       string                    `json:"resumeFile,omitempty"`
-	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
-	ResumeSession    string                    `json:"resumeSession,omitempty"`
-	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
@@ -1365,24 +1361,6 @@ func (f LauncherStart) Validate() error {
 		hostsFile := credential.HostsFile
 		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
 			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
-		}
-	}
-	if f.ResumeSession != "" {
-		if f.ResumeFile != "" {
-			return fmt.Errorf("%w: launcher_start names both resumeFile and resumeSession", ErrMalformedFrame)
-		}
-		if strings.ContainsAny(f.ResumeSession, "/\x00") {
-			return fmt.Errorf("%w: launcher_start resumeSession %q is not a single path element", ErrMalformedFrame, f.ResumeSession)
-		}
-		resume := "--resume=" + f.ResumeSession
-		held := 0
-		for _, arg := range f.Argv {
-			if arg == resume {
-				held++
-			}
-		}
-		if held != 1 {
-			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
 	return f.validateAgent()

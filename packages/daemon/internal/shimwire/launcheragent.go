@@ -439,13 +439,7 @@ func (f LauncherStart) validateAgent() error {
 	}
 	switch order := f.Agent; {
 	case order == nil:
-		return nil
-	case f.ResumeFile != "":
-		return malformed("comes with a resumeFile")
-	case f.ResumeSession != "":
-		return malformed("comes with a resumeSession")
-	case f.AgentExecutable != "":
-		return malformed("comes with an agentExecutable")
+		return malformed("is missing: the launcher starts an agent only by an order")
 	case order.Program == "":
 		return malformed("carries no program")
 	case order.Role == "":
