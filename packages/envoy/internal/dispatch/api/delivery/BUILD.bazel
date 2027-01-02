@@ -32,6 +32,7 @@ go_library(
         "gate_task_ordinary_head.go",
         "gate_task_workflow.go",
         "merge_bot.go",
+        "merge_bot_departure_text.go",
         "merge_bot_first_readiness.go",
         "merge_bot_groups.go",
         "merge_bot_journal.go",

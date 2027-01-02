@@ -326,11 +326,11 @@ func TestMergeBotReadyRequiresAcceptanceForEveryClaimedPullRequest(t *testing.T)
 		results mergebot.IssueResults
 		want    mergebot.Readiness
 	}{
-		{"no_steps_no_acceptance", true, mergebot.IssueResults{Read: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed}},
-		{"no_steps_with_acceptance", true, mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, mergebot.Readiness{Ready: true}},
-		{"a_plan_pass_without_a_per_pr_read", true, mergebot.IssueResults{Read: true, AcceptancePassed: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed}},
-		{"wrong_pull_request", true, mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed}},
-		{"complete_attribution_without_an_issue", false, mergebot.IssueResults{Read: true}, mergebot.Readiness{Ready: true}},
+		{"no_steps_no_acceptance", true, mergebot.IssueResults{Read: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed, NamesKnown: true}},
+		{"no_steps_with_acceptance", true, mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, mergebot.Readiness{Ready: true, NamesKnown: true}},
+		{"a_plan_pass_without_a_per_pr_read", true, mergebot.IssueResults{Read: true, AcceptancePassed: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed, NamesKnown: true}},
+		{"wrong_pull_request", true, mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed, NamesKnown: true}},
+		{"complete_attribution_without_an_issue", false, mergebot.IssueResults{Read: true}, mergebot.Readiness{Ready: true, NamesKnown: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pull := readyPull(7, 1)
@@ -357,9 +357,9 @@ func TestMergeBotReadyReadsAMissingCIRecordAsNotRead(t *testing.T) {
 		results mergebot.IssueResults
 		want    mergebot.Readiness
 	}{
-		{"no_record", accepted([]string{"c1"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}},
-		{"failing_record", accepted([]string{"c1"}, nil), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}},
-		{"failing_record_beside_no_record", accepted([]string{"c1", "c2"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}},
+		{"no_record", accepted([]string{"c1"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks, NamesKnown: true}},
+		{"failing_record", accepted([]string{"c1"}, nil), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}},
+		{"failing_record_beside_no_record", accepted([]string{"c1", "c2"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pull := readyPull(7, 1)

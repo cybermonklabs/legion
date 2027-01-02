@@ -236,13 +236,16 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
+	viewer, viewed := core.ViewerFrom(ctx)
+	seesEveryRow := !viewed || access.SeesEveryRow(viewer)
+	var pullRequests []IssuePullRequest
 	if parts.PullRequest && !atCut {
-		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
-			pullRequest, err := scanIssuePullRequest(row)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			read.PullRequest = pullRequest
+		statement := issuePullRequestsStatement
+		if seesEveryRow {
+			statement += ` limit 1`
+		}
+		first.Queue(statement, key).Query(func(rows pgx.Rows) (err error) {
+			pullRequests, err = pgx.CollectRows(rows, scanIssuePullRequest)
 			return err
 		})
 	}
@@ -262,11 +265,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	switch {
 	case parts.ConversationNodes && !atCut:
-		viewer, held := core.ViewerFrom(ctx)
-		if !held {
-			viewer = *model.ServerViewer
+		nodesViewer := viewer
+		if !viewed {
+			nodesViewer = *model.ServerViewer
 		}
-		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).QueryRow(func(row pgx.Row) error {
+		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(nodesViewer)).QueryRow(func(row pgx.Row) error {
 			var held bool
 			if err := row.Scan(&read.CommentCount, &held); err != nil {
 				return err
@@ -291,6 +294,18 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	if missing {
 		return IssueRead{}, pgx.ErrNoRows
+	}
+	if !seesEveryRow {
+		shown, err := core.PullRequestsSeen(ctx, s.Deps.Store.Pool, viewer, pullRequests, func(pull IssuePullRequest) delivery.PullRequestKey {
+			return delivery.PullRequestKey{Repo: pull.Repo, Number: pull.Number}
+		})
+		if err != nil {
+			return IssueRead{}, err
+		}
+		pullRequests = shown
+	}
+	if len(pullRequests) != 0 {
+		read.PullRequest = &pullRequests[0]
 	}
 	read.Issue.ExternalLinks = links
 	core.WithholdPriorities(ctx, &read.Issue.Advances, &read.Issue.AdvancesRevision)
@@ -403,22 +418,18 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 
 var issueCommentCountAndConversationNodesStatement = `select (` + issueCommentCountStatement + `), ` + issuetree.ConversationHoldsNodeSQL
 
-const issuePullRequestStatement = `
+const issuePullRequestsStatement = `
 		select repo, number, state, url from pull_request_heads
 		where issue_key = $1
-		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
-		limit 1
-	`
+		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst
 
-func scanIssuePullRequest(row pgx.Row) (*IssuePullRequest, error) {
+func scanIssuePullRequest(row pgx.CollectableRow) (IssuePullRequest, error) {
 	var pullRequest IssuePullRequest
-	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
-		return nil, err
-	}
+	err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL)
 	if pullRequest.URL == "" {
 		pullRequest.URL = "https://github.com/" + pullRequest.Repo + "/pull/" + strconv.Itoa(pullRequest.Number)
 	}
-	return &pullRequest, nil
+	return pullRequest, err
 }
 
 var (

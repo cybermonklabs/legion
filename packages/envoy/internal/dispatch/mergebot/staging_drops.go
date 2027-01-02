@@ -27,7 +27,7 @@ func (d StagingDrop) Left(repo string, split uuid.UUID) StagingLeft {
 func movedCause(old, now string) string { return fmt.Sprintf("its head moved from %s to %s", old, now) }
 
 func leftOutDrop(m Member, l LeftOut) StagingDrop {
-	cause, named := readinessFact(Readiness{Reason: l.Reason, Check: l.Check, Fact: l.Fact, Copied: !l.NamesKnown})
+	cause, named := readinessFact(Readiness{Reason: l.Reason, Check: l.Check, Fact: l.Fact, NamesKnown: l.NamesKnown})
 	if l.Check == "" && l.Fact == "" && l.Behind != 0 {
 		cause = fmt.Sprintf("%s: #%d", l.Reason, l.Behind)
 		if l.NamesKnown {

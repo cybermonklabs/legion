@@ -3,6 +3,7 @@ package sightkit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -136,4 +137,34 @@ func NamesHiddenIssue(ctx context.Context, q store.Queryer, viewer model.Viewer,
 	defer AuthTimeOf(ctx).Span()()
 	seen, err := seenIssueKeysOf(ctx, q, viewer, keys)
 	return len(seen) < len(keys), err
+}
+
+// TextsNamingHiddenIssues reads which of texts give the key of an issue that viewer does not see, in capitals or in small
+// letters, and answers it of one of them. It reads nothing for a viewer who sees every project.
+func TextsNamingHiddenIssues(ctx context.Context, q store.Queryer, viewer model.Viewer, texts []string) (func(text string) bool, error) {
+	named := func(texts ...string) []string {
+		return attributiontext.Keys(strings.ToUpper(strings.Join(texts, "\n")))
+	}
+	keys := named(texts...)
+	if access.SeesEveryRow(viewer) || len(keys) == 0 {
+		return func(string) bool { return false }, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	seen, err := seenIssueKeysOf(ctx, q, viewer, keys)
+	return func(text string) bool {
+		return slices.ContainsFunc(named(text), func(key string) bool { return !slices.Contains(seen, key) })
+	}, err
+}
+
+// PullRequestsSeen is rows without each one whose pull request, which keyOf names, is Hidden from viewer.
+func PullRequestsSeen[Row any](ctx context.Context, q store.Queryer, viewer model.Viewer, rows []Row, keyOf func(Row) delivery.PullRequestKey) ([]Row, error) {
+	pulls := make([]delivery.PullRequestKey, len(rows))
+	for i, row := range rows {
+		pulls[i] = keyOf(row)
+	}
+	sights, err := PullRequestSights(ctx, q, viewer, pulls)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(row Row) bool { return sights[keyOf(row)].Hidden }), nil
 }

@@ -13,8 +13,8 @@ func requireApprovalContext(p *PullRequest) {
 func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
-	approved := Readiness{Ready: true, Basis: "GitHub approved"}
-	noRun := Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no run from App 7", Copied: true}
+	approved := Readiness{Ready: true, Basis: "GitHub approved", NamesKnown: true}
+	noRun := Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no run from App 7"}
 	for _, row := range []struct {
 		name     string
 		required bool
@@ -29,7 +29,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 			o := p.GitHubReadiness
 			o.Review, o.Rules.Reviews = "NONE", ReviewRules{}
 			o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
-		}, Readiness{Ready: true, Basis: "no general review required"}},
+		}, Readiness{Ready: true, Basis: "no general review required", NamesKnown: true}},
 		{"a passing check from another App", true, func(p *PullRequest) {
 			p.GitHubReadiness.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 99, 41, "SUCCESS")}
 			p.PassedChecks = []string{approvalContext}
@@ -37,12 +37,12 @@ func TestReadinessApprovalSource(t *testing.T) {
 		{"a passing check observed at an older head", true, func(p *PullRequest) {
 			p.GitHubReadiness.HeadChecks = &GitHubReadinessChecks{Commit: older,
 				Contexts: []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}}
-		}, Readiness{Fact: UnreadChecks, Unread: "the required checks of #7"}},
+		}, Readiness{Fact: UnreadChecks, Unread: "the required checks of #7", NamesKnown: true}},
 		{"a review alone cannot satisfy a required check", true, func(*PullRequest) {}, noRun},
 		{"a confirmed queue entry does not need the check reread", true, func(p *PullRequest) {
 			p.Queued, p.QueueHead = true, head
 			p.GitHubReadiness.HeadChecks = nil
-		}, Readiness{Ready: true, Basis: "queued"}},
+		}, Readiness{Ready: true, Basis: "queued", NamesKnown: true}},
 		{"the new head after conflict resolution has no approval check", true, func(p *PullRequest) {
 			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "resolved", "resolved", "resolved"
 		}, noRun},
@@ -68,13 +68,13 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 		want   Readiness
 	}{
 		{"not read", func(o *GitHubReadiness) { o.HeadChecks = nil },
-			Readiness{Unread: "the required checks of #7", Fact: UnreadChecks}},
+			Readiness{Unread: "the required checks of #7", Fact: UnreadChecks, NamesKnown: true}},
 		{"still running", func(o *GitHubReadiness) {
 			o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
 		},
-			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval is still running", Copied: true}},
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval is still running"}},
 		{"concluded failure", func(o *GitHubReadiness) { o.HeadChecks.Contexts[0].Conclusion = "FAILURE" },
-			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no passing run", Copied: true}},
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no passing run"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := observedPull(7, "abcdef0123456789")

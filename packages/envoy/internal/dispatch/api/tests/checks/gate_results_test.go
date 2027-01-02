@@ -223,8 +223,8 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 // The results route at the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
-	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
-	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
+	ready, resultsNotPassed := mergebot.Readiness{Ready: true, NamesKnown: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}
+	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks, NamesKnown: true}
 	for _, row := range []struct {
 		name, verification, head string
 		number                   int
@@ -423,7 +423,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
-		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
+		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults, NamesKnown: true}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
@@ -447,7 +447,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		results.AcceptanceRequired, results.AcceptancePassed = true, true
-		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || !results.Read ||
 			!slices.Equal(results.Failing, []string{"k1"}) || len(results.NoBranchNoResult) != 0 || !slices.Equal(results.UnreadableCIRepo, unreadable) {
@@ -1132,8 +1132,8 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []apitest
 
 func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
 	t.Parallel()
-	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
-	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
+	ready, resultsNotPassed := mergebot.Readiness{Ready: true, NamesKnown: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}
+	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks, NamesKnown: true}
 	for _, row := range []struct {
 		name, verification, head string
 		arrange                  func(t *testing.T, r gateRig)

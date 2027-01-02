@@ -187,10 +187,11 @@ type CheckRun struct {
 // Readiness gives the basis for a ready pull request, the fact and cause of an unread
 // answer, or the reason for a refusal. Failed names a required check that did not pass.
 // GitHub's observation does not establish a ready-since time.
-// Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
-// a branch. Such text can name any pull request.
+// NamesKnown says that Basis, Unread and Reason name no pull request but this one. It is false where
+// they copy text that others choose: the name of a check or a branch. Such text can name any pull
+// request.
 type Readiness struct {
-	Ready, Copied                      bool
+	Ready, NamesKnown                  bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
 	Since                              time.Time

@@ -60,7 +60,7 @@ type Readiness struct {
 	Check  string
 	Fact   string
 
-	Copied bool
+	NamesKnown bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass, at base, the
@@ -91,28 +91,28 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	}
 	refusal := mergewindow.BotRefuses(pr)
 	if refusal == mergewindow.BotRefusesFork {
-		return Readiness{Reason: LeftOutReason(refusal)}
+		return Readiness{Reason: LeftOutReason(refusal), NamesKnown: true}
 	}
 	if pr.Draft {
 		if mergewindow.StateUnread(pr) {
 			return notRead(LeftOutFactState)
 		}
-		return Readiness{Reason: LeftOutDraft}
+		return Readiness{Reason: LeftOutDraft, NamesKnown: true}
 	}
 	if refusal != "" {
-		return Readiness{Reason: LeftOutReason(refusal)}
+		return Readiness{Reason: LeftOutReason(refusal), NamesKnown: true}
 	}
 	if admission != nil {
 		switch admission.Kind {
 		case mergewindow.Free:
 		case mergewindow.Held:
-			return Readiness{Reason: LeftOutHeld}
+			return Readiness{Reason: LeftOutHeld, NamesKnown: true}
 		case mergewindow.WaitsForCap:
-			return Readiness{Reason: LeftOutWaitsForCap}
+			return Readiness{Reason: LeftOutWaitsForCap, NamesKnown: true}
 		case mergewindow.WaitsForLayer:
-			return Readiness{Reason: LeftOutWaitsForLayer}
+			return Readiness{Reason: LeftOutWaitsForLayer, NamesKnown: true}
 		default:
-			return Readiness{Reason: LeftOutNotJudged}
+			return Readiness{Reason: LeftOutNotJudged, NamesKnown: true}
 		}
 	}
 	switch {
@@ -130,12 +130,12 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 		case r.Failed != "":
 			return notPassed(r.Failed)
 		case pr.GitHubReadiness != nil && pr.GitHubReadiness.Conflict == mergewindow.MergeableConflicting:
-			return Readiness{Reason: LeftOutNotMergeable}
+			return Readiness{Reason: LeftOutNotMergeable, NamesKnown: true}
 		default:
-			return Readiness{Reason: LeftOutNotApproved}
+			return Readiness{Reason: LeftOutNotApproved, NamesKnown: true}
 		}
 	}
-	return Readiness{Ready: true}
+	return Readiness{Ready: true, NamesKnown: true}
 }
 
 func readyWithIssue(pr mergewindow.PullRequest, results IssueResults) Readiness {
@@ -151,13 +151,13 @@ func issueReadiness(claimed bool, results IssueResults) Readiness {
 
 func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting bool) Readiness {
 	if results.DesignGateNotOpen {
-		return Readiness{Reason: LeftOutDesignGateNotOpen}
+		return Readiness{Reason: LeftOutDesignGateNotOpen, NamesKnown: true}
 	}
 	if !results.Read {
 		return notRead(LeftOutFactIssueResults)
 	}
 	if claimed && (!results.AcceptanceRequired || !results.AcceptancePassed) {
-		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed, NamesKnown: true}
 	}
 	if failing := slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool {
 		return slices.Contains(results.NoBranchNoResult, check) || allowWaiting && slices.Contains(results.NotCompleted, check)
@@ -165,9 +165,9 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 		if !slices.ContainsFunc(failing, func(check string) bool { return !slices.Contains(results.RecordUndecided, check) }) {
 			return notRead(LeftOutFactChecks)
 		}
-		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+		return Readiness{Reason: LeftOutIssueResultsNotPassed, NamesKnown: true}
 	}
-	return Readiness{Ready: true}
+	return Readiness{Ready: true, NamesKnown: true}
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {
@@ -188,18 +188,18 @@ func gitHubRequired(pr mergewindow.PullRequest) []string {
 
 func notPassed(name string) Readiness {
 	if name == CIOKCheck {
-		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
+		return Readiness{Reason: LeftOutCIOKNotPassed}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
 }
 
 func notRead(fact string) Readiness {
-	return Readiness{Reason: LeftOutFactNotRead, Fact: fact}
+	return Readiness{Reason: LeftOutFactNotRead, Fact: fact, NamesKnown: true}
 }
 
 func refusedOnMissingCIRecord(r Readiness) Readiness {
 	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks {
-		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+		return Readiness{Reason: LeftOutIssueResultsNotPassed, NamesKnown: true}
 	}
 	return r
 }

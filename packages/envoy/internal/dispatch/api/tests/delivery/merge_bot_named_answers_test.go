@@ -60,7 +60,7 @@ func TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice(t *testi
 		if err != nil || len(untold) != 1 {
 			t.Fatalf("the departures to tell are %+v, %v; want one", untold, err)
 		}
-		notice, err := delivery.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand)
+		notice, err := delivery.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand, false)
 		if err != nil {
 			t.Fatal(err)
 		}
