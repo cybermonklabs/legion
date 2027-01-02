@@ -42,6 +42,7 @@ func loginsOfTheLogAtNative(t *testing.T, l natslayout.Layout) []*rigStatic {
 		families natsgrant.FamilyGrant
 	}{
 		{natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch},
+		{natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener},
 		{natsgrant.KindListener, natsgrant.FamilyGrantListener},
 		{natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener},
 	} {
@@ -67,6 +68,16 @@ func (u *rigStatic) connect(t *testing.T, url string) *rigClient {
 	}
 	require.NotEmpty(t, inboxes, "%s hears no inbox", u.name)
 	return static(t, url, u.name, u.seed, natsgo.CustomInboxPrefix(inboxes[0]))
+}
+
+func (u *rigStatic) sends(t *testing.T, pattern string) string {
+	t.Helper()
+	subject := instance(pattern)
+	for slices.ContainsFunc(u.grant.PublishDeny, func(deny string) bool { return bus.SubjectContains(deny, subject) }) {
+		require.True(t, strings.HasSuffix(pattern, ">") && len(subject) < 2*len(pattern), "%s may send nothing under %s", u.name, pattern)
+		subject += ".x"
+	}
+	return subject
 }
 
 type nativeStoreOnServer struct {
@@ -244,14 +255,25 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 				switch {
 				case entry == natsgrant.LoginSubject:
 					continue
-				case entry == "$JS.API.INFO", entry == "$JS.API.STREAM.NAMES", entry == "$JS.API.STREAM.LIST":
-					want := 1
-					if !reader && entry != "$JS.API.INFO" {
-						want = 0
+				case entry == "$JS.API.INFO", entry == "$JS.API.STREAM.LIST":
+					require.Empty(t, namedStore(t, entry, ask(entry, nil, 1)[0]))
+					continue
+				case entry == "$JS.API.STREAM.NAMES":
+					asks := natslayout.JetStreamAccount
+					if reader {
+						asks = readsOnlyOf
 					}
-					for _, answer := range ask(entry, nil, want) {
-						require.Empty(t, namedStore(t, entry, answer))
+					var kept []string
+					for name, store := range stores {
+						if store.account == asks {
+							kept = append(kept, name)
+						}
 					}
+					var answer struct {
+						Streams []string `json:"streams"`
+					}
+					require.NoError(t, json.Unmarshal(ask(entry, nil, 1)[0].Data, &answer))
+					require.ElementsMatch(t, kept, answer.Streams, "the stores that %s hears of", program.name)
 					continue
 				case strings.HasPrefix(entry, "$JS.FC."):
 					for name, store := range stores {
@@ -320,7 +342,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 							if !ok || slices.ContainsFunc(program.grant.PublishDeny, func(deny string) bool { return bus.SubjectContains(deny, meet) }) {
 								continue
 							}
-							answers := ask(instance(meet), []byte("stored"), 1)
+							answers := ask(program.sends(t, meet), []byte("stored"), 1)
 							require.Equal(t, name, namedStore(t, meet, answers[0]), "%s was stored elsewhere", meet)
 							reached++
 						}
@@ -479,6 +501,39 @@ func requireTheReadServiceAnswers(t *testing.T, kind string, grant natsgrant.Per
 	require.Empty(t, asking.errs.String()+answering.errs.String(), "the server refused a call or its answer")
 }
 
+// Dispatch asks at the endpoints of the listener beside it, and that listener's login answers. No other login that
+// writes to the log hears a request there, Dispatch's own included, so none takes one out of the listener's queue.
+func TestTheListenerBesideDispatchAnswersItAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	logins := loginsOfTheLogAtNative(t, l)[:4]
+	r := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), logins...))
+	connected := map[string]*rigClient{}
+	for _, login := range logins {
+		kind, _, _ := strings.Cut(login.name, "/")
+		connected[kind] = static(t, r.url, login.name, login.seed, natsgo.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(rigDispatch)))
+	}
+	for _, endpoint := range native.DispatchEndpoints() {
+		subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(rigDispatch))
+		require.NoError(t, err)
+		for _, kind := range []string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener} {
+			before := connected[kind].LastError()
+			_, err := connected[kind].QueueSubscribeSync(subject, bus.DispatchEndpointsQueue)
+			require.NoError(t, err)
+			requireNewViolation(t, connected[kind], before, "Subscription", subject)
+		}
+		answering := connected[natsgrant.KindDispatchListener]
+		_, err = answering.QueueSubscribe(subject, bus.DispatchEndpointsQueue, func(m *natsgo.Msg) { _ = m.Respond([]byte(endpoint)) })
+		require.NoError(t, err)
+		require.NoError(t, answering.Flush())
+		answer, err := connected[natsgrant.KindDispatch].RequestWithContext(rigContext(t), subject, nil)
+		require.NoError(t, err, "nobody answers %s", subject)
+		require.Equal(t, endpoint, string(answer.Data))
+		require.Empty(t, answering.errs.String(), "the server refused the listener beside Dispatch")
+	}
+}
+
 func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, subject string) {
 	t.Helper()
 	testwait.Until(t, subject+" arrives", func() (int, bool) {
@@ -488,6 +543,22 @@ func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, s
 		require.NoError(t, err)
 		return n, n > 0
 	})
+}
+
+func drain(t *testing.T, sub *natsgo.Subscription) []string {
+	t.Helper()
+	var got []string
+	for {
+		m, err := sub.NextMsg(1)
+		if errors.Is(err, natsgo.ErrNoResponders) {
+			continue
+		}
+		if err != nil {
+			require.ErrorIs(t, err, natsgo.ErrTimeout)
+			return got
+		}
+		got = append(got, string(m.Data))
+	}
 }
 
 // A session of the new servers hears the copies of its stored mail and what the role service sends it, once.
@@ -562,16 +633,6 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		require.NoError(t, conn.Flush())
 		require.NoError(t, conn.LastError())
 	}
-	drain := func(sub *natsgo.Subscription) []string {
-		var got []string
-		for {
-			m, err := sub.NextMsg(1)
-			if err != nil {
-				return got
-			}
-			got = append(got, string(m.Data))
-		}
-	}
 
 	for from, s := range c.servers {
 		pusher := roles.connect(t, s.url)
@@ -580,7 +641,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		}
 		testwait.Span(t, noAnswer, "the role service's sends reach every server")
 		for to := range sessions {
-			drain(sessions[to].hears[0])
+			drain(t, sessions[to].hears[0])
 		}
 		once := fmt.Sprintf("once from %s", c.names[from])
 		require.NoError(t, pusher.Publish(live, []byte("role "+once)))
@@ -589,7 +650,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		require.NoError(t, err)
 		testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 		for to := range sessions {
-			require.ElementsMatch(t, []string{"role " + once, "mail " + once}, drain(sessions[to].hears[0]), "the session on %s", c.names[to])
+			require.ElementsMatch(t, []string{"role " + once, "mail " + once}, drain(t, sessions[to].hears[0]), "the session on %s", c.names[to])
 		}
 		asker := sessions[(from+1)%len(sessions)]
 		for i, service := range []struct {
@@ -606,12 +667,12 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 				return m, err == nil
 			})
 			require.NoError(t, asker.asks.Flush())
-			drain(asker.hears[i+1])
+			drain(t, asker.hears[i+1])
 			require.NoError(t, question.Respond([]byte(once)))
 			require.NoError(t, serving.Flush())
 			testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 			for to := range sessions {
-				require.Equal(t, []string{once}, drain(sessions[to].hears[i+1]), "the answer of %s at the session on %s", service.login.name, c.names[to])
+				require.Equal(t, []string{once}, drain(t, sessions[to].hears[i+1]), "the answer of %s at the session on %s", service.login.name, c.names[to])
 			}
 			require.NoError(t, calls.Unsubscribe())
 			require.NoError(t, serving.Flush())
@@ -619,7 +680,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	}
 	for to := range sessions {
 		for i := range addresses {
-			drain(sessions[to].taps[i])
+			drain(t, sessions[to].taps[i])
 		}
 	}
 
@@ -653,7 +714,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	testwait.Span(t, noAnswer, "an answer that crosses comes as fast as the one that the tap heard")
 	for to := range sessions {
 		for i, address := range addresses {
-			require.Empty(t, drain(sessions[to].hears[i]), "the session on %s heard at %s what neither its mail nor the role service sent", c.names[to], address)
+			require.Empty(t, drain(t, sessions[to].hears[i]), "the session on %s heard at %s what neither its mail nor the role service sent", c.names[to], address)
 		}
 	}
 }

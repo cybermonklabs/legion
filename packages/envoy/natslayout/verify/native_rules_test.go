@@ -44,15 +44,16 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		return natslayout.AtNative(kind, natsgrant.FamilyDeny(grant, families))
 	}
 	return map[string]natsgrant.Permissions{
-		natsgrant.KindDispatch:        atNative(natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch),
-		natsgrant.KindListener:        atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
-		natsgrant.KindWebhookListener: atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
-		natsgrant.KindDaemon:          daemon,
-		natslayout.KindSession:        session,
-		natslayout.KindProgram:        program,
-		natsgrant.KindCatchupStore:    natsgrant.CatchupStore(),
-		natsgrant.KindRoleStorage:     natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
-		natsgrant.KindRoleService:     roleServiceWithLiveMail,
+		natsgrant.KindDispatch:         atNative(natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch),
+		natsgrant.KindDispatchListener: atNative(natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener),
+		natsgrant.KindListener:         atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
+		natsgrant.KindWebhookListener:  atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
+		natsgrant.KindDaemon:           daemon,
+		natslayout.KindSession:         session,
+		natslayout.KindProgram:         program,
+		natsgrant.KindCatchupStore:     natsgrant.CatchupStore(),
+		natsgrant.KindRoleStorage:      natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
+		natsgrant.KindRoleService:      roleServiceWithLiveMail,
 	}
 }
 
@@ -258,6 +259,8 @@ func nativeHoles() []nativeHole {
 		{"mail-that-names-who-sends", callerShared, func(t *testing.T, in *Input) { serviceImport(t, &in.Layout, fanout, sessionsMail).Share = true }, RuleCallerShared, sessionsMail},
 		{"one-login-writes-and-answers", writesAndAnswers, also(roleStorage, one(sessionsAnswers), nil), RuleWritesAndAnswers, sessionsAnswers},
 		{"one-login-writes-and-answers-everybody", writesAndAnswers, also(roleStorage, one("*.ses_a.>"), nil), RuleWritesAndAnswers, "*.ses_a.>"},
+		{"another-listener-answers-dispatch", writesAndAnswers, also(natslayout.Occupant{Kind: natsgrant.KindListener, User: natscred.ServiceUser}, one(answersToDispatch), nil), RuleWritesAndAnswers, answersToDispatch},
+		{"another-login-asks-the-listener-beside-dispatch", writesAndAnswers, also(auditRead, one("envoy.sends.v1.resolve.dispatch.*"), nil), RuleWritesAndAnswers, natsgrant.DispatchEndpointsReplyPrefix(testMachine) + ".>"},
 		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},

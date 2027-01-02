@@ -371,12 +371,14 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 			message := apitest.DecodeBody[model.Message](t, response)
 			var storedBody, target string
-			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+			if err := database.Pool.QueryRow(t.Context(), `
+				select c.body, m.target from comments c join comment_mentions m on m.comment_id = c.id
+				where c.id = $1 and c.direct_session_id = 's1'`,
 				message.ID).Scan(&storedBody, &target); err != nil {
-				t.Fatalf("read stored message %s: %v", message.ID, err)
+				t.Fatalf("read stored post %s: %v", message.ID, err)
 			}
 			if storedBody != body || target != "session:s1" {
-				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+				t.Fatalf("post %s stored for %q with body %q", message.ID, target, storedBody)
 			}
 			if row.id != nil {
 				if *row.id == "" {
@@ -1054,12 +1056,12 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
 			dismissHandler, _ := heldDismissalHandler(t, deps)
 
-			hold := apitest.HoldGateRow(t, database, "the session reply alice answers",
-				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			hold := apitest.HoldGateRow(t, database, "alice's read mark of the session reply",
+				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
 			logged := apitest.CaptureLog(t)
 			agentReply := apitest.StartOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
