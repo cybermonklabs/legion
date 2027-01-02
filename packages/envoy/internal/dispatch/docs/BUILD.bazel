@@ -362,6 +362,7 @@ MEASUREMENTS = ["TestMeasureLockHolds"]
 _ACCEPT_ANSWER = [
     "TestAnAcceptAnswersItsSentenceAndTheVersionFromBefore",
     "TestAnAcceptInAShortRowAnswersTheChangedCell",
+    "TestAnAcceptOfSpacesAlonePutsThemBetweenTheWords",
 ]
 
 # keep
