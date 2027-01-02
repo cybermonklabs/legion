@@ -260,8 +260,7 @@ func (w *TaskWorkflow) clearTaskCustody(ctx context.Context, tx pgx.Tx, slot *Ta
 	kept := w.byTaskKey[slot.Key].resultAttempt
 	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
 	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
-	if held := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && held != nil &&
-		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+	if held := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && held != nil && w.reviewAwaitsChecks(held) {
 		kept = held.ID
 	}
 	if err := w.releaseSlot(ctx, tx, slot, kept, releaseID); err != nil {
