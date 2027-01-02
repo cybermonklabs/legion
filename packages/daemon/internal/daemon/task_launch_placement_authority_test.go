@@ -99,7 +99,7 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(layout.Issue, "base.txt"), []byte(dirty), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	processes := nativeTaskPlacementTmux(t, st, r, layout, writer)
+	processes := nativeTaskPlacementTmux(t, st, r, layout, writer, "isolated-a")
 	stateDir := filepath.Join(layout.Root, "state")
 	composer, err := prompts.New(stateDir)
 	if err != nil {
@@ -214,22 +214,58 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 			t.Errorf("shared checkout changed %s: branch %q, base.txt %q (%v), want operator-branch at %s with %q", when, branch, data, err, sharedHead, dirty)
 		}
 	}
-	beforeAttach, err := os.Stat(progress)
-	if err != nil {
-		t.Fatal(err)
+	readAgain := func(key, when string) {
+		t.Helper()
+		loc := startedProcesses[key]
+		again := filepath.Join(layout.Root, string(loc.Claim)+".again")
+		if err := os.Remove(again); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(layout.Root, string(loc.Claim)+".reread"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "process "+key+" to read its checkout again", func() bool {
+			raw, _ = os.ReadFile(again)
+			return strings.Count(string(raw), "\n") == 4
+		})
+		parts := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		first := receipts[key]
+		cwd, cwdErr := os.Readlink(fmt.Sprintf("/proc/%d/cwd", workerPIDs[key]))
+		observed, probeErr := processes.Probe(ctx, loc)
+		if len(parts) != 4 || parts[0] != first.dir || parts[1] != first.head || [2]string{parts[2], parts[3]} != readMarkers[key] ||
+			cwdErr != nil || cwd != first.dir || probeErr != nil || observed.Kind != runtime.Alive || observed.Locator.Incarnation != loc.Incarnation {
+			t.Errorf("%s task %s reads %q from process %d in %q (%v), probe %s (%v), want its first checkout %+v with markers %q in the same process",
+				when, key, parts, workerPIDs[key], cwd, cwdErr, observed.Kind, probeErr, first, readMarkers[key])
+		}
 	}
-	attached := readStart("shared-check", claim.RoleTester, nil, "")
-	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the issue's implementer to go on writing across the shared attach", func() bool {
-		info, err := os.Stat(progress)
-		return err == nil && info.Size() > beforeAttach.Size()
-	})
-	sharedIntact("by the tester's attach")
 	for _, pair := range []struct{ key, revision string }{{"isolated-a", headA}, {"isolated-b", headB}} {
 		snapshot, slot := stage(pair.key, claim.RoleImplementer, &worktree, pair.revision)
 		prestaged[pair.key] = stagedTask{snapshot: snapshot, slot: slot}
 	}
 	a := readStart("isolated-a", claim.RoleImplementer, &worktree, headA)
 	b := readStart("isolated-b", claim.RoleImplementer, &worktree, headB)
+	progressA := filepath.Join(a.dir, "writer-progress")
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "task isolated-a to start writing in its own checkout before the shared attach", func() bool {
+		info, err := os.Stat(progressA)
+		return err == nil && info.Size() > 0
+	})
+	beforeAttach, err := os.Stat(progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeAttachA, err := os.Stat(progressA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := readStart("shared-check", claim.RoleTester, nil, "")
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the issue's implementer and task isolated-a to go on writing across the shared attach", func() bool {
+		info, err := os.Stat(progress)
+		infoA, errA := os.Stat(progressA)
+		return err == nil && errA == nil && info.Size() > beforeAttach.Size() && infoA.Size() > beforeAttachA.Size()
+	})
+	sharedIntact("by the tester's attach")
+	readAgain("isolated-a", "after the tester's attach")
 	if shared != (receipt{layout.Issue, sharedHead}) || attached != shared {
 		t.Errorf("shared processes started at %+v and %+v, want %s at %s", shared, attached, layout.Issue, sharedHead)
 	}
@@ -261,35 +297,14 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		name, _, _ := strings.Cut(line, " ")
 		startedClaims = append(startedClaims, name)
 	}
-	for _, key := range []string{writer, "shared-check", "isolated-a", "isolated-b"} {
+	for _, key := range []string{writer, "isolated-a", "isolated-b", "shared-check"} {
 		wantStarts = append(wantStarts, string(startedProcesses[key].Claim))
 	}
 	if !slices.Equal(startedClaims, wantStarts) || slices.Contains(startedClaims, string(unavailable)) {
 		t.Errorf("the process starts up to the failed checkout were %q, want only %q and none for %s", startedClaims, wantStarts, unavailable)
 	}
 	for _, key := range []string{writer, "isolated-a", "isolated-b"} {
-		loc := startedProcesses[key]
-		again := filepath.Join(layout.Root, string(loc.Claim)+".again")
-		if err := os.Remove(again); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(layout.Root, string(loc.Claim)+".reread"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		var raw []byte
-		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "process "+key+" to read its checkout again", func() bool {
-			raw, _ = os.ReadFile(again)
-			return strings.Count(string(raw), "\n") == 4
-		})
-		parts := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-		first := receipts[key]
-		cwd, cwdErr := os.Readlink(fmt.Sprintf("/proc/%d/cwd", workerPIDs[key]))
-		observed, probeErr := processes.Probe(ctx, loc)
-		if len(parts) != 4 || parts[0] != first.dir || parts[1] != first.head || [2]string{parts[2], parts[3]} != readMarkers[key] ||
-			cwdErr != nil || cwd != first.dir || probeErr != nil || observed.Kind != runtime.Alive || observed.Locator.Incarnation != loc.Incarnation {
-			t.Errorf("after the failed checkout task %s reads %q from process %d in %q (%v), probe %s (%v), want its first checkout %+v with markers %q in the same process",
-				key, parts, workerPIDs[key], cwd, cwdErr, observed.Kind, probeErr, first, readMarkers[key])
-		}
+		readAgain(key, "after the failed checkout")
 	}
 	t.Run("pod-placement", func(t *testing.T) {
 		pod := "pod"
@@ -537,15 +552,19 @@ func (a reconnectTaskAuthority) TaskLaunchEligible(_ context.Context, launch cla
 	return launch == a.held.TaskLaunch && session == a.held.Session && proof == a.held.TaskLaunchProof, nil
 }
 
-func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string) runtime.Runtime {
+func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writers ...string) runtime.Runtime {
 	t.Helper()
 	bin, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(writer))
-	if err != nil {
-		t.Fatal(err)
+	var writing []string
+	for _, writer := range writers {
+		token, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(writer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writing = append(writing, shellQuote(string(token)))
 	}
 	worker := filepath.Join(layout.Root, "placement-worker")
 	script := `#!/bin/sh
@@ -571,9 +590,7 @@ printf '%s\n%s\n' "$$" "$args" > "$root/$claim.proc"
 printf '%s %s\n' "$claim" "$$" >> "$root/starts"
 observe "$root/$claim.started"
 while :; do
-  if [ "$claim" = ` + shellQuote(string(token)) + ` ]; then
-    printf 'writing\n' >> writer-progress
-  fi
+  case "$claim" in ` + strings.Join(writing, "|") + `) printf 'writing\n' >> writer-progress ;; esac
   if [ -e "$root/$claim.reread" ]; then
     observe "$root/$claim.again.part" && mv "$root/$claim.again.part" "$root/$claim.again" && rm -f "$root/$claim.reread"
   fi
