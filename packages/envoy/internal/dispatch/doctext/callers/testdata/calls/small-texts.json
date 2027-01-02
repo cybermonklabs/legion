@@ -1,0 +1,40 @@
+{
+	"internal/dispatch/api/core/reply_blocks.go": {
+		"NamedBlock.SetQuote": [
+			"pmdoc.Parse"
+		]
+	},
+	"internal/dispatch/itemblocks/bounds.go": {
+		"checkDecisionBlocks": [
+			"pmdoc.Parse"
+		],
+		"decisionCard": [
+			"pmdoc.FindDecisionCard"
+		]
+	},
+	"internal/dispatch/itemblocks/split.go": {
+		"split": [
+			"pmdoc.ParseWithSourceStarts"
+		]
+	},
+	"internal/dispatch/refs/question_blocks_cache.go": {
+		"QuestionBlocksCache.versionBlocks": [
+			"pmdoc.QuestionBlocks"
+		]
+	},
+	"internal/dispatch/refs/question_map.go": {
+		"documentQuestionsStatement": [
+			"pmdoc.QuestionBlocks"
+		]
+	},
+	"internal/dispatch/refs/resolver.go": {
+		"DocumentIndexed": [
+			"pmdoc.AnswerAttributeSpans"
+		]
+	},
+	"internal/dispatch/refs/scope_questions.go": {
+		"noteDifferencesBetween": [
+			"pmdoc.QuestionBlocks"
+		]
+	}
+}

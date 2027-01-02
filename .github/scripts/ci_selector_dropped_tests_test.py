@@ -103,6 +103,7 @@ class DroppedRequiredTest(RequiredFixture):
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'
         readers = {
+            envoy + '/internal/dispatch/doctext/callers': 'callers_test',
             envoy + '/internal/dispatch/pgchannels': 'pgchannels_test',
             envoy + '/internal/lastseqfault/window/faultcases': 'faultcases_test',
             envoy + '/internal/orbitimports': 'orbitimports_test',
@@ -117,7 +118,7 @@ class DroppedRequiredTest(RequiredFixture):
             f'{processes}/deregistration_testhooks.go': checks,
             f'{processes}/deregistration_test.go': checks,
             f'{envoy}/cmd/listener/main.go': checks,
-            f'{store}/migrations/0002_second.up.sql': checks[:1],
+            f'{store}/migrations/0002_second.up.sql': checks[1:2],
             f'{store}/testdata/older_migrations.txt': [],
         }
         for package in rules:

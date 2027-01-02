@@ -1,0 +1,215 @@
+{
+	"internal/dispatch/docs/accept.go": {
+		"acceptRefusal": [
+			"pmdoc.DeleteBlock",
+			"pmdoc.RewritesBlock"
+		],
+		"acceptedSuggestionTree": [
+			"pmdoc.AddMarks",
+			"pmdoc.AddSpanMarks",
+			"pmdoc.AnchorsOnTextOf",
+			"pmdoc.MarksCovering",
+			"pmdoc.NewWriteBudget",
+			"pmdoc.ValidDocument.SpliceCut",
+			"pmdoc.WithoutLinkDefinitions",
+			"pmdoc.WithoutWholeLinkWrittenAsItsText"
+		],
+		"blockReadBacks.edited": [
+			"pmdoc.TablePairs"
+		],
+		"blockReadBacks.of": [
+			"pmdoc.ReadBackBlock"
+		],
+		"blockReadBacks.ofPair": [
+			"pmdoc.ReadBackBlockPair"
+		],
+		"matchedBlocks": [
+			"pmdoc.ValidDocument.BlockIndexes"
+		],
+		"padCutTables": [
+			"pmdoc.PadTables"
+		],
+		"refuseCutLink": [
+			"pmdoc.TextblockAt.CutLinkWrittenAsItsText"
+		],
+		"refuseMisreadAccept": [
+			"pmdoc.NewMisread"
+		],
+		"settleAccepted": [
+			"pmdoc.AgreeWithReadBack"
+		]
+	},
+	"internal/dispatch/docs/batch_tree.go": {
+		"batchTree.inlineFootnoteLabels": [
+			"pmdoc.ValidDocument.MarksCovering",
+			"pmdoc.ValidDocument.WithoutWholeLinkWrittenAsItsText",
+			"pmdoc.WithoutQuotedMarkup"
+		],
+		"batchTree.refuseMisreadWrite": [
+			"pmdoc.RefuseMisreadWrite"
+		],
+		"runBatch": [
+			"pmdoc.DefinedFootnoteLabels",
+			"pmdoc.ReadBacksOf"
+		],
+		"runBatchWithFootnotes": [
+			"pmdoc.NewWriteBudget",
+			"pmdoc.RefuseMisreadWrite",
+			"pmdoc.WriteBudget.ReadLinkDefinition"
+		],
+		"settleBatchTree": [
+			"pmdoc.SettleDerived"
+		]
+	},
+	"internal/dispatch/docs/edit_batches.go": {
+		"batchWrite.judgeStored": [
+			"pmdoc.RefuseMisreadStored",
+			"pmdoc.TextReading.Known"
+		],
+		"batchWrite.measure": [
+			"pmdoc.MeasureRendering",
+			"pmdoc.TextReading.Known",
+			"pmdoc.TextReading.Size"
+		]
+	},
+	"internal/dispatch/docs/edit_preconditions.go": {
+		"anchoredPreconditionBlocks": [
+			"pmdoc.ValidDocument.BlockRemoval"
+		],
+		"deletePreconditionBlocks": [
+			"pmdoc.ValidDocument.BlockRemoval",
+			"pmdoc.ValidDocument.TextblockRemoval"
+		],
+		"rewrittenTypedBlock": [
+			"pmdoc.RewritesBlock"
+		]
+	},
+	"internal/dispatch/docs/edit_previews.go": {
+		"Service.previewEdit": [
+			"docs.renderTree"
+		],
+		"Service.previewSuggestion": [
+			"docs.renderTree"
+		]
+	},
+	"internal/dispatch/docs/edit_refusals.go": {
+		"invalidTableIndex": [
+			"pmdoc.TableIndexErrorFor"
+		]
+	},
+	"internal/dispatch/docs/edits.go": {
+		"applyDelete": [
+			"pmdoc.ValidDocument.DeleteTextblock",
+			"pmdoc.ValidDocument.Splice"
+		],
+		"applyOperation": [
+			"pmdoc.LineFeedAttrs",
+			"pmdoc.ListContent",
+			"pmdoc.RetypeBlock",
+			"pmdoc.ValidDocument.BlockBoundary",
+			"pmdoc.ValidDocument.DeleteTableColumn",
+			"pmdoc.ValidDocument.DeleteTableRow",
+			"pmdoc.ValidDocument.InsertTableRows",
+			"pmdoc.ValidDocument.ListBoundary",
+			"pmdoc.ValidDocument.MoveBlock"
+		],
+		"applyReplace": [
+			"pmdoc.ValidDocument.MarksCovering",
+			"pmdoc.ValidDocument.Splice"
+		],
+		"batchTree.writeInsert": [
+			"pmdoc.AgreeWithReadBack",
+			"pmdoc.ValidDocument.BlockIndexes"
+		],
+		"blockReplacement": [
+			"pmdoc.RewritesBlock",
+			"pmdoc.ValidDocument.Splice"
+		],
+		"blockReplacementRemoves": [
+			"pmdoc.TextblockAt.SpaceBeside"
+		],
+		"crossedSpan": [
+			"pmdoc.TextblockAt.CrossedSpan"
+		],
+		"deleteHeldBlock": [
+			"pmdoc.ValidDocument.DeleteBlockKeeping"
+		],
+		"describeQuoteError": [
+			"pmdoc.UnbalancedInlineMark"
+		],
+		"inlineReplacement": [
+			"pmdoc.ParseInlineReferring"
+		],
+		"insertInto": [
+			"pmdoc.ValidDocument.InsertInto"
+		],
+		"insertTarget": [
+			"pmdoc.ValidDocument.FindHeading"
+		],
+		"landInsert": [
+			"pmdoc.ValidDocument.InsertAt",
+			"pmdoc.ValidDocument.Splice"
+		],
+		"markBlockReplacement": [
+			"pmdoc.AddMarks"
+		],
+		"markInlineReplacement": [
+			"pmdoc.AddMarks",
+			"pmdoc.AddSpanMarks",
+			"pmdoc.ValidDocument.MarksCovering",
+			"pmdoc.ValidDocument.WithoutWholeLinkWrittenAsItsText",
+			"pmdoc.WithoutQuotedMarkup"
+		],
+		"readReplacementWith": [
+			"pmdoc.NewWriteBudget",
+			"pmdoc.ParseFragmentReadingDefinitions",
+			"pmdoc.ValidDocument.TaskItemAt",
+			"pmdoc.WithoutLinkDefinitions"
+		],
+		"refuseCodePipeInTableCell": [
+			"pmdoc.TableCodePipes"
+		],
+		"refuseCrossing": [
+			"pmdoc.TextblockAt.AnotherLink",
+			"pmdoc.TextblockAt.CutLinksWrittenAsItsText",
+			"pmdoc.TextblockAt.FindOver",
+			"pmdoc.TextblockAt.KeptOnSpace",
+			"pmdoc.TextblockAt.TextOver"
+		],
+		"renderedInlineText": [
+			"pmdoc.NewWriteBudget",
+			"pmdoc.ParseInline"
+		],
+		"replacementMarkdown": [
+			"pmdoc.HeadingMarker",
+			"pmdoc.ValidDocument.MarkerAt",
+			"pmdoc.ValidDocument.TaskItemAt"
+		],
+		"setHeadingLevel": [
+			"pmdoc.ValidDocument.SetHeadingLevel"
+		],
+		"setTaskChecked": [
+			"pmdoc.ValidDocument.SetTaskChecked"
+		],
+		"writtenOver": [
+			"pmdoc.BlocksOver",
+			"pmdoc.NewWriteBudget",
+			"pmdoc.TextblockAt.WrittenBy"
+		]
+	},
+	"internal/dispatch/docs/reject.go": {
+		"rejectedInsert": [
+			"pmdoc.NewWriteBudget",
+			"pmdoc.Render",
+			"pmdoc.ValidDocument.SpliceCut"
+		]
+	},
+	"internal/dispatch/docs/tree.go": {
+		"parseFragmentInputReferring": [
+			"pmdoc.ParseFragmentReferring"
+		],
+		"parseFragmentIntoInputReferring": [
+			"pmdoc.ParseFragmentIntoReferring"
+		]
+	}
+}
