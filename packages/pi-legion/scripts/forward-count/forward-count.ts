@@ -1477,12 +1477,12 @@ async function issueEvents(dispatch: DispatchReader, issue: string): Promise<Eve
   const events: EventRead[] = [];
   const limit = 200;
   for (let after = 0; ; ) {
-    const page = await dispatch.get<EventRead[]>(
-      `/api/v1/issues/${issue}/events?after=${after}&limit=${limit}`
+    const { items } = await dispatch.get<{ items: EventRead[] }>(
+      `/api/v2/issues/${issue}/events?after=${after}&limit=${limit}`
     );
-    events.push(...page);
-    if (page.length < limit) return events;
-    after = page[page.length - 1]?.seq ?? after + limit;
+    events.push(...items);
+    if (items.length < limit) return events;
+    after = items[items.length - 1]?.seq ?? after + limit;
   }
 }
 

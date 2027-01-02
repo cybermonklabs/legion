@@ -441,10 +441,18 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
         const document = docs.answer(path);
         if (document !== undefined) return document;
         const url = new URL(path, "https://dispatch.example");
-        if (url.pathname === "/api/v1/events/log") {
+        if (url.pathname === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           const limit = Number(url.searchParams.get("limit"));
-          return { status: 200, body: events.filter((e) => e.id > after).slice(0, limit) };
+          if (after > (events.at(-1)?.id ?? 0)) {
+            return { status: 400, body: { error: "POSITION_INVALID: after is above the last id" } };
+          }
+          const listed =
+            url.searchParams.get("sort") === "-id"
+              ? events.toReversed()
+              : events.filter((e) => e.id > after);
+          const items = listed.slice(0, limit);
+          return { status: 200, body: { items, total: null, limit, offset: 0 } };
         }
         if (url.pathname === "/api/v1/asks/open") {
           return {

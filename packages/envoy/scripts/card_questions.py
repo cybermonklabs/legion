@@ -131,7 +131,7 @@ def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
     if project:
         query["project"] = project
-    return "/api/v1/search/results?" + urllib.parse.urlencode(query)
+    return "/api/v2/search-results?" + urllib.parse.urlencode(query)
 
 
 def where_items(where):
@@ -170,7 +170,7 @@ def read_corpus(args):
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
                 reads.append({"read_at": read_at, "answer": answer})
-                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("results", [])]
+                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
                 if item[2]:
@@ -224,7 +224,7 @@ def meaning_control(reader, args):
         answer, error = reader.get(search_path(args.meaning_query, args.meaning_project, keywords_only))
         if answer is None:
             return {"passed": False, "why": "its search failed: %s" % error}
-        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("results", [])]
+        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("items", [])]
     control = {"query": args.meaning_query, "project": args.meaning_project, "hit": args.meaning_hit,
                "read_at": now(), "found_with_meaning": found[False], "found_by_keywords": found[True]}
     control["passed"] = found[False] and not found[True]
@@ -674,7 +674,7 @@ def run_line(args, question, attempt):
         read = frozen["reads"][served - 1]
         line.update({"seed_read": served, "seed_read_at": read.get("read_at"), "seed_took_ms": read["answer"].get("took_ms"),
                      "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")}
-                                   for hit in read["answer"].get("results", [])]})
+                                   for hit in read["answer"].get("items", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")

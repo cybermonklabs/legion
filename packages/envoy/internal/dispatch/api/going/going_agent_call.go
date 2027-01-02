@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"math"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -227,7 +228,7 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	switch tool {
 	case agentwire.ReadRoster:
 	case "dispatch_limits":
-		return limitsOfSchema(a.serveRead(ctx, caller, path))
+		return limitsOfSchema(a.serveReadWithin(ctx, caller, path, math.MaxInt))
 	default:
 		return a.serveRead(ctx, caller, path), nil
 	}
@@ -332,12 +333,16 @@ func withGoingCaller(ctx context.Context, caller core.ResolvedCaller) context.Co
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
+	return a.serveReadWithin(ctx, caller, path, agentwire.CallBodyLimit)
+}
+
+func (a *AgentListener) serveReadWithin(ctx context.Context, caller core.ResolvedCaller, path string, limit int) agentwire.CallAnswer {
 	ctx = withGoingCaller(core.WithoutAuthTime(ctx), caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.S.Deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
-	out := &goingAgentResponse{header: make(http.Header)}
+	out := &goingAgentResponse{header: make(http.Header), limit: limit}
 	a.S.AgentReads.ServeHTTP(out, req)
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
@@ -345,6 +350,7 @@ func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCalle
 
 type goingAgentResponse struct {
 	header http.Header
+	limit  int
 	body   bytes.Buffer
 	status int
 	cut    bool
@@ -362,7 +368,7 @@ func (w *goingAgentResponse) WriteHeader(status int) {
 }
 func (w *goingAgentResponse) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	room := agentwire.CallBodyLimit - w.body.Len()
+	room := w.limit - w.body.Len()
 	if len(p) > room {
 		w.cut = true
 	}

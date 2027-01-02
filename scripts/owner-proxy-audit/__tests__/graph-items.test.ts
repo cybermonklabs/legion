@@ -52,7 +52,7 @@ test("check-shadow with no entries is unknown, never pass", async () => {
 
 test.each([
   ["commits", { commits: [] }, "no commit of acme/graph from"],
-  ["Dispatch events", { events: [] }, "/api/v1/events/log holds no event from"],
+  ["Dispatch events", { events: [] }, "/api/v2/events holds no event from"],
 ])("check-shadow that read no %s is unknown, never pass", async (_, over, words) => {
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { ...over, records: SHADOW });
   expect(r.output).toContain(`UNKNOWN: ${words}`);
