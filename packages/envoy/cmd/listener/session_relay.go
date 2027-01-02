@@ -3085,7 +3085,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 	}
 	run.requeueRepeats = 0
-	notice, front := m.startNotice(run, start)
+	_, front := m.startNotice(run, start)
+	var notice *expiryNotice
 	gap := notice != nil
 	owesFront := func() bool { return m.frontGap(sessionID, streamID, front.position, front.first, nil) }
 	if clamped := run.clamped; clamped != nil {
