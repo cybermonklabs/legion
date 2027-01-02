@@ -36,18 +36,22 @@ export GIT_CEILING_DIRECTORIES=$scratch_root
 # in_scope PATCH LOG checks each hunk of PATCH against the tree in $scratch, given LOG, the output of
 # `git apply --check -v` there. Each section of PATCH must edit a different file, the one git checked
 # for it, and PATCH may hold nothing else but git headers and `#` comments before its first section,
-# so a binary section or a second section for one file is refused. Each file it reads must keep the
-# layout the model files use: every module starts with `module NAME {` and ends with `}` alone, both
-# at column 0, with no block comment, no string that continues on a later line, no carriage return
-# before the end of a line and no code between modules, so the module of each line is exact. git
+# so a binary section or a second section for one file is refused. A no-newline marker must end its
+# side of the last hunk of its section, since git joins the marked line to the next line of that side.
+# Each file it reads must keep the layout the model files use: every module starts with
+# `module NAME {` and ends with `}` alone, both at column 0, with no block comment, no string that
+# continues on a later line, no carriage return before the end of a line and no code between modules,
+# so the module of each line is exact. git
 # matches text exactly: it ignores no whitespace and fixes none. A hunk must match exactly one
 # place, the place git applied it. All its edits must lie in one module, the one its header names if
 # it has a header. A hunk in a file of several modules, or one that git moved off its stated line,
 # must have a header. git takes a hunk's stated line whenever the hunk matches there, so a hunk whose
 # text repeats elsewhere can land in the wrong module with no offset at all. No added or removed line
-# may start or end a module, so no control can move a fault's edit into another module.
+# may start or end a module, so no control can move a fault's edit into another module. Last, it
+# compares each file before and after git applied PATCH to a copy of it (see applied), so a way of
+# writing a patch that this reading of the patch misses still cannot change a second module.
 in_scope() {
-  LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
+  LC_ALL=C awk -v root="$scratch" -v post="$scratch_root/outcome" -v name="${1##*/}" '
     function refuse(why) {
       printf "proof-controls: %s %s\n", name, why > "/dev/stderr"
       bad = 1
@@ -62,20 +66,28 @@ in_scope() {
       return c
     }
     function layout(file, n, why) {
+      if (substr(file, 1, 1) == "@") {
+        file = "the patched " substr(file, 2)
+      }
       refuse(sprintf("cannot place edits in %s: line %d %s (every module must start with `module NAME {` and end with `}` alone, both at column 0, with no block comments, no string that continues on a later line, no carriage return before the end of a line and no code between modules)", file, n, why))
     }
     # load reads file and checks its layout, so that the module of each line is exact: mod_of[file, n] is
     # the module that holds line n, and gap_of[file, n] the module that holds a line added after it.
-    function load(file,   line, n, got, c, open, bare) {
+    # A file named "@" path is path after the patch, in post. part[file, i, j] is line j of the ith
+    # module, and part[file, 0, j] line j of the text outside every module.
+    function load(file,   line, n, got, c, open, bare, path, at) {
       if (file in loaded) {
         return
       }
       loaded[file] = 1
+      path = substr(file, 1, 1) == "@" ? post "/" substr(file, 2) : root "/" file
       open = ""
       gap_of[file, 0] = ""
-      while ((got = (getline line < (root "/" file))) > 0) {
+      while ((got = (getline line < path)) > 0) {
         text[file, ++n] = line
-        where[file, line] = where[file, line] " " n
+        if (substr(file, 1, 1) != "@") {
+          where[file, line] = where[file, line] " " n
+        }
         c = code_of(line)
         bare = line
         sub(/\r$/, "", bare)
@@ -95,6 +107,7 @@ in_scope() {
           open = c
           sub(/[ \t\r]+$/, "", open)
           modules[file]++
+          named[file, modules[file]] = open
           mod_of[file, n] = open
           gap_of[file, n] = open
         } else if (c ~ /(^|[^A-Za-z0-9_])module([ \t\r]|$)/) {
@@ -107,7 +120,9 @@ in_scope() {
           }
           mod_of[file, n] = open
           gap_of[file, n] = ""
+          part[file, modules[file], ++parts[file, modules[file]]] = line
           open = ""
+          continue
         } else {
           if (open == "" && c ~ /[^ \t\r]/) {
             layout(file, n, "holds code outside every module")
@@ -115,9 +130,11 @@ in_scope() {
           mod_of[file, n] = open
           gap_of[file, n] = open
         }
+        at = open == "" ? 0 : modules[file]
+        part[file, at, ++parts[file, at]] = line
       }
       size[file] = n
-      close(root "/" file)
+      close(path)
       if (got < 0) {
         refuse("names " file ", which this check cannot read")
       } else if (open != "") {
@@ -133,6 +150,56 @@ in_scope() {
       }
       return gap_of[file, at + edit[k, e] - 1]
     }
+    # compare reads file before and after git applied section s to a copy of it. The file must hold the
+    # same modules in the same order and keep its layout, the text outside every module must not change,
+    # and exactly one module must change: the one each header of the section names.
+    # 1 when part i of files a and b holds the same lines.
+    function same(a, b, i,   j) {
+      if (parts[a, i] != parts[b, i]) {
+        return 0
+      }
+      for (j = 1; j <= parts[a, i]; j++) {
+        if (part[a, i, j] != part[b, i, j]) {
+          return 0
+        }
+      }
+      return 1
+    }
+    function compare(s, file,   after, i, changed, which, h, k) {
+      after = "@" file
+      load(file)
+      load(after)
+      if (modules[file] != modules[after]) {
+        refuse(sprintf("changes %s from %d modules to %d", file, modules[file], modules[after]))
+        return
+      }
+      for (i = 1; i <= modules[file]; i++) {
+        if (named[file, i] != named[after, i]) {
+          refuse(sprintf("changes module %d of %s from `%s` to `%s`", i, file, named[file, i], named[after, i]))
+          return
+        }
+      }
+      if (!same(file, after, 0)) {
+        refuse(sprintf("changes text of %s outside every module", file))
+      }
+      changed = 0
+      for (i = 1; i <= modules[file]; i++) {
+        if (!same(file, after, i)) {
+          changed++
+          which = named[file, i]
+        }
+      }
+      if (changed != 1) {
+        refuse(sprintf("changes %d modules of %s; a patch must change exactly one module of each file", changed, file))
+        return
+      }
+      for (h = 1; h <= hunks[s]; h++) {
+        k = s SUBSEP h
+        if (header[k] != "" && header[k] != which) {
+          refuse(sprintf("changes `%s` in %s, but hunk #%d names `%s`", which, file, h, header[k]))
+        }
+      }
+    }
     # 1 when the pre-change lines of hunk k are the lines of file from line at on.
     function matches_at(file, k, at, n,   j) {
       if (at < 1 || at + n - 1 > size[file]) {
@@ -145,14 +212,34 @@ in_scope() {
       }
       return 1
     }
+    # marker takes a `\ No newline at end of file` line, which ends the side of the line before it:
+    # git joins that line to the next line of the same side, so no such line may follow.
+    function marker() {
+      if (lastc == "") {
+        refuse(sprintf("hunk #%d of %s has a no-newline marker that follows no line", hunks[sections], from_file))
+      }
+      if (lastc != "+") {
+        closed_old = 1
+      }
+      if (lastc != "-") {
+        closed_new = 1
+      }
+      marked = 1
+      lastc = ""
+    }
     FNR == NR {
       if (old > 0 || new > 0) {
         c = substr($0, 1, 1)
         if (c == "\\") {
+          marker()
           next
         }
         if (c != " " && c != "-" && c != "+" && c != "") {
           refuse("has a hunk line this check cannot read: " $0)
+        }
+        lastc = c == "" ? " " : c
+        if ((lastc != "+" && closed_old) || (lastc != "-" && closed_new)) {
+          refuse(sprintf("hunk #%d of %s goes on after its no-newline marker, which joins lines: %s", hunks[sections], from_file, $0))
         }
         if (c != "-") {
           new--
@@ -194,16 +281,25 @@ in_scope() {
           refuse("creates or deletes a file: " (from_file == "/dev/null" ? to_file : from_file))
         } else if (from_file != to_file) {
           refuse("names two files in one section: " from_file " and " to_file)
+        } else if (to_file !~ /^[A-Za-z0-9_.\/-]+$/ || to_file ~ /(^|\/)\.\.?(\/|$)/ || to_file ~ /^\//) {
+          refuse("names a path this check does not read: " to_file)
         } else if (to_file in sectioned) {
           refuse("has two sections for " to_file ", and git checks the second against the result of the first")
         }
         sectioned[to_file] = 1
+        marked = 0
         path[sections] = from_file == "/dev/null" || to_file == "/dev/null" ? "" : from_file
         hunks[sections] = 0
       } else if (match($0, /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/)) {
         split(substr($0, 4, RLENGTH - 6), ranges, " ")
         o = split(substr(ranges[1], 2), from, ",")
         w = split(substr(ranges[2], 2), to, ",")
+        if (marked) {
+          refuse(sprintf("has a hunk after the no-newline marker of hunk #%d of %s", hunks[sections], from_file))
+        }
+        closed_old = 0
+        closed_new = 0
+        lastc = ""
         hunks[sections]++
         k = sections SUBSEP hunks[sections]
         old = o > 1 ? from[2] + 0 : 1
@@ -215,8 +311,10 @@ in_scope() {
         sub(/[ \t\r]+$/, "", header[k])
         line = 0
         total++
-      } else if ($0 ~ /^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+)/ || (total > 0 && $0 == "\\ No newline at end of file")) {
-        # git headers between sections, and the marker after a hunk whose last line has no newline.
+      } else if ($0 ~ /^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+)/) {
+        # git headers between sections.
+      } else if (substr($0, 1, 1) == "\\" && total > 0) {
+        marker()
       } else if (froms > 0 || ($0 !~ /^#/ && $0 != "")) {
         # Only a `#` comment or a blank line may come before the first section.
         refuse("has a line outside its hunks that this check cannot read: " $0)
@@ -290,6 +388,9 @@ in_scope() {
           }
           checked++
         }
+        if (file != "") {
+          compare(s, file)
+        }
       }
       if (checked != total - skipped) {
         refuse(sprintf("checked %d of its %d hunks", checked, total - skipped))
@@ -301,6 +402,28 @@ in_scope() {
 check() {
   git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply --check -v -- "$repo/$1" 2>&1
 }
+# applied PATCH LOG copies each file git checked, as LOG names them, from $scratch into
+# $scratch_root/outcome and applies PATCH there, so that in_scope can compare each file before and
+# after the patch, whatever git did.
+applied() {
+  local out=$scratch_root/outcome line file
+  while IFS= read -r line; do
+    [[ $line =~ ^Checking\ patch\ (.*)\.\.\.$ ]] || continue
+    file=${BASH_REMATCH[1]}
+    [[ $file =~ ^[A-Za-z0-9_./-]+/[A-Za-z0-9_.-]+$ && $file != /* && ! $file =~ (^|/)\.\.?(/|$) ]] || return 1
+    [[ -d $out/${file%/*} ]] || mkdir -p -- "$out/${file%/*}"
+    cp -- "$scratch/$file" "$out/$file" || return 1
+  done <<<"$2"
+  git -C "$out" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$1" >/dev/null 2>&1
+}
+# placed PATCH LOG runs both checks.
+placed() {
+  if ! applied "$1" "$2"; then
+    printf 'proof-controls: %s does not apply to a copy of the files git checked\n' "${1##*/}" >&2
+    return 1
+  fi
+  in_scope "$1" "$2"
+}
 # Every fault must also pass these checks on the unpatched model.
 scratch=$scratch_root/unpatched
 mkdir -p -- "$scratch/$model"
@@ -310,7 +433,7 @@ for fault in "${faults[@]}"; do
     printf 'proof-controls: registered fault %s does not apply to the unpatched model\n' "$fault" >&2
     exit 1
   fi
-  in_scope "$fault" "$log" || exit 1
+  placed "$fault" "$log" || exit 1
 done
 for patch in "${patches[@]}"; do
   name=${patch##*/}
@@ -321,14 +444,14 @@ for patch in "${patches[@]}"; do
     printf 'proof-controls: %s does not apply\n' "$name" >&2
     exit 1
   fi
-  in_scope "$patch" "$log" || exit 1
+  placed "$patch" "$log" || exit 1
   git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$patch"
   for fault in "${faults[@]}"; do
     if ! log=$(check "$fault"); then
       printf 'proof-controls: %s invalidates registered fault %s\n' "$name" "$fault" >&2
       exit 1
     fi
-    in_scope "$fault" "$log" || exit 1
+    placed "$fault" "$log" || exit 1
   done
   printf 'proof-controls: %s applies and keeps all %s registered fault patches, each at one place and in its own module\n' "$name" "${#faults[@]}"
 done
