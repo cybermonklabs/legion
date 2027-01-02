@@ -154,13 +154,6 @@ filegroup(
 
 # keep
 filegroup(
-    name = "reads_contracts",
-    srcs = ["testdata/deliveries-read-as-before.json"],
-    visibility = ["//packages/contracts:__pkg__"],
-)
-
-# keep
-filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/envoy-client:__pkg__"],

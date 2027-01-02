@@ -794,7 +794,10 @@ function timeTried(ms: number): string {
 
 export const CAUSE_SESSION_PATTERN = "\\b(no|no live|no running|the|This) session\\b";
 
-const CAUSE_SESSIONS = new RegExp(CAUSE_SESSION_PATTERN, "g");
+const CAUSE_SESSIONS = new RegExp(
+  `${CAUSE_SESSION_PATTERN}(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w)`,
+  "g"
+);
 
 const MODE_REFUSAL = /^session (?=\S+ .*does not advertise )/s;
 

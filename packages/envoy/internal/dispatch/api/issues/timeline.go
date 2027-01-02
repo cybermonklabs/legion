@@ -44,7 +44,7 @@ type issueTimeline struct {
 	Outputs                    []timelineOutput              `json:"outputs" nullable:"false"`
 	FoldedAgentSpans           []timelineAgentSpan           `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
 	OmittedAgentSpans          int                           `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, one for each run of those children past its child's newest 200, and one for each of their runs that has a result and no end, whose time is not known."`
-	OutsideWrites              []timelineOutsideWrites       `json:"outside_writes" nullable:"true" required:"true" description:"When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. A session is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the session: for another reader, a session that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read."`
+	OutsideWrites              []timelineOutsideWrites       `json:"outside_writes" nullable:"true" required:"true" description:"When agents that Legion did not launch wrote to Dispatch on the issue or its documents: one span per agent while its writes come less than 2 hours apart. An agent is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the agent: for another reader, an agent that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read."`
 	OmittedOutsideWrites       *int                          `json:"omitted_outside_writes" required:"true" description:"The older spans that the limit of outside_writes left out; null where outside_writes is null."`
 	FoldedOutsideWrites        []timelineFoldedOutsideWrites `json:"folded_outside_writes" nullable:"true" required:"true" description:"The spans of outside writes of the children that are not started, done or closed, joined as outside_writes joins them. At most 2000, the newest by from, in from order. null where the writes were not read."`
 	OmittedFoldedOutsideWrites *int                          `json:"omitted_folded_outside_writes" required:"true" description:"The older spans that the limit of folded_outside_writes left out; null where folded_outside_writes is null."`
@@ -71,16 +71,16 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"omitted_folded_agent_spans also counts one for each such run of a child whose runs come as folded_agent_spans. "+
 	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
-	"outside_writes tells when sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
-	"session's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
+	"outside_writes tells when agents that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
+	"agent's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
 	"span tells that the agent wrote, not how long it worked. The events that one request appends share its time and count "+
 	"as one write. No span comes from a write of a person or any other actor that "+
-	"is not a session, of Legion's daemon, or of a session that ran a run in this answer, holds a role of one of its issues or "+
+	"is not an agent, of Legion's daemon, or of an agent that ran a run in this answer, holds a role of one of its issues or "+
 	"has a title in Legion's form, nor from an event that Dispatch adds for a write after it or on another issue (an anchor "+
 	"refresh, a check of an ask block, a child's change told on its parent, a stop told on a descendant, a deploy told on its "+
 	"issues), a delivery receipt, a record that Legion writes of its own work, an event that the issue's event log hides "+
-	"from this reader, or an event whose actor that log shows this reader as Dispatch. A span carries its session's title only where the reader "+
-	"sees the session, and only there is a session left out by the form of its title: for another reader such a session has "+
+	"from this reader, or an event whose actor that log shows this reader as Dispatch. A span carries its agent's title only where the reader "+
+	"sees the agent, and only there is an agent left out by the form of its title: for another reader such an agent has "+
 	"spans with a null title. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
 	"counting the older ones left out, and the other children's come only as folded_outside_writes, at most %[9]d, with "+
 	"omitted_folded_outside_writes counting the older ones left out. "+

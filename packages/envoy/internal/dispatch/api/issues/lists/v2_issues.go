@@ -193,9 +193,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"check_in=<session id> keeps the issues whose check-in that is not removed names that session, paused "+
 	"check-ins and those of closed issues too, with the other filters; a value that is no session id Envoy "+
 	"routes is 400 INVALID_INPUT, and check_in beside changed_after is 400 INVALID_QUERY: when an issue's check-in goes to "+
-	"another session, the issue leaves the filter and such a list never says so, and a reminder moves "+
+	"another agent, the issue leaves the filter and such a list never says so, and a reminder moves "+
 	"next_due_at without an event of the issue. The filter is read before the page, so a row can have check_in "+
-	"null, or one that names another session, by the time the page is read: skip such a row. include=check_in "+
+	"null, or one that names another agent, by the time the page is read: skip such a row. include=check_in "+
 	"adds to each row "+apiissues.CheckInMemberText+"; the check-ins of a page are read together, in the page's snapshot. "+
 	"Beside changed_after, include=check_in lists an issue again only for an event of the issue, and a reminder "+
 	"appends none, so next_due_at and mark can be old there. "+

@@ -70,7 +70,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
-	"ahead of the server, read_replies marks the agent's own replies read by id, and pinned pins the session to the " +
+	"ahead of the server, read_replies marks the agent's own replies read by id, and pinned pins the agent to the " +
 	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +

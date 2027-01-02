@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"), sessionAnswersAtACut("from")),
-		Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: " +
+		Description: "What people wrote that Dispatch addressed to one agent, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +
 			"edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, " +

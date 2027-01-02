@@ -85,7 +85,6 @@ bun_test(
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/envoy/internal/contracts:reads_contracts",
-        "//packages/envoy/internal/dispatch/api:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
