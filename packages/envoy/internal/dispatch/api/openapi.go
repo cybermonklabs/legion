@@ -1314,12 +1314,12 @@ func itemUnionTypes() []reflect.Type {
 }
 
 func answerSetOf(shape core.RouteShape) routing.AnswerSet {
-	return routing.AnswerSet{
-		Status: shape.Status, Response: shape.Response, Headers: shape.Headers, Nullable: shape.Nullable,
+	return routing.AnswerSet{Status: shape.Status, Response: shape.Response, AnswerForm: routing.AnswerForm{
+		Headers: shape.Headers, Nullable: shape.Nullable,
 		Advice: shape.Advice, OtherAdvice: shape.OtherAdvice, Also: shape.Also, Refusals: shape.Refusals,
 		Opaque: shape.Opaque, OpaqueContentTypes: shape.OpaqueContentTypes,
 		NoETag: shape.NoETag, TaggedAtV1: shape.TaggedAtV1,
-	}
+	}}
 }
 
 func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntry {
