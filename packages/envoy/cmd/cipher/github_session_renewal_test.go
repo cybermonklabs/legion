@@ -33,11 +33,10 @@ import (
 // TestGitHubSessionRenewsOnUse runs `agent-secrets github-session` against a real broker whose
 // grant values releases end each grant a few seconds after the release. The session renews its
 // grant for a request alone: a successor for a request after the grant's half-life, a fresh grant
-// for a request after the grant ended, and nothing for a session no request reaches. A request
-// the broker refuses under a revoked grant stops the session at once. A successor the broker
-// refuses for a grant it no longer holds stops the session when the try began more than
-// githubSessionTry before the grant's end, and leaves the grant serving until its end when the try
-// began later.
+// for a request after the grant ended, and nothing for a session no request reaches. A successor
+// the broker refuses for a grant it no longer holds stops the session when the try began more
+// than githubSessionTry before the grant's end, and leaves the grant serving until its end when
+// the try began later.
 func TestGitHubSessionRenewsOnUse(t *testing.T) {
 	t.Parallel()
 	t.Run("a request after the half-life asks a successor and is served at once", func(t *testing.T) {
@@ -130,7 +129,7 @@ func TestGitHubSessionRenewsOnUse(t *testing.T) {
 		}
 		session.stopAndWait(t)
 	})
-	t.Run("a grant revoked before its half-life stops the session at the first refused request", func(t *testing.T) {
+	t.Run("a grant revoked before its half-life stops the session before its end", func(t *testing.T) {
 		t.Parallel()
 		stand, ledger, session := startGitHubSessionLedger(t, 46*time.Second, nil)
 		first := ledger.released(0)
@@ -144,16 +143,26 @@ func TestGitHubSessionRenewsOnUse(t *testing.T) {
 		if status, err := session.read(t.Context(), false); status != http.StatusBadGateway || err != nil || len(githubSessionReads(stand.upstream)) != 1 {
 			t.Fatalf("revoked read: status=%d, error=%v; want 502 and no added stand request", status, err)
 		}
+		sleepUntil(first.beforeHalfLife())
+		if !session.running() {
+			t.Fatalf("the session exited %d before its grant's half-life", session.exitCode)
+		}
+		sleepUntil(first.asked.Add(first.expires.Sub(first.asked)/2 + time.Second))
+		if session.running() {
+			live, cancel := context.WithDeadline(t.Context(), first.expires)
+			_, _ = session.read(live, false)
+			cancel()
+		}
 		select {
 		case <-session.done:
-		case <-time.After(time.Until(first.beforeHalfLife())):
-			t.Fatal("the session did not stop on the refused request before its grant's half-life")
+		case <-time.After(time.Until(first.expires)):
+			t.Fatal("the session did not stop on the refused successor before its grant ended")
 		}
-		if session.exitCode != 1 || !strings.Contains(session.diagnostics.String(), errGitHubSessionGrantRefused.Error()) {
-			t.Fatalf("refused session exit=%d; want 1 and the refusal reported: %s", session.exitCode, session.diagnostics)
+		if session.exitCode != 1 || !session.exitAt.Before(first.expires) {
+			t.Fatalf("refused session exit=%d, %s before the grant's end; want 1 before the end", session.exitCode, first.expires.Sub(session.exitAt))
 		}
-		if seen := ledger.counts(stand); seen.fresh != 1 || seen.replacing != 0 {
-			t.Fatalf("the session sent %d fresh and %d successor requests before it stopped on the refusal; want the start's one", seen.fresh, seen.replacing)
+		if seen := ledger.counts(stand); seen.replacing != 1 || ledger.waitAsk(t, 2).replaces != first.grant || !strings.Contains(session.diagnostics.String(), "refused the pilot grant successor") {
+			t.Fatalf("the session stopped after %d successor requests without reporting the refusal of a successor of the revoked grant: %s", seen.replacing, session.diagnostics)
 		}
 	})
 	t.Run("a successor refused near the grant's end leaves the grant serving until its end", func(t *testing.T) {

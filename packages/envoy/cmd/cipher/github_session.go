@@ -346,7 +346,7 @@ type githubSessionRoute struct {
 }
 
 // route builds the relay that serves the session's requests under g through g's Airlock proxy.
-// refused runs when the broker refuses g while the relay serves a request.
+// refused runs when the broker refuses g while the relay serves a request of a role session.
 func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedirects, stderr io.Writer, refused func()) (*githubSessionRoute, error) {
 	proxy, err := airlockProxyURL(g.airlock)
 	if err != nil {
@@ -374,8 +374,8 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 
 // serveGitHubSession serves the pilot's socket and GitHub CLI configuration in root under grant
 // and writes readiness to ready. It then serves until ctx ends (0), the server stops (1), the
-// broker refuses a renewal of the grant for good (1) or the broker refuses the current grant while
-// it serves a request (1), renewing the grant with acquire as requests need it
+// broker refuses a renewal of the grant for good (1) or, for a role session, the broker refuses the
+// current grant while it serves a request (1), renewing the grant with acquire as requests need it
 // (githubSessionRenewal).
 func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelFunc, root *os.Root, dir string, ready *os.File, grant githubSessionGrant, acquire func(context.Context, string) (githubSessionGrant, error), stderr io.Writer, report func(error)) int {
 	if ctx.Err() != nil {
@@ -818,7 +818,9 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 			Transport: transport,
 			ErrorLog:  log.New(io.Discard, "", 0),
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-				if errors.Is(err, errGitHubSessionGrantRefused) {
+				// A role session stops at the broker's first refusal of its grant. A pilot session
+				// serves on: its renewal decides whether a refused grant stops it.
+				if !pilot && errors.Is(err, errGitHubSessionGrantRefused) {
 					refused()
 				}
 				if !pilot && auth != "" && githubSessionDialFailed(err) {
@@ -860,7 +862,11 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 					}
 				}
 				if res.StatusCode == http.StatusProxyAuthRequired {
-					refused()
+					if pilot {
+						fmt.Fprintln(stderr, "agent-secrets github-session: the broker refused the pilot grant")
+					} else {
+						refused()
+					}
 				}
 				if res.StatusCode == http.StatusSwitchingProtocols {
 					return errors.New("the GitHub session does not permit upgrades")
