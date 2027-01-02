@@ -11,6 +11,17 @@
   "//packages/daemon/internal/daemon:daemon_readback_copied_payload_test": [
     "TestReadbackAppliesACopiedPayloadOnlyOnceItsIDIsStored"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_current_test": [
+    "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_earlier_test": [
+    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_source_test": [
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/current",
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/earlier"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_duplicate_after_catch_up_test": [
     "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect"
   ],
