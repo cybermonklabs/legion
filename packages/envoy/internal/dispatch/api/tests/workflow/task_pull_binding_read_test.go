@@ -234,11 +234,7 @@ func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
 					update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`,
 					rig.Issue.Key)
 				apitest.WriteHead(t, rig.Database, "acme/widgets", 73, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
-				apitest.SeedExec(t, rig.Database, "store the exact pull request's existing repository proof", `
-					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-						verified_pull_repository_id, verified_pull_request_id)
-					select repo, number, head_sha, event_at, $1, true, pull_repository_id, pull_request_id from pull_request_heads
-					where repo = 'acme/widgets' and number = 73`, rig.Issue.Key)
+				storetest.StoreHeadRepository(t, rig.Database.Pool, "acme/widgets", 73, "acme/widgets")
 				legacy := testserver.ReadOriginalPullWorkflow(t, rig)
 				if p := legacy.OpeningPullRequest; p == nil || p.Repository != "acme/widgets" || p.Number != 73 {
 					t.Fatalf("older import with stored pull evidence = %+v, want original acme/widgets#73", legacy)
@@ -1195,15 +1191,10 @@ func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.
 	rig.ServeRepositoryRead(repo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	apitest.WriteHead(t, rig.Database, repo, 73, apitest.TaskWorkflowHead, "open", "")
-	apitest.SeedExec(t, rig.Database, "seed exact repository evidence without any issue attribution", `
-		with original as (
-			update pull_request_heads set event_at = to_timestamp(1)
-			where repo = $1 and number = 73 returning repo, number, head_sha, event_at, pull_repository_id, pull_request_id
-		)
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-			verified_pull_repository_id, verified_pull_request_id)
-		select repo, number, head_sha, event_at, '', true, pull_repository_id, pull_request_id from original`,
-		repo)
+	apitest.SeedExec(t, rig.Database, "date the pull before its refresh", `
+		update pull_request_heads set event_at = to_timestamp(1) where repo = $1 and number = 73`, repo)
+	storetest.StoreNamedIssue(t, rig.Database.Pool, repo, 73, "")
+	storetest.StoreHeadRepository(t, rig.Database.Pool, repo, 73, repo)
 	readIssue := func() string {
 		t.Helper()
 		var key string

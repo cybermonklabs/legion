@@ -394,6 +394,8 @@ func factWords(fact string) string {
 		return "Dispatch results of the issue"
 	case LeftOutFactDefaultBranch:
 		return "default branch"
+	case LeftOutFactHeadRepository:
+		return "repository of the branch"
 	case LeftOutFactApprovalCheck:
 		return "approval check"
 	case LeftOutFactOwnCI:

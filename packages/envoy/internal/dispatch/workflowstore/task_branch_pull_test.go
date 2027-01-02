@@ -18,16 +18,18 @@ import (
 // rename that launches after the new task a gets the branch of its key, and the new task gets
 // legion/LEG-1.a; a launch confirmed before Dispatch kept the time counts first. A tester with the
 // id a holds no branch, as the daemon names none for it. The control is the task before the rename.
+// No report takes a pull request while nobody knows for its present commit whose branch it is.
 func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	const issue, repository, head, pull = "LEG-1", "acme/widgets", "0123456789abcdef0123456789abcdef01234567", 70
 	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
 	if _, err := pool.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ($1, $2, $3, 'legion/LEG-1.a', 'main', 'open', $4, now(), now())`, repository, pull, head, issue); err != nil {
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, 'legion/LEG-1.a', 'main', 'open', $4, now(), now(), 7, 1)`, repository, pull, head, issue); err != nil {
 		t.Fatalf("store the pull request of legion/LEG-1.a: %v", err)
 	}
+	storetest.StoreHeadRepository(t, pool, repository, pull, repository)
 	reported := time.Now()
 	attempt := func(id, task, key string, launched, reports bool) TaskAttempt {
 		a := TaskAttempt{ID: id, Task: task, TaskKey: key, PlanID: "plan",
@@ -52,6 +54,7 @@ func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testi
 		name     string
 		attempts []TaskAttempt
 		want     map[string]int
+		known    string
 	}{
 		{name: "control: task a reports", attempts: []TaskAttempt{attempt("first", "a", key, true, true)},
 			want: map[string]int{"first": pull}},
@@ -72,8 +75,19 @@ func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testi
 			want: map[string]int{"first": pull, "new-a": 0}},
 		{name: "a tester with the id a launched first", attempts: []TaskAttempt{tester, attempt("first", "a", key, true, true)},
 			want: map[string]int{"first": pull}},
+		{name: "an answer without GitHub's ids says that the branch is in the repository", attempts: []TaskAttempt{attempt("first", "a", key, true, true)},
+			want: map[string]int{"first": pull}, known: `verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null`},
+		{name: "the branch was in another repository at the commit before", attempts: []TaskAttempt{attempt("first", "a", key, true, true)},
+			want: map[string]int{"first": 0}, known: `verified_head_repository = 'fork/widgets', verified_repository_head_sha = 'before'`},
+		{name: "nobody knows the repository of the branch", attempts: []TaskAttempt{attempt("first", "a", key, true, true)},
+			want: map[string]int{"first": 0}, known: `verified_head_repository = null, verified_repository_head_sha = null, verified_repository_event_at = null`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			if row.known != "" {
+				if _, err := pool.Exec(t.Context(), `update pull_request_heads set `+row.known+` where repo = $1 and number = $2`, repository, pull); err != nil {
+					t.Fatalf("store what is known of the branch: %v", err)
+				}
+			}
 			w := &TaskWorkflow{byAttempt: map[string]taskAttemptState{}}
 			w.Issue = issue
 			w.Attempts = row.attempts

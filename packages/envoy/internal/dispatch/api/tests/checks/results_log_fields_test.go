@@ -271,17 +271,7 @@ func plantFailedInsert(table string) failedReadPlant {
 
 func plantFailedHeadsOfIssue(t *testing.T, rig failedReadRig) planted {
 	apitest.WriteHeadOf(t, rig.database, failedReadRepo, 70, rig.issue, apitest.PrEventOf("opened", apitest.NewHeadCommit, 0))
-	const what = "a failing read of the heads of an issue"
-	apitest.SeedExec(t, rig.database, what, fmt.Sprintf(`
-		create sequence planted_heads_of_issue_fired;
-		create or replace function pull_request_head_in_repo(p_repo text, p_number integer) returns boolean
-		language plpgsql stable as $$
-		begin
-			perform nextval('planted_heads_of_issue_fired');
-			raise exception using message = '%s';
-		end;
-		$$;`, resultsUpstreamCanary))
-	return firedBySequence(rig, what, "planted_heads_of_issue_fired")
+	return plantFailedRead("pull_request_heads", "as from_fork")(t, rig)
 }
 
 func plantFailedHeadStore(t *testing.T, rig failedReadRig) planted {

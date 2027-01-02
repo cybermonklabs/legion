@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -161,13 +162,9 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 		sessions: []string{"session-silent"}, startCommit: apitest.NewHeadCommit}
 	apitest.WriteHead(t, f.Database, formRepo, personPull, apitest.NewHeadCommit, "open", f.Issue.Key)
 	apitest.SeedExec(t, f.Database, "the branch a person opened the pull request on", `
-		with named as (
-			update pull_request_heads set head_ref = $3 where repo = $1 and number = $2
-			returning repo, number, head_sha, event_at, pull_repository_id, pull_request_id
-		)
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-			verified_pull_repository_id, verified_pull_request_id)
-		select repo, number, head_sha, event_at, $4, true, pull_repository_id, pull_request_id from named`, formRepo, personPull, personBranch, f.Issue.Key)
+		update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, formRepo, personPull, personBranch)
+	storetest.StoreNamedIssue(t, f.Database.Pool, formRepo, personPull, f.Issue.Key)
+	storetest.StoreHeadRepository(t, f.Database.Pool, formRepo, personPull, formRepo)
 	f.SetPlan(t, authored("older", "drafter", "implementation"), authored("imported", "porter", "implementation"),
 		authored("ended", "prober", "testing"), authored("lent", "mason", "implementation"),
 		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), authored("waiting", "fitter", "implementation"), authored("disputed", "arbiter", "review"), audit)

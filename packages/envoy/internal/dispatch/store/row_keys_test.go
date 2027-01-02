@@ -76,7 +76,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
 	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
 	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
+		"pull_request_heads where number = 7":        "ALPHA - - {BETA} false {}",
 		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
 		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
 		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
@@ -90,7 +90,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
+		"pull_request_heads where number = 7":        "BETA - - {BETA} false {}",
 		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
 		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
 		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
@@ -105,7 +105,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 		t.Fatalf("take the repository's rows from their owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7": "- deployment {} BETA false {}",
+		"pull_request_heads where number = 7": "- deployment {} {BETA} false {}",
 		"branch_commits where sha = '0'":      "- deployment {}",
 	})
 }
@@ -135,7 +135,7 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	refused := errors.New("the write that moved the pull request failed")
 	move := func(outcome error) error {
 		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1', target_project_key = 'BETA' where repo = 'org/repo' and number = 1`); err != nil {
+			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1', target_project_keys = '{BETA}' where repo = 'org/repo' and number = 1`); err != nil {
 				return err
 			}
 			if err := classes.copyKeys(ctx, tx, "pull_request_heads", map[string]string{"repo": "org/repo", "number": "1"}); err != nil {
@@ -158,6 +158,44 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 		"pull_request_reviews where number = 2": "ALPHA - -  false {}",
 		"delivery_run_jobs where run_id = 2":    "ALPHA - -  false {}",
 	})
+}
+
+func TestAPullRequestRowHoldsTheProjectOfTheIssueThatItsTextNames(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project, "visibility": "private", "owner": "carol"})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+	}
+	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+	closing, err := RowSecurityClosingSQLForTest("pull_request_heads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, closing)
+	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ('org/repo', 1, 'a', 'open', 'ALPHA-1')`)
+	wantReaders := func(when string, alpha, both int) {
+		t.Helper()
+		for _, reader := range []struct {
+			sees []string
+			want int
+		}{{[]string{"ALPHA"}, alpha}, {[]string{"ALPHA", "BETA"}, both}} {
+			readAsTextSearcher(t, database, Viewer{Person: "erin", Open: true, Sees: reader.sees}, func(tx pgx.Tx) {
+				var read int
+				if err := tx.QueryRow(t.Context(), `select count(*) from pull_request_heads`).Scan(&read); err != nil || read != reader.want {
+					t.Errorf("%s, a reader of %v gets %d rows (%v), want %d", when, reader.sees, read, err, reader.want)
+				}
+			})
+		}
+	}
+	wantReaders("before Dispatch read the text", 1, 1)
+	for _, text := range []struct {
+		when, issue string
+		alpha       int
+	}{{"while the text names an issue of BETA", "BETA-1", 0}, {"once the text names no issue", "", 1}} {
+		changeRow(t, database, `update pull_request_heads set named_issue_key = $1, named_issue_head_sha = head_sha, named_issue_event_at = event_at`, text.issue)
+		wantReaders(text.when, text.alpha, 1)
+	}
 }
 
 func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {

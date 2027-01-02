@@ -435,19 +435,17 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number
 				and f.mergeable_read_at = read.read_at and f.head_sha = read.head
 				and case when read.state = 'OPEN' then
-					f.closed_head is distinct from read.head
-					and f.stack_base = read.base
+					f.stack_base = read.base
 					and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
-						and (h.state <> 'open' or h.head_sha <> read.head or h.base_ref <> read.base))
+						and (h.state <> 'open' or h.head_sha <> read.head or h.base_ref <> read.base or h.closed_seen_head_sha = read.head))
 					and not exists (select from merge_window_repositories w where w.repo = d.repo
 						and w.default_branch = read.base and w.base_moved_at >= read.read_at)
 					and not exists (select from merge_window_base_force_pushes b where b.repo = d.repo
 						and b.base_ref = read.base and b.invalidated_at >= read.read_at)
 					and not exists (select from merge_window_base_moves_owed o where o.repo = d.repo
 						and o.base_ref = read.base and o.owed_at >= read.read_at)
-					else f.closed_head = read.head
-						and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
-							and h.state = 'open')
+					else not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
+							and (h.state = 'open' or h.closed_seen_head_sha is distinct from read.head))
 					end
 				and not (f.unread && $3::text[]) and (read.state <> 'OPEN' or f.stack_head = read.head))`,
 		repo, answers, windowNames(mergewindow.UnreadReviews, mergewindow.UnreadStack))

@@ -134,7 +134,7 @@ func TestCommitIDFormsPreparedPullConflictsWithRecorded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			basis := *legion.NewPreparedPullBasisForTest(legion.PreparedPullBasisFieldsForTest{Heads: []delivery.AttributedHead{{Repo: "Acme/Widgets", Number: 47, HeadSHA: tc.recorded,
-				HeadRef: branch, BaseRef: "main", InRepo: true, Open: true}}})
+				HeadRef: branch, BaseRef: "main", Open: true}}})
 			observed := *legion.NewPreparedPullObservationForTest(legion.PreparedPullObservationFieldsForTest{PreparedPull: legion.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch,
 				Head: tc.observed, BaseRef: "main"}})
 			if got := legion.PreparedPullBasisConflictsWithRecordedForTest(basis, observed); got != tc.conflicts {

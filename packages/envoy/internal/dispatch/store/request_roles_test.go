@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -99,6 +100,41 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 			t.Fatalf("read login ran %s: %v", statement, denied)
 		}
 	}
+}
+
+func TestTheRequestLoginReadsTheFactsOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project, "visibility": "private", "owner": "carol"})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project, "repo": "org/" + strings.ToLower(project)})
+		plant(t, database, "repo_projects", map[string]any{"repo": "org/" + strings.ToLower(project), "project": project})
+		plant(t, database, "merge_window_repositories", map[string]any{"repo": "org/" + strings.ToLower(project)})
+	}
+	closing, err := RowSecurityClosingSQLForTest("pull_request_heads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, closing)
+	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, state, verified_head_repository, verified_repository_head_sha, named_issue_key, named_issue_head_sha)
+		values ('org/alpha', 1, 'a', 'open', 'org/alpha', 'a', 'ALPHA-1', 'a'), ('org/beta', 2, 'b', 'open', 'stranger/beta', 'b', null, null)`)
+	want := func(rights string, forkInRepo bool) {
+		t.Helper()
+		readAsTextSearcher(t, database, Viewer{Person: "erin", Open: true, Sees: []string{"ALPHA"}}, func(tx pgx.Tx) {
+			var named string
+			var ownInRepo, hiddenInRepo bool
+			if err := tx.QueryRow(t.Context(), `select (select string_agg(merge_bot_claimed_issue(h), ' ') from pull_request_heads h),
+				pull_request_head_in_repo('org/alpha', 1), pull_request_head_in_repo('org/beta', 2)`).Scan(&named, &ownInRepo, &hiddenInRepo); err != nil {
+				t.Fatal(err)
+			}
+			if named != "ALPHA-1" || !ownInRepo || hiddenInRepo != forkInRepo {
+				t.Errorf("%s, a reader of ALPHA alone gets the named issue %q, its own branch in its repository %t, BETA's fork %t; want ALPHA-1, true, %t", rights, named, ownInRepo, hiddenInRepo, forkInRepo)
+			}
+		})
+	}
+	want("as released", false)
+	changeRow(t, database, `alter function public.pull_request_head_in_repo(text, integer) security invoker`)
+	want("control: with its caller's rights", true)
 }
 
 func TestEveryViewReadsAsItsCaller(t *testing.T) {

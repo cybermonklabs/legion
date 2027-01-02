@@ -119,9 +119,10 @@ func (r *WindowReconcile) retainedPullRequests(ctx context.Context, repo windowR
 }
 
 func (r *WindowReconcile) windowRetained(repo windowRepo) string {
-	statement := `select number from pull_request_window_facts where repo=$1 and
-		(queued or $2 = any(unread) or
-			(closed_head is distinct from head_sha and github_readiness->>'review' in ('APPROVED','NONE')))`
+	statement := `select f.number from pull_request_window_facts f where f.repo=$1 and
+		(f.queued or $2 = any(f.unread) or
+			(f.github_readiness->>'review' in ('APPROVED','NONE') and exists (select from pull_request_heads h
+				where lower(h.repo) = lower(f.repo) and h.number = f.number and h.closed_seen_head_sha is distinct from f.head_sha)))`
 	if slices.Contains(r.every, repo.full) {
 		statement += windowRetainedOpenArm
 	}

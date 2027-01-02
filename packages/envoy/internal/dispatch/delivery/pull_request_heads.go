@@ -24,27 +24,16 @@ import (
 
 //carry:part stored_heads.go
 
-const storeWindowClaim = `
+const storeNamedIssue = `
 	with written as (
-		insert into merge_bot_pull_request_claims as claim (
-			repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-			verified_pull_repository_id, verified_pull_request_id)
-		select h.repo, h.number, h.head_sha, h.event_at, $3, $4,
-			case when $8::bigint > 0 and $9::bigint > 0 then $8::bigint end,
-			case when $8::bigint > 0 and $9::bigint > 0 then $9::bigint end
-		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.state = 'open'
-			and h.head_sha = $5 and h.event_at is not distinct from $6::timestamptz
-		on conflict (repo, number) do update set
-			(head_sha, updated_at, body_issue_key, head_in_repo, verified_pull_repository_id, verified_pull_request_id) =
-			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo,
-			 excluded.verified_pull_repository_id, excluded.verified_pull_request_id)
-		where (claim.head_sha, claim.updated_at, claim.body_issue_key, claim.head_in_repo,
-		       claim.verified_pull_repository_id, claim.verified_pull_request_id) is distinct from
-			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo,
-			 excluded.verified_pull_repository_id, excluded.verified_pull_request_id)
+		update pull_request_heads h
+		set named_issue_key = $3, named_issue_head_sha = h.head_sha, named_issue_event_at = h.event_at
+		where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and h.head_sha = $4 and h.event_at is not distinct from $5::timestamptz
+			and (h.named_issue_key, h.named_issue_head_sha, h.named_issue_event_at) is distinct from ($3, h.head_sha, h.event_at)
 		returning 1
 	)
-	select pg_notify($7, '') from written`
+	select pg_notify($6, '') from written`
 
 //carry:part stored_heads.go
 
@@ -76,8 +65,7 @@ const storeWindowClaim = `
 // nobody whatever its body says (headAttribution), so the cut hides no source from it; and so is
 // an envelope whose head repository GitHub named null (`head_repo_deleted`), a deleted fork's head,
 // cut or not, which a read of GitHub holds complete and crediting nobody too (attributePayload);
-// both writers store such a pull request's merge-bot claim as no claim, of a head outside the
-// repository. An envelope that carries the inputs of its whole body is attributed as one that
+// both writers store that such a pull request names no issue. An envelope that carries the inputs of its whole body is attributed as one that
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
@@ -562,9 +550,8 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	}
 	if applied {
 		if head.windowClaimRead {
-			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
-				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel,
-				head.PullRepositoryID, head.PullRequestID); err != nil {
+			if _, err := tx.Exec(ctx, storeNamedIssue, head.Repo, head.Number, head.windowClaimKey,
+				head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
 				return headWritten{}, err
 			}
 		}
