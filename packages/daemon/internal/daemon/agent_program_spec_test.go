@@ -18,7 +18,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commanded, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

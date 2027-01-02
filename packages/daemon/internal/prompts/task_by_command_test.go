@@ -97,7 +97,7 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 
 func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	t.Parallel()
-	composer, err := NewFor(t.TempDir(), Options{Review: ReviewApprove, TaskByCommand: true})
+	composer, err := NewFor(t.TempDir(), ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

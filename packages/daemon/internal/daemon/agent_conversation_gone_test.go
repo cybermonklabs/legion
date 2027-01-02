@@ -28,7 +28,7 @@ func TestOnlyAnOperatorReplacesAnOhMyPiConversationThatTheLauncherDoesNotFind(t 
 	t.Parallel()
 	const conversation, launches = "01a2c97f-6971-7421-a771-a933065b12fb", 4
 	ctx := t.Context()
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

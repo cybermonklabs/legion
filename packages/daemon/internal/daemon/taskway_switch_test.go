@@ -129,7 +129,7 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	command, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

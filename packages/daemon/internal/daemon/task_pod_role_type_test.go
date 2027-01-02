@@ -138,11 +138,11 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment})
+			composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewComment)
 			if err != nil {
 				t.Fatal(err)
 			}
-			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment, TaskByCommand: true})
+			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewComment)
 			if err != nil {
 				t.Fatal(err)
 			}

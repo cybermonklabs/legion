@@ -129,7 +129,7 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 	r := newAddressingRig(t)
 	r.architect(addressingRoot, supervise.StateWorking, "")
 	r.architect(addressingChild, supervise.StateWorking, "")
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

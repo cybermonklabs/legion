@@ -66,7 +66,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	commandPrompts, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commandPrompts, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

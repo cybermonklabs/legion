@@ -182,7 +182,7 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	command, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

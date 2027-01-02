@@ -41,7 +41,7 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1694,7 +1694,7 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	if err := prepareAgentRuns(ctx, cfg, &p, st, nil, quietLogger()); err != nil {
 		t.Fatal(err)
 	}
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

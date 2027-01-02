@@ -36,8 +36,7 @@ type Parts struct {
 }
 
 type Composer struct {
-	dir           string
-	taskByCommand bool
+	dir string
 }
 
 func eachPart(visit func(name string, body []byte) error) error {
@@ -71,36 +70,16 @@ const (
 	ReviewComment Review = "comment"
 )
 
-// Options says for which deployment and which kind of agent a Composer writes. TaskByCommand is for
-// an agent that reads its task with a dispatch command and reports it with one. Only the texts of
-// claim.LegionRoles are ready for it, so its Composer refuses every other role.
-type Options struct {
-	Review        Review
-	TaskByCommand bool
-}
-
-const (
-	reviewMarker  = "review_on_github"
-	commandMarker = "task_by_command"
-)
+const reviewMarker = "review_on_github"
 
 var markers = map[string][]string{
-	reviewMarker:  {string(ReviewApprove), string(ReviewComment)},
-	commandMarker: {"yes", "no"},
+	reviewMarker: {string(ReviewApprove), string(ReviewComment)},
 }
 
 var (
 	markerStart = []byte(" <!-- ")
 	markerEnd   = []byte(" -->")
 )
-
-func (o Options) lines() map[string]string {
-	byCommand := "no"
-	if o.TaskByCommand {
-		byCommand = "yes"
-	}
-	return map[string]string{reviewMarker: string(o.Review), commandMarker: byCommand}
-}
 
 func keepLines(body []byte, words map[string]string) []byte {
 	if !bytes.Contains(body, markerStart) {
@@ -138,10 +117,11 @@ func markedFor(line []byte) (unmarked []byte, marker, word string, ok bool) {
 }
 
 func New(stateDir string) (*Composer, error) {
-	return NewFor(stateDir, Options{Review: ReviewApprove})
+	return NewFor(stateDir, ReviewApprove)
 }
 
-func NewFor(stateDir string, options Options) (*Composer, error) {
+// NewFor composes the role texts for a deployment whose reviewers review on GitHub as review says.
+func NewFor(stateDir string, review Review) (*Composer, error) {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
 		source[name] = body
@@ -149,32 +129,19 @@ func NewFor(stateDir string, options Options) (*Composer, error) {
 	}); err != nil {
 		return nil, err
 	}
-	dir := partsDir
-	if options.TaskByCommand {
-		dir = "roles-task-by-command"
-	}
-	return newComposer(filepath.Join(stateDir, "prompts", dir), source, options)
+	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
 }
 
-func newComposer(dir string, source map[string][]byte, options Options) (*Composer, error) {
-	if !slices.Contains(markers[reviewMarker], string(options.Review)) {
-		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", options.Review, ReviewApprove, ReviewComment)
+func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
+	if !slices.Contains(markers[reviewMarker], string(review)) {
+		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
 	}
 	resolved := make(map[string][]byte, len(source))
 	for name, body := range source {
-		resolved[name] = keepLines(body, options.lines())
+		resolved[name] = keepLines(body, map[string]string{reviewMarker: string(review)})
 	}
-	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
-	parts := slices.Sorted(maps.Keys(resolved))
-	if c.taskByCommand {
-		parts = []string{claudePart, codexPart, podPart, commonPart}
-		for typ, part := range stepParts {
-			if claim.IsLegionRole(typ.ServesAs()) {
-				parts = append(parts, part)
-			}
-		}
-	}
-	for _, name := range parts {
+	c := &Composer{dir: dir}
+	for _, name := range slices.Sorted(maps.Keys(resolved)) {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
 			return nil, err
 		}
@@ -183,13 +150,6 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 		return nil, err
 	}
 	return c, nil
-}
-
-func (c *Composer) refuseTaskByCommand(role string) error {
-	if c.taskByCommand && !claim.IsLegionRole(claim.Role(role)) {
-		return fmt.Errorf("compose role prompt: the text of the role %q is not ready for an agent that gets its task with a command", role)
-	}
-	return nil
 }
 
 func syncPrompt(path string, body []byte) error {
@@ -212,18 +172,13 @@ func syncPrompt(path string, body []byte) error {
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	every := [][]string{replacedParts()}
 	for _, role := range ComposedRoles() {
-		if c.refuseTaskByCommand(string(role)) != nil {
-			continue
-		}
 		every = append(every, composeParts(role, false))
 		if role == claim.RoleArchitect {
 			every = append(every, composeParts(role, true), architectReplacedParts())
 		}
 	}
-	if c.refuseTaskByCommand(string(claim.RoleController)) == nil {
-		for _, headless := range []bool{false, true} {
-			every = append(every, controllerParts(headless), controllerReplacedParts(headless))
-		}
+	for _, headless := range []bool{false, true} {
+		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
 	}
 	every = append(every, checkerParts())
 	for _, parts := range every {
@@ -266,18 +221,12 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	if err := c.refuseTaskByCommand(string(claim.RoleController)); err != nil {
-		return nil, err
-	}
 	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
 func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
-	}
-	if err := c.refuseTaskByCommand(string(claim.RoleController)); err != nil {
-		return nil, err
 	}
 	return c.composed(controllerReplacedParts(headless)).RolePromptPaths, nil
 }
@@ -333,9 +282,6 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	if err := c.refuseTaskByCommand(string(role)); err != nil {
-		return Parts{}, err
-	}
 	return c.composed(composeParts(role, isRoot)), nil
 }
 
@@ -345,9 +291,6 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	}
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
-	}
-	if err := c.refuseTaskByCommand(string(role)); err != nil {
-		return Parts{}, err
 	}
 	if role == claim.RoleArchitect {
 		return c.composed(architectReplacedParts()), nil
@@ -391,9 +334,6 @@ var stepParts = func() map[plan.Type]string {
 }()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) {
-	if c.taskByCommand && typ != "" && !claim.IsLegionRole(typ.ServesAs()) {
-		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
-	}
 	paths := []string{c.Part(podPart)}
 	if part, ok := stepParts[typ]; ok {
 		paths = append(paths, c.Part(part))

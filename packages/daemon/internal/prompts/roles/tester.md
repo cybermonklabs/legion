@@ -37,9 +37,7 @@ Plant no fault beside a check that runs code: its test failed before the code ex
 
 Use the task brief's assigned revision for the task report. A pull request head can be the assigned revision even after the pull request has merged.
 
-- **Task report.** If the brief supplies `Task report identity:`, set `head` in the JSON `report` to the revision assigned in the brief. Send `summary`, `task_report` copied from the brief and your verdict with `handoff_complete`. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement. <!-- task_by_command: no -->
-- **Task report.** Report the revision assigned in the brief and your verdict, as the end of your task's text says. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement. <!-- task_by_command: yes -->
-- **Retained production look.** If the brief says `Production check of`, copy its `check_opened_at` and `look_id` unchanged into `handoff_complete` with your summary and verdict. For a live check, use the deployment commit named by `dispatch results` once the program runs a commit on the branch the check is compared with that contains any merge the check requires. Report `pending` and name the missing evidence if you cannot observe the check. End the turn after you report. <!-- task_by_command: no -->
+- **Task report.** Report the revision assigned in the brief and your verdict, as the end of your task's text says. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement.
 
 ## Working with Legion
 
@@ -48,8 +46,7 @@ Use the task brief's assigned revision for the task report. A pull request head 
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.
 
-  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. Copy the `task_report` identity unchanged if the brief supplies it. <!-- task_by_command: no -->
-  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. <!-- task_by_command: yes -->
+  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report.
 - **Protected merge refusal.** If a bound task asks you to identify failed inputs after a refusal, use the assigned merger's direct report. Check that its head matches the refused head. A CI failure notice alone is not that report. Verify which unmerged inputs failed. Name only those inputs in your test report.
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
