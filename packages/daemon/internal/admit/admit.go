@@ -599,7 +599,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	if len(observation.AncestryReads) != 0 {
 		a.rememberParentRead(observation.Key, observation.AncestryReads[0].Seq, observation.Parent, observation.Ancestry, observation.AncestryComplete)
-		reparents = true
 	}
 	if stored != nil {
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
