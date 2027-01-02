@@ -3290,7 +3290,7 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // not once for each blob, also when a promisor remote listed before the origin cannot serve them.
 // That remote's git error goes to the checker's stderr after a line that names the remote and the
 // fetch's exit status. In two rows a git on PATH fails each blob prefetch of the checker, with
-// nothing on its stderr or with 70000 bytes there, and hands every other command to the real
+// nothing on its stderr or with 70014 bytes there, and hands every other command to the real
 // git. The checker's stderr then holds the line for the origin and the last 64 KiB of the fake's
 // stderr, and cat-file fetches the blobs itself, so those two rows count no requests. In the
 // other rows the checker's stderr holds nothing else, and they count each remote's requests by
