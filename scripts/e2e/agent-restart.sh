@@ -55,6 +55,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-restart-stop.sh
 . "$root/scripts/e2e/lib/agent-restart-stop.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-bar.sh
+. "$root/scripts/e2e/lib/agent-restart-bar.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -1151,6 +1153,12 @@ self_test() {
     printf 'FAIL self-test of a pod that cannot start: %s\n' "$stop" >&2
     faults=1
   fi
+  local bar
+  bar=$(self_test_bar) || bar='the judge of an agent that cannot start does not run'
+  if [ -n "$bar" ]; then
+    printf 'FAIL self-test of an agent that cannot start: %s\n' "$bar" >&2
+    faults=1
+  fi
   local hung
   hung=$(self_test_hung) || hung='the judge of hung-call does not run'
   if [ -n "$hung" ]; then
@@ -1191,7 +1199,7 @@ done
 on_staging=''
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each="$runs $stops" on_staging=yes ;;
+  pods:frozen-pod) each="$runs $stops $bars" on_staging=yes ;;
   pods:hung-call) each=$calls on_staging=yes ;;
   pods:daemon-restart) each=$restarts on_staging=yes ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
@@ -1205,7 +1213,7 @@ if [ -n "$on_staging" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [[ " $stops " != *" $only "* ]] || spec=${spec%/*}/paused.md
+    [[ " $stops $bars " != *" $only "* ]] || spec=${spec%/*}/paused.md
     [ "$program" != omp ] || spec=${spec%.md}-omp.md
   fi
 else
@@ -1239,7 +1247,7 @@ if [ -n "$each" ]; then
   [[ " $each " == *" $only "* ]] || unknown "run '$only'"
 fi
 
-runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
+runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "${place:-$dir}" "${@:2}"; }
 fault() { env "$AGENT_RESTART_FAULT" "$1" "$what" "$issue"; }
 works() {
   if [ "$role" = architect ]; then
@@ -1277,7 +1285,7 @@ refuses() {
   fault told >"$dir/told$2.json" || unknown "nobody can read who was told"
 }
 
-staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
+staging() { env STAGING_RUN_MANIFEST="${place:-$dir}/manifest.json" "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
 
 # take READING... writes each reading to DIR/READING.json. A pod that just started cannot be read yet.
 take() {
@@ -1475,8 +1483,8 @@ show() {
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' came_back=false role=implementer
-held='' silent='' gone_at='' held_at='' back_at='' order_at=''
-[ "$what" != architect-hangs ] || role=architect
+parent='' place='' barred='' held='' silent='' gone_at='' held_at='' back_at='' order_at=''
+[[ $what != *architect* ]] || role=architect
 finish() {
   local status=$?
   trap '' INT TERM HUP
@@ -1500,10 +1508,12 @@ finish() {
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
   fi
-  if [ -e "$dir/manifest.json" ]; then
+  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s is still ended at each start\n' "$barred" >&2
+  for place in "$dir/child" "$dir"; do
+    [ -e "$place/manifest.json" ] || continue
     runner capture --label end >/dev/null || true
-    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
-  fi
+    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$place/manifest.json" >&2
+  done
   exit "$status"
 }
 trap finish EXIT
@@ -1538,11 +1548,14 @@ case $what in
 esac
 runner start || unknown "the issue was not started"
 end=$((SECONDS + 3600))
-until works; do
-  [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
+until [[ $what == worker-fails || $what == architect-fails ]] || works; do
+  [ "$SECONDS" -lt "$end" ] || unknown "no $role started"
   sleep 5
 done
-if [[ " $stops " == *" $what "* ]]; then
+if [[ " $bars " == *" $what "* ]]; then
+  bars_agent
+  wrong=$(judge_bar "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $stops " == *" $what "* ]]; then
   stops_starting
   wrong=$(judge_stop "$what" "$issue" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = frozen-pod ]; then

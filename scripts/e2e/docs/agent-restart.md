@@ -13,7 +13,7 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
-The case `frozen-pod` has five runs, each with an issue of its own, and `--run RUN` does one of them alone.
+The case `frozen-pod` has eight runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
 A message to a role or to a session counts as telling somebody, and an event of the daemon about an agent does not.
 
@@ -31,6 +31,7 @@ The call of 15 minutes is a `Read` of a named pipe, because `Bash` of Claude Cod
 Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so `tool-call` exits 3.
 
 In `cannot-start` and `no-controller` the new pod of the issue freezes again each time, as [`lib/agent-restart-stop.sh`](lib/agent-restart-stop.md) says.
+In `worker-fails`, `architect-fails` and `child-architect-fails` the program of one agent ends at each start, while the launcher of its pod answers, as [`lib/agent-restart-bar.sh`](lib/agent-restart-bar.md) says.
 
 The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, or when somebody else started the daemon.
 The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, an agent that cannot start in a pod that answers, a node that does not report, and a suspended pod.
