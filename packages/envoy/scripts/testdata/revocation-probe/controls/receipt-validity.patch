@@ -1,20 +1,20 @@
 --- a/packages/envoy/internal/ciphertoken/brokertoken.go
 +++ b/packages/envoy/internal/ciphertoken/brokertoken.go
-@@ -892,7 +892,7 @@
+@@ -597,7 +597,7 @@
  			}
  			giveBack = back
  		}
--		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
-+		answer, _, err := v.introspect(context.WithoutCancel(ctx), token) // revocation-check's receipt-validity control: the send is dropped
+-		answer, sent, err := v.introspect(context.WithoutCancel(ctx), asked.token, asked.serves)
++		answer, _, err := v.introspect(context.WithoutCancel(ctx), asked.token, asked.serves) // revocation-check's receipt-validity control: the send is dropped
  		if err != nil {
  			return timedAnswer{}, err
  		}
-@@ -908,7 +908,7 @@
+@@ -609,7 +609,7 @@
  		if err != nil {
  			return timedAnswer{}, err
  		}
--		kept := timedAnswer{answer: answer, deadline: sent + validFor}
-+		kept := timedAnswer{answer: answer, deadline: v.elapsed() + validFor} // revocation-check's receipt-validity control: validity counted from the answer's arrival
- 		v.cache.remember(key, kept, v.elapsed())
+-		kept := timedAnswer{answer: answer, deadline: sent + validFor, served: asked.serves}
++		kept := timedAnswer{answer: answer, deadline: v.elapsed() + validFor, served: asked.serves} // revocation-check's receipt-validity control: validity counted from the answer's arrival
+ 		v.cache.remember(asked.key, kept, v.elapsed())
  		return kept, nil
  	})

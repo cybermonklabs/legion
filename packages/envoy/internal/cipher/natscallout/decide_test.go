@@ -1148,7 +1148,10 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
+	require.True(t, slices.ContainsFunc(grant.Publish, func(subject string) bool {
+		return strings.HasPrefix(subject, "envoy.roles.v1.read.listener.host%2Eexample%2Einternal.")
+	}), "the grant names no read at the role service under the spelled machine id")
+	require.NotContains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

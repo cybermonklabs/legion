@@ -80,6 +80,7 @@ func startSplitHubWithout(t *testing.T, missing func(subject string) bool, servi
 		}
 	}
 	hub.makeStores(t, func(stream string) bool { return !roleServiceStore(stream) })
+	testnats.CreateStreamOn(t, hub.adminOf(roleClaimStream), claimStream(1))
 	hub.startAuthService(t, keys, services)
 	return hub
 }

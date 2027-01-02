@@ -142,6 +142,8 @@ type Registry struct {
 	subjectGuard    bus.JetStreamAPI
 	roleGuard       bus.KeyGuard
 	holderElsewhere HolderElsewhere
+	roleMoves       RoleMoves
+	togetherRefused atomic.Pointer[time.Time]
 	roleFreeing     RoleFreeing
 }
 
@@ -186,10 +188,14 @@ type HolderElsewhere func(ctx context.Context, role, sessionID string) (bool, er
 // reaper pass over such a role and report no failure. A session's interest row keeps the notice lane of
 // such a role where elsewhere names the session as its holder, and as it is where elsewhere cannot say.
 // The watched copy of the claims and a scan of the bucket ask no guard.
-func (r *Registry) GuardRoles(guard bus.KeyGuard, elsewhere HolderElsewhere) {
+//
+// moves is nil where no role of this registry can move while it runs. Else each claim, renewal and release of a role
+// is judged by it before its caller hears of it, so that none is named as done that the other program does not know of
+// (ErrRoleMoved). The reaper's release is not judged: nobody hears of it.
+func (r *Registry) GuardRoles(guard bus.KeyGuard, elsewhere HolderElsewhere, moves RoleMoves) {
 	r.kvMu.Lock()
 	defer r.kvMu.Unlock()
-	r.roleGuard, r.holderElsewhere = guard, elsewhere
+	r.roleGuard, r.holderElsewhere, r.roleMoves = guard, elsewhere, moves
 }
 
 // RoleFreeing is what a program does before its registry frees a role that nobody then holds. Each

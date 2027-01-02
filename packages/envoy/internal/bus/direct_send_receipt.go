@@ -98,11 +98,19 @@ func (p DirectSendPublication) valid() bool {
 // of authenticated ingress. It refuses a copy that leaves less than native.OriginHeaderRoomBytes free
 // with those headers.
 func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
+	return c.PublishEnrolledDirectSendOn(ctx, subject, item, msgID, send, epoch, nil)
+}
+
+// PublishEnrolledDirectSendOn is PublishEnrolledDirectSend under the condition on, where there is one.
+func (c *Client) PublishEnrolledDirectSendOn(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string, on *LastOn) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
+	if on != nil {
+		on.set(header)
+	}
 	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}

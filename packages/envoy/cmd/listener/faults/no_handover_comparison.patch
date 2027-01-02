@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/role_takeover.go
 +++ b/packages/envoy/cmd/listener/role_takeover.go
-@@ -740,7 +740,11 @@
- }
- 
- func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (copyrules.StoredFrame, takenKind) {
+@@ -725,7 +725,11 @@
+ 	if message.Keep.RoleCopy != "" {
+ 		return copyrules.StoredFrame{}, takenNone
+ 	}
 -	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
 +	subject := message.Subject
 +	if handover {

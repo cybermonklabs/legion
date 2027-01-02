@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -84,6 +85,10 @@ func TestAListenerProcessFollowsBothSidesOnAHubWithAnAuthCallout(t *testing.T) {
 	hub.serveRoles(t)
 	listener := hub.listener(t, entry, machine)
 	listener.waitHealthy(t)
+	js, err := hub.admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		role    string
 		service bool
@@ -101,10 +106,16 @@ func TestAListenerProcessFollowsBothSidesOnAHubWithAnAuthCallout(t *testing.T) {
 		if status != http.StatusOK || !strings.Contains(body, holder) {
 			t.Errorf("the send to %s answered %d %s, want it delivered to %s\n%s", row.role, status, body, holder, hub.logs)
 		}
-	}
-	js, err := hub.admin.JetStream()
-	if err != nil {
-		t.Fatal(err)
+		if row.service {
+			lane := contracts.LegacyAgentSubject(holder)
+			testwait.Until(t, "the listener to bring the holder its mail from the role service", func() (uint64, bool) {
+				info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.State.Subjects[lane], info.State.Subjects[lane] > 0
+			})
+		}
 	}
 	last := func(stream string) uint64 {
 		info, err := js.StreamInfo(stream)
@@ -125,7 +136,7 @@ func TestAListenerProcessFollowsBothSidesOnAHubWithAnAuthCallout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, named := "role-rules=1 role-keys=yes", 0
+	want, named := "role-rules=2 role-keys=yes", 0
 	for _, connection := range names.Conns {
 		if strings.HasPrefix(connection.Name, "envoy-listener ") && !strings.HasPrefix(connection.Name, "envoy-listener-lease") {
 			named++

@@ -2992,7 +2992,7 @@ func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interest
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		clock:                 held,
-		forwardRole:           startRoleForward(client, clock.Real(), servesEachRole),
+		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",

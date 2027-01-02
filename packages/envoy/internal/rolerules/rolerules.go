@@ -9,7 +9,10 @@ package rolerules
 //   - 0: the listener takes hand-overs from the role service.
 //   - 1: the listener reads who serves a role, itself or the role service. It passes a send, a claim, a
 //     release and a lookup of a role of the service on, and does nothing for a role that is moving.
+//   - 2: the listener takes part when roles move between the two. A role message that it stores and a claim
+//     that it writes are refused once the move has stopped its side. It holds a call of the stop and does it
+//     on the side that serves, and a session that claims its role here gets the mail that the service keeps.
 //
 // The release whose listener first keeps a further promise raises the value, here and in
 // docker/Dockerfile, and adds its line.
-const RoleRules = 1
+const RoleRules = 2

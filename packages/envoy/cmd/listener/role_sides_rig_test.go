@@ -50,6 +50,7 @@ type sidesRig struct {
 	stop        func()
 	readKeys    atomic.Pointer[readKey]
 	listAge     atomic.Int64
+	callsWait   atomic.Bool
 }
 
 type readKey = func(ctx context.Context, key string) (rolestore.GroupRead, error)
@@ -82,7 +83,7 @@ func (r *sidesRig) afterGuards(t *testing.T, asks int32, then func()) {
 			then()
 		}
 		return err
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) stopService(t *testing.T) {
@@ -109,11 +110,16 @@ func newSidesRig(t *testing.T, small, rest roles.Group) *sidesRig {
 
 func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesRig {
 	t.Helper()
-	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
-	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
+	hub, _ := testnats.StartConfig(t, config, []string{"-js"}, true)
+	return newSidesRigOver(t, &testnats.Cluster{Servers: []*testnats.Server{hub}}, small, rest)
+}
+
+func newSidesRigOver(t *testing.T, cluster *testnats.Cluster, small, rest roles.Group) *sidesRig {
+	t.Helper()
+	url := cluster.URLs()[0]
 	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
 	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
-		url: url, now: offsetNow(&rig.listAge),
+		url: url, now: offsetNow(&rig.listAge), connect: []bus.ConnectOption{bus.WithReplicas(len(cluster.Servers))},
 	})
 	rig.admin = testnats.Connect(t, url)
 	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
@@ -200,15 +206,46 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 		stop()
 		<-followed
 	})
+	r.endWaitingCalls(t, sides)
 	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, &roleLists{registry: r.deps.registry, sides: sides, dispatch: listenerListedSubject}
 	useDispatchPrincipal(r.deps, listenerListedSubject)
 	r.deps.roleSendsTooLarge = newRoleSendsTooLarge(r.met)
 	r.deps.delivery.known = r.deps.known
 	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
-	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
-	r.deps.delivery.forwardRole = startRoleForward(r.harness.client, clock.Real(), sides.serves)
+	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	r.rebuildRoutes()
+}
+
+func (r *sidesRig) endWaitingCalls(t *testing.T, sides *roleSides) {
+	t.Helper()
+	held, ended := r.deps.clk().(interface{ Advance(time.Duration) }), make(chan struct{})
+	var runs sync.WaitGroup
+	runs.Go(func() {
+		for seen := map[*time.Time]bool{}; ; {
+			select {
+			case <-ended:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if r.callsWait.Load() {
+				continue
+			}
+			fresh := false
+			sides.mu.Lock()
+			for call := range sides.kept {
+				fresh, seen[call] = fresh || !seen[call], true
+			}
+			sides.mu.Unlock()
+			if fresh {
+				held.Advance(max(listenerSendRequestBudget, publishDeliveryWindow))
+			}
+		}
+	})
+	t.Cleanup(func() {
+		close(ended)
+		runs.Wait()
+	})
 }
 
 func (r *sidesRig) register(t *testing.T, session, process string, projects ...string) string {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -61,6 +62,7 @@ type legionHandoff struct {
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
 	clock    clock.Clock
+	sides    *roleSides
 	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
 }
 
@@ -166,12 +168,13 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	retain := h.retain
-	if retain == nil {
-		retain = h.client.PublishRetained
-	}
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
-		return retain(ctx, subject, data, msgID)
+	ack, err := h.sides.store(ctx, roleframe.RoleOf(handoff.Envelope), msgID, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) {
+		return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+			if h.retain != nil {
+				return h.retain(ctx, subject, data, msgID)
+			}
+			return h.client.PublishRetainedOn(ctx, subject, data, msgID, on)
+		})
 	})
 	if err != nil {
 		return nil, &handoffFailed{handoff: &handoff, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}

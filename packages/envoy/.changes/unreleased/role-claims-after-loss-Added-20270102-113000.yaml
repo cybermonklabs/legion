@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session whose client knows no role service gets its role back by itself after the service has lost its
+  leases. For 72 hours after the noted loss, the listener claims the role again at the session's next
+  heartbeat, if the session's registration names the role and nobody has held it since. Before, the role
+  stayed free until the session claimed it again. A release with the epoch from before the loss frees it.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-8537

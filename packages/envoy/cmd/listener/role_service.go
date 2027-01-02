@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -101,7 +102,7 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 		return nil, err
 	}
 	call := nats.NewMsg(subject)
-	call.Data, call.Reply = body, s.replies+"."+id.New()
+	call.Data = body
 	if verb != native.RoleSendVerb {
 		authority, err := native.EncodeRoleRequestAuthority(s.authority(caller))
 		if err != nil {
@@ -109,6 +110,11 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 		}
 		call.Header.Set(native.RoleAuthorityHeader, string(authority))
 	}
+	return s.request(ctx, call)
+}
+
+func (s *roleService) request(ctx context.Context, call *nats.Msg) ([]byte, error) {
+	call.Reply = s.replies + "." + id.New()
 	conn := s.conn()
 	if conn == nil || !conn.IsConnected() {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, nats.ErrDisconnected)
@@ -133,6 +139,9 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, err)
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", errRoleServiceSilent, err)
+	}
+	if _, changed := native.ParseRoleGroupNumber(answer.Header.Get(native.RoleSideChangedHeader)); changed {
+		return nil, errRoleSideChanged
 	}
 	if code := answer.Header.Get(micro.ErrorCodeHeader); code != "" {
 		status, err := strconv.Atoi(code)
@@ -176,6 +185,43 @@ func (s *roleService) release(ctx context.Context, caller roleCaller, release na
 func (s *roleService) holders(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
 	return askRoleService(ctx, s, native.RoleHoldersVerb, nil, native.RoleHoldersRequest{After: after},
 		native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
+}
+
+func (s *roleService) replacedBy(ctx context.Context, session string) ([]native.RoleChainRow, error) {
+	if !native.ValidNativeSessionID(session) {
+		return nil, nil
+	}
+	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, s.identity)
+	if err != nil {
+		return nil, err
+	}
+	var chain []native.RoleChainRow
+	for ask := (native.RoleChainRequest{Kind: native.RoleChainKindReplacedBy, Session: session}); ; {
+		call := nats.NewMsg(subject)
+		if call.Data, err = native.EncodeRoleChainRequest(ask); err != nil {
+			return nil, err
+		}
+		raw, err := s.request(ctx, call)
+		if err != nil {
+			return nil, err
+		}
+		page, err := native.DecodeRoleChainAnswer(raw, ask)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errRoleServiceSilent, err)
+		}
+		switch page.Outcome {
+		case native.RoleChainOutcomePage:
+		case native.RoleChainOutcomeRestart:
+			chain, ask.Continuation = nil, ""
+			continue
+		default:
+			return nil, fmt.Errorf("%w: it answered %s", errRoleServiceSilent, strings.TrimSpace(page.Outcome+" "+page.Reason))
+		}
+		chain = append(chain, page.Rows...)
+		if ask.Continuation = page.Continuation; ask.Continuation == "" {
+			return chain, nil
+		}
+	}
 }
 
 // tooLarge says whether the service refuses send for its size, by the limit of its request or by what it stores.
@@ -263,15 +309,23 @@ func (d *listenerDeps) callerForLookup(r *http.Request, role string, side roleSi
 }
 
 func (d *listenerDeps) lookUpRole(ctx context.Context, r *http.Request, role string) (roles.Resolution, error) {
-	side := d.sides.of(role)
-	if side.listener() {
-		return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role)
-	}
-	caller, err := d.callerForLookup(r, role, side)
+	var held roles.Resolution
+	err := d.sides.atSide(ctx, rolelease.ActReadHolder, role, false, func() (err error) {
+		if held, err = roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role); err != nil {
+			return err
+		}
+		return d.sides.stillServes(ctx, rolelease.ActReadHolder, role)
+	}, func(side roleSide) error {
+		caller, err := d.callerForLookup(r, role, side)
+		if err == nil {
+			held, err = d.resolveAtService(ctx, caller, role, side)
+		}
+		return err
+	})
 	if err != nil {
 		return roles.Resolution{}, err
 	}
-	return d.resolveAtService(ctx, caller, role, side)
+	return held, nil
 }
 
 func (d *listenerDeps) leaseAtService(ctx context.Context, caller *roleCaller, role string) (native.RoleLeaseRead, error) {
@@ -425,6 +479,7 @@ func writeRoleAway(w http.ResponseWriter, away *roleAwayError, act roleActKind) 
 		code, text = listenerwire.CodeNotSent, notSentPrefix+": "+text
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	away.nameSideChange(w.Header())
 	writeOutage(w, code, text)
 	return http.StatusServiceUnavailable
 }

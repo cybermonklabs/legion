@@ -55,6 +55,7 @@ func TestOnlyTheSideThatServesDecides(t *testing.T) {
 	const nobodys = "unavailable unavailable unavailable unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 pushes, 0 sends charged"
 	side := func(side roleservice.Side) roleservice.Group { return roleservice.Group{Side: side} }
 	service, listener := side(roleservice.SideService), side(roleservice.SideListener)
+	stopped := roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService, StartedAt: time.Unix(1, 0)}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for _, row := range []struct {
 		what   string
@@ -64,7 +65,7 @@ func TestOnlyTheSideThatServesDecides(t *testing.T) {
 		{"its small group is with the service", roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}, allDone},
 		{"its small group is with a listener", roleservice.Groups{Small: listener, Rest: service, InSmall: inSmall}, listeners},
 		{"it is in the rest, which is with the service", roleservice.Groups{Small: listener, Rest: service}, allDone},
-		{"its group moves", roleservice.Groups{Small: side(roleservice.SideMoving), Rest: service, InSmall: inSmall}, nobodys},
+		{"its group moves", roleservice.Groups{Small: stopped, Rest: service, InSmall: inSmall}, nobodys},
 		{"its group has no record", roleservice.Groups{Small: service}, nobodys},
 	} {
 		t.Run(row.what, func(t *testing.T) {

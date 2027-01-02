@@ -106,8 +106,8 @@ type Waits struct {
 	Note  string
 }
 
-// Mailbox is a mailbox that holds a copy. Due says that Expire has work in it. Foreign counts the messages that
-// were no copies, which are deleted already.
+// Mailbox is a mailbox that holds a copy. Due says that Expire or FinishEnds can have work in it. Foreign
+// counts the messages that were no copies, which are deleted already.
 type Mailbox struct {
 	Name       Name
 	Copies     []Waits
@@ -297,13 +297,19 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 // decides that copy, and a reader that took it would take a copy whose sender is told that it expired. It
 // judges that age again as it answers, and it passes over each copy for which the Ender says that an end
 // stands, and each copy whose end the Ender cannot read (ErrUnreadable): nobody knows how that copy ended.
-func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64) (Page, error) {
+//
+// A limit above 0 takes the place of the 100 where it is lower.
+func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after, limit uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
 	boxes, err := b.waiting(ctx, of, false)
 	if err != nil {
 		return Page{}, err
+	}
+	looks := pageCopies
+	if limit > 0 {
+		looks = int(min(limit, pageCopies))
 	}
 	var rest, chosen []Waits
 	for _, box := range boxes {
@@ -313,7 +319,7 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64
 	for moved := true; moved; {
 		rest = slices.DeleteFunc(rest, func(w Waits) bool { return w.Sequence <= after })
 		slices.SortFunc(rest, inStoredOrder)
-		chosen = rest[:min(len(rest), pageCopies)]
+		chosen = rest[:min(len(rest), looks)]
 		subjects := make([]string, len(chosen))
 		for i, w := range chosen {
 			subjects[i] = string(of) + "." + string(w.ID)
@@ -694,13 +700,23 @@ func (b *Box) finishStanding(ctx context.Context, e Ender, subject string, c Cop
 // fails, and returns the first error at the end. A copy that the store or its owner cannot read stays and
 // counts as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
+	return b.pass(ctx, of, e, true)
+}
+
+// FinishEnds is Expire for a time at which no age counts: it finishes each end that Expire would finish, and a copy
+// without an end stays, however old it is.
+func (b *Box) FinishEnds(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
+	return b.pass(ctx, of, e, false)
+}
+
+func (b *Box) pass(ctx context.Context, of Name, e Ender, ages bool) (unreadable int, err error) {
 	subjects, err := b.Store.Subjects(ctx, of)
 	if err != nil {
 		return 0, err
 	}
 	now := b.Now()
 	for _, subject := range subjects {
-		switch failed := b.expire(ctx, e, subject, now); {
+		switch failed := b.passCopy(ctx, e, subject, now, ages); {
 		case failed == nil || errors.Is(failed, ErrGone):
 		case errors.Is(failed, ErrUnreadable):
 			unreadable++
@@ -711,8 +727,8 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err
 	return unreadable, err
 }
 
-func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time) error {
-	if m, known := b.memoOf(subject); known && !b.due(time.Unix(0, m.first), now) {
+func (b *Box) passCopy(ctx context.Context, e Ender, subject string, now time.Time, ages bool) error {
+	if m, known := b.memoOf(subject); known && !(ages && b.due(time.Unix(0, m.first), now)) {
 		if m.checked && !b.due(time.Unix(0, m.first), now.Add(b.Lead)) {
 			return nil
 		}
@@ -728,7 +744,7 @@ func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time
 	switch {
 	case err != nil:
 		return err
-	case !b.due(c.First, now):
+	case !ages || !b.due(c.First, now):
 		return b.finishStanding(ctx, e, subject, c)
 	}
 	_, err = b.end(ctx, e, subject, c, End{Expired: true})

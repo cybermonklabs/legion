@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The role service's `catchup` takes `limit`, from 1 to 100: the most copies that the page looks at, those
+  that it passes over among them. A listener asks with it for one copy. A role service of an earlier
+  release refuses the field, so update each replica of the role service before the first listener.
+time: 2027-01-01T01:00:00Z
+custom:
+  Issue: INFRA-8537

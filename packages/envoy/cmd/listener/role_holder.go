@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 type roleHolderSessions struct {
@@ -55,6 +56,16 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+}
+
+func resolveHere(ctx context.Context, d *listenerDeps, role string, passedOn bool) (held roles.Resolution, err error) {
+	err = d.sides.atSide(ctx, rolelease.ActReadHolder, role, passedOn, func() (err error) {
+		if held, err = resolveRoleHolderFromLeaders(ctx, d, role); err != nil {
+			return err
+		}
+		return d.sides.stillServes(ctx, rolelease.ActReadHolder, role)
+	}, func(roleSide) error { return d.sides.away(role, roleDispatchLate) })
+	return held, err
 }
 
 func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution, held []string) {

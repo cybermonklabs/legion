@@ -57,6 +57,9 @@ type Message struct {
 // CopyRecord is what the mailbox keeps of a message beside its text. Every later decision about the message
 // rests on it and never on the text. The ids of the notice of its end are fixed before there is a notice, so
 // a notice that is sent twice is dropped once. NoticeTo is empty if there is nobody to tell.
+//
+// Move says that a mover wrote the copy, and is the number of its move, 0 for the copy of a send. Only a mover sets
+// it, and never by a word of the caller: a copy that names a move can be left out when its group goes back.
 type CopyRecord struct {
 	Origin string
 	Digest string
@@ -65,6 +68,7 @@ type CopyRecord struct {
 	NoticeTo      string
 	NoticeID      string
 	NoticeEventID string
+	Move          uint64
 }
 
 const (
@@ -129,6 +133,7 @@ type copyWire struct {
 	NoticeTo      *string           `json:"notice_to"`
 	NoticeID      string            `json:"notice_id"`
 	NoticeEventID string            `json:"notice_event_id"`
+	Move          uint64            `json:"move,omitzero"`
 }
 
 var randomID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -155,6 +160,9 @@ func (c CopyRecord) check() error {
 	if _, err := native.ParsePublicationDigest(c.Digest); err != nil {
 		return err
 	}
+	if c.Move > maxEpoch {
+		return fmt.Errorf("move %d is too large", c.Move)
+	}
 	if !randomID.MatchString(c.NoticeID) || !randomID.MatchString(c.NoticeEventID) || c.NoticeID == c.NoticeEventID {
 		return errors.New("the notice of its end has no two random ids")
 	}
@@ -174,7 +182,7 @@ func EncodeCopy(c CopyRecord) ([]byte, error) {
 	return encodeRecord("the record of a copy", c.check(), copyWire{
 		V: recordVersion, Origin: c.Origin, Digest: c.Digest, Projects: c.Projects, Placed: c.Placed, Login: c.Login,
 		Kind: c.From.Kind, Principal: orNull(c.From.Principal), Session: orNull(c.From.Session),
-		NoticeTo: orNull(c.NoticeTo), NoticeID: c.NoticeID, NoticeEventID: c.NoticeEventID,
+		NoticeTo: orNull(c.NoticeTo), NoticeID: c.NoticeID, NoticeEventID: c.NoticeEventID, Move: c.Move,
 	})
 }
 
@@ -184,7 +192,7 @@ func DecodeCopy(raw []byte) (CopyRecord, error) {
 		return CopyRecord{
 			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{Projects: wire.Projects, Placed: wire.Placed, Login: wire.Login},
 			From:     Sender{Kind: wire.Kind, Principal: orZero(wire.Principal), Session: orZero(wire.Session)},
-			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID,
+			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID, Move: wire.Move,
 		}
 	}, EncodeCopy)
 }

@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "holdermail",
+    srcs = ["reader.go"],
+    importpath = "github.com/sjawhar/envoy/internal/holdermail",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "holdermail_test",
+    size = "small",
+    srcs = [
+        "reader_refusal_test.go",
+        "reader_restore_test.go",
+        "reader_return_test.go",
+        "reader_test.go",
+    ],
+    embed = [":holdermail"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/holdermail/holdermailtest",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)

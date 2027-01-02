@@ -9,14 +9,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
-func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, role string) bool {
+func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, role string, arrived time.Time) bool {
 	if role == "" {
 		return false
 	}
@@ -28,11 +30,19 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, fmt.Sprintf("role %q is no role a claim can name", role), "role")
 		return true
 	}
-	if !d.sides.of(role).listener() {
-		record.refuseBusUnavailable(w, d.sides.away(role, roleDispatchLate))
-		return true
+	budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
+	defer cancelBudget()
+	ctx, cancel := clock.WithShownDeadline(budget)
+	defer cancel()
+	side, err := d.sides.route(ctx, rolelease.ActMessage, role, false)
+	d.sides.reached(rolelease.ActMessage, side)
+	if side.service() {
+		err = d.sides.away(role, roleDispatchLate)
 	}
-	return false
+	if err != nil {
+		record.refuseBusUnavailable(w, err)
+	}
+	return err != nil
 }
 
 func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder, keyed string, keep bus.Keep) *keyedRepeat {
@@ -45,7 +55,7 @@ func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter,
 		result = roles.Resolution{State: roles.Unclaimed}
 	} else {
 		var err error
-		result, err = resolveRoleHolderFromLeaders(ctx, d, item.Role)
+		result, err = resolveHere(ctx, d, item.Role, false)
 		if err != nil {
 			refuseRoleClaimRead(w, record, item.Role, err)
 			return nil
@@ -55,7 +65,7 @@ func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter,
 }
 
 func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep) (roles.Resolution, *keyedRepeat, bool) {
-	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
+	result, err := resolveHere(ctx, d, item.Role, false)
 	if err != nil {
 		refuseRoleClaimRead(w, record, item.Role, err)
 		return roles.Resolution{}, nil, false
@@ -194,13 +204,14 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 		record.refuseBusUnavailable(w, err)
 		return
 	}
+	keep.On = d.sides.widestCondition()
 	if err := keptRoleAdmissionTooLarge(d.client, item.Role, *item, keep); err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, err)
 		return
 	}
 	charge.woke()
-	kept, err := keepForNextHolder(d.delivery.keepsWhereServed(item.Role), item.Role, *item, keep)
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)
