@@ -176,7 +176,16 @@ func (a *agent) mail() []relayed {
 
 func (a *agent) getsMore(t *testing.T, than int) {
 	t.Helper()
-	testwait.Eventually(t, a.identity+" to get more of the messages to "+a.role, func() bool { return len(a.mail()) > than || t.Failed() })
+	testwait.Until(t, a.identity+" to get more of the messages to "+a.role+", and the log to count one of them as read", func() (string, bool) {
+		more := a.mail()[than:]
+		floor, err := a.confirmed()
+		read := slices.ContainsFunc(more, func(frame relayed) bool {
+			sequence, err := strconv.ParseUint(frame.sequence, 10, 64)
+			require.NoError(t, err)
+			return sequence <= floor
+		})
+		return fmt.Sprintf("%d more, read up to %d (%v)", len(more), floor, err), read || t.Failed()
+	})
 }
 
 func (a *agent) takesRole(t *testing.T, role string) {
