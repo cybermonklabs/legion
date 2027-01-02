@@ -54,6 +54,7 @@ The driver can use any servers on which fan-out and the read service run already
 - Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
 - [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
 - `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
+- Where no Dispatch writes `envoy_private_projects`, write its key `synced` yourself before the first session comes: a time such as `2027-01-01T00:00:00Z`. Without it the read service puts off each topic that names a project. Its session gets no mail of that topic and asks again every 5 to 30 seconds.
 - The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything. With `-auth` each session has [a login of its own](#sign-in-at-the-auth-service) instead, and the servers need no such user.
 
 [`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
@@ -217,6 +218,7 @@ For other mail, such as that of a topic, the record cannot say who should have g
 `returns.tsv` is a quicker look at the last return: where the third column of a session's last line is empty, the session did not have all its waiting mail when it left again or when the driver ended.
 It goes by what the read service said was waiting. So it does not show mail that fan-out lost, nor mail that came later.
 `words.tsv` can hold the cause: a topic that the read service refused brings no mail.
+A topic that `topics_wait` names there and no later `topics_answered` does still waits, and brings no mail either.
 
 **How long did a return take?**
 Three files tell it for each session:

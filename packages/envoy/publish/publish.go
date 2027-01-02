@@ -80,12 +80,8 @@ const DefaultAcknowledgementWait = bus.PublishBound
 
 // Options are what a Publisher publishes with. Each zero value is the default.
 type Options struct {
-	// AcknowledgementWait bounds each call of Stored as a whole: the wait for the subject's turn,
-	// the flush before the publish, the stream's acknowledgement and any confirming read of its
-	// configuration. 0 is DefaultAcknowledgementWait.
 	AcknowledgementWait time.Duration
-	// Clock arms the acknowledgement wait. nil is the wall clock (clock.Real).
-	Clock clock.Timeouts
+	Clock               clock.Timeouts
 }
 
 // Publisher stores the daemon's messages over one NATS connection (Stored). It is safe for
