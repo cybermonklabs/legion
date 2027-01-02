@@ -250,6 +250,54 @@ func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h.expect("a program that ends before its first test", "program m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
 }
 
+// TestATestThatTheProgramLeavesOutHolds has a TestMain that leaves out a test which only another one starts.
+func TestATestThatTheProgramLeavesOutHolds(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if err := flag.Set("test.skip", "^("+os.Getenv("LEAVES")+")$"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+func TestChild(t *testing.T) { t.Fatal("only another test may start this one") }
+
+func TestParent(t *testing.T) {}
+`,
+	}
+	h := newHost(t, files)
+	h.env = append(h.env, "LEAVES=TestChild")
+	h.expect("nothing was there", "program m", "m TestChild", "m TestParent")
+	if strings.Contains(h.said, "only while its program is the same file") {
+		t.Error("nobody knows what the process ran")
+	}
+	h.expect("no edit")
+	if !strings.Contains(h.said, "1 of 1 not started, because the program leaves them out") {
+		t.Error("nobody says that the program left a test out")
+	}
+	h.env = append(h.env, "LEAVES=TestNobody")
+	h.expect("a list without the test", "failed m TestChild", "m TestParent")
+	h.env = append(h.env, "LEAVES=TestChild|TestParent")
+	h.expect("a list with both", "m TestChild", "m TestParent")
+	h.expect("no edit, once more")
+	h.write("m_test.go", files["m_test.go"]+"\nfunc TestAnother(t *testing.T) { t.Log(1) }\n")
+	h.expect("another test, which changes the program", "program m", "m TestAnother")
+	h.write("m_test.go", strings.Replace(files["m_test.go"], `"^("`, `"^(TestX|"`, 1))
+	h.expect("an edit of TestMain", "program m", "m TestChild", "m TestParent")
+	h.write("m_test.go", strings.Replace(files["m_test.go"], "	flag.Parse()\n", "	flag.Parse()\n	os.Exit(0)\n", 1))
+	h.expect("a program that ends well before its first test", "program m", "failed m TestChild", "failed m TestParent")
+}
+
 func TestWhatTheMakerRanCountsForAll(t *testing.T) {
 	files := map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.26\n",

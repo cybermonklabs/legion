@@ -86,19 +86,26 @@ impl<'a> Table<'a> {
     }
 
     fn all(&self, step: impl Fn(&Form) -> &forms::Step) {
-        self.forms.iter().enumerate().for_each(|(number, form)| step(form)(&self.place(number)));
+        self.each(|form| Some(step(form)));
+    }
+
+    fn each(&self, step: impl Fn(&Form) -> Option<&forms::Step>) {
+        let steps = self.forms.iter().enumerate().filter_map(|(number, form)| Some((number, step(form)?)));
+        steps.for_each(|(number, step)| step(&self.place(number)));
     }
 }
 
 /// Runs a table: once from nothing, once with the files as they were, once with each change, and once more with them as
-/// they were. The first run is of the table too: all that is wrong is named, and not only the first.
+/// they were. The first run is of the table too: all that is wrong is named, and not only the first. A form that may not read a file finds the
+/// one of the run before in the second run, and is kept. In the last run it finds one that was made anew, and runs.
 fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
     let table = Table::new(all.iter().filter(|form| form.is_root == is_root).collect(), starter);
     assert!(!table.forms.is_empty());
     let mut wrong = Vec::new();
     for (round, is_changed) in [("from nothing", false), ("put back", false), ("changed", true), ("as at first", false)]
     {
-        table.all(|form| &form.ready);
+        let is_left = |form: &Form| form.is_unread && round == "put back";
+        table.each(|form| (!is_left(form)).then_some(&form.ready));
         if is_changed {
             table.all(|form| &form.change);
         }
@@ -106,7 +113,7 @@ fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
             let (must_run, says) = match &form.must {
                 _ if round == "from nothing" => (true, ""),
                 Must::RunAlways(says) => (true, says.as_str()),
-                Must::Run(says) => (is_changed, says.as_str()),
+                Must::Run(says) => (is_changed || form.is_unread && round == "as at first", says.as_str()),
                 Must::Keep => (false, ""),
             };
             if how.starts_with("ran") != must_run {
@@ -180,6 +187,37 @@ fn a_mount_that_may_only_be_read_counts() {
     assert_eq!(words, ["ran", "kept", "kept", "ran", "kept"], "{said:?}");
     assert!(said[3].contains(r#"["on/a","write"]} was yes"#), "{said:?}");
     println!("tried with a mount");
+}
+
+/// The time of a file is the same for each user, and its right to read is not.
+#[test]
+fn what_one_user_could_read_of_a_file_is_no_answer_for_another_user() {
+    let scratch = Scratch::new();
+    scratch.write("secret", "1");
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    std::fs::set_permissions(scratch.path("secret"), closed).unwrap();
+    if std::fs::read(scratch.path("secret")).is_ok() {
+        return println!("NOT CHECKED: this user may read each file");
+    }
+    let line = r#"run() { sleep 0.1; "$@" run --store "$store" --root . --watch -- "$plugin" "$unit" | sed -n '/ u: /p'; }
+        root="unshare --user --map-root-user"
+        $root cat secret > /dev/null || { echo "no root"; exit; }
+        run $root "$1"; run $root "$1"; run "$1"; run "$1"; run $root "$1""#;
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", line, "sh", env!("CARGO_BIN_EXE_incremental-engine")]).env("store", scratch.store_dir());
+    shell.env("plugin", env!("CARGO_BIN_EXE_marked-plugin")).env("unit", "u=shell:cat secret 2> /dev/null; true");
+    let done = shell.current_dir(scratch.path("")).output().unwrap();
+    let said = String::from_utf8(done.stdout).unwrap();
+    if said.contains("no root") {
+        return println!(
+            "NOT CHECKED: the kernel gives this user no namespace: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+    let words: Vec<&str> = said.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    // The last one is kept by the record of the first: that one is still there, and its user reads the same again.
+    assert_eq!(words, ["ran", "kept", "ran", "kept", "kept"], "{said}{}", String::from_utf8_lossy(&done.stderr));
+    println!("tried with two users");
 }
 
 #[test]

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"iter"
 	"slices"
 	"strings"
 )
@@ -33,8 +32,9 @@ type proof struct {
 	taken map[uint64]bool
 	// tried are answers of fits.
 	tried map[try]bool
-	// builtins are where the functions stand that the compiler calls by a number.
+	// builtins are where the functions stand that the compiler calls by a number, and numbers are these numbers by place.
 	builtins map[uint32]uint64
+	numbers  map[uint64]uint32
 	// known says which lines of the program's table of functions stand for a function of these files.
 	known []bool
 	// What was compared: symbols that are instructions, other ones with a name in the program, and those without one, their bytes, places that the linker
@@ -82,7 +82,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, numbers: map[uint64]uint32{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -175,7 +175,7 @@ func (v *proof) named(o *object, i int, at uint64) error {
 	}
 	for _, one := range append([]stand{first}, more...) {
 		if one.at == at {
-			if one.size != uint64(o.size(i)) {
+			if one.size != uint64(o.size(i)) && !v.byC(o, i, at) {
 				return errSize
 			}
 			return nil
@@ -290,10 +290,9 @@ func (v *proof) alike(x, y, deep int) bool {
 	if a, b := unnumbered(o.called(i)), unnumbered(q.called(j)); !bytes.Equal(a, b) && !(bytes.HasSuffix(a, unnamedValue) && bytes.HasSuffix(b, unnamedValue)) {
 		return false
 	}
-	next, stop := iter.Pull2(q.lines(j))
-	defer stop()
+	next := q.cursor(j)
 	for what, r := range o.lines(i) {
-		other, s, ok := next()
+		other, s, ok := next.line()
 		if !ok || !bytes.Equal(what, other) {
 			return false
 		}
@@ -309,7 +308,7 @@ func (v *proof) alike(x, y, deep int) bool {
 			return false
 		}
 	}
-	_, _, more := next()
+	_, _, more := next.line()
 	return !more
 }
 
@@ -415,26 +414,40 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 	return errCopies
 }
 
-// several finds the copies that count together, because the program does not show which one it has. All is known now that can be.
+// several finds the copies that count together, because the program does not show which one it has. All is known now that can be, and nothing new
+// becomes known here. So each name is looked at by itself, on all threads, each with answers of its own, and what came of it is taken in the order of the
+// names.
 func (v *proof) several() {
 	v.p.others = map[int][]int32{}
 	clear(v.tried)
+	var todo []int
 	for i := range v.p.names {
-		n := &v.p.names[i]
-		if n.at == 0 || n.against != nil || len(n.copies) < 2 {
-			continue
+		if n := &v.p.names[i]; n.at != 0 && n.against == nil && len(n.copies) >= 2 {
+			todo = append(todo, i)
 		}
-		for _, other := range n.copies {
+	}
+	failed := make([][]error, len(todo))
+	each(len(todo), func(k int) {
+		n, alone := &v.p.names[todo[k]], *v
+		alone.tried = map[try]bool{}
+		failed[k] = make([]error, len(n.copies))
+		for c, other := range n.copies {
 			if other == n.node {
 				continue
 			}
-			if err := readable(func() error {
-				if !v.alike(int(n.node), int(other), steps) && v.fits(int(other), n.at, steps) {
+			failed[k][c] = readable(func() error {
+				if !alone.alike(int(n.node), int(other), steps) && alone.fits(int(other), n.at, steps) {
 					n.more = append(n.more, other)
 				}
 				return nil
-			}); err != nil {
-				v.against[int(other)], v.against[int(n.node)] = err, err
+			})
+		}
+	})
+	for k, i := range todo {
+		n := &v.p.names[i]
+		for c, err := range failed[k] {
+			if err != nil {
+				v.against[int(n.copies[c])], v.against[int(n.node)] = err, err
 			}
 		}
 		if len(n.more) > 0 {
@@ -471,6 +484,9 @@ func (v *proof) check(n int) error {
 	o, i := v.p.at(n)
 	at := v.at[n]
 	if !v.whole && o.pkg == "runtime" && filledIn[o.name(i)] {
+		return nil
+	}
+	if v.byC(o, i, at) {
 		return nil
 	}
 	if err := v.same(o, i, at); err != nil && !(o.fixed(i) && len(o.content(i)) == 0 && v.filled(o, i, at)) {
@@ -594,14 +610,17 @@ func (v *proof) means(o *object, r ref, at uint64, table bool) error {
 		return errNowhere
 	case builtin:
 		// The version of Go fixes which function of its package runtime, or which type that is part of the language, has which number. So the number counts, and
-		// nothing is looked up.
+		// nothing is looked up. Two numbers never stand for one of them.
 		if was, is := v.builtins[r.i]; is && was != at {
 			return errElsewhere
+		}
+		if was, is := v.numbers[at]; is && was != r.i {
+			return errNamed
 		}
 		if !v.l.runtimes[at] && (at < v.l.types || at >= v.l.typesEnd) {
 			return errNamed
 		}
-		v.builtins[r.i] = at
+		v.builtins[r.i], v.numbers[at] = at, r.i
 		return nil
 	case none:
 		if name := o.byName(r); name != nil {
@@ -659,12 +678,12 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		return 0, true, nil
 	case kind == toThread && size == 4 && !v.l.arm:
 		// What each thread has for itself: Go has one such thing.
-		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
 	case kind == toThreadARM && size == 4:
-		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
@@ -705,7 +724,7 @@ func threadLocal(name string) bool {
 
 // begins gives the address from which the linker counts the distance to a symbol.
 func (v *proof) begins(o *object, r ref) uint64 {
-	text, name := false, o.calls(r)
+	text := false
 	if n := o.node(r); n >= 0 {
 		q, j := v.p.at(n)
 		text = q.isText(j)
@@ -716,10 +735,17 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case strings.HasPrefix(name, "type:"):
+	case r.pkg == builtin, bytes.HasPrefix(o.nameOf(r), []byte("type:")):
+		// Of what the version of Go has a number for, only types are reached by a distance: the type of a method, such as func(error) string.
 		return v.l.types
 	}
 	return v.l.rodata
+}
+
+// byC says whether a symbol is the name that a package of Go has for a function of C: a variable with nothing in it, and the linker takes the function
+// for it, as with those of the race detector.
+func (v *proof) byC(o *object, i int, at uint64) bool {
+	return !o.isText(i) && o.fixed(i) && len(o.content(i)) == 0 && at >= v.l.text && at < v.l.textEnd
 }
 
 // has says whether the program has what a place names, where its name or an earlier place says so.

@@ -43,13 +43,26 @@ pub struct Form {
     pub must: Must,
     /// The recorder and the work are root, in a user namespace.
     pub is_root: bool,
+    /// It may not read a file that is there. Nobody can say what such a file holds, so the record knows it by its number and its last change:
+    /// one that `ready` makes anew is another one, and the work runs again.
+    pub is_unread: bool,
 }
 
 /// A command of the test program.
 pub fn odd(name: &'static str, words: &[&str], must: Must) -> Form {
     let command = [&["{odd}"], words].concat().iter().map(|word| (*word).to_owned()).collect();
     let nothing = || Box::new(|_: &Path| ());
-    Form { name, command, ready: nothing(), change: nothing(), in_place: None, meanwhile: None, must, is_root: false }
+    Form {
+        name,
+        command,
+        ready: nothing(),
+        change: nothing(),
+        in_place: None,
+        meanwhile: None,
+        must,
+        is_root: false,
+        is_unread: false,
+    }
 }
 
 /// A line of the shell.
@@ -76,6 +89,10 @@ impl Form {
     }
     pub fn with_root(mut self) -> Self {
         self.is_root = true;
+        self
+    }
+    pub fn unread(mut self) -> Self {
+        self.is_unread = true;
         self
     }
 }

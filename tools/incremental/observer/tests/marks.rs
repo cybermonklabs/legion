@@ -2753,7 +2753,8 @@ fn a_file_of_the_start_that_somebody_wrote_after_the_last_use_is_not_unchanged()
     for (number, (name, [first, last], wants)) in cases.into_iter().enumerate() {
         for (who, told) in [("the unit", true), ("the work", true), ("a stranger", true), ("a stranger", false)] {
             // The kernel can write a mapped page out to the disk at any moment. The next letter moves the time then, and that shows nothing.
-            let shown = (0..10).find_map(|attempt| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let shown = (0..).take_while(|_| std::time::Instant::now() < until).find_map(|attempt| {
                 let (scratch, settings) =
                     ready(&format!("written-late-{number}-{}-{told}-{attempt}", who.replace(' ', "-")));
                 let mut worker = start(&settings, &scratch.at);
@@ -2779,7 +2780,7 @@ fn a_file_of_the_start_that_somebody_wrote_after_the_last_use_is_not_unchanged()
                 (has_moved == (last == "write")).then_some(unchanged)
             });
             let wants = if who == "a stranger" { wants } else { &[] };
-            let shown = shown.expect("the time was another one than this scene needs, ten times");
+            let shown = shown.expect("the time was another one than this scene needs, each time");
             if shown != wants {
                 bad.push(format!("{name}, by {who}, somebody can tell: {told}: {shown:?}, not {wants:?}"));
             }
