@@ -161,10 +161,9 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		{"the log does not answer the write", "ses_write", native.SessionListPrefix + "ses_write", 0, true},
 		{"the log does not give a number", "ses_number", logNumber, 0, true},
 		{"the log does not give the last entry of a list that is unfinished under the earlier log", "ses_unfinished", logNumber, 0, true},
-		{"fan-out does not give its part of the identity", "ses_loss", "$JS.API.STREAM.MSG.GET.KV_" + native.FanoutBucket, 2, false},
 		{"the store of the copies does not answer", "ses_copy", "$JS.API.STREAM.MSG.GET.KV_" + topology.SessionRecordsBucket, 0, false},
 	}
-	sessions := []string{"ses_full", "ses_large", "ses_wide", "ses_unread", "ses_overtaken"}
+	sessions := []string{"ses_full", "ses_large", "ses_wide", "ses_unread", "ses_overtaken", "ses_loss"}
 	for _, row := range silences {
 		sessions = append(sessions, row.session)
 	}
@@ -228,6 +227,18 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		require.Len(t, r.entries("ses_overtaken"), 2)
 		_, copied = r.copyOf("ses_overtaken")
 		require.Equal(t, newer.Newest.Number, copied.Newest.Seq)
+	})
+	t.Run("fan-out does not give its part of the identity", func(t *testing.T) {
+		key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+		require.NoError(t, err)
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket)
+		cut := r.replica(relay.URL())
+		relay.DropCarrying(key, 1000)
+		got, err := cut.Renew(r.short(), cut.store, "ses_loss", as(here), false)
+		requireAgain(t, err)
+		require.ErrorIs(t, err, stores.ErrLossUnread)
+		require.NotErrorIs(t, err, ErrLogTakesNothing)
+		require.False(t, got.LogTook)
 	})
 	standing, unfinished := r.copyOf("ses_unfinished")
 	unfinished.Writing = &stores.WritingList{
