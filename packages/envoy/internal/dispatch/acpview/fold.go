@@ -14,17 +14,16 @@ import (
 )
 
 const (
-	rowBytes       = 64 << 10
-	rowFrameBytes  = contracts.AgentStreamHistoryBytes / 2
-	partBytes      = 64
-	rowsInAReply   = 50
-	stoppedOutput  = "Stopped before it ended."
-	eventPrefix    = "e:"
-	reasoningPart  = "reasoning"
-	textPart       = "text"
-	cannotStopText = "Dispatch cannot stop this agent yet."
-	notShown       = "… (the start of this output is not shown)\n"
-	forgottenText  = contracts.AgentStreamHistoryBytes
+	rowBytes      = 64 << 10
+	rowFrameBytes = contracts.AgentStreamHistoryBytes / 2
+	partBytes     = 64
+	rowsInAReply  = 50
+	stoppedOutput = "Stopped before it ended."
+	eventPrefix   = "e:"
+	reasoningPart = "reasoning"
+	textPart      = "text"
+	notShown      = "… (the start of this output is not shown)\n"
+	forgottenText = contracts.AgentStreamHistoryBytes
 
 	claudeInterrupted = "[Request interrupted by user"
 )
@@ -602,7 +601,7 @@ func (c *call) result() string {
 func (f *fold) turn(number int64, turn string) {
 	f.turnID = turn
 	number = max(number, f.state["turn"].shown)
-	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText, f.silent}}
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, true, f.silent}}
 }
 
 func (f *fold) endTurn(l line, stopped bool) {

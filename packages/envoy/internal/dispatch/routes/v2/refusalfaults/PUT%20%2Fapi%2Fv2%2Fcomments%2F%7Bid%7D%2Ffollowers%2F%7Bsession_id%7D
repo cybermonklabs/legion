@@ -1,4 +1,5 @@
 FOLLOWER_FORBIDDEN follow of another session without the person scope
 FOLLOWER_INPUT follower session blank
+FOLLOWER_INPUT new follower that what its limited writer says does not reach
 FOLLOWER_INPUT new follower's session ID over the longest one the server stores
 FOLLOWER_INPUT trimmed follower session ID is not one literal notification address token

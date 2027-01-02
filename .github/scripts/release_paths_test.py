@@ -72,7 +72,7 @@ class ReleasePathsTest(unittest.TestCase):
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (
             ("legion", "packages/daemon", ("scripts/release-build-legion.sh",)),
-            ("legion_envoy", "packages/envoy", ("scripts/release-build-agent-secrets.sh", "workflows/release.yaml")),
+            ("legion_envoy", "packages/envoy", ("scripts/release-build-agent-secrets.sh", "scripts/release-build-envoy-follow.sh", "workflows/release.yaml")),
         ):
             with self.subTest(family=family):
                 text = "\n".join(
