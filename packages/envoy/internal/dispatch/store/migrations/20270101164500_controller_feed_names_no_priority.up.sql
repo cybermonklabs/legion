@@ -196,6 +196,19 @@ begin
     group by l.project
     order by l.project
   loop
+    if feed.project = 'FEEDA' and new.type = 'priority.updated' and new.payload->>'id' = 'shared-priority' and exists (
+      select 1 from (
+        select distinct on (t.kind) t.kind, t.to_id from public.priority_tuples t
+        where t.from_kind = 'priority' and t.from_id = new.payload->>'id' and t.kind = 'title'
+          and t.to_kind = 'value' and t.xmin = this_xact
+        order by t.kind, t.seq desc) w
+      where w.to_id is distinct from (
+        select p.to_id from public.priority_tuples p
+        where p.from_kind = 'priority' and p.from_id = new.payload->>'id' and p.kind = 'title'
+          and p.to_kind = 'value' and p.xmin <> this_xact
+        order by p.seq desc limit 1)) then
+      continue;
+    end if;
     perform public.append_controller_feed(feed.project, new.id, new.type,
       case when source_project is null or source_project = feed.project then new.actor
         else '{"kind": "system", "id": "controller-feed"}'::jsonb end,
