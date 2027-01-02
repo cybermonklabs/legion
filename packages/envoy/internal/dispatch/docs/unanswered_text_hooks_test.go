@@ -22,8 +22,7 @@ func (s *silence) begin(cause error) { s.cause.Store(&cause) }
 
 func (s *silence) end() { s.cause.Store(nil) }
 
-func (s *silence) codec() doctext.Codec {
-	answers := doctexttest.Respelled()
+func (s *silence) codec(answers doctext.Codec) doctext.Codec {
 	return doctexttest.Codec{
 		WriterNumber: answers.Writer(),
 		ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
@@ -58,10 +57,10 @@ func TestACodecWithoutAnAnswerStoresNothing(t *testing.T) {
 	for name, cause := range map[string]error{"it is not available": doctext.ErrUnavailable, "it passes its limit": doctext.ErrLimit} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			saved := saveDocument(t, doctexttest.Respelled(), openedDocument, nil)
+			saved := saveDocument(t, editorsCopy(t), openedDocument, nil)
 			var silent silence
 			silent.begin(cause)
-			service, peer := saved.open(t, silent.codec())
+			service, peer := saved.open(t, silent.codec(editorsCopy(t)))
 			service.settlementLimits.nextTry = 0
 			if markdown, _, err := service.TextWithBlocks(t.Context(), saved.artifactID); !errors.Is(err, ErrServiceUnavailable) {
 				t.Fatalf("a read without an answer gives %q (%v), want %v", markdown, err, ErrServiceUnavailable)
@@ -103,9 +102,9 @@ func TestALimitThatPassesLeavesNoVersionOwed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			saved := saveDocument(t, doctexttest.Respelled(), openedDocument, nil)
+			saved := saveDocument(t, editorsCopy(t), openedDocument, nil)
 			var silent silence
-			service, peer := saved.open(t, silent.codec())
+			service, peer := saved.open(t, silent.codec(editorsCopy(t)))
 			service.settlementLimits.nextTry = 200 * time.Millisecond
 			peer.typeAndAdd("Typed. ")
 			waitForLandedAppends(t, service, saved.artifactID)

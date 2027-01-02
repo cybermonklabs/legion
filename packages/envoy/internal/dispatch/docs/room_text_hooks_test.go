@@ -120,27 +120,27 @@ func (c *codecCalls) taken() (given, calls int) {
 	return c.given, c.calls
 }
 
-func (c *codecCalls) codec() doctext.Codec {
-	codec := doctexttest.Respelled()
-	read, write := codec.ReadFunc, codec.WriteFunc
-	codec.ReadFunc = func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
-		given := 0
-		for _, piece := range pieces {
-			given += len(piece.Markdown)
-		}
-		c.note(given)
-		return read(ctx, pieces)
+func (c *codecCalls) codec(answers doctext.Codec) doctext.Codec {
+	return doctexttest.Codec{
+		WriterNumber: answers.Writer(),
+		ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+			given := 0
+			for _, piece := range pieces {
+				given += len(piece.Markdown)
+			}
+			c.note(given)
+			return answers.Read(ctx, pieces)
+		},
+		WriteFunc: func(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
+			written, err := answers.Write(ctx, runs)
+			given := 0
+			for _, writing := range written {
+				given += len(writing.Markdown)
+			}
+			c.note(given)
+			return written, errors.Join(err, ctx.Err())
+		},
 	}
-	codec.WriteFunc = func(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
-		written, err := write(ctx, runs)
-		given := 0
-		for _, writing := range written {
-			given += len(writing.Markdown)
-		}
-		c.note(given)
-		return written, errors.Join(err, ctx.Err())
-	}
-	return codec
 }
 
 func newRoomOnCodec(t *testing.T, calls *codecCalls, markdown string) (*Service, *roomPeer) {
@@ -148,7 +148,7 @@ func newRoomOnCodec(t *testing.T, calls *codecCalls, markdown string) (*Service,
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
-	service.codec = calls.codec()
+	service.codec = calls.codec(editorsCopy(t))
 	holdRoomsResident(t, service)
 	document := createDocument(t, database, "# First")
 	seedServiceText(t, service, document, markdown)
@@ -166,11 +166,11 @@ func TestAPagesChangeGivesTheCodecItsPartsOnly(t *testing.T) {
 	}
 	markdown.WriteString("\n:::callout{#large kind=\"note\" title=\"Large\"}\n")
 	for paragraph := range 300 {
-		fmt.Fprintf(&markdown, "Callout paragraph %03d holds [a] word.\n\n", paragraph)
+		fmt.Fprintf(&markdown, "Callout paragraph %03d holds "+spelledByGo+".\n\n", paragraph)
 	}
 	markdown.WriteString(":::\n\n")
 	for paragraph := range 300 {
-		fmt.Fprintf(&markdown, "Document paragraph %03d holds [a] word.\n\n", paragraph)
+		fmt.Fprintf(&markdown, "Document paragraph %03d holds "+spelledByGo+".\n\n", paragraph)
 	}
 	calls := &codecCalls{}
 	service, peer := newRoomOnCodec(t, calls, markdown.String())
@@ -179,8 +179,8 @@ func TestAPagesChangeGivesTheCodecItsPartsOnly(t *testing.T) {
 	}
 	for _, row := range []struct{ name, words, want string }{
 		{"a row of a large table", "Row 150", "| typed Row 150 of the table | waits for its turn |\n"},
-		{"a child of a large typed block", "Callout paragraph 150", "typed Callout paragraph 150 holds \\[a] word.\n"},
-		{"a paragraph among many", "Document paragraph 150", "typed Document paragraph 150 holds \\[a] word.\n"},
+		{"a child of a large typed block", "Callout paragraph 150", "typed Callout paragraph 150 holds " + spelledByEditor + ".\n"},
+		{"a paragraph among many", "Document paragraph 150", "typed Document paragraph 150 holds " + spelledByEditor + ".\n"},
 	} {
 		calls.start(func() {
 			testwait.Returns(t, "a View of the room during a call to the codec", func() {

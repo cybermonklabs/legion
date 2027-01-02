@@ -11,13 +11,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const openedDocument = "First [a] words.\n\n- one\n\n  more of one\n- two\n\n> quoted [b]\n\n:::callout{#call kind=\"note\"}\nInside [c].\n\n- deep\n:::\n\nLast [d] words.\n"
+const openedDocument = "First [a] words.\n\n- one\n\n  more of one\n- two\n\n> quoted [b]\n\n:::callout{#call kind=\"note\"}\nInside [c].\n\n- deep\n:::\n\nLast " + spelledByGo + ".\n"
 
 type savedDocument struct {
 	database   *store.Store
@@ -100,8 +99,9 @@ func assertNothingWritten(t *testing.T, service *Service) {
 	}
 }
 
-func bothCopies() map[string]doctext.Codec {
-	return map[string]doctext.Codec{"the Go copy": doctext.Go(), "the editor's spelling": doctexttest.Respelled()}
+func bothCopies(t *testing.T) map[string]doctext.Codec {
+	t.Helper()
+	return map[string]doctext.Codec{"the Go copy": doctext.Go(), "the editor's copy": editorsCopy(t)}
 }
 
 func TestOpeningAnUneditedDocumentWritesNoBlocks(t *testing.T) {
@@ -121,8 +121,8 @@ func TestOpeningAnUneditedDocumentWritesNoBlocks(t *testing.T) {
 		}},
 		{name: "a block that reads otherwise", from: "more of one", to: "less of one"},
 	} {
-		for writer, wrote := range bothCopies() {
-			for reader, codec := range bothCopies() {
+		for writer, wrote := range bothCopies(t) {
+			for reader, codec := range bothCopies(t) {
 				if codec == doctext.Go() && wrote == doctext.Go() {
 					continue
 				}
@@ -170,7 +170,7 @@ func TestALoadOfAnOlderWritersTextServesWhatItServesToday(t *testing.T) {
 		{"a size with its unit", ":::plan_task{#a size=\"90\"}\nDraft the plan.\n:::\n", ":::plan_task{#a size=\"90m\"}\nDraft the plan.\n:::\n", rendererOfTheSizeStoredForm, true},
 		{"a line like a directive", "\u00a0\\:0{x}\n", "\u00a0:0{x}\n", unescapedColonRenderer, false},
 	} {
-		for reader, codec := range bothCopies() {
+		for reader, codec := range bothCopies(t) {
 			t.Run(row.name+", opened by "+reader, func(t *testing.T) {
 				t.Parallel()
 				saved := saveDocument(t, doctext.Go(), row.written, nil)
@@ -200,7 +200,7 @@ func TestADocumentWithChangesAfterItsVersionWritesOnlyThose(t *testing.T) {
 	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "typed ", nil) })
 	waitForLandedAppends(t, writer, saved.artifactID)
 
-	service, _ := saved.open(t, doctexttest.Respelled())
+	service, _ := saved.open(t, editorsCopy(t))
 	markdown, _, err := service.TextWithBlocks(t.Context(), saved.artifactID)
 	if want := strings.Replace(saved.markdown, "quoted ", "typed quoted ", 1); err != nil || markdown != want {
 		t.Errorf("the document reads\n%s\n(%v), want\n%s", markdown, err, want)

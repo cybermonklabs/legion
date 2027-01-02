@@ -30,12 +30,12 @@ func (d savedDocument) newest(t *testing.T) (number int, markdown string, writer
 }
 
 func (d savedDocument) withTyped(codec doctext.Codec) string {
-	last := "Typed. Last \\[d] words.\n"
+	spelled := spelledByEditor
 	if codec == doctext.Go() {
-		last = "Typed. Last [d] words.\n"
+		spelled = spelledByGo
 	}
 	at := strings.Index(d.markdown, "Last ")
-	return d.markdown[:at] + last + d.markdown[at+strings.Index(d.markdown[at:], "\n")+1:]
+	return d.markdown[:at] + "Typed. Last " + spelled + ".\n" + d.markdown[at+strings.Index(d.markdown[at:], "\n")+1:]
 }
 
 func (p *roomPeer) typeAt(prefix, words string) {
@@ -85,14 +85,14 @@ func TestTurningTheSwitchMakesNoVersion(t *testing.T) {
 	}{
 		"the Go copy wrote it":       {doctext.Go(), pmdoc.RendererVersion},
 		"an older Go copy wrote it":  {doctext.Go(), pmdoc.RendererVersion - 1},
-		"the editor's code wrote it": {doctexttest.Respelled(), doctext.EditorWriter},
+		"the editor's code wrote it": {editorsCopy(t), doctext.EditorWriter},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			saved := saveDocument(t, row.wrote, openedDocument, nil)
 			saved.respell(t, saved.markdown, row.number)
 			for round := range 3 {
-				for _, codec := range []doctext.Codec{doctexttest.Respelled(), doctext.Go()} {
+				for _, codec := range []doctext.Codec{editorsCopy(t), doctext.Go()} {
 					service, peer := saved.open(t, codec)
 					if err := joinedWrite(service, func(ctx context.Context) error {
 						_, err := service.SnapshotVersion(ctx, saved.artifactID, reuseAlice)
@@ -115,8 +115,8 @@ func TestTurningTheSwitchMakesNoVersion(t *testing.T) {
 
 func TestAnEditAfterTheSwitchMakesOneVersionWithTheNewWriter(t *testing.T) {
 	t.Parallel()
-	for writer, wrote := range bothCopies() {
-		for reader, codec := range bothCopies() {
+	for writer, wrote := range bothCopies(t) {
+		for reader, codec := range bothCopies(t) {
 			t.Run("written by "+writer+", edited with "+reader, func(t *testing.T) {
 				t.Parallel()
 				saved := saveDocument(t, wrote, openedDocument, nil)
@@ -141,7 +141,7 @@ var askID = regexp.MustCompile(`:::ask\{#([\w-]+)`)
 func TestACopiedQuestionGetsItsOwnIDInTheVersion(t *testing.T) {
 	t.Parallel()
 	const question = ":::ask{#first urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- This\n- That\n:::\n"
-	for reader, codec := range bothCopies() {
+	for reader, codec := range bothCopies(t) {
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			saved := saveDocument(t, codec, "Before [x] words.\n\n"+question+"\nLast [d] words.\n", nil)
@@ -177,8 +177,8 @@ func TestACopiedQuestionGetsItsOwnIDInTheVersion(t *testing.T) {
 
 func TestABlockInAListIsFoundAfterARestart(t *testing.T) {
 	t.Parallel()
-	for writer, wrote := range bothCopies() {
-		for reader, codec := range bothCopies() {
+	for writer, wrote := range bothCopies(t) {
+		for reader, codec := range bothCopies(t) {
 			t.Run("written by "+writer+", opened by "+reader, func(t *testing.T) {
 				t.Parallel()
 				saved := saveDocument(t, wrote, openedDocument, nil)
@@ -206,12 +206,12 @@ func TestABlockInAListIsFoundAfterARestart(t *testing.T) {
 
 func TestATextInBothSpellingsCostsNothing(t *testing.T) {
 	t.Parallel()
-	saved := saveDocument(t, doctext.Go(), "See [one] first.\n\n"+checksDocument(firstCheck, firstWords, secondCheck)+"\nLast [d] words.\n", nil)
-	service, peer := saved.open(t, doctexttest.Respelled())
+	saved := saveDocument(t, doctext.Go(), "See "+spelledByGo+".\n\n"+checksDocument(firstCheck, firstWords, secondCheck)+"\nLast "+spelledByGo+".\n", nil)
+	service, peer := saved.open(t, editorsCopy(t))
 	peer.typeAt("Last ", "Typed. ")
 	settleCurrentGeneration(t, service, saved.artifactID)
 	approved, markdown, writer := saved.newest(t)
-	if writer != doctext.EditorWriter || !strings.Contains(markdown, "See [one] first.") || !strings.Contains(markdown, `Last \[d] words.`) {
+	if writer != doctext.EditorWriter || !strings.Contains(markdown, "See "+spelledByGo) || !strings.Contains(markdown, "Last "+spelledByEditor) {
 		t.Fatalf("the version by writer %d does not hold both spellings:\n%s", writer, markdown)
 	}
 	approveStoredVersion(t, saved.database, saved.artifactID, approved, "alice")
@@ -231,7 +231,7 @@ func TestATextInBothSpellingsCostsNothing(t *testing.T) {
 		codec    doctext.Codec
 		from, to string
 	}{
-		{doctexttest.Respelled(), "go test ./first", "go test ./first -race"},
+		{editorsCopy(t), "go test ./first", "go test ./first -race"},
 		{doctext.Go(), "go test ./second", "go test ./second -race"},
 	} {
 		if index > 0 {
@@ -260,7 +260,7 @@ func TestATextInBothSpellingsCostsNothing(t *testing.T) {
 
 func TestTheCloseOfAnIssueWritesTheChangedBlockOnly(t *testing.T) {
 	t.Parallel()
-	for reader, codec := range bothCopies() {
+	for reader, codec := range bothCopies(t) {
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			saved := saveDocument(t, doctext.Go(), openedDocument, nil)
@@ -321,7 +321,7 @@ func TestTheSavedTextIsTheWholeDocumentsText(t *testing.T) {
 		"a callout's title and a paragraph": {":::callout{#call kind=\"note\" title=\"Old\"}\nFirst [x]\n\nSecond\n:::\n\nAfter [y].\n", "title=\"Old\"}\nFirst [x]", "title=\"New\"}\nFirst [z] again"},
 		"a paragraph of a callout, deep":    {":::callout{#call kind=\"note\"}\n- one\n\n  deep [x]\n:::\n\nAfter [y].\n", "deep [x]", "deeper [z]"},
 	} {
-		for reader, codec := range bothCopies() {
+		for reader, codec := range bothCopies(t) {
 			t.Run(name+", with "+reader, func(t *testing.T) {
 				t.Parallel()
 				saved := saveDocument(t, doctext.Go(), row.document, nil)
