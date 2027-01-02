@@ -168,7 +168,6 @@ create function verification_owe_on_pull_request_merges() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op <> 'INSERT' then
-    perform verification_owe(owner) from verification_pull_owners(old.repo, old.number) owner;
     perform verification_owe(owner) from verification_landed_owners(old.repo, old.number, old.head_sha, old.base_ref,
       old.pull_repository_id, old.pull_request_id) owner;
   end if;
