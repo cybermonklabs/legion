@@ -123,6 +123,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
         "//packages/envoy/tlstimeout",
@@ -208,7 +209,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shards = 112,  # keep
+    shards = 110,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:10",
@@ -269,6 +270,7 @@ go_test(
         "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
@@ -619,6 +621,7 @@ exports_files(
         "issue_reconcile.go",
         "notice_exceptions.go",
         "outbox.go",
+        "selected_claim_states.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

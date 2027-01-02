@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,6 +72,7 @@ type passRun struct {
 	capacityHeld []string
 	paysWrite    bool
 	repairs      bool
+	rereadsMade  uint64
 	reads        int
 	paused       bool
 	admitted     int
@@ -101,25 +103,66 @@ func (a *Admission) leftUnadopted() []string {
 	return a.leftQueued
 }
 
-func (a *operation) beginPass(settled bool) *passRun {
+// OwesReread says whether Dispatch has asked for a reread (intake.ProjectUpdated) since admission last read each issue of
+// the project.
+func (a *Admission) OwesReread() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.rereadsMade < a.rereadsAsked
+}
+
+func (a *Admission) askReread() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rereadsAsked++
+}
+
+func rereadSince(ctx context.Context, asked uint64) bool {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for _, read := range readings {
+		if read.rereadsAsked < asked {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Admission) oweFailedReads(ctx context.Context) {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for key, read := range readings {
+		if read.err != nil && !dispatch.Missing(read.err) {
+			pg.OnCommit(ctx, func() { a.taskAdmissionOwed(key) })
+		}
+	}
+}
+
+func (a *operation) beginPass(ctx context.Context, settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
+	rereadsMade := a.rereadsMade
+	rereads := a.fact.owedPass && rereadsMade < a.rereadsAsked && rereadSince(ctx, a.rereadsAsked)
+	if rereads {
+		rereadsMade = a.rereadsAsked
+	}
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 || rereadsMade < a.rereadsAsked {
 		seen = a.paid
 	}
 	a.mu.Unlock()
+	if rereads {
+		a.oweFailedReads(ctx)
+	}
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
-		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
+		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair, rereadsMade: rereadsMade}
 	return a.fact.pass
 }
 
 func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
-	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
+	stale, owes := a.lastPass.Began.After(fact.Since) && a.rereadsMade == a.rereadsAsked, a.owed > a.paid
 	a.mu.Unlock()
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
@@ -308,7 +351,7 @@ func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
 	report := run.report
 	a.mu.Lock()
-	a.paid = max(a.paid, report.Paid)
+	a.paid, a.rereadsMade = max(a.paid, report.Paid), max(a.rereadsMade, run.rereadsMade)
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass, a.capacityHeld = report, run.capacityHeld
 	}
