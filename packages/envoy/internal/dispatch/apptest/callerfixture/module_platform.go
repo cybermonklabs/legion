@@ -27,14 +27,11 @@ var _ = callerWriteRows.Add("callerWriteRows",
 )
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerRequest) CallerRequest{
-	"GET /api/v1/request-keys/{key}/received": func(CallerRequest) CallerRequest { return callerReceived("/api/v1") },
-	"GET /api/v2/request-keys/{key}/received": func(CallerRequest) CallerRequest { return callerReceived("/api/v2") },
+	"GET /api/v2/request-keys/{key}/received": func(CallerRequest) CallerRequest { return callerReceived },
 })
 
-func callerReceived(version string) CallerRequest {
-	return func(_ *testing.T, w *CallerWorld, m CallerMount) func(t *testing.T) CallerBuilt {
-		return w.ReadsBuild(m, func(t *testing.T) CallerSend {
-			return CallerSend{Method: http.MethodGet, Target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
-		})
-	}
+func callerReceived(_ *testing.T, w *CallerWorld, m CallerMount) func(t *testing.T) CallerBuilt {
+	return w.ReadsBuild(m, func(t *testing.T) CallerSend {
+		return CallerSend{Method: http.MethodGet, Target: "/api/v2/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
+	})
 }

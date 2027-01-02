@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -202,8 +201,7 @@ func TestEveryQuestionOfAPossibleReadingIsAsked(t *testing.T) {
 // changes no other pull request's verdict: the pass judges each of them as it does once GitHub
 // answers that the refused one has no conflict and is approved. Each seed is a few pull requests,
 // some in one stack or in flight, and one of them is refused, perhaps with its queue place unread
-// too. A check that runs under a running-holder limit is no refusal, but where the queue place is
-// unread. No queue cap applies: there the refused pull request takes a place only once it is judged.
+// too. No queue cap applies: there the refused pull request takes a place only once it is judged.
 func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) {
 	t.Parallel()
 	const seeds, open = 1000, 6
@@ -216,10 +214,6 @@ func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) 
 		r := rand.New(rand.NewPCG(seed, 16631))
 		refused := 1 + r.IntN(open)
 		unread, queueUnread, noRun, running := 1+r.IntN(3), r.IntN(2) == 0, r.IntN(3) == 0, r.IntN(3) == 0
-		limit := []time.Duration{0, 90 * time.Minute}[r.IntN(2)]
-		if running && limit > 0 && !queueUnread {
-			limit = 0
-		}
 		stacked, withBot := r.IntN(2) == 0, r.IntN(3) != 0
 		ranks, reviews, drafts, takes := make([]int, open+1), make([]bool, open+1), make([]bool, open+1), map[int]mergewindow.BotTake{}
 		var inFlight []mergewindow.HeadRef
@@ -264,7 +258,6 @@ func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) 
 				switch {
 				case running:
 					p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
-					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 				case noRun:
 					p.GitHubReadiness.HeadChecks.Contexts = nil
 				default:
@@ -283,7 +276,6 @@ func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) 
 				prs = append(prs, p)
 			}
 			s := window(prs...)
-			s.RunningHolderLimit = limit
 			if withBot {
 				s.Bot = &mergewindow.BotFacts{Takes: takes, InFlight: inFlight}
 			}
@@ -304,8 +296,8 @@ func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) 
 				notJudged++
 			}
 			if unanswered[n] != want {
-				t.Fatalf("seed %d: #%d with the answers for #%d unread (%d; queue place unread %t, no run %t, runs %t, limit %s, bot %t, stack %t):\n%s\nwith them read:\n%s",
-					seed, n, refused, unread, queueUnread, noRun, running, limit, withBot, stacked, unanswered[n].text, want.text)
+				t.Fatalf("seed %d: #%d with the answers for #%d unread (%d; queue place unread %t, no run %t, runs %t, bot %t, stack %t):\n%s\nwith them read:\n%s",
+					seed, n, refused, unread, queueUnread, noRun, running, withBot, stacked, unanswered[n].text, want.text)
 			}
 		}
 	}

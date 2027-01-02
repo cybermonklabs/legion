@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Result } from "../../web/src/api/paths";
 
 type Scope = { public_projects: string[]; issues: string[] };
@@ -9,7 +10,8 @@ type Writer = { login: string } | { as: "agent"; actor: Actor };
 type Row<T> = Extract<T, readonly unknown[]>[number];
 type Issue = Result<"/api/v1/issues/{key}", "get">;
 type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
-type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
+type AskPage = Result<"/api/v2/issues/{key}/asks", "get">;
+type Ask = Awaited<ReturnType<typeof prodAsks>>[number];
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
 type Checks = Result<"/api/v1/issues/{key}/results", "get">;
 type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
@@ -64,11 +66,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -81,6 +83,28 @@ async function prod<T>(path: string): Promise<T> {
   if (code !== 0)
     throw new Error(`production GET ${path}: dispatch api exited ${code}: ${error.trim()}`);
   return JSON.parse(text) as T;
+}
+
+async function prodAsks(key: string) {
+  const asks = await everyRow(
+    ({ offset }) =>
+      prod<AskPage>(`issues/${key}/asks?include=thread&limit=20&offset=${offset}`, "v2"),
+    (ask) => ask.id,
+    `the asks of ${key} kept changing while they were read`
+  );
+  return asks.map((ask) => api.wholeAsk(ask));
+}
+
+function endOf(kind: string): "resolved" | "retracted" {
+  switch (kind) {
+    case "resolved":
+      return "resolved";
+    case "retracted":
+    case "withdrawn":
+      return "retracted";
+    default:
+      throw new Error(`no request ends an ask as ${kind}`);
+  }
 }
 
 function writerOf(
@@ -238,7 +262,7 @@ async function copyIssue(key: string): Promise<void> {
   const issue = await prod<Issue>(`issues/${key}`);
   const [comments, asks, artifacts] = await Promise.all([
     prod<Comment[]>(`issues/${key}/comments`),
-    prod<Ask[]>(`issues/${key}/asks?thread=1`),
+    prodAsks(key),
     prod<Artifact[]>(`issues/${key}/artifacts`),
   ]);
   const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
@@ -436,7 +460,7 @@ async function copyIssue(key: string): Promise<void> {
                 key,
                 "resolution",
                 {
-                  kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
+                  kind: endOf(resolution.kind),
                   reason: rewrite(resolution.reason ?? ""),
                 },
                 writer,

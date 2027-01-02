@@ -1,10 +1,12 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 
 all_files()
 
 # keep
-build_test(
+command_rule_test(
+    build_test,
     name = "services_build_test",
     size = "small",
     tags = ["x86_64"],

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A limited member creates an issue (`POST /api/v1/issues`, `POST /api/v2/issues`) in a project that names them, and with a credential for some projects in one of those. Any other project, parent or blocker is refused as one that does not exist. Their assignee is themselves, the project's owner or a person whom something in the project names, and the create gives the issue no strategic priority of its own. Of a GitHub reference that they import, the server reads GitHub only where its repository is the default one of a project that they see.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10018
