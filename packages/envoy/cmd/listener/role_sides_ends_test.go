@@ -362,27 +362,26 @@ func TestACallThatReachesAServiceWhoseRecordNamesTheListenerAsksNoListener(t *te
 		t.Fatal(err)
 	}
 	calls, before := rig.watchCalls(t), rig.streams(t)
-	const why = "the role service, which serves role " + sidesRole
 	for _, act := range []struct {
-		name, code, prefix string
-		do                 func() *httptest.ResponseRecorder
+		name, code, prefix, why string
+		do                      func() *httptest.ResponseRecorder
 	}{
-		{"a send", listenerwire.CodeNotSent, notSentPrefix, func() *httptest.ResponseRecorder { return rig.publish(t, token, sidesHolder, sidesRole, "row-7") }},
-		{"a hard claim", listenerwire.CodeRoleClaimNotWritten, "", func() *httptest.ResponseRecorder {
+		{"a send", listenerwire.CodeNotSent, notSentPrefix, saysThatItMove, func() *httptest.ResponseRecorder { return rig.publish(t, token, sidesHolder, sidesRole, "row-7") }},
+		{"a hard claim", listenerwire.CodeRoleClaimNotWritten, "", saysThatItMove, func() *httptest.ResponseRecorder {
 			return rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
 		}},
-		{"a soft claim", listenerwire.CodeRoleClaimNotWritten, "", func() *httptest.ResponseRecorder {
+		{"a soft claim", listenerwire.CodeRoleClaimNotWritten, "", saysThatItMove, func() *httptest.ResponseRecorder {
 			return rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole, "soft": true})
 		}},
-		{"a conditional claim", listenerwire.CodeRoleClaimNotWritten, "", func() *httptest.ResponseRecorder {
+		{"a conditional claim", listenerwire.CodeRoleClaimNotWritten, "", saysThatItMove, func() *httptest.ResponseRecorder {
 			return rig.claimRole(t, token, "/v1/roles/set-if-holder", map[string]any{"session_id": sidesHolder, "role": sidesRole})
 		}},
-		{"a release", listenerwire.CodeBusUnanswered, "", func() *httptest.ResponseRecorder { return rig.unsubscribes(t, token, sidesRole) }},
-		{"a lookup", listenerwire.CodeBusUnanswered, "", func() *httptest.ResponseRecorder {
+		{"a release", listenerwire.CodeBusUnanswered, "", "the role service, which serves role " + sidesRole, func() *httptest.ResponseRecorder { return rig.unsubscribes(t, token, sidesRole) }},
+		{"a lookup", listenerwire.CodeBusUnanswered, "", saysThatItMove, func() *httptest.ResponseRecorder {
 			return rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, "")
 		}},
 	} {
-		requireTryAgain(t, act.do(), act.name, act.code, act.prefix, why)
+		requireTryAgain(t, act.do(), act.name, act.code, act.prefix, act.why)
 		testwait.Receive(t, "the call of the listener for "+act.name, calls)
 		select {
 		case question := <-asked:
