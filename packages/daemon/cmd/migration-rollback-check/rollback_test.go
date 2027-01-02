@@ -1850,6 +1850,132 @@ func TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover(t *testing.T) {
 	}
 }
 
+// TestTheReplayLeavesOutOnlyATestThatSkipsForAMigrationTheDatabaseKeepsByDesign compares replay runs
+// in which a runner test of the store passes, with its subtest, on the untouched schema. On the
+// candidate-migrated schema the test skips with the reason of rollbackReplayNewer, skips for another
+// reason, or fails. The comparison leaves out the test, and the subtest it never ran, only when each
+// migration the reason names is one that writeReplayWaysBack wrote to replayStillRecorded, with the
+// same cause. Then it prints a not-covered line for each, and a warning that names the tests, each
+// migration and its cause, and the release. Any other skip, and any failure, such as the runner's
+// refusal or a Fatal of the candidate's way back, still fails the check.
+func TestTheReplayLeavesOutOnlyATestThatSkipsForAMigrationTheDatabaseKeepsByDesign(t *testing.T) {
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const test = "TestTheRunnerTakesBackTheNewestMigration"
+	const runner, subtest = store + "/" + test, store + "/" + test + "/a_project"
+	const notice = "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"
+	const noWayBack = "20270102000000_a_migration_with_no_way_back.up.sql"
+	const keeps = "20270102000100_a_way_back_that_keeps_its_row.up.sql"
+	const noWayBackCause, keepsCause = "the migration carries no way back", "its way back keeps its schema_version row"
+	const noWayBackItem, keepsItem = noWayBack + " (" + noWayBackCause + ")", keeps + " (" + keepsCause + ")"
+	const marker = "    ways_back_runner_test.go:75: rollback replay: not covered: "
+	const annotation = "::warning title=Daemon rollback replay::"
+	reason := func(items ...string) string {
+		return "after the candidate's ways back the database still records " + strings.Join(items, ", ") +
+			"; the previous release's ways-back runner refuses such a database, and no operator can take it back to that release"
+	}
+	run := func(migrated bool, result string, lines []string) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if migrated {
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", notice+"\n"))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
+		}
+		for _, line := range lines {
+			stream.WriteString(goTestEvent(t, store, test, "output", line+"\n"))
+		}
+		if !migrated {
+			stream.WriteString(goTestEvent(t, store, test+"/a_project", "pass", ""))
+		}
+		stream.WriteString(goTestEvent(t, store, test, result, ""))
+		packageResult := "pass"
+		if result == "fail" {
+			packageResult = "fail"
+		}
+		stream.WriteString(goTestEvent(t, store, "", packageResult, ""))
+		stream.WriteString(goTestEvent(t, record, "", "pass", ""))
+		return stream.String()
+	}
+	skipped := []string{runner + " skipped on the candidate-migrated schema", subtest + " has no migrated result"}
+	failed := []string{"previous daemon test failed after the candidate migrations: " + runner, subtest + " has no migrated result"}
+	for _, tc := range []struct {
+		name, result string
+		still        map[string]string
+		lines        []string
+		wantReason   string
+		wantWarning  string
+		wantRefusals []string
+	}{
+		{name: "a migration with no way back", result: "skip", still: map[string]string{noWayBack: noWayBackCause},
+			lines: []string{marker + reason(noWayBackItem)}, wantReason: reason(noWayBackItem),
+			wantWarning: "2 previous daemon tests or subtests skip on the candidate-migrated schema, so the replay does not cover them: " +
+				"after the candidate's ways back their database still records " + noWayBackItem + ", which no operator can take back to v61.9.0: " + runner + ", " + subtest},
+		{name: "a way back that keeps its row and a migration with no way back", result: "skip",
+			still: map[string]string{noWayBack: noWayBackCause, keeps: keepsCause},
+			lines: []string{marker + reason(keepsItem, noWayBackItem)}, wantReason: reason(keepsItem, noWayBackItem),
+			wantWarning: "2 previous daemon tests or subtests skip on the candidate-migrated schema, so the replay does not cover them: " +
+				"after the candidate's ways back their database still records " + noWayBackItem + ", " + keepsItem + ", which no operator can take back to v61.9.0: " + runner + ", " + subtest},
+		{name: "the runner's refusal", result: "fail", still: map[string]string{noWayBack: noWayBackCause},
+			lines:        []string{"    ways_back_runner_test.go:89: the store records 20270102000000, which this release lacks, after the newer release's ways back: this release's runner refuses such a store"},
+			wantRefusals: failed},
+		{name: "a Fatal of the candidate's way back", result: "fail", still: map[string]string{keeps: keepsCause},
+			lines:        []string{"    ways_back_runner_test.go:75: rollback replay: run the candidate's way back of " + keeps + " before the previous release's: ERROR: relation \"outbox\" does not exist (SQLSTATE 42P01)"},
+			wantRefusals: failed},
+		{name: "a skip for another reason", result: "skip", still: map[string]string{noWayBack: noWayBackCause},
+			lines: []string{"    ways_back_runner_test.go:80: the store has no project"}, wantRefusals: skipped},
+		{name: "a migration that the candidate's ways back should have taken out", result: "skip",
+			lines: []string{marker + reason(noWayBackItem)}, wantRefusals: skipped},
+		{name: "a migration kept for another cause", result: "skip", still: map[string]string{noWayBack: keepsCause},
+			lines: []string{marker + reason(noWayBackItem)}, wantRefusals: skipped},
+		{name: "one migration kept by design and one that should not be", result: "skip", still: map[string]string{noWayBack: noWayBackCause},
+			lines: []string{marker + reason(keepsItem, noWayBackItem)}, wantRefusals: skipped},
+		{name: "a migration with no cause", result: "skip", still: map[string]string{noWayBack: noWayBackCause},
+			lines: []string{marker + reason(noWayBack)}, wantRefusals: skipped},
+		{name: "the marker inside another line", result: "skip", still: map[string]string{noWayBack: noWayBackCause},
+			lines: []string{"    ways_back_runner_test.go:80: got rollback replay: not covered: " + reason(noWayBackItem)}, wantRefusals: skipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", "true")
+			old, err := readReplayOutput(io.Discard, strings.NewReader(run(false, "pass", nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := readReplayOutput(io.Discard, strings.NewReader(run(true, tc.result, tc.lines)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.stillRecorded = tc.still
+			var out strings.Builder
+			err = compareReplay(&out, "v61.9.0", old, next)
+			lines := strings.Split(out.String(), "\n")
+			count := func(line string) int {
+				return len(slices.DeleteFunc(slices.Clone(lines), func(got string) bool { return got != line }))
+			}
+			if tc.wantWarning != "" {
+				if err != nil {
+					t.Errorf("compareReplay = %v, want no refusal", err)
+				}
+				for _, want := range []string{runner + " not covered: " + tc.wantReason, subtest + " not covered: " + tc.wantReason, tc.wantWarning, annotation + tc.wantWarning} {
+					if count(want) != 1 {
+						t.Errorf("output holds %d lines %q, want one:\n%s", count(want), want, out.String())
+					}
+				}
+			}
+			for _, want := range tc.wantRefusals {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("compareReplay = %v, want it to hold %q", err, want)
+				}
+			}
+			if len(tc.wantRefusals) > 0 && (strings.Contains(out.String(), " not covered: after the candidate's ways back") || strings.Contains(out.String(), " skip on the candidate-migrated schema")) {
+				t.Errorf("output leaves the runner test out:\n%s", out.String())
+			}
+			checkUncoveredSummary(t, out.String(), "v61.9.0")
+		})
+	}
+}
+
 // TestGapAFailureStillComparesLinesTheRuleDoesNotName runs a failure on both schemas whose output
 // differs only in a line that the store's logger does not write in that form: another logger's INFO
 // or ERROR record, an outbox notice at another level, or a last line without a newline. Each still refuses.
@@ -5074,6 +5200,13 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 		{20270101045300, noWayBack, "the migration carries no way back"},
 	}; !reflect.DeepEqual(still, want) {
 		t.Errorf("the candidate migrations that a database still records after their ways back = %+v, want %+v", still, want)
+	}
+	if got, err := readReplayStillRecorded(candidate); err != nil ||
+		!reflect.DeepEqual(got, map[string]string{another: keepsItsRow, sandbox: keepsItsRow, noWayBack: "the migration carries no way back"}) {
+		t.Errorf("readReplayStillRecorded = %v, %v; want each of those migrations and its cause", got, err)
+	}
+	if got, err := readReplayStillRecorded(t.TempDir()); err != nil || len(got) != 0 {
+		t.Errorf("readReplayStillRecorded of a dir without the file = %v, %v; want none", got, err)
 	}
 	broken := t.TempDir()
 	writeTree(t, broken, map[string]string{firstReading: "-- An outbox column.\nalter table outbox add column first_reading bigint;\n"})
