@@ -100,14 +100,18 @@ func (s *sender) forget(ctx context.Context) (full bool, err error) {
 	return false, err
 }
 
-// send sends the oldest notes in one request and deletes exactly those once the broker has said yes. It
-// answers whether the request was full, since more can wait then.
+// send sends the first notes in one request and deletes exactly those once the broker has said yes. It
+// answers whether more can wait. A broker from before the notes of agent tokens refuses a request with
+// one of them, so these come last (read) and in a request of their own, and hold up no other note.
 func (s *sender) send(ctx context.Context) (full bool, err error) {
 	losses, err := s.read(ctx)
 	if err != nil || len(losses) == 0 {
 		return false, err
 	}
-	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
+	batchSize := 1
+	for batchSize < min(len(losses), cipherwire.MaxAccessLosses) && (losses[batchSize].AgentToken == "") == (losses[0].AgentToken == "") {
+		batchSize++
+	}
 	batch := losses[:batchSize:batchSize]
 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
 		return false, err
@@ -131,7 +135,7 @@ func (s *sender) send(ctx context.Context) (full bool, err error) {
 	for _, id := range sent {
 		delete(s.acknowledged, id)
 	}
-	return batchSize == cipherwire.MaxAccessLosses, nil
+	return batchSize == cipherwire.MaxAccessLosses || batchSize < len(losses), nil
 }
 
 func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err error) {
@@ -139,7 +143,8 @@ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err 
 	defer end()
 	readLimit := cipherwire.MaxAccessLosses + len(s.acknowledged) + 1
 	rows, err := s.pool.Query(reading, `
-		select id::text, person, project, limited, '' as agent_token, recorded_at from access_losses order by recorded_at, id limit $1
+		select id::text, person, project, limited, agent_token, recorded_at from access_losses
+		order by agent_token <> '', recorded_at, id limit $1
 	`, readLimit)
 	if err == nil {
 		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
@@ -161,12 +166,11 @@ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err 
 }
 
 func (s *sender) setOldestWaiting(losses []cipherwire.AccessLoss) {
+	var oldest *time.Time
 	for _, loss := range losses {
-		if _, acknowledged := s.acknowledged[loss.ID]; !acknowledged {
-			recordedAt := loss.RecordedAt
-			s.oldest.Store(&recordedAt)
-			return
+		if _, acknowledged := s.acknowledged[loss.ID]; !acknowledged && (oldest == nil || loss.RecordedAt.Before(*oldest)) {
+			oldest = &loss.RecordedAt
 		}
 	}
-	s.oldest.Store(nil)
+	s.oldest.Store(oldest)
 }

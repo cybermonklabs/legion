@@ -88,6 +88,51 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
+// ActAsSoleSession records the use of session by the request's personal token, and refuses the request, with nothing recorded,
+// where Dispatch knows the session as another person's, full members among each other too. It writes each use, because what this
+// process wrote before says nothing of who has used the session since.
+func (s *Server) ActAsSoleSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	supplied := &model.Actor{Kind: "session", ID: session}
+	_, named, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return err
+	}
+	NoteActorSession(r, named, supplied)
+	ctx, cancel := BoundedTransaction(store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(r.Context()))))
+	defer cancel()
+	err = s.recordSoleUse(ctx, namedSessionUse(caller, named))
+	if errors.Is(err, store.ErrSessionClosed) {
+		return closedSessionError()
+	}
+	if stoppedBeforeCommit(ctx, err) {
+		return Errorf(apicode.TransactionTimeout,
+			"the session's use could not be recorded within %s, so the request was not applied; retry the request",
+			ServerTransactionBound)
+	}
+	return err
+}
+
+func (s *Server) recordSoleUse(ctx context.Context, use store.SessionUse) error {
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		return err
+	}
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
+		return store.RecordSoleUse(ctx, tx, use)
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
 // makes the read, and only where session is not known to act for another person and is no Legion
 // daemon's.

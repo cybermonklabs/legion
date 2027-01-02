@@ -82,6 +82,7 @@ func New() *Broker {
 		"GET /v1/person-signins":                                b.listSignIns,
 		"POST /v1/person-signins/{id}/revoke":                   b.revokeSignIn,
 		"POST /v1/access-losses":                                b.tellLosses,
+		"POST /v1/session-tokens":                               b.giveSessionToken,
 		"POST /v1/oauth/introspect":                             b.introspect,
 	} {
 		b.routes.HandleFunc(pattern, b.toAnAccount(answer))

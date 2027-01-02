@@ -20,9 +20,10 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 })
 
 var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
-	"POST /api/v2/session-moves":         callerNoBoxSession,
-	"POST /api/v2/session-moves/consume": callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":  "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"POST /api/v2/agents/{session_id}/envoy-tokens": "it takes a proof of the session's own key beside an agent token, and a request of these worlds carries one beside a token of the secrets broker alone",
+	"POST /api/v2/session-moves":                    callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":            callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":             "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -60,6 +61,11 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
+	"POST /api/v2/agents/{session_id}/envoy-tokens": {
+		{Name: "no proof of the session's key", Change: withoutProof, Code: apicode.SessionProofInvalid},
+		{Name: "a session whose name the broker holds for somebody else", Change: brokerRefuses(http.MethodPost, "/v1/session-tokens", "SESSION_TAKEN", http.StatusConflict), Code: apicode.SessionTaken},
+		{Name: "a deployment that gives no session its messages from the hub", Change: brokerRefuses(http.MethodPost, "/v1/session-tokens", "NATIVE_PATH_REQUIRED", http.StatusConflict), Code: apicode.NativePathRequired},
+	},
 	"POST /api/v2/session-moves": {
 		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
 		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidJSON},
@@ -70,12 +76,13 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
-	"POST /api/internal/access/logins":   {postCall: noObject},
-	"POST /api/v2/machine-login-lookups": {postCall: noObject},
-	"POST /api/v2/me/agent-tokens":       {postCall: noObject},
-	"POST /api/v2/session-moves":         {postCall: noObject},
-	"POST /api/v2/session-moves/assign":  {postCall: noObject},
-	"POST /api/v2/session-moves/consume": {postCall: noObject},
+	"POST /api/internal/access/logins":              {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/envoy-tokens": {postCall: noObject},
+	"POST /api/v2/machine-login-lookups":            {postCall: noObject},
+	"POST /api/v2/me/agent-tokens":                  {postCall: noObject},
+	"POST /api/v2/session-moves":                    {postCall: noObject},
+	"POST /api/v2/session-moves/assign":             {postCall: noObject},
+	"POST /api/v2/session-moves/consume":            {postCall: noObject},
 })
 
 func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
@@ -83,6 +90,11 @@ func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteT
 		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
 		return request
 	}
+}
+
+func withoutProof(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Header = nil
+	return request
 }
 
 func refusalAsUpload(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

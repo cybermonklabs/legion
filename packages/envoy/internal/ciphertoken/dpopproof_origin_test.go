@@ -87,3 +87,34 @@ func TestAProofForDispatchsOriginIsAcceptedWhereverTheRequestArrives(t *testing.
 		})
 	}
 }
+
+func TestAProofsTargetIsTheRequestAtAnOriginOfDispatch(t *testing.T) {
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("mint the key: %v", err)
+	}
+	const other, path = "https://agents.dispatch.example", "/api/v2/agents/an%20agent/envoy-tokens"
+	rig := newRig(t, func(options *ciphertoken.Options) { options.Origins = []string{dispatchOrigin, other} })
+	for _, row := range []struct{ name, signed, want string }{
+		{"the first origin", dispatchOrigin + path, dispatchOrigin + path},
+		{"another origin", other + path, other + path},
+		{"another origin for another path", other + "/api/v2/me", other + path},
+		{"an address of somebody else", "https://elsewhere.example" + path, dispatchOrigin + path},
+		{"no proof", "", dispatchOrigin + path},
+	} {
+		request, err := http.NewRequest(http.MethodPost, "http://10.0.0.7:8080"+path+"?session=s", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.signed != "" {
+			signed, err := dpopproof.Sign(key, http.MethodPost, row.signed, "", "")
+			if err != nil {
+				t.Fatalf("dpopproof.Sign: %v", err)
+			}
+			request.Header.Set("DPoP", signed)
+		}
+		if got := rig.verifier.ProofTarget(request); got != row.want {
+			t.Errorf("a proof for %s has to name %s, want %s", row.name, got, row.want)
+		}
+	}
+}

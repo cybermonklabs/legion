@@ -509,6 +509,18 @@ var callerHandlerChecks = []callerHandlerCheck{
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
+	{code: apicode.AgentTokenRequired, check: "the Envoy token's hold of the caller to a personal agent token (createEnvoyTokenV2)",
+		why:     "the named-session rule admits every bearer credential that names or proves the session, and the handler alone tells a personal agent token from the shared token",
+		mounts:  []string{"POST /api/v2/agents/{session_id}/envoy-tokens"},
+		witness: callerMounted{mount: "POST /api/v2/agents/{session_id}/envoy-tokens"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			v.w.Tour.GivesEnvoyTokens()
+			v.kind = sideBySideCaller(t, "personal-person")
+			send := v.built.Send
+			send.Target = "/api/v2/agents/" + uuid.NewString() + "/envoy-tokens"
+			send.Header = http.Header{"Dpop": {"a proof, which the broker alone reads"}}
+			return v.Send(t, send, v.built.Target)
+		}},
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {

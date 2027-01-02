@@ -1780,6 +1780,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A token that Dispatch made only names its agent, so that row alone opens nothing.
   Where the token's person or the agent's recorded person is a limited member, a token may name only an agent that nobody else has used, and the newest person whose sign-in proved the agent comes before every use (`dispatch_session_closed_to`).
   The request asks that before its work, and the record of the use asks it again under the lock of the agent's row, because another first use can end in between.
+  A request for the agent's Envoy token (`POST /api/v2/agents/{session_id}/envoy-tokens`) needs an agent that is known as the person's alone, between two full members too, and records each use (`store.RecordSoleUse`).
   A credential without a list leaves no project in the row, so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
@@ -6039,9 +6040,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
   The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
 
-- A loss of access at Dispatch also ends the rights that the secrets broker gave: when a person leaves a project, when a person becomes a limited member, when a project turns private, and when an agent token is revoked.
+- A loss of access at Dispatch also ends the rights that the secrets broker gave: when a person leaves a project, when a person becomes a limited member, when a project turns private, and when an agent token is revoked for which Dispatch has asked the broker for an Envoy token (`agent_tokens.envoy_token_asked_at`).
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
+  The rows of agent tokens go last and in a request of their own, because a broker from before them refuses a request that holds one.
   The broker ends the tokens and the stored grants that the loss names.
   A release that commits more than five seconds after the start of its check is checked again first (`requests.CheckLife`), and a request through the airlock that leaves more than four seconds after its own (`lastLookAfter`).
   It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.

@@ -22,6 +22,8 @@ var BrokerDecisionCallForTest = brokerDecisionCall
 
 var BrokerDismissalCallForTest = brokerDismissalCall
 
+var BrokerEnvoyTokenCallForTest = brokerEnvoyTokenCall
+
 var BrokerGrantsCallForTest = brokerGrantsCall
 
 var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall

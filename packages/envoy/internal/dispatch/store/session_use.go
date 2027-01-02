@@ -121,6 +121,29 @@ func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, err
 	return settled, tx.Commit(ctx)
 }
 
+// RecordSoleUse records use as RecordSessionUse does, and gives ErrSessionClosed where the session then isn't known as the
+// person's alone: a sign-in that proved it last was somebody else's, or nobody proved it and somebody else has used it, a full
+// member too. The caller rolls back then, so a refused use leaves nothing. The session's row or its first-use lock is held by
+// that time, so of two uses at one time the second one sees the first.
+func RecordSoleUse(ctx context.Context, tx pgx.Tx, use SessionUse) error {
+	if _, err := RecordSessionUse(ctx, tx, use); err != nil {
+		return err
+	}
+	var sole bool
+	if err := tx.QueryRow(ctx, soleUse, use.Session, use.Person).Scan(&sole); err != nil {
+		return fmt.Errorf("read whether the session %s is one person's alone: %w", use.Session, err)
+	}
+	if !sole {
+		return fmt.Errorf("record a sole use of the session %s: %w", use.Session, ErrSessionClosed)
+	}
+	return nil
+}
+
+const soleUse = `
+	select case when exists (select from public.session_owners tied where tied.session_id = $1::text)
+		then not public.dispatch_session_of_another($1::text, $2::text)
+		else exists (select from public.agent_sessions held where held.id = $1::text and held.person = $2::text) end`
+
 func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, error) {
 	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
 		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)

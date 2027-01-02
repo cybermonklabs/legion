@@ -202,7 +202,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case routing.CallerNamedSession:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and its check-ins, and reports its unsubscribe requests and the messages it holds", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads its unsubscribe requests and its check-ins, reports its unsubscribe requests and the messages it holds, and asks for its Envoy token", LateGate: (*Server).gateNamedSession}
 	case routing.CallerIssuePlan:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}

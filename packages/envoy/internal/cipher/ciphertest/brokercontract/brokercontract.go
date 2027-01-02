@@ -136,7 +136,7 @@ func New(t *testing.T, cfg Config) *Broker {
 		provider, err = oauth.New(oauth.Config{
 			DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: ciphertest.MachineLoginURL,
-			ProofSkew: time.Minute, DispatchSignIn: true,
+			ProofSkew: time.Minute, DispatchSignIn: true, AgentTokenSessions: true,
 		}, oauthStore)
 		if err != nil {
 			t.Fatal(err)

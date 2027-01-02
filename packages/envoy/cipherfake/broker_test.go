@@ -395,3 +395,46 @@ func TestExchangeWithDecidesATrade(t *testing.T) {
 		t.Errorf("a trade that the test takes gave %+v, want its token bound to the proof's key", token)
 	}
 }
+
+func TestASessionTokenIsBoundToTheKeyOfItsProof(t *testing.T) {
+	t.Parallel()
+	broker, at := serve(t)
+	key := newKey(t)
+	asked := sessionTokenAsked(t, key)
+	asks := func(asked cipherwire.SessionTokenRequest) string {
+		t.Helper()
+		_, err := at.approver().SessionToken(t.Context(), asked)
+		var refused *ciphercontrol.RefusedError
+		if !errors.As(err, &refused) {
+			return fmt.Sprint(err)
+		}
+		return refused.Refusal.Code
+	}
+	answer, err := at.approver().SessionToken(t.Context(), asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given, err := answer.Read()
+	if err != nil || given.TokenType != "DPoP" || given.Path != "native" || given.ExpiresIn <= 0 || len(given.Authority) == 0 {
+		t.Fatalf("the fake gave %s, %v, want a token of the native path with its rights", answer.Body, err)
+	}
+	token := read(t, at, url.Values{"token": {given.AccessToken}})
+	if !token.Active || token.Session != asked.Session || token.Person != asked.Person || token.Thumbprint != thumbprint(t, key) || !slices.Equal(token.Projects, asked.Projects) {
+		t.Errorf("the token is answered %+v, want it live for its session, its person, its projects and the proof's key", token)
+	}
+	if got := asks(asked); got != "SESSION_PROOF_INVALID" {
+		t.Errorf("the same proof again answered %s, want SESSION_PROOF_INVALID", got)
+	}
+
+	ended := sessionTokenAsked(t, key)
+	if err := at.approver().TellLosses(t.Context(), cipherwire.AccessLosses{Losses: []cipherwire.AccessLoss{{ID: "one", AgentToken: ended.AgentToken}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := asks(ended); got != "AGENT_TOKEN_ENDED" {
+		t.Errorf("an agent token whose end was told answered %s, want AGENT_TOKEN_ENDED", got)
+	}
+	broker.Hold(asked.Person, true)
+	if got := asks(sessionTokenAsked(t, key)); got != "MEMBERSHIP_HELD" {
+		t.Errorf("a held person's agent token answered %s, want MEMBERSHIP_HELD", got)
+	}
+}

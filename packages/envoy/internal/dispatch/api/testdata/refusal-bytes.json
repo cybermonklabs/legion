@@ -520,7 +520,7 @@
         "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
+    "body": "{\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about a project, so nothing was decided, released or issued: ask again once Dispatch answers\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -588,7 +588,7 @@
         "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
+    "body": "{\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished it: send it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1321,6 +1321,16 @@
       "pull_request": 16247
     }
   },
+  "v2/broker-fixed/AGENT_TOKEN_ENDED": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_token_ended\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the agent token has ended, so the secrets broker gives no token for it: make a new one in Dispatch's Settings\",\"code\":\"AGENT_TOKEN_ENDED\",\"error\":\"the agent token has ended, so the secrets broker gives no token for it: make a new one in Dispatch's Settings\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/APPROVER_ACCOUNT_INPUT": {
     "status": 400,
     "content_type": "application/problem+json",
@@ -1463,6 +1473,16 @@
       "pull_request": 16247
     }
   },
+  "v2/broker-fixed/HOLD_UNCHECKABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#hold_uncheckable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check whether the person's sign-in is on hold, so it gave no token: ask again with a new proof\",\"code\":\"HOLD_UNCHECKABLE\",\"error\":\"the secrets broker could not check whether the person's sign-in is on hold, so it gave no token: ask again with a new proof\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/INTERNAL": {
     "status": 500,
     "content_type": "application/problem+json",
@@ -1561,11 +1581,31 @@
       "pull_request": 16247
     }
   },
+  "v2/broker-fixed/MEMBERSHIP_HELD": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#membership_held\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the person's sign-in is on hold, so the secrets broker gives no token: sign in to Dispatch again\",\"code\":\"MEMBERSHIP_HELD\",\"error\":\"the person's sign-in is on hold, so the secrets broker gives no token: sign in to Dispatch again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
     "status": 503,
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#member_kind_uncheckable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\",\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/NATIVE_PATH_REQUIRED": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#native_path_required\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this session cannot get its messages from the Envoy hub itself: the deployment does not offer that yet, or the session gets them from a listener\",\"code\":\"NATIVE_PATH_REQUIRED\",\"error\":\"this session cannot get its messages from the Envoy hub itself: the deployment does not offer that yet, or the session gets them from a listener\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1597,11 +1637,31 @@
       "pull_request": 16247
     }
   },
+  "v2/broker-fixed/PROJECTS_REQUIRED": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#projects_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this agent token has to be held to projects, and its person sees none that it lists: make one in Dispatch's Settings that lists projects\",\"code\":\"PROJECTS_REQUIRED\",\"error\":\"this agent token has to be held to projects, and its person sees none that it lists: make one in Dispatch's Settings that lists projects\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
     "status": 503,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_access_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\",\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_access_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not ask Dispatch about a project, so nothing was decided, released or issued: ask again once Dispatch answers\",\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about a project, so nothing was decided, released or issued: ask again once Dispatch answers\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/PROJECT_NOT_VISIBLE": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_visible\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the person does not see a project that the agent token lists, so the secrets broker gives no token\",\"code\":\"PROJECT_NOT_VISIBLE\",\"error\":\"the person does not see a project that the agent token lists, so the secrets broker gives no token\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1653,7 +1713,7 @@
     "status": 503,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_ended\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the request ended before the secrets broker finished the read: send it again\",\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_ended\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the request ended before the secrets broker finished it: send it again\",\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished it: send it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1741,6 +1801,36 @@
       "pull_request": 16247
     }
   },
+  "v2/broker-fixed/SESSION_PROOF_INVALID": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_proof_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the request needs one DPoP proof, signed just now for this request, this session and this agent token, and used once: sign a new one\",\"code\":\"SESSION_PROOF_INVALID\",\"error\":\"the request needs one DPoP proof, signed just now for this request, this session and this agent token, and used once: sign a new one\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/SESSION_TAKEN": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_taken\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this session's name is not free for this agent token and this key: use the session's own id, and the key of its last token\",\"code\":\"SESSION_TAKEN\",\"error\":\"this session's name is not free for this agent token and this key: use the session's own id, and the key of its last token\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/SESSION_TOKEN_INVALID": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_token_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the secrets broker gives no token to a session of this name\",\"code\":\"SESSION_TOKEN_INVALID\",\"error\":\"the secrets broker gives no token to a session of this name\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/SIGNIN_ID_INPUT": {
     "status": 400,
     "content_type": "application/problem+json",
@@ -1766,6 +1856,16 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"code\":\"STATE_INPUT\",\"error\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/TRY_AGAIN": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#try_again\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"what the token rests on changed or could not be read while the secrets broker decided: ask again with a new proof\",\"code\":\"TRY_AGAIN\",\"error\":\"what the token rests on changed or could not be read while the secrets broker decided: ask again with a new proof\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247

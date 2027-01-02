@@ -593,7 +593,9 @@ func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id
 				set revoked_at = coalesce(revoked_at, now()),
 				    revoked_by = case when revoked_at is null then $2 else revoked_by end
 				where id = $1 and ($3::boolean or owner = $2) and `+agentTokenInReach("$4", "$5", "$6")+`
-				returning id
+				returning id, envoy_token_asked_at is not null and revoked_at = now() as told
+			), noted as (
+				insert into access_losses (agent_token) select id::text from writing where told
 			), reading as (
 				update agent_read_tokens
 				set revoked_at = coalesce(revoked_at, now()),
