@@ -102,6 +102,7 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       await host.start(true, undefined, false);
     },
     held: async () => (await host.state()).queued,
+    isInATurn: async () => (await host.state()).streaming === true,
     oldMayTakeIt: false,
     rows: async (session) =>
       piEntries(await journalOf(session))

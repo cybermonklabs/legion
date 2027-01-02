@@ -238,6 +238,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   const { relay } = session;
   // The broker gives the pods of one account one project. They have the private one first, and another one after the operator's change.
   // A session that sees the private one alone gets no topic of the other, so the messages beside it are direct ones, which belong to no project.
+  // The listener says to a sender without the private project that such a session does not exist, so the driver publishes them to the session itself.
   if (process.env.HOST_RECORDS_AGENT_PROJECTS !== "PRIV") throw new Refusal("This case needs HOST_RECORDS_AGENT_PROJECTS=PRIV");
   const project = await losesProject(session, services);
   await session.begin();
@@ -250,19 +251,22 @@ export async function losesAProject(session: NativeSession): Promise<void> {
     throw new Refusal(`The agent gets no message of the private project while it has it, so its absence later proves nothing: ${String(error).slice(0, 900)}`);
   });
   const goesOn = await session.heldTurn();
+  const recordsBefore = (await session.records(session.id())).length;
   const waits = marker("private-and-waiting");
   const beside = marker("open-and-waiting");
   let toldMs: number | null = null;
   try {
     await relay.commentIssue(project.issue, waits);
     await inTheMailbox(stores, waits);
-    await relay.agent(session.id(), beside);
+    await Bun.sleep(REACHES_MS);
+    const written = (await session.records(session.id())).slice(recordsBefore).map((row) => String(row.kind ?? (row.data as Json | undefined)?.kind ?? "?"));
+    note(session, "native-written-while-it-waits", { written });
+    await relay.publish(session.id(), beside);
     await inTheMailbox(stores, beside);
     await Bun.sleep(REACHES_MS);
     const before = { rows: [await rowsWith(session, session.id(), waits), await rowsWith(session, session.id(), beside)], asked: session.requests(waits) };
     const queued = await session.held?.(waits).catch(String);
     note(session, "native-held-by-the-host", { queued: queued ?? "not read on this host" });
-    if (typeof queued === "number" && queued < 2) throw new Refusal(`The program holds ${queued} messages and not both, so its own removal is not tried`);
     if (before.rows.some((count) => count > 0) || before.asked > 0) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(before)}`);
     toldMs = await project.isTaken(async () => `${JSON.stringify(await session.records(session.id()))}${(await session.rows(session.id())).join("")}${((await session.heldLines?.(session.id())) ?? []).join("")}`, session.log);
     if ((await rowsWith(session, session.id(), beside)) > 0) throw new Refusal("The turn ended before the host heard of the loss, so the message did not wait for it");
@@ -276,13 +280,13 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   await relay.commentIssue(project.issue, late);
   await until("the log to hold the later private message", async () => ((await stores.entries("ENVOY_NOTIFICATIONS", late).catch(() => [])).length > 0 ? true : undefined), 120_000);
   const later = marker("open-and-later");
-  await relay.agent(session.id(), later);
+  await relay.publish(session.id(), later);
   await shows(session, later, 180_000);
   await Bun.sleep(LATE_COPY_MS);
   await session.kill();
   await session.resume();
   const last = marker("open-after-one-more-start");
-  await relay.agent(session.id(), last);
+  await relay.publish(session.id(), last);
   await shows(session, last, AFTER_A_MOVE_MS);
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);

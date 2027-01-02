@@ -31,6 +31,7 @@ export interface NativeSession {
   readonly onRelay: (isOnRelay: boolean) => void;
   /** What the program itself holds behind the running turn, where the host says it. */
   readonly held?: (words: string) => Promise<unknown>;
+  readonly isInATurn?: () => Promise<boolean>;
   /** Ends the program by SIGTERM, and waits until the plugin has ended by itself, so that it can save and sign off. Refuses where one of them does not. */
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */
@@ -483,7 +484,7 @@ export async function originOnNative(session: NativeSession): Promise<void> {
   const frames = relayFrames(session, [id], [warm, ...expected.map(({ words }) => words)]);
   judged(session, "origin-verdict.jsonl", "native-origin-ran", { ran, isRead, linesOutside, frames, answers: answers.map(({ status }) => status) });
   if (ran !== null) assert.deepEqual(ran, { ofThePerson: 1, ofAnotherSession: 0, belowTheLine: 0 }, "A command of another session ran, or the person's did not run once");
-  if (![200, 403].includes(Number(answers[0]!.status)) || ![200, 403].includes(Number(answers[1]!.status))) throw new Refusal(`The listener answers with an error: ${JSON.stringify(answers.map(({ status }) => status))}`);
+  if (answers.some(({ status }) => Number(status) >= 500)) throw new Refusal(`The listener answers with an error: ${JSON.stringify(answers.map(({ status }) => status))}`);
   assert(answers[0]!.status === 200, `The listener refuses a session's message under its own name: ${JSON.stringify(answers[0])}`);
   assert(answers[1]!.status === 403, `The listener does not refuse a message that names the daemon as its sender: ${JSON.stringify(answers[1])}`);
   for (const [n, { name, rows, from }] of expected.entries()) {

@@ -8,6 +8,8 @@ const REACHES_MS = 10_000;
 const WAKES_MS = 120_000;
 /** Longer than the longest time that a start of Oh My Pi waits before it wakes the agent. */
 const STAYS_QUIET_MS = 75_000;
+/** The last user message of the turn that the wake starts. The stand-in model holds a request by that message alone. */
+const WAKES_FOR_TWO = "2 Envoy messages above arrived";
 const WAKE = /(\d+) Envoy messages? above arrived with no turn to read/g;
 
 /** The stand-in model, which holds each request that has these words. */
@@ -49,8 +51,10 @@ export async function wakesOnce(session: NativeSession, model: Model, onRelay: b
       const queued = await session.held?.(words[0]!).catch(String);
       const stopped = await session.stopInOrder();
       const rows = await Promise.all(words.map((each) => rowsWith(session, id, each)));
-      if (rows.some((count) => count !== 1) || turns(words).some((count) => count > 0)) throw new Refusal(`The program did not save each waiting message as it stopped, so the next start has none to wake for: ${JSON.stringify({ rows, asked: turns(words), queued })}`);
-      return { queued, stopped, rows };
+      if (rows.some((count) => count === 0)) throw new Refusal(`The program did not save each waiting message as it stopped, so the next start has none to wake for: ${JSON.stringify({ rows, asked: turns(words), queued })}`);
+      assert.deepEqual(rows, words.map(() => 1), "A message that waited at the stop does not stand once in the saved conversation");
+      if (turns(words).some((count) => count > 0)) throw new Refusal(`The model got a waiting message before the stop: ${JSON.stringify(turns(words))}`);
+      return { queued, stopped, rows, wakes: await wakes() };
     } finally {
       goesOn();
     }
@@ -65,34 +69,38 @@ export async function wakesOnce(session: NativeSession, model: Model, onRelay: b
   await session.resume();
   const wokenAfterMs = await isWoken(one, 1);
   await Bun.sleep(STAYS_QUIET_MS);
-  const ofTheStart = { wokenAfterMs, turns: turns([one]), wakes: await wakes() };
+  // The first message of an idle session gets such a line too, so only the lines after the stop count.
+  const earlier = (atTheStop.wakes as number[]).length;
+  const newWakes = async (from: number): Promise<readonly number[]> => (await wakes()).slice(from);
+  const ofTheStart = { wokenAfterMs, turns: turns([one]), wakes: await newWakes(earlier) };
   await session.capture("after-the-wake");
   await session.stopInOrder();
   await session.resume();
   await Bun.sleep(STAYS_QUIET_MS);
-  const ofOneMoreStart = { turns: turns([one]), wakes: await wakes() };
+  const ofOneMoreStart = { turns: turns([one]), wakes: await newWakes(earlier) };
 
   const two = [marker("unread-at-the-second-stop"), marker("unread-beside-it")];
   const atTheSecondStop = await stopsWith(two);
-  const before = await wakes();
+  const before = (atTheSecondStop.wakes as number[]).length;
   let insideTheWake: Json;
-  model.hold(two[0]!);
+  model.hold(WAKES_FOR_TWO);
   try {
     await session.resume();
-    insideTheWake = { wokenAfterMs: await isWoken(two[0]!, 1), wakes: await wakes() };
+    insideTheWake = { wokenAfterMs: await isWoken(two[0]!, 1), wakes: await newWakes(before) };
+    if (insideTheWake.wokenAfterMs !== null && (await session.isInATurn?.()) !== true) throw new Refusal("The turn of the wake ended before the stop, so the next start has nothing to wake for");
     insideTheWake.stopped = await session.stopInOrder();
   } finally {
-    model.release(two[0]!);
+    model.release(WAKES_FOR_TWO);
   }
   const turnsInside = turns(two);
   await session.resume();
   const wokenAgainAfterMs = await isWoken(two[0]!, (turnsInside[0] ?? 0) + 1);
   await Bun.sleep(STAYS_QUIET_MS);
-  const ofTheSecondWake = { wokenAgainAfterMs, turns: turns(two), wakes: await wakes() };
+  const ofTheSecondWake = { wokenAgainAfterMs, turns: turns(two), wakes: await newWakes(before) };
   await session.kill();
   await session.resume();
   await Bun.sleep(STAYS_QUIET_MS);
-  const atTheEnd = { turns: turns(two), wakes: await wakes() };
+  const atTheEnd = { turns: turns(two), wakes: await newWakes(before) };
   const late = marker("after-the-last-start");
   await relay.agent(id, late);
   await shows(session, late, AFTER_A_KILL_MS);
@@ -109,7 +117,7 @@ export async function wakesOnce(session: NativeSession, model: Model, onRelay: b
   assert.deepEqual(ofOneMoreStart, { turns: [1], wakes: [1] }, "One more start wakes the agent for a message that it has read");
   assert.deepEqual(turnsInside, [1, 1], "The start does not wake the agent with both messages in one turn");
   assert.deepEqual(ofTheSecondWake.turns, [2, 2], "The start after a stop inside that turn does not wake the agent once more");
-  assert.equal(ofTheSecondWake.wakes.at(-1), 2, "The last wake does not name both messages");
+  assert.deepEqual(ofTheSecondWake.wakes, [2, 2], "The two wakes do not each name both messages once");
   assert.deepEqual(atTheEnd, { turns: ofTheSecondWake.turns, wakes: ofTheSecondWake.wakes }, "A start after the kill wakes the agent for messages that it has read");
   assert.equal(frames > 0, onRelay, onRelay ? "The relay carried no message" : "The relay carried a message");
 }

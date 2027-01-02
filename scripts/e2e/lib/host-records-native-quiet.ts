@@ -121,8 +121,9 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     return rows.flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from }) => card.includes(from)));
   };
   const areShown = async (): Promise<true | undefined> => {
-    const cards = await ofTheSix();
-    return all.every(({ from }) => cards.some((card) => card.includes(from))) ? true : undefined;
+    // Claude Code keeps a note that starts no turn apart from the conversation's text until its next request.
+    const places = [...(await ofTheSix()), ...((await session.heldLines?.(old).catch(() => [])) ?? []), ...(third === undefined ? [] : ((await session.heldLines?.(third).catch(() => [])) ?? []))];
+    return all.every(({ from }) => places.some((place) => place.includes(from))) ? true : undefined;
   };
   const cameByItself = await until("the six messages to show again", areShown, then === "dies" ? AFTER_A_KILL_MS : MAIL_MS, session.log).catch(() => false);
   await Bun.sleep(LATE_COPY_MS);
