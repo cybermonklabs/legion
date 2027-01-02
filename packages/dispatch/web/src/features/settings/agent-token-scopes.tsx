@@ -6,7 +6,6 @@ import {
 import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { heldPress } from "../../components/held-press";
-import { Pill } from "../../components/Pill";
 import {
   ACT_AS_YOU,
   APPROVE,
@@ -16,7 +15,7 @@ import {
   READ_ONLY,
   SET_P0,
 } from "../../lib/dispatch-scope-choices";
-import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
 export type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 export const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
@@ -133,7 +132,7 @@ export function ReadOnlyScopes({
   );
 }
 
-const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
+export const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   approve: "Approve",
   "issue-create": ISSUE_CREATE.label,
   p0: SET_P0.label,
@@ -141,29 +140,3 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   read: READ_ONLY.label,
   settings: CHANGE_SETTINGS.label,
 };
-
-export function ScopeLabels({
-  held,
-  subject,
-  tight = false,
-}: {
-  held: readonly DispatchTokenScope[];
-  subject: string;
-  tight?: boolean;
-}): ReactNode {
-  if (held.length === 0) {
-    return <span className={`text-xs ${textMutedOnSurface}`}>No scope</span>;
-  }
-  return (
-    <ul
-      aria-label={`Scopes of ${subject}`}
-      className={tight ? "flex min-w-0 flex-wrap gap-1" : "flex shrink-0 gap-1"}
-    >
-      {held.map((scope) => (
-        <li className="flex" key={scope}>
-          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
-        </li>
-      ))}
-    </ul>
-  );
-}

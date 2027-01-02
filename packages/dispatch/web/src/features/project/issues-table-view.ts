@@ -1,12 +1,12 @@
 import type { SortingState } from "@tanstack/react-table";
 import { useMemo } from "react";
+import { ALL_ROWS } from "../../components/page-sizes";
 import {
   type TableAddress,
   type TableAddressGrammar,
   useTableAddress,
 } from "../../lib/page-address";
 import {
-  ALL_ROWS,
   columnIds,
   defaultView,
   type IssueQueryStart,

@@ -200,8 +200,8 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
 
   await expect(edit).toHaveCount(0);
   await expect(
-    page.getByRole("list", { exact: true, name: `Scopes of ${label}` }).getByRole("listitem")
-  ).toHaveText(["Act as you"]);
+    page.getByRole("row", { exact: true, name: label }).getByRole("cell").nth(2)
+  ).toHaveText("Act as you");
   await expectHandoff(opener, `Edit ${label}`);
 });
 

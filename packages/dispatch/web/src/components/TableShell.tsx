@@ -36,7 +36,7 @@ interface TableRecipe {
   readonly wrapper: string;
 }
 
-export type TableDensity = "comfortable" | "compact" | "dense" | "snug";
+export type TableDensity = "comfortable" | "compact" | "dense";
 
 const RECIPE: Record<TableDensity, TableRecipe> = {
   comfortable: {
@@ -71,17 +71,6 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
     stickyHead: "sticky top-0",
     table: "w-full text-left text-xs",
     wrapper: "relative overflow-x-auto",
-  },
-  snug: {
-    body: "",
-    cell: "px-2 first:pl-3 last:pr-3",
-    empty: `h-11 px-3 ${textMutedOnSurface}`,
-    head: `border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`,
-    headCell: "h-9 px-2 font-semibold whitespace-nowrap first:pl-3 last:pr-3",
-    row: `h-11 border-b last:border-0 ${borderDefault}`,
-    stickyHead: "sticky top-0",
-    table: "w-full text-left text-sm",
-    wrapper: `relative overflow-x-auto rounded-lg border ${card}`,
   },
 };
 

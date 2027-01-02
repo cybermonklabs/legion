@@ -102,7 +102,7 @@ export function EditTokenDialog({
         {standing === undefined ? null : ` · ${standing}`}
       </p>
       <fieldset className="space-y-2">
-        <legend className={dialogGroupLegend}>Scopes</legend>
+        <legend className={dialogGroupLegend}>Permissions</legend>
         {editable ? (
           <TokenScopeChoices
             chosen={chosen}
@@ -211,7 +211,7 @@ export function NewTokenDialog({
       onSubmit={submit}
       title="New token"
     >
-      <Field label="Label">
+      <Field label="Name">
         <Input
           onChange={(event) => {
             onLabelChange();
@@ -223,7 +223,7 @@ export function NewTokenDialog({
         />
       </Field>
       <fieldset className="space-y-2">
-        <legend className={dialogGroupLegend}>Scopes</legend>
+        <legend className={dialogGroupLegend}>Permissions</legend>
         <TokenScopeChoices
           chosen={scopes}
           held={minting}

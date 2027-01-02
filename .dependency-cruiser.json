@@ -438,6 +438,7 @@
           "^packages/dispatch/web/src/features/search/useTieredSearch\\.ts$",
           "^packages/dispatch/web/src/features/settings/ArchitectureSourcesSection\\.tsx$",
           "^packages/dispatch/web/src/features/shell/AppDialog\\.tsx$",
+          "^packages/dispatch/web/src/features/shell/DangerDialog\\.tsx$",
           "^packages/dispatch/web/src/features/shell/DeploymentResilience\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ErrorBoundary\\.tsx$",
           "^packages/dispatch/web/src/features/shell/KeyHints\\.tsx$",

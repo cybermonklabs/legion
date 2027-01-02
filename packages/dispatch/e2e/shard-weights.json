@@ -756,16 +756,10 @@
         "Settings gives p0 only where its box is ticked, and the command sets P0 only under a token that holds it": 5.4,
         "Settings mints Create issues and saves its removal and addition on a token": 2.47,
         "a personal agent token attributes its ask, remains private, and is revoked from Settings": 5.34,
-        "c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token": 32.42,
-        "c-c-token-layout (1): at 1440 px in an 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line": 2.68,
-        "c-c-token-layout (2): at 1440 px with no width set by the test each token is one line of the table, the 40-character name whole, with Edit and Revoke in view at each row's end": 2.16,
-        "c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end": 2.2,
-        "c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole": 1.38,
+        "c-c-expiry-notice: a token says in how many days it expires and warns within 7 days as the command does, Edit and New token work, an expired token stands under Ended, and the Inbox shows no token": 32.42,
         "c-c-token-layout (4): at 1440 px with no width set by the test, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus": 1.3,
-        "c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus": 1.54,
         "c-c-token-layout (5): after Create token, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200": 1.34,
-        "c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full": 1.11,
-        "read-only tokens made in Settings list their scopes, read whoami, and are refused a comment": 4.11,
+        "read-only tokens made in Settings list their permissions, read whoami, and are refused a comment": 4.11,
         "the new token's one-time value stands in view once the New token dialog closes, with seven tokens listed": 1.19
       },
       "agent-view-history.e2e.ts": {
@@ -5154,7 +5148,6 @@
         "a description longer than its row is shown whole, on more than one line @phone": 2.06
       },
       "agent-tokens.e2e.ts": {
-        "c-c-token-layout (3): at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only": 2.02,
         "c-c-token-layout (4): at 390 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus @phone @phone-only": 1.71,
         "c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200 @phone @phone-only": 1.36,
         "the new token's one-time value stands in view once the New token dialog closes, on a phone @phone @phone-only": 1.04

@@ -789,7 +789,7 @@ async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
-  await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await dialog.getByLabel("Name", { exact: true }).fill("Replay reader");
   await expect(
     button(dialog, "Create token"),
     "New token: the page has read who creates it, so the form takes a press"

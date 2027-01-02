@@ -3,9 +3,8 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import type { ColumnFiltersState, GroupingState, SortingState } from "@tanstack/react-table";
 
 import { expectTableAddress } from "../../__tests__/table-address";
-import { PRIORITY_COLUMNS, PRIORITY_SORTING } from "./priorities-model";
-import type { TableColumn } from "./priority-table-model";
-import { priorityTableGrammar } from "./priority-table-view";
+import { columnsAddress, type TableColumn } from "../../components/table-columns";
+import { PRIORITY_ADDRESS, PRIORITY_COLUMNS } from "./priorities-model";
 
 interface Row {
   readonly owner: string;
@@ -17,7 +16,10 @@ const COLUMNS: readonly TableColumn<Row>[] = [
   { id: "owner", header: "Owner", size: 200, min: 160, values: (row) => [row.owner] },
 ];
 
-const GRAMMAR = priorityTableGrammar("p", COLUMNS, [{ id: "title", desc: false }]);
+const GRAMMAR = columnsAddress(COLUMNS, {
+  ...PRIORITY_ADDRESS,
+  sorting: [{ id: "title", desc: false }],
+});
 
 test("a sort or a page step leaves a longer ?p.q= a link carried whole", () => {
   const long = "y".repeat(SEARCH_QUERY_MAX + 42);
@@ -34,7 +36,7 @@ test("a sort or a page step leaves a longer ?p.q= a link carried whole", () => {
   expect(paged.get("p.page")).toBe("4");
 });
 
-const PRIORITIES = priorityTableGrammar("p", PRIORITY_COLUMNS, PRIORITY_SORTING);
+const PRIORITIES = columnsAddress(PRIORITY_COLUMNS, PRIORITY_ADDRESS);
 
 const ORDER: SortingState = [{ id: "order", desc: false }];
 const MAX = Number.MAX_SAFE_INTEGER;

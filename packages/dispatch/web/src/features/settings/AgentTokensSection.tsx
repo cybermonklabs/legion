@@ -6,10 +6,12 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { ApiError, api } from "../../api/client";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData, signedInLogin } from "../../api/query-client";
+import { barActionOrMoreIn } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -29,11 +31,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { DangerDialog } from "../shell/DangerDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
-import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
+import { AgentTokensTable, isLive, type TokenActions } from "./AgentTokensTable";
 import {
   heldScopes,
   MINT_SCOPES,
@@ -69,26 +72,8 @@ function lostTokens(
     .sort((a, b) => compareTimestamps(b.created_at, a.created_at));
 }
 
-/**
- * Settings, "Agent tokens". Its groups, in this order:
- *
- * 1. The heading and its sentence, with the primary New token at the right, which opens the New
- *    token dialog (`NewTokenDialog`).
- * 2. A new token's value, shown once, which takes the focus as it is drawn: above the list, as
- *    GitHub shows a new token at the top of its own, so it stands in view once the New token
- *    dialog closes however many tokens are listed.
- * 3. The tokens (`TokenList`): a table of one line per token where the column holds the table
- *    these tokens need with a 40-character name whole, as the reader's browser measures it, and
- *    a card of three lines per token where it does not.
- * 4. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
- *    one.
- * 5. A mint whose answer was lost, with the offer to replace the token it made, and a refused
- *    mint while its dialog is closed.
- *
- * A token's Edit, and a tap on its name on a card, opens its dialog (`EditTokenDialog`), where
- * its scopes change.
- */
 export function AgentTokensSection(): ReactNode {
+  useKeymapScope("project");
   const queryClient = useQueryClient();
   // The sign-in guidance shows only where the deployment serves Dispatch sign-ins.
   const signInServed = useDispatchSignIn();
@@ -98,7 +83,7 @@ export function AgentTokensSection(): ReactNode {
   const [editing, setEditing] = useState<string>();
   const editOpener = useRef<HTMLElement>(null);
   const section = useRef<HTMLElement>(null);
-  const newTokenButton = useRef<HTMLButtonElement>(null);
+  const [asked, setAsked] = useState<AgentToken>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** The first line of the panel that shows a new token's value. */
   const shownHeading = useRef<HTMLHeadingElement>(null);
@@ -321,15 +306,8 @@ export function AgentTokensSection(): ReactNode {
       if (!setTokenScopes.isPending) setTokenScopes.reset();
       setEditing(token.id);
     },
-    revoke: (token) => {
-      if (
-        window.confirm(
-          `Revoke ${token.name}? Agents using this token will stop working immediately.`
-        )
-      ) {
-        revokeToken.mutate(token.id);
-      }
-    },
+    make: () => setNewTokenOpen(true),
+    revoke: setAsked,
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
@@ -337,7 +315,7 @@ export function AgentTokensSection(): ReactNode {
     if (editOpener.current?.isConnected) return undefined;
     return (
       section.current?.querySelector<HTMLElement>(`[data-edit-token="${CSS.escape(id)}"]`) ??
-      newTokenButton.current ??
+      barActionOrMoreIn(section.current, "New token") ??
       undefined
     );
   };
@@ -346,7 +324,7 @@ export function AgentTokensSection(): ReactNode {
       ? undefined
       : writeFailure(
           setTokenScopes,
-          `the scopes of ${edited.name}`,
+          `the permissions of ${edited.name}`,
           "changed",
           refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
         );
@@ -393,19 +371,12 @@ export function AgentTokensSection(): ReactNode {
 
   return (
     <section aria-labelledby="agent-tokens-heading" ref={section}>
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
-            Agent tokens
-          </h2>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Create a token for an agent you run. Its writes are attributed to you.
-          </p>
-        </div>
-        <Button onClick={() => setNewTokenOpen(true)} ref={newTokenButton} variant="primary">
-          New token
-        </Button>
-      </div>
+      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
+        Agent tokens
+      </h2>
+      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+        Create a token for an agent you run. Its writes are attributed to you.
+      </p>
 
       {shownToken === undefined ? null : (
         <div
@@ -457,8 +428,8 @@ export function AgentTokensSection(): ReactNode {
           </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
-            rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
-            reads the <code>envoy.json</code> in that directory instead; any other session reads the
+            rest. An agent under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
+            reads the <code>envoy.json</code> in that directory instead; any other agent reads the
             file <code>ENVOY_CONFIG_FILE</code> names when it is set.
           </p>
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
@@ -470,36 +441,24 @@ export function AgentTokensSection(): ReactNode {
         </div>
       )}
 
-      {tokens.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
-      ) : null}
-      {tokens.isError ? (
-        <div className="mt-6">
-          <QueryError
-            error={tokens.error}
-            message="Couldn't load agent tokens."
-            onRetry={() => tokens.refetch()}
-            retrying={tokens.isFetching}
-          />
-        </div>
-      ) : null}
-      {tokens.isSuccess ? (
-        <TokenList
+      <div className="mt-6">
+        <AgentTokensTable
           actions={actions}
           now={now}
           person={me.data?.person ?? undefined}
+          read={tokens}
           tokens={tokens.data}
         />
-      ) : null}
+      </div>
 
       {signInServed ? (
         <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
           <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
-            Sign in a session or tool
+            Sign in an agent or tool
           </h3>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            A session or tool that needs Dispatch alone can use a Dispatch sign-in instead of a
-            personal token. Run this in your own terminal, with the secrets broker's address:
+            An agent or tool that needs only Dispatch can use a Dispatch sign-in in place of a
+            token. Run this in your own terminal, with the address of the secrets broker:
           </p>
           <code className={`mt-2 block text-sm ${textPrimaryOnSurface}`}>
             AGENT_SECRETS_URL=&lt;broker&gt; dispatch login --device --person &lt;you&gt; --scope
@@ -512,10 +471,10 @@ export function AgentTokensSection(): ReactNode {
             <a className="dispatch-inline-link" href="/credentials/machine">
               Machine login
             </a>
-            , then start each session with <code>AGENT_SECRETS_MACHINE_IDENTITY=device-login</code>.
-            Whatever you approve, the session writes in Dispatch and works on Envoy as its own
-            session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
-            P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
+            , then start each agent with <code>AGENT_SECRETS_MACHINE_IDENTITY=device-login</code>.
+            Whatever you approve, the agent writes in Dispatch and works on Envoy under its own name
+            within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work P0 too,
+            setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
             <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
             creation without acting as you on other routes, run it with{" "}
             <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
@@ -631,6 +590,19 @@ export function AgentTokensSection(): ReactNode {
           refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />
       ) : null}
+      {asked === undefined ? null : (
+        <DangerDialog
+          confirmLabel="Revoke"
+          onCancel={() => setAsked(undefined)}
+          onConfirm={() => {
+            setAsked(undefined);
+            revokeToken.mutate(asked.id);
+          }}
+          title={`Revoke “${asked.name}”?`}
+        >
+          Agents that use this token stop working at once.
+        </DangerDialog>
+      )}
       {edited === undefined ? null : (
         <EditTokenDialog
           key={edited.id}

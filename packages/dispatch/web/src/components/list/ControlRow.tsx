@@ -809,7 +809,7 @@ export function ControlRow<TData = unknown>({
           {searchSlot}
           <Slot>{children?.("lead")}</Slot>
           {switchSlot}
-          {segments === undefined ? null : (
+          {segments === undefined || (triggerSlot === null && all.length === 0) ? null : (
             <span
               aria-hidden="true"
               className={`h-6 shrink-0 border-l ${borderDefault}`}

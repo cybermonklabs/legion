@@ -267,8 +267,10 @@ test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of e
           event.preventDefault();
           event.stopImmediatePropagation();
           const button = event.target instanceof Element ? event.target.closest("button") : null;
+          const words = button?.cloneNode(true) as HTMLElement | undefined;
+          for (const mark of words?.querySelectorAll('[aria-hidden="true"]') ?? []) mark.remove();
           document.body.dataset.tapped =
-            button?.getAttribute("aria-label") ?? button?.textContent ?? "no button";
+            button?.getAttribute("aria-label") ?? words?.textContent ?? "no button";
         },
         true
       );

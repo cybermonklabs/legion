@@ -130,42 +130,6 @@ test("a head cell carries the caller's own attributes through", () => {
   }
 });
 
-test("the snug density sets a row at 44 px under a 36 px head, its cells 8 px a side and 12 px at the row's edges", async () => {
-  await withStylesheet(() => {
-    const view = render(
-      <TableShell label="Tokens" size="snug">
-        <TableHead>
-          <TableHeadCell>Name</TableHeadCell>
-          <TableHeadCell>Token</TableHeadCell>
-          <TableHeadCell>Expires</TableHeadCell>
-        </TableHead>
-        <TableBody>
-          <TableRow>
-            <TableCell>architect</TableCell>
-            <TableCell>dsp_AbCdEf12</TableCell>
-            <TableCell>28 Feb 2027</TableCell>
-          </TableRow>
-        </TableBody>
-      </TableShell>
-    );
-    try {
-      const sides = (name: string) => {
-        const cell = getComputedStyle(screen.getByRole("cell", { name }));
-        return [cell.paddingLeft, cell.paddingRight];
-      };
-      expect(sides("architect")).toEqual(["12px", "8px"]);
-      expect(sides("dsp_AbCdEf12")).toEqual(["8px", "8px"]);
-      expect(sides("28 Feb 2027")).toEqual(["8px", "12px"]);
-      const row = screen.getByRole("cell", { name: "architect" }).closest("tr");
-      expect(row === null ? "no row" : getComputedStyle(row).height).toBe("44px");
-      const head = getComputedStyle(screen.getByRole("columnheader", { name: "Token" }));
-      expect([head.height, head.paddingLeft, head.paddingRight]).toEqual(["36px", "8px", "8px"]);
-    } finally {
-      view.unmount();
-    }
-  });
-});
-
 function Removable({ rows }: { rows: readonly string[] }) {
   return (
     <TableShell holdsControls={rows.length > 0} label="Removable">
