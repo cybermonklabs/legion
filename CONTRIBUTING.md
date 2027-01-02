@@ -268,8 +268,39 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Replay refuses other non-B-tree access methods on those tables.
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
-  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
-  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
+  printing each with the record's reason, only at its recorded SHA-256, and in exactly one of two forms.
+  A record of the first form lists the commits of the previous releases its audit read, and accepts only against those.
+  A record of the second form lists none and sets `replayProvesNoSchemaChange`: it accepts against any previous release, but a standalone check then refuses with `requires PostgreSQL replay to prove that migration <path> changes nothing in the schema of previous release <commit>`,
+  and a `--static` check lists that as left to the replay, so only the replay can pass it.
+  A record with both forms or neither accepts nothing and fails every check.
+
+- For a record of the second form, the replay applies that migration alone to each migrated test template of the previous release, in a transaction that rolls back, and reads the schema from the catalogs before and after it, in every namespace, `pg_catalog` and `information_schema` among them.
+  It reads each schema, with each temporary schema whose owner or privileges differ from those PostgreSQL gives it, and each relation, column, index, constraint, trigger, function, aggregate, type, policy, rule, event trigger, extension, comment, security label, initial privilege, text search mapping, dependency, parent of a table or index, and large object's owner and privileges; each shared dependency, of every database and of the shared objects, with an object in another database's catalogs by its IDs; this database, its settings, its subscriptions and their comments and security labels, and each role's setting in every database; each role, role membership, tablespace and privilege on a parameter, with their comments and security labels; the search path; and every row of the other object catalogs, such as operators, casts and text search dictionaries.
+  It reads each object but a setting, comment, security label, initial privilege or dependency with its whole catalog row, less the columns that change without a schema change: a relation's file, page and tuple statistics, frozen transaction IDs, the flags that `VACUUM` or `ANALYZE` clears and the counts that its columns and constraints give; a database's frozen transaction IDs and login event trigger flag; and a subscription's skip position.
+  It also counts the rows of each table it reads, such as `pg_class` rows by `relkind` and `pg_depend` rows by `deptype`.
+  Outside the shared catalogs these counts take every row but the temporary schemas it leaves out, so a row that belongs to no object, which only a direct write of a catalog makes, changes a count.
+  The reads and counts of the other shared catalogs leave out other databases, so it also counts, for each cell of the references that the shared catalogs' rows hold, the rows whose reference names no object.
+  A cell is a reference in one scope of its catalog's database column (0, this database or another) and, for a class and object pair, one kind of class: a shared catalog, a catalog of a database, or none.
+  A shared dependency of another database on an object in that database's catalogs is read, with the object by its IDs, and not counted.
+  It does not read other databases or their settings, subscriptions, comments and security labels, which the replay's other tests change while it runs; a temporary schema as PostgreSQL makes it for a session's first temporary object and keeps, though it reads the objects in it; statistics (`pg_statistic`, `pg_statistic_ext_data`); the data of tables and large objects (`pg_largeobject`); replication state (`pg_subscription_rel`, `pg_replication_origin`); or a role's password.
+  A row of `pg_depend`, `pg_description`, `pg_seclabel` or `pg_init_privs`, or a shared dependency of this database, whose class is a catalog of a database without objects that `pg_describe_object` can name, fails the read, and with it the proof.
+  Of the session's settings it reads only the search path: the static check refuses a `SET` and a `DO` block, which only a record finding with its reason can accept.
+  A test lists each table of `pg_catalog`, and fails on one that the proof neither reads nor excludes with a reason, reads but does not count, or reads in part without saying which rows it leaves out.
+  A test makes the cells from the test server's catalogs, and fails on a cell that the proof neither counts, nor reads, nor lists with a reason; each counted or read cell has a probe that writes such a row and must make the proof refuse with that cell's line.
+  The proof fails, naming each object and each count that differs, where the two reads differ or where it cannot make them, and the replay fails unless each candidate-migrated template printed that proof for the check's previous release.
+
+- The proof reads a setting by its role and its settings, and takes no whole row of `pg_description`, `pg_shdescription`, `pg_seclabel`, `pg_shseclabel`, `pg_init_privs`, `pg_depend` or `pg_shdepend`.
+  Of each such row it takes only the name of the row's object, and of the object depended on, with the comment, the security label and its provider, the privilege type and privileges, or the dependency type.
+  A row of `pg_description`, `pg_seclabel`, `pg_init_privs` or `pg_depend` names each object with `pg_describe_object` and the row's sub-ID.
+  A row of the other three does so where the object is a shared object, or, for the object of a shared dependency of this database, an object in this database's catalogs,
+  with the row's `objsubid` for the object of a shared dependency and 0 for any other object.
+  Each row names any other object, and an object that `pg_describe_object` gives no name, by its IDs, and a shared dependency's name holds its database only where that is another database.
+  So the proof cannot see two in-place edits, which only a direct write of a catalog makes and which change no count:
+  an edit of `objsubid` or `refobjsubid`, for a class with no sub-objects, on a row that the read names with `pg_describe_object`, in `pg_depend`, `pg_shdepend`, `pg_description`, `pg_seclabel` and `pg_init_privs`, since `pg_describe_object` gives such an object the same name whatever the sub-ID;
+  and a `pg_shdepend` dbid changed from 0 to this database, or back, where the object is a shared object.
+  The task fence record's migration, `20270102020259_task_fence_triggers`, makes only the 12 fence triggers, so neither limit applies to it.
+
+- Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
   A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.

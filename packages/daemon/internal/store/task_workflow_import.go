@@ -894,6 +894,25 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 	})
 }
 
+// PendingTaskImportOfPlan names the issue whose pending task workflow import holds back a plan
+// registered for issue, or "" when none does. A plan in Dispatch leaves no row in the store, so the
+// guard of a rollback past 20261228153458_task_workflow_imports sees it only through an issue still
+// in the workflow whose import is done: issue itself where the store records it, and otherwise root,
+// the tree under which the plan is registered.
+func PendingTaskImportOfPlan(ctx context.Context, pool TxPool, issue, root string) (string, error) {
+	return ReadOnly(ctx, pool, "read the pending task import that holds back a plan", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var pending string
+		err := tx.QueryRow(ctx, `select i.issue from task_workflow_imports i
+			where i.imported_at is null and (i.issue = $1
+				or i.issue = $2 and not exists (select from issues s where s.key = $1))
+			order by i.issue = $1 desc limit 1`, issue, root).Scan(&pending)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return pending, err
+	})
+}
+
 func ReadLegacyTaskBindings(ctx context.Context, pool TxPool, issue string) ([]LegacyTaskBinding, error) {
 	return ReadOnly(ctx, pool, "read earlier launch bindings", func(ctx context.Context, tx pgx.Tx) ([]LegacyTaskBinding, error) {
 		return readLegacyTaskBindings(ctx, tx, issue)

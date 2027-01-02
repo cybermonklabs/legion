@@ -44,6 +44,7 @@ var allowed = []string{
 	"cmd/legion-store-check: (*check).open uses store.OpenGated",
 	"cmd/legion-store-check: (*check).openCopy uses store.OpenGated",
 	"cmd/migration-rollback-check: applyReplayMigrations uses pg.Open",
+	"cmd/migration-rollback-check: proveRecord uses MigrateUngated",
 	"internal/agentsession/sessionlog: Open uses pg.Open",
 	"internal/daemon: run uses TakeEpoch",
 	"internal/daemon: run uses store.OpenGated",

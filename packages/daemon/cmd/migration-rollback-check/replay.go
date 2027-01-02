@@ -52,12 +52,19 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	if err != nil || expected < 1 {
 		return errors.New("rollback replay requires the number of new migrations")
 	}
+	proofs, err := readRecordProofs(dir)
+	if err != nil {
+		return err
+	}
 	pool, err := pg.Open(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
 	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+		return err
+	}
+	if err := proveRecords(ctx, out, pool, proofs, all); err != nil {
 		return err
 	}
 	applied, err := pool.Migrate(ctx, all)
@@ -185,7 +192,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string, proofs []recordProof) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -214,6 +221,9 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	_, err = checks.Write(manifest)
 	if err := errors.Join(err, checks.Close()); err != nil {
 		return fmt.Errorf("write index checks for rollback replay: %w", err)
+	}
+	if err := writeRecordProofs(migrationsDir, proofs); err != nil {
+		return err
 	}
 	previousTree := filepath.Join(base, "previous")
 	if err := os.Mkdir(previousTree, 0o700); err != nil {
@@ -246,14 +256,15 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added, proofs)
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
 // the candidate-migrated one, and compares the runs. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
-// level below a test that newColumnSubtests names, and says so.
-func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
+// level below a test that newColumnSubtests names, and says so. It requires each record proof in
+// proofs from each candidate-migrated template.
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string, proofs []recordProof) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
 	skip := newColumnSubtests(baseline, added)
@@ -262,7 +273,7 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	for _, column := range skip {
 		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
 	}
-	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
+	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated), migrated.proved(out, proofs))
 }
 
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
@@ -687,21 +698,35 @@ func injectReplayDatabases(source string) (string, error) {
 }
 
 // injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
-// an operator rolls back a database the candidate migrated.
+// an operator rolls back a database the candidate migrated. It also marks each call of
+// testrollback.Grouped, whose exec collects the chain's text into one transaction and runs none of it,
+// so that the candidate's ways back go into that text as statements that ask the database themselves.
+// A chain with no Grouped takes the change of Run alone.
 func injectReplayWaysBack(source string) (string, error) {
 	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
+	const grouped = "func Grouped(t testing.TB, below, through int, projects []string) string {\n\tt.Helper()\n"
 	if strings.Count(source, run) != 1 {
 		return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Run")
 	}
-	return strings.Replace(source, run, run+"\trollbackReplayWaysBack(t, projects, exec)\n", 1), nil
+	source = strings.Replace(source, run, run+"\trollbackReplayWaysBack(t, projects, exec)\n", 1)
+	switch {
+	case strings.Count(source, grouped) == 1:
+		return strings.Replace(source, grouped, grouped+"\tdefer rollbackReplayGrouping(t)()\n", 1), nil
+	case !strings.Contains(source, "func Grouped("):
+		return source, nil
+	}
+	return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Grouped")
 }
 
 const replayWaysBackHook = "rollback_replay_ways_back.go"
 
 // replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
 // the database records, newest first, before the chain of the previous release's ways back. It asks
-// the database through exec, so a database that the candidate never migrated runs none of them. A way
-// back that keeps its schema_version row runs once in a test: after it, the database still records its
+// the database through exec, so a database that the candidate never migrated runs none of them. Under
+// testrollback.Grouped, whose exec runs nothing, the text it collects asks the database instead: each
+// way back goes in as one DO block that runs its blocks through EXECUTE, without their begin and
+// commit lines, only where schema_version records the migration when the block runs. A way back that
+// keeps its schema_version row runs once in a test: after it, the database still records its
 // migration. The memory is kept for the test, not for the database, and is never emptied: a test that
 // runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
 // skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
@@ -723,7 +748,43 @@ import (
 var rollbackReplayRan = struct {
 	sync.Mutex
 	versions map[testing.TB]map[int]bool
-}{versions: map[testing.TB]map[int]bool{}}
+	grouped  map[testing.TB]bool
+}{versions: map[testing.TB]map[int]bool{}, grouped: map[testing.TB]bool{}}
+
+func rollbackReplayGrouping(t testing.TB) func() {
+	rollbackReplayRan.Lock()
+	defer rollbackReplayRan.Unlock()
+	rollbackReplayRan.grouped[t] = true
+	return func() {
+		rollbackReplayRan.Lock()
+		defer rollbackReplayRan.Unlock()
+		delete(rollbackReplayRan.grouped, t)
+	}
+}
+
+func rollbackReplayQuoted(text string) string {
+	tag := "$rollback_replay$"
+	for n := 1; strings.Contains(text, tag); n++ {
+		tag = fmt.Sprintf("$rollback_replay_%d$", n)
+	}
+	return tag + text + tag
+}
+
+func rollbackReplayGuarded(version int, blocks []string) string {
+	body := []string{"begin", fmt.Sprintf("if exists (select from schema_version where version = %d) then", version)}
+	for _, block := range blocks {
+		var lines []string
+		for _, line := range strings.Split(block, "\n") {
+			if line != "begin;" && line != "commit;" {
+				lines = append(lines, line)
+			}
+		}
+		if statements := strings.Join(lines, "\n"); strings.TrimSpace(statements) != "" {
+			body = append(body, "execute "+rollbackReplayQuoted(statements)+";")
+		}
+	}
+	return "do " + rollbackReplayQuoted(strings.Join(append(body, "end if;", "end"), "\n")) + ";"
+}
 
 func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
 	t.Helper()
@@ -747,18 +808,21 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 	for _, wayBack := range newer {
 		rollbackReplayRan.Lock()
 		ran := rollbackReplayRan.versions[t][wayBack.Version]
+		grouped := rollbackReplayRan.grouped[t]
 		rollbackReplayRan.Unlock()
 		if ran {
 			continue
 		}
-		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
-		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
-		if err := exec(probe); err != nil {
-			if strings.Contains(err.Error(), unrecorded) {
-				continue
+		if !grouped {
+			unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
+			probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
+				"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
+			if err := exec(probe); err != nil {
+				if strings.Contains(err.Error(), unrecorded) {
+					continue
+				}
+				t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
 			}
-			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
 		}
 		blocks := []string{wayBack.Block}
 		if strings.Contains(wayBack.Block, "<PROJECT>") {
@@ -772,6 +836,9 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 				}
 				blocks = append(blocks, strings.ReplaceAll(wayBack.Block, "<PROJECT>", project))
 			}
+		}
+		if grouped {
+			blocks = []string{rollbackReplayGuarded(wayBack.Version, blocks)}
 		}
 		for _, block := range blocks {
 			if err := exec(block); err != nil {
@@ -861,6 +928,7 @@ type replayCase struct {
 	crashed   bool
 	clone     bool
 	templates []string
+	proofs    []provedRecord
 	partial   string
 	pending   bool
 	kind      string
@@ -973,6 +1041,10 @@ func (test *replayCase) classify(line, kind string) {
 		}
 	case kind == "":
 		if replayApplied.MatchString(line) {
+			return
+		}
+		if proof, ok := readProofLine(line); ok {
+			test.proofs = append(test.proofs, proof)
 			return
 		}
 		if template := replayTemplate.FindStringSubmatch(line); template != nil {

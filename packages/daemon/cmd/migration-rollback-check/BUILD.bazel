@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 # gazelle:resolve go github.com/pganalyze/pg_query_go/v6 @com_github_pganalyze_pg_query_go_v6//:pg_query_native
+# gazelle:exclude postgres_test.go
 
 go_library(
     name = "migration-rollback-check_lib",
@@ -10,6 +11,7 @@ go_library(
         "functions.go",
         "main.go",
         "main_nocgo.go",
+        "proof.go",
         "reads.go",
         "records.go",
         "replay.go",
@@ -34,7 +36,10 @@ go_binary(
 go_test(
     name = "migration-rollback-check_test",
     size = "small",
-    srcs = ["rollback_test.go"],
+    srcs = [
+        "fixtures_test.go",
+        "rollback_test.go",
+    ],
     data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
     embed = [":migration-rollback-check_lib"],
     tools = ["go_stdlib"],  # keep
@@ -42,5 +47,26 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_test(
+    name = "migration-rollback-check_postgres_test",
+    size = "small",
+    srcs = [
+        "fixtures_test.go",
+        "postgres_test.go",
+    ],
+    data = ["//packages/daemon/internal/testrollback:rollback.go"],
+    embed = [":migration-rollback-check_lib"],
+    services = ["postgres"],
+    tools = ["go_stdlib"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/envoy/testgo",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

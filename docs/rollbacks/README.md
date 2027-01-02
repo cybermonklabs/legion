@@ -24,4 +24,9 @@ A test that runs the earlier way back without the new one leaves the new migrati
 Add the new migration's way back before the earlier one in every test that selects ways back by hand, and count it in that test's roll forward; `git grep` the earlier migration's version and the name of its file to find them.
 Add it too wherever a test builds a database of a release that never ran the earlier migration by leaving migrations out (`notOnMainVersions` in `internal/store`, and the helpers in `internal/daemon` that list what the release before lacks).
 
+The way back of `20261222035058_tree_fence` drops `legion_tree_fence()` and its triggers.
+If a new migration must keep a table and its rows across a rollback, its way back can drop the fence triggers and delete the migration's version row.
+For example, the way back of `20261228153500_task_retros` does this so the roll forward applies that migration again and restores its triggers.
+For tables from released migrations that carry no way back, `20270102020259_task_fence_triggers` restores the triggers that the roll forward would miss.
+
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.

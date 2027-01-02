@@ -9,7 +9,48 @@
 -- both trigger functions and the prior marks, clears message marks on claims it marks over, and
 -- deletes this version from schema_version so a roll forward applies it again.
 --
+-- The way back refuses a rollback past 20261228153458_task_workflow_imports while Dispatch has or may
+-- have a project's task workflow work, which no earlier release can take back
+-- (docs/rollbacks/20261228153458_task_workflow_imports.md). It refuses each rollback past this
+-- migration, but no release lies between the two: they came in one change (#13801). Run only the
+-- read-only do $way_back$ block first while the daemons still run, and again after every daemon
+-- stops and before any row is deleted.
+-- SQLSTATE LGW05 names the projects and refuses the rollback for the whole store.
+-- Run the full way back in the grouped transaction that 20261228153509_issue_stopped_by requires.
+-- A refusal in that transaction rolls back every block of the group.
+-- On an allowed rollback, discard saved import requests that sent nothing and hold no receipts,
+-- reports or continuations. The next upgrade can then capture a new plan the earlier release records.
+--
 -- begin;
+-- do $way_back$
+-- declare
+--   held text;
+-- begin
+--   if to_regclass('task_workflow_imports') is not null and to_regclass('task_take_requests') is not null
+--     and to_regclass('task_agent_launches') is not null then
+--     select string_agg(distinct w.project, ', ' order by w.project) into held from (
+--       select i.project from task_workflow_imports i
+--         where i.payload ? 'plan' or i.payload ? 'person_wait'
+--       union select i.project from task_workflow_imports i
+--         join task_workflow_import_reports r on r.issue = i.issue
+--       union select s.project from issues s where not issues_left_workflow(s.status)
+--         and not exists (select from task_workflow_imports i where i.issue = s.key and i.imported_at is null)
+--       union select split_part(r.issue, '-', 1) from task_take_requests r
+--       union select split_part(l.issue, '-', 1) from task_agent_launches l) w;
+--   end if;
+--   if held is not null then
+--     raise exception using errcode = 'LGW05', message = format('this store holds task workflow work of %s that Dispatch has or may have (task_workflow_imports, task_workflow_import_reports, task_take_requests, task_agent_launches), and no release before 20261228153458_task_workflow_imports can take it back. Keep this store, with every project in it, on this release: docs/rollbacks/20261228153458_task_workflow_imports.md', held);
+--   end if;
+-- end $way_back$;
+-- do $discard_empty_imports$
+-- begin
+--   if to_regclass('task_workflow_imports') is not null then
+--     delete from task_workflow_imports i
+--       where i.receipt is null and i.payload is not null
+--         and not exists (select from task_workflow_import_reports r where r.issue = i.issue)
+--         and not exists (select from task_workflow_continuations c where c.issue = i.issue);
+--   end if;
+-- end $discard_empty_imports$;
 -- create or replace function claims_over(claim_state text, claim_issue text) returns boolean language sql stable as $$
 --   select claim_state = 'queued' and exists (select 1 from issues i
 --     where i.key = claim_issue and issues_left_workflow(i.status))

@@ -364,6 +364,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
+		execAll(t, store, pendingImportOfEachIssue)
 		for _, project := range []string{"ACME", "OTHER"} {
 			execAll(t, store, doneByChecksRow("dispatch_status", project+"-1", `{"kind":"next-change-todo"}`))
 		}

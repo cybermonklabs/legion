@@ -24,7 +24,7 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
-	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check and record proof that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
@@ -122,10 +122,11 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	var targets []columnChange
 	var indexes []indexCheck
 	var added []string
-	var problems []error
+	problems := []error{malformedRecords()}
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
+	var proofs []recordProof
 	var filenames, sqls []string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
@@ -147,6 +148,9 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		}
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
+		if part.record != nil && part.record.replayProvesNoSchemaChange {
+			proofs = append(proofs, recordProof{Version: part.record.version, Migration: path.Base(filename), FileSHA256: part.record.fileSHA256, Previous: previous, path: filename})
+		}
 		if err != nil {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
@@ -182,15 +186,16 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added, proofs)
 	}
-	return finishWithoutReplay(out, problems, indexes, run)
+	return finishWithoutReplay(out, problems, indexes, proofs, run)
 }
 
 // finishWithoutReplay ends a run without the replay. Each new index needs the replay to read the
-// previous release's catalog. A standalone run refuses it; a static run lists it as left to the
-// replay and refuses only what it found itself.
-func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, run runKind) error {
+// previous release's catalog, and each record proof needs the replay to read the previous release's
+// schema. A standalone run refuses each of them; a static run lists each as left to the replay and
+// refuses only what it found itself.
+func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, proofs []recordProof, run runKind) error {
 	var needReplay []error
 	for _, index := range indexes {
 		reason := "requires PostgreSQL replay to prove column bounds in the previous release"
@@ -199,12 +204,22 @@ func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, 
 		}
 		needReplay = append(needReplay, index.refusal(reason))
 	}
+	var unproved []error
+	for _, proof := range proofs {
+		unproved = append(unproved, fmt.Errorf("record %d requires PostgreSQL replay to prove that migration %s changes nothing in the schema of previous release %s", proof.Version, proof.path, proof.Previous))
+	}
 	if run != runStatic {
-		return errors.Join(append(problems, needReplay...)...)
+		return errors.Join(slices.Concat(problems, needReplay, unproved)...)
 	}
 	if len(needReplay) > 0 {
 		fmt.Fprintf(out, "Left to the replay, which must pass: %d index checks\n", len(needReplay))
 		for _, need := range needReplay {
+			fmt.Fprintf(out, "needs the replay: %v\n", need)
+		}
+	}
+	if len(unproved) > 0 {
+		fmt.Fprintf(out, "Left to the replay, which must pass: %d record proofs\n", len(unproved))
+		for _, need := range unproved {
 			fmt.Fprintf(out, "needs the replay: %v\n", need)
 		}
 	}

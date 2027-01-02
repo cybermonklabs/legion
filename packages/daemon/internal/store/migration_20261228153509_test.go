@@ -176,6 +176,7 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 				execAll(t, st, tc.seed...)
 				if at != ownVersion {
 					execAll(t, st, `insert into issue_stops_seen (issue, by_key, by_seq) select key, 'OTHER-1', 5 from issues order by key limit 1`)
+					execAll(t, st, pendingImportOfEachIssue)
 				}
 				before := stopMarkSnapshot(t, st)
 				conn := openWayBackConn(t, st)

@@ -69,6 +69,7 @@ func stopPayloadStore(t *testing.T) (*Store, string) {
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq, stopped_by)
 			values ('LEGION-903', 'LEGION-901', 'LEGION', 'Stopped branch', 'testing', 1, 'in_progress', 'done', 'A', 7, 'LEGION-902')`,
+		pendingImportOfEachIssue,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, start_kind, last_start_row, stopped_start_row)
 			values ('legion-LEGION-903-architect', 'LEGION', 'LEGION-901', 'LEGION-903', 'architect', 2, 'older', '', 'queued',

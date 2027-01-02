@@ -67,6 +67,7 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 		values ('LEGION-211', 1, 1, 'owner', 'artifact-211', 'legion-legion-legion-211-architect', now())`)
 	seed(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch)
 		values ('LEGION-211', 1, 'a', 1, 'Build the widget.', 'running', 'legion/LEGION-211')`)
+	seed(pendingImportOfEachIssue)
 	pullRequest := `insert into pull_requests (issue, repo, number, branch, base, state, head_sha, head_updated_at, failing, fix_attempts,
 		blocked_attempts, check_runs, generation, snapshot, head_counted, review_decision)
 		values ($1, $2, $3::integer, $4, $5, $6, $7, $8::timestamptz, '[]', 0, 0, '[]', 0, '', '', $9)`
