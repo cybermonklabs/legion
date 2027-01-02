@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { errorSchema } from "../../../shared/contract";
 import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import {
@@ -17,7 +17,7 @@ import {
 import { coverageOffset } from "../../../web/src/surfaces/timeline/plot";
 import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
-import { openModel } from "../../model";
+import { type Model, openModel } from "../../model";
 import { idleHostDetail } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { queries } from "../../sources/queries";
@@ -276,6 +276,35 @@ function fixture(): Sources {
   };
 }
 
+// A publish of the fixture writes its 2,050 workers through every step of the refresh: about a
+// tenth of a second on an idle machine, several times that on a loaded one. Rows that only read
+// the fixture's publication of a cut share one, made on first use; none of them writes to its
+// model. A row that writes to its model or publishes again opens a model of its own.
+const publications = new Map<string, Promise<{ model: Model; id: string }>>();
+function publication(cut: typeof span): Promise<{ model: Model; id: string }> {
+  const key = JSON.stringify(cut);
+  let published = publications.get(key);
+  if (published === undefined) {
+    const model = openModel(":memory:", migrations);
+    published = model.refresh(fixture(), cut, new AbortController().signal, refresh).then(
+      ({ id }) => ({ model, id }),
+      (error) => {
+        model.close();
+        throw error;
+      }
+    );
+    publications.set(key, published);
+  }
+  return published;
+}
+afterAll(async () => {
+  for (const published of publications.values())
+    await published.then(
+      ({ model }) => model.close(),
+      () => undefined
+    );
+});
+
 test.each([
   ["missing load starts", "no replication status for transcripts.load_starts", 0],
   ["queued reset after read", "replication is behind for transcripts.resets", 1],
@@ -322,9 +351,8 @@ test.each([
       );
     },
   });
-  const model = openModel(":memory:", migrations);
   try {
-    const { id } = await model.refresh(fixture(), span, new AbortController().signal, refresh);
+    const { model, id } = await publication(span);
     const env = { ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href };
     const store = createReader(env);
     const handle = createHandler(routes({ model, sources: createSources(env, store), store }));
@@ -357,7 +385,6 @@ test.each([
     }
     expect(transcriptReads).toBe(expectedReads);
   } finally {
-    model.close();
     await incoming.stop(true);
   }
 });
@@ -404,10 +431,9 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
     },
   });
-  const model = openModel(":memory:", migrations);
   try {
     const sources = fixture();
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const { model, id } = await publication(span);
     const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
     const handle = createHandler(routes({ model, sources, store }));
     const request = new Request(
@@ -465,7 +491,6 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
       expect(guards).toBe(switchedGuard);
     }
   } finally {
-    model.close();
     await incoming.stop(true);
   }
 });
@@ -1185,32 +1210,26 @@ test("a host receipt names its own uncounted sessions by cause, experiment membe
 });
 
 test("every Timeline receipt states one work rule apart from its source coverage", async () => {
-  const model = openModel(":memory:", migrations);
-  const sources = fixture();
-  try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
-    const handle = createHandler(routes({ model, sources }));
-    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`;
-    const rules = new Set<string>();
-    for (const [path, schema] of [
-      [`${apiRoutes.timelineSummary}?root=DEMO-1&${window}`, summarySchema],
-      [`${apiRoutes.timelineSummary}?scope=all&${window}`, summarySchema],
-      [`${apiRoutes.timeline}?project=DEMO&${window}`, timelineSchema],
-      [`${apiRoutes.timelineRoles}?${detail}`, rolesSchema],
-      [`${apiRoutes.timelineSessions}?${detail}&role=worker`, sessionsSchema],
-      [`${apiRoutes.timelineMarkers}?${detail}`, markersSchema],
-    ] as const) {
-      const response = await handle(new Request(`http://localhost${path}`, { headers: header }));
-      expect(response.status).toBe(200);
-      const { receipt } = schema.parse(await response.json());
-      expect(receipt.coverage.map(({ source }) => source)).not.toContain("work time");
-      expect(receipt.workRule?.length).toBeGreaterThan(0);
-      rules.add(receipt.workRule ?? "");
-    }
-    expect(rules.size).toBe(1);
-  } finally {
-    model.close();
+  const { model, id } = await publication(span);
+  const handle = createHandler(routes({ model, sources: fixture() }));
+  const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`;
+  const rules = new Set<string>();
+  for (const [path, schema] of [
+    [`${apiRoutes.timelineSummary}?root=DEMO-1&${window}`, summarySchema],
+    [`${apiRoutes.timelineSummary}?scope=all&${window}`, summarySchema],
+    [`${apiRoutes.timeline}?project=DEMO&${window}`, timelineSchema],
+    [`${apiRoutes.timelineRoles}?${detail}`, rolesSchema],
+    [`${apiRoutes.timelineSessions}?${detail}&role=worker`, sessionsSchema],
+    [`${apiRoutes.timelineMarkers}?${detail}`, markersSchema],
+  ] as const) {
+    const response = await handle(new Request(`http://localhost${path}`, { headers: header }));
+    expect(response.status).toBe(200);
+    const { receipt } = schema.parse(await response.json());
+    expect(receipt.coverage.map(({ source }) => source)).not.toContain("work time");
+    expect(receipt.workRule?.length).toBeGreaterThan(0);
+    rules.add(receipt.workRule ?? "");
   }
+  expect(rules.size).toBe(1);
 });
 
 function workRefreshSources(sessionIds: readonly string[]): Sources {
@@ -3104,30 +3123,24 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
 });
 
 test("discloses minute resolution in a short window and preserves exact markers", async () => {
-  const model = openModel(":memory:", migrations);
-  const sources = fixture();
-  try {
-    await model.refresh(sources, span, new AbortController().signal, refresh);
-    const handle = createHandler(routes({ model, sources }));
-    const path = `http://localhost${apiRoutes.timeline}?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z`;
-    const data = timelineSchema.parse(
-      await (await handle(new Request(path, { headers: header }))).json()
-    );
-    expect(data.receipt.coverage).toContainEqual({
-      source: "activity buckets",
-      host: null,
-      through: null,
-      state: "partial",
-      detail: "Density can miss activity in windows shorter than one minute.",
-    });
-    // A lane gets only the mark it draws in a bucket (the compaction); the comment is not drawn,
-    // and the inspector lists both from `/api/timeline/markers`.
-    expect(data.issues.rows.find(({ key }) => key === "DEMO-2")?.marks).toEqual([
-      { bucket: 0, kind: "compaction" },
-    ]);
-  } finally {
-    model.close();
-  }
+  const { model } = await publication(span);
+  const handle = createHandler(routes({ model, sources: fixture() }));
+  const path = `http://localhost${apiRoutes.timeline}?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z`;
+  const data = timelineSchema.parse(
+    await (await handle(new Request(path, { headers: header }))).json()
+  );
+  expect(data.receipt.coverage).toContainEqual({
+    source: "activity buckets",
+    host: null,
+    through: null,
+    state: "partial",
+    detail: "Density can miss activity in windows shorter than one minute.",
+  });
+  // A lane gets only the mark it draws in a bucket (the compaction); the comment is not drawn,
+  // and the inspector lists both from `/api/timeline/markers`.
+  expect(data.issues.rows.find(({ key }) => key === "DEMO-2")?.marks).toEqual([
+    { bucket: 0, kind: "compaction" },
+  ]);
 });
 
 test.each([
@@ -3144,17 +3157,11 @@ test.each([
 ] as const)(
   "binds each page of %s to its window selector, and refuses a cursor with another one",
   async (path, detail, list, key, firstKey) => {
-    const model = openModel(":memory:", migrations);
-    const sources = fixture();
+    // Each of these rows publishes its cut, when it does, at the same stopped clock.
     const now = spyOn(Date, "now").mockReturnValue(t + 3 * minute);
     try {
-      const { id } = await model.refresh(
-        sources,
-        { ...span, from: t + minute, to: t + 3 * minute },
-        new AbortController().signal,
-        refresh
-      );
-      const handle = createHandler(routes({ model, sources }));
+      const { model, id } = await publication({ ...span, from: t + minute, to: t + 3 * minute });
+      const handle = createHandler(routes({ model, sources: fixture() }));
       const get = (time: string, cursor = "") =>
         handle(
           new Request(
@@ -3200,38 +3207,31 @@ test.each([
       }
     } finally {
       now.mockRestore();
-      model.close();
     }
   }
 );
 
 test("a rolling window ends at the published cut, not at the caller's clock", async () => {
-  const model = openModel(":memory:", migrations);
-  const sources = fixture();
+  const { model } = await publication(span);
+  const handle = createHandler(routes({ model, sources: fixture() }));
+  const now = spyOn(Date, "now").mockReturnValue(span.to + 25 * 60 * minute);
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh);
-    const handle = createHandler(routes({ model, sources }));
-    const now = spyOn(Date, "now").mockReturnValue(span.to + 25 * 60 * minute);
-    try {
-      const response = await handle(
-        new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&hours=24`, {
-          headers: header,
-        })
-      );
-      expect(response.status).toBe(200);
-      const { receipt } = summarySchema.parse(await response.json());
-      expect(receipt.window).toEqual({
-        from: new Date(span.from).toISOString(),
-        to: new Date(span.to).toISOString(),
-      });
-      expect(receipt.coverage).toContainEqual(
-        expect.objectContaining({ source: "read model", state: "partial" })
-      );
-    } finally {
-      now.mockRestore();
-    }
+    const response = await handle(
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&hours=24`, {
+        headers: header,
+      })
+    );
+    expect(response.status).toBe(200);
+    const { receipt } = summarySchema.parse(await response.json());
+    expect(receipt.window).toEqual({
+      from: new Date(span.from).toISOString(),
+      to: new Date(span.to).toISOString(),
+    });
+    expect(receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "read model", state: "partial" })
+    );
   } finally {
-    model.close();
+    now.mockRestore();
   }
 });
 
@@ -3427,38 +3427,33 @@ test("a marker label longer than the limit is cut and marked", async () => {
 });
 
 test("a session outside the window gets 404 before any store read", async () => {
-  const model = openModel(":memory:", migrations);
   const sources = fixture();
-  try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
-    let storeReads = 0;
-    sources.transcript = async () => {
-      storeReads++;
-      return [];
-    };
-    const handle = createHandler(routes({ model, sources }));
-    const get = (path: ApiRoute, session: string) =>
-      handle(
-        new Request(
-          `http://localhost${path}?root=DEMO-1&issue=DEMO-2&host=good&session=${session}&generation=${id}&${window}`,
-          { headers: header }
-        )
-      );
-    // "outside" is a member of DEMO-2 whose span ends before the window starts.
-    for (const path of [apiRoutes.timelineTranscript, apiRoutes.timelineMarkers]) {
-      const response = await get(path, "outside");
-      expect([response.status, (await response.json()).error.code]).toEqual([
-        404,
-        "session_not_in_scope",
-      ]);
-    }
-    expect(storeReads).toBe(0);
-    // The control: a member of DEMO-2 whose span overlaps the window reads the store.
-    expect((await get(apiRoutes.timelineTranscript, "old-open")).status).toBe(200);
-    expect(storeReads).toBe(1);
-  } finally {
-    model.close();
+  const { model, id } = await publication(span);
+  let storeReads = 0;
+  sources.transcript = async () => {
+    storeReads++;
+    return [];
+  };
+  const handle = createHandler(routes({ model, sources }));
+  const get = (path: ApiRoute, session: string) =>
+    handle(
+      new Request(
+        `http://localhost${path}?root=DEMO-1&issue=DEMO-2&host=good&session=${session}&generation=${id}&${window}`,
+        { headers: header }
+      )
+    );
+  // "outside" is a member of DEMO-2 whose span ends before the window starts.
+  for (const path of [apiRoutes.timelineTranscript, apiRoutes.timelineMarkers]) {
+    const response = await get(path, "outside");
+    expect([response.status, (await response.json()).error.code]).toEqual([
+      404,
+      "session_not_in_scope",
+    ]);
   }
+  expect(storeReads).toBe(0);
+  // The control: a member of DEMO-2 whose span overlaps the window reads the store.
+  expect((await get(apiRoutes.timelineTranscript, "old-open")).status).toBe(200);
+  expect(storeReads).toBe(1);
 });
 
 test("session pages order and continue by the same key, also when a claim starts after the span", async () => {
