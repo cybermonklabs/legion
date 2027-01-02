@@ -17,6 +17,7 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
 import { useMediaQuery } from "../hooks/useDialog";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
+import { useOverInset } from "../hooks/useOverInset";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { focusOnDocument } from "../lib/roving";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
@@ -752,6 +753,7 @@ function DrawnBar({
   const sm = useMediaQuery(SM_VIEWPORT_QUERY);
   const atFoot = standsAtFoot(phone !== undefined, sm);
   useFootInset(ref, atFoot, "page", roomProperty);
+  useOverInset(ref, !atFoot);
   useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
   const overflowContent = useRef<HTMLDivElement>(null);

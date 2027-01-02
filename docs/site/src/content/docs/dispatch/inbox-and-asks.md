@@ -846,6 +846,7 @@ A screen reader still reads every word in full.
 
 While rows are ticked, the 44 px selection bar replaces the Inbox's bar or the opened item's
 strip at the top of the window, not at the foot.
+A row or control that takes the keyboard focus scrolls out from under the bar.
 The bar shows the selection count or **Every row selected**, and **✕** clears the selection.
 On the list, **Snooze** and **Dismiss** are in the bar's line.
 Over an opened item, the bar keeps **←**, **‹** and **›**, so you can still move to the

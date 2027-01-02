@@ -605,7 +605,7 @@ export function FolderTree({
     <Acts.Provider value={acts}>
       <TreeOf.Provider value={tree}>
         <div
-          className="min-w-0 space-y-2"
+          className="min-w-0 space-y-2 sm:pb-[var(--selection-bar-top,0px)]"
           onKeyDown={onKeyDown}
           onKeyUp={onKeyUp}
           ref={box}

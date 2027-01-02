@@ -4,6 +4,7 @@ import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
+import { longListsScenario } from "./scenarios/long-lists";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { askThread, type Issue, person, project, type World, world } from "./world";
@@ -727,6 +728,44 @@ test("the pinned list holds the marks with pinned set, in Go's order, each row f
   for (const key of ["CORE-2", "CORE-10"]) await mark(even, key, { pinned: true });
   const rows = (await call(even, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
   expect(rows.map(({ key }) => key)).toEqual(["CORE-10", "CORE-2"]);
+});
+
+test("a project's list reads answer from that project's issues: its open rows, a page of one status and no waiting asks", async () => {
+  const scenario = longListsScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const openKeys = async () =>
+    (
+      (await call(running, "GET", "/api/v1/issues?project=CORE&open=true")).body as IssueSummary[]
+    ).map(({ key }) => key);
+  const page = async (status: string, offset: number) =>
+    (
+      await call(
+        running,
+        "GET",
+        `/api/v2/issues?project=CORE&status=${status}&limit=10&offset=${offset}`
+      )
+    ).body as Result<"/api/v2/issues", "get">;
+
+  const open = await openKeys();
+  expect(open).toHaveLength(32);
+  expect(open.every((key) => key.startsWith("CORE-"))).toBe(true);
+  const second = await page("triage", 10);
+  expect(second).toMatchObject({ limit: 10, next: null, offset: 10, total: 32 });
+  expect(second.items?.map(({ key }) => key)).toEqual(open.slice(10, 20));
+  await patchIssue(running, "CORE-101", { status: "done" });
+  expect(await openKeys()).not.toContain("CORE-101");
+  expect((await page("done", 0)).items?.map(({ key, status }) => `${key} ${status}`)).toEqual([
+    "CORE-101 done",
+  ]);
+  expect((await call(running, "GET", "/api/v1/projects/CORE/asks/waiting-count")).body).toEqual({
+    count: 0,
+  });
+  expect((await call(running, "GET", "/api/v2/issues?project=CORE")).status).not.toBe(200);
+  const { offContract, unanswered } = await report(running);
+  expect(offContract).toEqual([]);
+  expect(unanswered).toEqual([
+    "GET /api/v2/issues?project=CORE: expected project=<key> with status=<status>",
+  ]);
 });
 
 test("the subscriber read answers an issue the scenario lists only among its issues", async () => {

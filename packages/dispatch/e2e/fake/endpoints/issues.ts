@@ -240,24 +240,35 @@ function statusPlace(status: string): number {
   return (ISSUE_STATUSES as readonly string[]).indexOf(status);
 }
 
+function summaryOf(world: World, issue: Issue): IssueSummary {
+  return {
+    ...sharedFields(world, issue, stateOf(world, issue)),
+    ...unrouted,
+    open_asks: openAsksOf(world, issue.key).length,
+    progress: progressOf(issue),
+  };
+}
+
+function byStatusThenAge(left: IssueSummary, right: IssueSummary): number {
+  return (
+    statusPlace(left.status) - statusPlace(right.status) ||
+    compareTimestamps(left.created_at, right.created_at) ||
+    byText(left.key, right.key)
+  );
+}
+
 export function pinnedIssues(world: World): IssueSummary[] {
   return [...marksOf(world)]
     .filter(([, mark]) => mark.pinned)
-    .map(([key]): IssueSummary => {
-      const issue = heldIssue(world, key);
-      return {
-        ...sharedFields(world, issue, stateOf(world, issue)),
-        ...unrouted,
-        open_asks: openAsksOf(world, key).length,
-        progress: progressOf(issue),
-      };
-    })
-    .sort(
-      (left, right) =>
-        statusPlace(left.status) - statusPlace(right.status) ||
-        compareTimestamps(left.created_at, right.created_at) ||
-        byText(left.key, right.key)
-    );
+    .map(([key]) => summaryOf(world, heldIssue(world, key)))
+    .sort(byStatusThenAge);
+}
+
+export function projectIssues(world: World, project: string): IssueSummary[] {
+  return issuesOf(world)
+    .filter((issue) => issue.project === project)
+    .map((issue) => summaryOf(world, issue))
+    .sort(byStatusThenAge);
 }
 
 const issueReadOptions = [
@@ -647,4 +658,43 @@ export const issueEndpoints: readonly Endpoint[] = [
   issueSubscribers,
   ...issueThreadReads,
   ...issueTabReads(specOf),
+];
+
+type ListedIssue = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
+
+function listedIssue(summary: IssueSummary): ListedIssue {
+  const { status } = summary;
+  if (!isIssueStatus(status)) throw new Error(`${summary.key} holds no issue status: ${status}`);
+  return {
+    ...summary,
+    eligible: false,
+    last_event_id: summary.last_seq,
+    status,
+    unmet_blockers: [],
+  };
+}
+
+export const projectListEndpoints: readonly Endpoint[] = [
+  getEndpoint(
+    "/api/v2/issues",
+    (world, ask) => {
+      const project = singleQuery(ask, "project");
+      const status = singleQuery(ask, "status");
+      if (project === undefined || status === undefined) {
+        throw new UnmodelledQuery("expected project=<key> with status=<status>");
+      }
+      const limit = Number(singleQuery(ask, "limit") ?? 50);
+      const offset = Number(singleQuery(ask, "offset") ?? 0);
+      const rows = projectIssues(world, project).filter((issue) => issue.status === status);
+      return {
+        items: rows.slice(offset, offset + limit).map(listedIssue),
+        limit,
+        next: null,
+        offset,
+        total: rows.length,
+      };
+    },
+    ["limit", "offset", "project", "status"]
+  ),
+  getEndpoint("/api/v1/projects/{key}/asks/waiting-count", () => ({ count: 0 })),
 ];
