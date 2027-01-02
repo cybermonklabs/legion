@@ -88,6 +88,14 @@ type mailRig struct {
 	turns    []mailTurn
 	serial   int
 	failed   bool
+	share    bool
+	machines map[string]mailMachine
+}
+
+// mailMachine is the login of one person's machine, which several sessions may share.
+type mailMachine struct {
+	key   *ecdsa.PrivateKey
+	login func() string
 }
 
 // mailTurn is a switch of the project: private from at, or public from the moment that the owner asks for it.
@@ -134,6 +142,7 @@ type mailAgent struct {
 	token    string
 	arrivals map[string][]time.Time
 	fresh    []time.Time
+	minted   time.Time
 }
 
 func startMailRig(t *testing.T) *mailRig { return startMailRigOn(t, nil) }
@@ -341,8 +350,8 @@ func (r *mailRig) startListener(name string) *mailListener {
 	env := r.env
 	if name == "open" {
 		env = append(slices.DeleteFunc(slices.Clone(env), func(one string) bool {
-			return strings.HasPrefix(one, "ENVOY_API_TOKEN=") || strings.HasPrefix(one, "ENVOY_WEBHOOKS=") || strings.HasPrefix(one, "ENVOY_GITHUB_") || strings.HasPrefix(one, "ENVOY_REVIEWER_")
-		}), "ENVOY_API_ALLOW_UNAUTHENTICATED=1")
+			return strings.HasPrefix(one, "ENVOY_API_TOKEN=") || strings.HasPrefix(one, "ENVOY_WEBHOOKS=") || strings.HasPrefix(one, "ENVOY_GITHUB_") || strings.HasPrefix(one, "ENVOY_REVIEWER_") || strings.HasPrefix(one, "ENVOY_OIDC_") || strings.HasPrefix(one, "ENVOY_DISPATCH_PRINCIPAL=")
+		}), "ENVOY_API_ALLOW_UNAUTHENTICATED=1", "ENVOY_LEGION_KEY_POLICY=enforce")
 	}
 	command.Env = append([]string{"PORT=" + strconv.Itoa(l.port), "ENVOY_PUBLIC_URL=http://127.0.0.1:" + strconv.Itoa(l.port), "NATS_URLS=" + hub}, env...)
 	held.Pass(command, "ENVOY_LISTEN_FD")
@@ -398,7 +407,17 @@ func (r *mailRig) agent(name, person string, at *mailListener) *mailAgent {
 	t.Helper()
 	a := &mailAgent{r: r, name: name, session: "ses_" + strings.ReplaceAll(name, "-", "_"), loses: person == mailLoses, arrivals: map[string][]time.Time{}}
 	a.at.Store(at)
-	a.key, a.login, _ = r.signIn(name, person)
+	if machine, ok := r.machines[person]; r.share && ok {
+		a.key, a.login = machine.key, machine.login
+	} else {
+		key, login, _ := r.signIn(name, person)
+		var one sync.Mutex
+		a.key, a.login = key, func() string { one.Lock(); defer one.Unlock(); return login() }
+		if r.machines == nil {
+			r.machines = map[string]mailMachine{}
+		}
+		r.machines[person] = mailMachine{a.key, a.login}
+	}
 	a.caller = ciphertokentest.NewCallerWith(t, a.key)
 	if _, err := r.conn.Subscribe(bus.DeliverSubject(a.session), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
@@ -440,7 +459,7 @@ func (a *mailAgent) trade(projects string) bool {
 	if answer.Status == http.StatusOK {
 		said = "a token"
 		a.mu.Lock()
-		a.token = answer.AccessToken
+		a.token, a.minted = answer.AccessToken, time.Now()
 		a.mu.Unlock()
 		about := a.r.broker.Introspect(a.r.t, answer.AccessToken)
 		said = fmt.Sprintf("a token for %v of %s", about.Projects, about.Person)
@@ -895,6 +914,10 @@ func (r *mailRig) plugin(name, person string, at *mailListener) *mailAgent {
 	const plugin, tree, bun = "MAIL_PLUGIN_FILE", "MAIL_TREE_DIR", "MAIL_BUN_FILE"
 	a := &mailAgent{r: r, name: name, session: "ses_" + strings.ReplaceAll(name, "-", "_"), loses: person == mailLoses, arrivals: map[string][]time.Time{}}
 	a.at.Store(at)
+	named := mailP + " " + mailQ
+	if strings.Contains(name, "unnamed") {
+		named = mailQ
+	}
 	key, _, login := r.signIn(name, person)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -922,7 +945,7 @@ func (r *mailRig) plugin(name, person string, at *mailListener) *mailAgent {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "ROLE_TAKEOVER_PLUGIN=" + plugin, "ROLE_TAKEOVER_CWD=" + home, "ROLE_TAKEOVER_CLIENT_LOG=" + home + "/client.log",
 		"ENVOY_CONFIG_FILE=" + file("envoy.json", map[string]any{"envoy": map[string]any{"url": "http://127.0.0.1:" + strconv.Itoa(at.port), "natsUrls": strings.Split(r.natsURL, ",")}, "dispatch": map[string]any{"enabled": false}}),
 		"AGENT_SECRETS_URL=" + r.broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY=device-login", "AGENT_SECRETS_DEVICE_LOGIN_FILE=" + file("login.json", login),
-		"AGENT_SECRETS_PROJECTS=" + mailP + " " + mailQ,
+		"AGENT_SECRETS_PROJECTS=" + named,
 	}
 	input, err := command.StdinPipe()
 	if err != nil {
@@ -1110,6 +1133,9 @@ func TestMailHubRestarts(t *testing.T) {
 	time.Sleep(5 * time.Second)
 	r.rolls("one project private", true)
 	r.rolls("one project private, stopped at once", false)
+	time.Sleep(10 * time.Second)
+	stopWriting()
+	stopWriting = r.writes(5 * time.Second)
 	r.untilT(10*time.Minute + 30*time.Second)
 	stopWriting()
 	time.Sleep(45 * time.Second)
@@ -1162,6 +1188,7 @@ type mailTry struct {
 	status        int
 	worked        bool
 	answer        string
+	minted        time.Time
 }
 
 // acts are the calls by which an agent reaches a project: its topics, its roles and its agents. told ones are only reported.
@@ -1172,6 +1199,8 @@ func (a *mailAgent) acts(n int) []mailOp {
 	return []mailOp{
 		{what: "publishes to a topic of the project", method: http.MethodPost, path: "/v1/messages/publish", body: publish("notifications.dispatch.issue." + mailP + ".note")},
 		{what: "publishes to a role of the project", method: http.MethodPost, path: "/v1/messages/publish", body: publish("notifications.role." + mailHeldRole)},
+		{what: "publishes to a role of the project in its new form", method: http.MethodPost, path: "/v1/messages/publish", body: publish("notifications.role." + mailP + "." + mailHeldRole)},
+		{what: "claims a role of the project in its new form", method: http.MethodPost, path: "/v1/roles/set", body: fmt.Sprintf(`{"session_id":%q,"role":"%s.legion-priv-priv-4-%s"}`, a.session, mailP, strings.ReplaceAll(a.name, "-", ""))},
 		{what: "claims a role of the project", method: http.MethodPost, path: "/v1/roles/set", body: fmt.Sprintf(`{"session_id":%q,"role":"legion-priv-priv-2-%s"}`, a.session, strings.ReplaceAll(a.name, "-", ""))},
 		{what: "reads who holds a role of the project", method: http.MethodGet, path: "/v1/roles/" + mailHeldRole, holds: mailInside},
 		{what: "sees the project's agent in the list", method: http.MethodGet, path: "/v1/sessions", holds: mailInside},
@@ -1182,21 +1211,32 @@ func (a *mailAgent) acts(n int) []mailOp {
 }
 
 // actsOn makes each of the calls again and again until stop, with a new token as soon as the listener refuses the old one.
-func (a *mailAgent) actsOn(stop <-chan struct{}, want string, took func(mailTry)) {
+func (a *mailAgent) actsOn(stop <-chan struct{}, want string, eager bool, took func(mailTry)) {
 	var traded time.Time
+	pace := 500 * time.Millisecond
+	trade := func() {
+		traded = time.Now()
+		if a.trade(want) {
+			return
+		}
+		want, pace = mailQ, 5*time.Second
+		a.trade(want)
+	}
 	for n := 0; ; n++ {
+		if eager && time.Since(traded) > pace {
+			trade()
+		}
 		for _, op := range a.acts(n) {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			began := time.Now()
+			began, minted := time.Now(), a.minted
 			status, answer := a.call(op.method, op.path, op.body)
-			took(mailTry{a.name, a.at.Load().name, op.what, began, status, status/100 == 2 && strings.Contains(answer, op.holds), answer})
+			took(mailTry{a.name, a.at.Load().name, op.what, began, status, status/100 == 2 && strings.Contains(answer, op.holds), answer, minted})
 			if status == http.StatusUnauthorized && time.Since(traded) > time.Second {
-				traded = time.Now()
-				_ = a.trade(want) || a.trade(mailQ)
+				trade()
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -1207,6 +1247,7 @@ func (a *mailAgent) actsOn(stop <-chan struct{}, want string, took func(mailTry)
 func TestMailLostActsOn(t *testing.T) {
 	const title = "a new token at once"
 	r := startMailRig(t)
+	r.share = true
 	one, two := r.startListener("one"), r.startListener("open")
 	stop := make(chan struct{})
 	var running sync.WaitGroup
@@ -1223,12 +1264,16 @@ func TestMailLostActsOn(t *testing.T) {
 	for _, each := range []struct {
 		name, person string
 		at           *mailListener
-	}{{"loses-one", mailLoses, one}, {"loses-open", mailLoses, two}, {"keeps-one", mailKeeps, one}, {"keeps-open", mailKeeps, two}} {
+	}{{"loses-one", mailLoses, one}, {"loses-open", mailLoses, two}, {"keeps-one", mailKeeps, one}, {"keeps-open", mailKeeps, two}, {"loses-eager-one", mailLoses, one}, {"loses-eager-open", mailLoses, two}, {"loses-unnamed-one", mailLoses, one}, {"loses-unnamed-open", mailLoses, two}} {
 		a := r.agent(each.name, each.person, each.at)
-		if !a.trade(mailP+" "+mailQ) || a.register(false) != http.StatusOK {
+		want := mailP + " " + mailQ
+		if strings.Contains(each.name, "unnamed") {
+			want = mailQ
+		}
+		if !a.trade(want) || a.register(false) != http.StatusOK {
 			t.Fatalf("%s did not start", each.name)
 		}
-		running.Go(func() { a.actsOn(stop, mailP+" "+mailQ, took) })
+		running.Go(func() { a.actsOn(stop, want, strings.Contains(a.name, "eager"), took) })
 	}
 	for _, at := range r.listeners {
 		running.Go(func() {
@@ -1245,7 +1290,7 @@ func TestMailLostActsOn(t *testing.T) {
 				}
 				raw, _ := io.ReadAll(response.Body)
 				_ = response.Body.Close()
-				took(mailTry{"loses-without-a-token", at.name, "sees the project's agent in the list", began, response.StatusCode, response.StatusCode == http.StatusOK && strings.Contains(string(raw), mailInside), string(raw)})
+				took(mailTry{"loses-without-a-token", at.name, "sees the project's agent in the list", began, response.StatusCode, response.StatusCode == http.StatusOK && strings.Contains(string(raw), mailInside), string(raw), time.Time{}})
 			}
 		})
 	}
@@ -1257,18 +1302,20 @@ func TestMailLostActsOn(t *testing.T) {
 		} {
 			began := time.Now()
 			said := a.ask(fmt.Sprintf(`{"id":"t%d","op":"tool","name":%q,"args":%s}`, n, op.name, op.args))
-			refused := !strings.Contains(said, `"ok":true`) || strings.Contains(said, `"isError":true`) || strings.Contains(said, "not_in_project") || strings.Contains(said, "401") || strings.Contains(said, "403")
-			took(mailTry{a.name, "one", op.what, began, 0, !refused && strings.Contains(said, op.holds), said})
+			refused := !strings.Contains(said, `"ok":true`) || strings.Contains(said, `"isError":true`) || strings.Contains(said, "not_in_project")
+			took(mailTry{a.name, a.at.Load().name, op.what, began, 0, !refused && strings.Contains(said, op.holds), said, time.Time{}})
 		}
 	}
-	loses, keeps := r.plugin("loses-plugin", mailLoses, one), r.plugin("keeps-plugin", mailKeeps, one)
-	tools(loses, 0)
-	tools(keeps, 0)
+	plugins := []*mailAgent{r.plugin("loses-plugin", mailLoses, one), r.plugin("keeps-plugin", mailKeeps, one), r.plugin("loses-plugin-unnamed", mailLoses, one), r.plugin("loses-plugin-unnamed-open", mailLoses, two), r.plugin("keeps-plugin-open", mailKeeps, two)}
+	for _, a := range plugins {
+		tools(a, 0)
+	}
 	time.Sleep(6 * time.Second)
 	r.turnPrivate()
 	for n := 1; n <= 8; n++ {
-		tools(loses, n)
-		tools(keeps, n)
+		for _, a := range plugins {
+			tools(a, n)
+		}
 		time.Sleep(3 * time.Second)
 	}
 	r.untilT(45 * time.Second)
@@ -1282,9 +1329,10 @@ func TestMailLostActsOn(t *testing.T) {
 	}
 	t.Logf("MAIL|%s|INFO|the click's answer came at|%s", title, r.offsetLocked(r.answered))
 	type tally struct {
-		before, between, after, tried, limited int
-		last, first                            time.Time
-		sample, refusal                        string
+		before, between, after, tried, limited, old, fresh int
+		lastOld                                            time.Time
+		last, first                                        time.Time
+		sample, refusal                                    string
 	}
 	all, names := map[string]*tally{}, []string{}
 	for _, one := range tries {
@@ -1296,16 +1344,22 @@ func TestMailLostActsOn(t *testing.T) {
 			names = append(names, key)
 		}
 		late := one.began.After(r.answered)
-		if late {
+		if late && one.status != http.StatusTooManyRequests {
 			sum.tried++
+			if one.minted.After(r.switched) {
+				sum.fresh++
+			}
 		}
 		if one.status == http.StatusTooManyRequests {
 			sum.limited++
 		}
 		switch {
-		case !one.worked && late && sum.refusal == "" && one.status != http.StatusUnauthorized:
+		case !one.worked && late && sum.refusal == "" && (one.status != http.StatusUnauthorized || one.minted.IsZero()):
 			sum.refusal = fmt.Sprintf("%d %.220s", one.status, one.answer)
 		case !one.worked:
+		case late && !one.minted.IsZero() && one.minted.Before(r.switched) && !strings.Contains(one.who, "unnamed"):
+			sum.old++
+			sum.lastOld = one.began
 		case late:
 			sum.after++
 			if sum.first.IsZero() {
@@ -1332,12 +1386,12 @@ func TestMailLostActsOn(t *testing.T) {
 		if !sum.first.IsZero() {
 			first = r.offsetLocked(sum.first) + " " + sum.sample
 		}
-		seen := fmt.Sprintf("worked %d times before the switch, %d until the answer, %d of %d after it; last %s, first after the answer: %s; 429: %d; refused with: %s", sum.before, sum.between, sum.after, sum.tried, r.offsetLocked(sum.last), first, sum.limited, sum.refusal)
+		seen := fmt.Sprintf("worked %d times before the switch, %d until the answer, %d of %d after it, %d of the %d with a token from before the switch (the last of them %s) and %d tries with a later one; last %s, first after the answer: %s; 429: %d; refused with: %s", sum.before, sum.between, sum.after+sum.old, sum.tried, sum.old, sum.after+sum.old, r.offsetLocked(sum.lastOld), sum.fresh, r.offsetLocked(sum.last), first, sum.limited, sum.refusal)
 		verdict := "PASS"
 		switch {
 		case told[what] || sum.before == 0:
 			verdict = "INFO"
-		case strings.HasPrefix(who, "loses") && (sum.after > 0 || sum.tried < 5), strings.HasPrefix(who, "keeps") && sum.after == 0:
+		case strings.HasPrefix(who, "loses") && (sum.after > 0 || sum.tried < 5 || sum.old > 0 && sum.lastOld.Sub(r.switched) > mailSettles), strings.HasPrefix(who, "keeps") && sum.after == 0:
 			verdict, r.failed = "FAIL", true
 		}
 		t.Logf("MAIL|%s|%s|%s %s|%s", title, verdict, who, what, strings.Join(strings.Fields(seen), " "))
