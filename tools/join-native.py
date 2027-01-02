@@ -21,7 +21,7 @@ def dump(x, ind=0, width=100, lead=0):
     return json.dumps(x,ensure_ascii=False)
 def key(v):
     if isinstance(v,dict):
-        for k in ('name','stream'):
+        for k in ('name','stream','pattern'):
             if k in v: return (k,v[k])
         return json.dumps(v,sort_keys=True)
     return json.dumps(v)
