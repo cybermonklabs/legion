@@ -46,9 +46,9 @@ const membershipArmFate = "a block's part_of its document for a row that carries
 
 var graphEdgesArms = []graphEdgesArm{
 	{relation: "refs", fate: "a mention of any node from an item; no child has moved it"},
-	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
-	{relation: "issue_links", fate: "blocked_by; the change that makes an issue's relations typed edges takes it"},
-	{relation: "artifacts", fate: "attached_to; no child has moved it"},
+	{relation: "issues", fate: "an issue's part_of its parent; the change that makes an issue's relations typed edges takes it"},
+	{relation: "issue_links", fate: "an issue's needs; the change that makes an issue's relations typed edges takes it"},
+	{relation: "artifacts", fate: "a document's part_of its issue; no child has moved it"},
 	{relation: "asks", projects: "ask", renders: "anchored_to", fate: "an ask's anchored_to; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "comments", projects: "comment", renders: "anchored_to", fate: "a comment's anchored_to; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "asks", projects: "ask", renders: "owned_by", fate: "an ask's owned_by; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
@@ -59,7 +59,7 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "messages", fate: "a message's replies_to; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "ask_followers", projects: "ask_follower", renders: "followed_by", fate: "followed_by; the store answers it for a row that carries its ask's node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "components", fate: "a component's part_of; no child has moved it"},
-	{relation: "component_depends", fate: "depends_on; no child has moved it"},
+	{relation: "component_depends", fate: "a component's needs; no child has moved it"},
 	{relation: "issue_component_members", fate: "affects; no child has moved it"},
 	{relation: "block_refs", projects: "block_ref", fate: "a block's links; the store answers them for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "document_blocks", projects: "block", fate: "a block's part_of its document; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},

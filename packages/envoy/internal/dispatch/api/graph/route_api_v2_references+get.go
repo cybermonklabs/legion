@@ -18,10 +18,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"does not emit is listed in unknown_kinds beside the page rather than refused. Some edges have two names, and " +
 			"kind takes either: needs for a blocked_by between issues and a depends_on between components, part_of for a " +
 			"child_of and for a document's attached_to, and replies_to for a comment's answers. Each edge comes once, under the " +
-			"name kind holds, and under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds " +
-			"both or is absent; a reply to the first comment of a thread comes as replies_to there, not as answers. " +
+			"name kind holds: under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds both, " +
+			"and under the newer one where kind is absent, except that an answers keeps its name there. Where kind holds both or " +
+			"is absent, a reply to the first comment of a thread comes as replies_to, not as answers. " +
 			"dependency_kind=build or runtime " +
-			"keeps the depends_on edges of that kind alone, under either name, and each of them between components answers its " +
+			"keeps the edges of that kind between components alone, under either name, and each of them answers its " +
 			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
 			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
 			"An edge that ends at a retired document of the issue names the issue there. " +

@@ -10,19 +10,6 @@ import (
 
 const graphEdgesArms = "\nUNION ALL\n"
 
-// NameEdgesOnce makes graph_edges answer each link by the name that stays: needs for a blocked_by
-// and a depends_on, part_of for a child_of and an attached_to.
-func NameEdgesOnce(t testing.TB, database *store.Store) {
-	t.Helper()
-	restateGraphEdges(t, database, func(arms []string) []string {
-		for old, name := range map[string]string{"blocked_by": "needs", "depends_on": "needs", "child_of": "part_of", "attached_to": "part_of"} {
-			index := graphEdgesArm(t, arms, `'`+old+`'::text AS kind`)
-			arms[index] = strings.Replace(arms[index], `'`+old+`'::text AS kind`, `'`+name+`'::text AS kind`, 1)
-		}
-		return arms
-	})
-}
-
 // LinkRepliesDirectly makes graph_edges answer one link of a reply to a comment, a replies_to at
 // the comment it answers, in place of one at the head of its thread and an answers beside it.
 func LinkRepliesDirectly(t testing.TB, database *store.Store) {
@@ -61,7 +48,7 @@ func restateGraphEdges(t testing.TB, database *store.Store, restate func(arms []
 		t.Fatalf("read the definition of graph_edges: %v", err)
 	}
 	arms := restate(strings.Split(strings.TrimSuffix(strings.TrimSpace(definition), ";"), graphEdgesArms))
-	if _, err := database.Pool.Exec(context.Background(), "create or replace view graph_edges as "+strings.Join(arms, graphEdgesArms)); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), "create or replace view graph_edges with (security_invoker = on) as "+strings.Join(arms, graphEdgesArms)); err != nil {
 		t.Fatalf("restate graph_edges: %v", err)
 	}
 }

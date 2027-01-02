@@ -135,18 +135,12 @@ var graphEdgesAnswers = []struct {
 	restate func(testing.TB, *store.Store)
 	direct  bool
 }{
-	{name: "the view of today", restate: func(testing.TB, *store.Store) {}},
-	{name: "a view with the names that stay", restate: refstest.NameEdgesOnce},
+	{name: "the view", restate: func(testing.TB, *store.Store) {}},
 	{name: "a view with one link for a reply", restate: refstest.LinkRepliesDirectly, direct: true},
-	{name: "a view with both", restate: func(t testing.TB, database *store.Store) {
-		refstest.NameEdgesOnce(t, database)
-		refstest.LinkRepliesDirectly(t, database)
-	}, direct: true},
 }
 
-// TestEachLinkIsAnsweredUnderTheNameItWasAskedBy holds both references routes to one answer for a
-// link whichever of its two names graph_edges holds: /api/v1 by the names of today alone, and
-// /api/v2 by the name the request asked, the old one where it asked both or none.
+// TestEachLinkIsAnsweredUnderTheNameItWasAskedBy holds /api/v1 to the older name of each link, and
+// /api/v2 to the newer one, except for a request that asks by the older one.
 func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 	t.Parallel()
 	const (
@@ -170,7 +164,7 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		v1, v2      []string
 		direct      []string
 	}{
-		{node: parent, v1: []string{"attached_to parent's document", "child_of child"}, v2: []string{"attached_to parent's document", "child_of child"}},
+		{node: parent, v1: []string{"attached_to parent's document", "child_of child"}, v2: []string{"part_of child", "part_of parent's document"}},
 		{node: parent, kinds: "child_of", v1: []string{"child_of child"}, v2: []string{"child_of child"}},
 		{node: parent, kinds: "attached_to", v1: []string{"attached_to parent's document"}, v2: []string{"attached_to parent's document"}},
 		{node: parent, kinds: "part_of", v1: none, v2: []string{"part_of child", "part_of parent's document"}},
@@ -178,28 +172,28 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		{node: parent, kinds: "attached_to,part_of", v1: []string{"attached_to parent's document"}, v2: []string{"attached_to parent's document", "part_of child"}},
 		{node: parent, kinds: "needs", v1: none, v2: none},
 
-		{node: blocker, v1: []string{"attached_to blocker's document", "blocked_by child"}, v2: []string{"attached_to blocker's document", "blocked_by child"}},
+		{node: blocker, v1: []string{"attached_to blocker's document", "blocked_by child"}, v2: []string{"needs child", "part_of blocker's document"}},
 		{node: blocker, kinds: "blocked_by", v1: []string{"blocked_by child"}, v2: []string{"blocked_by child"}},
 		{node: blocker, kinds: "needs", v1: none, v2: []string{"needs child"}},
 		{node: blocker, kinds: "needs,blocked_by", v1: []string{"blocked_by child"}, v2: []string{"blocked_by child"}},
 		{node: blocker, kinds: "needs,depends_on", v1: none, v2: []string{"needs child"}},
 
-		{node: child, v1: []string{"blocked_by blocker", "child_of parent"}, v2: []string{"blocked_by blocker", "child_of parent"}},
+		{node: child, v1: []string{"blocked_by blocker", "child_of parent"}, v2: []string{"needs blocker", "part_of parent"}},
 		{node: child, kinds: "needs,part_of", v1: none, v2: []string{"needs blocker", "part_of parent"}},
 		{node: child, kinds: "child_of,needs", v1: []string{"child_of parent"}, v2: []string{"child_of parent", "needs blocker"}},
 
-		{node: spec, v1: []string{"attached_to child"}, v2: []string{"attached_to child"}},
+		{node: spec, v1: []string{"attached_to child"}, v2: []string{"part_of child"}},
 		{node: spec, kinds: "attached_to", v1: []string{"attached_to child"}, v2: []string{"attached_to child"}},
 		{node: spec, kinds: "part_of", v1: none, v2: []string{"part_of child"}},
 
-		{node: stored, v1: []string{"depends_on(build) CORE/api", "part_of CORE/rows"}, v2: []string{"depends_on(build) CORE/api", "part_of CORE/rows"}},
+		{node: stored, v1: []string{"depends_on(build) CORE/api", "part_of CORE/rows"}, v2: []string{"needs(build) CORE/api", "part_of CORE/rows"}},
 		{node: stored, kinds: "depends_on", v1: []string{"depends_on(build) CORE/api"}, v2: []string{"depends_on(build) CORE/api"}},
 		{node: stored, kinds: "needs", v1: none, v2: []string{"needs(build) CORE/api"}},
 		{node: stored, kinds: "needs&dependency_kind=build", v1: none, v2: []string{"needs(build) CORE/api"}},
 		{node: stored, kinds: "needs&dependency_kind=runtime", v1: none, v2: none},
-		{node: stored, kinds: "&dependency_kind=build", v1: []string{"depends_on(build) CORE/api"}, v2: []string{"depends_on(build) CORE/api"}},
+		{node: stored, kinds: "&dependency_kind=build", v1: []string{"depends_on(build) CORE/api"}, v2: []string{"needs(build) CORE/api"}},
 		{node: stored, kinds: "part_of", v1: []string{"part_of CORE/rows"}, v2: []string{"part_of CORE/rows"}},
-		{node: api, v1: []string{"depends_on(build) CORE/store"}, v2: []string{"depends_on(build) CORE/store"}},
+		{node: api, v1: []string{"depends_on(build) CORE/store"}, v2: []string{"needs(build) CORE/store"}},
 		{node: api, kinds: "needs", v1: none, v2: []string{"needs(build) CORE/store"}},
 
 		{node: middle, v1: []string{"answers leaf", "replies_to on block"}, v2: []string{"answers leaf", "replies_to on block"}},

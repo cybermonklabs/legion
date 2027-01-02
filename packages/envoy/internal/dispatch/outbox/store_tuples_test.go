@@ -51,8 +51,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	requireTuple(t, database, graphstore.KindSession, holder, graphstore.TuplePartOf,
 		graphstore.KindRole, role, true)
-	requireTuple(t, database, graphstore.KindPage, graphstore.RolePageID(role), graphstore.TuplePartOf,
-		graphstore.KindRole, role, true)
 
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
@@ -75,10 +73,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		t.Fatalf("the role still holds %s after the resolution that read it unclaimed", current)
 	}
 
-	requireBaseAttributes(t, database, []graphstore.Node{
-		{Type: graphstore.TypeRole, ID: role},
-		{Type: graphstore.TypePage, ID: graphstore.RolePageID(role)},
-	})
+	requireBaseAttributes(t, database, []graphstore.Node{{Type: graphstore.TypeRole, ID: role}})
 }
 
 func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *testing.T) {

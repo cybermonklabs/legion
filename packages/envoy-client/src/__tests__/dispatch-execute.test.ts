@@ -169,25 +169,6 @@ function linksResponse(graph: Parameters<typeof linksAnswer>[0]) {
   return response(linksAnswer(graph));
 }
 
-const SECOND_NAMES: Readonly<Record<string, string>> = {
-  blocked_by: "needs",
-  depends_on: "needs",
-  child_of: "part_of",
-  attached_to: "part_of",
-  answers: "replies_to",
-};
-
-function linksNamedAsAsked<Link extends { readonly kind: string }>(
-  links: readonly Link[],
-  asked: readonly string[]
-): Link[] {
-  return links.flatMap((link) => {
-    if (asked.includes(link.kind)) return [link];
-    const second = SECOND_NAMES[link.kind];
-    return second !== undefined && asked.includes(second) ? [{ ...link, kind: second }] : [];
-  });
-}
-
 function emptyGraph(kind: string) {
   return linksAnswer({ node: { kind, id: "node" }, edges: [] });
 }
@@ -21169,9 +21150,9 @@ describe("executeDispatchTool", () => {
     };
     const edges = [
       { kind: "mentions", from: "dispatch://DSP-1/spec", to: "dispatch://DSP-3", at: "10-23" },
-      { kind: "blocked_by", from: "dispatch://DSP-3", to: "dispatch://DSP-2", at: "10-22" },
-      { kind: "child_of", from: "dispatch://DSP-3", to: "dispatch://DSP-1", at: "10-21" },
-      { kind: "child_of", from: "dispatch://DSP-2", to: "dispatch://DSP-1", at: "10-20" },
+      { kind: "needs", from: "dispatch://DSP-3", to: "dispatch://DSP-2", at: "10-22" },
+      { kind: "part_of", from: "dispatch://DSP-3", to: "dispatch://DSP-1", at: "10-21" },
+      { kind: "part_of", from: "dispatch://DSP-2", to: "dispatch://DSP-1", at: "10-20" },
     ] as const;
     const references = (target: URL) => {
       const to = target.searchParams.get("to");
@@ -21192,9 +21173,7 @@ describe("executeDispatchTool", () => {
     };
     const issueReferences = (key: string): IssueLinks => {
       const issue = `dispatch://${key}`;
-      const related = edges.filter(
-        (edge) => edge.kind !== "child_of" && edge.kind !== "blocked_by"
-      );
+      const related = edges.filter((edge) => edge.kind !== "part_of" && edge.kind !== "needs");
       const row = (ref: string, kind: string, via: ReferenceVia): ReferenceLinkRow => ({
         node: nodes[ref],
         name: ref,
@@ -21265,7 +21244,7 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test.each([
       [
-        "DSP-1, the parent, reads each child_of edge pointing at it as parent of",
+        "DSP-1, the parent, reads each part_of edge pointing at it as parent of",
         "DSP-1",
         [
           "- parent of issue dispatch://DSP-3 (2026-10-21T00:00:00Z)",
@@ -21274,18 +21253,18 @@ describe("executeDispatchTool", () => {
         ["- none"],
       ],
       [
-        "DSP-2 reads the blocked_by edge pointing at it as blocks, and its own child_of as written",
+        "DSP-2 reads the needs edge pointing at it as blocks, and its own part_of as written",
         "DSP-2",
         ["- blocks issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
-        ["- child_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
+        ["- part_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
       ],
       [
-        "DSP-3 reads its own blocked_by and child_of as written, and a mention, a kind with no named inverse, as mentions from",
+        "DSP-3 reads its own needs and part_of as written, and a mention, a kind with no named inverse, as mentions from",
         "DSP-3",
         ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
-          "- blocked_by issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
-          "- child_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
+          "- needs issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
+          "- part_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
         ],
       ],
     ] as const)("%s", async (_name, key, referencedBy, links) => {
@@ -21373,7 +21352,8 @@ describe("executeDispatchTool", () => {
       ["anchored_to", "anchored_to from"],
       ["replies_to", "replies_to from"],
       ["answers", "answers from"],
-      ["part_of", "part_of from"],
+      ["needs", "blocks"],
+      ["part_of", "parent of"],
       ["depends_on", "depends_on from"],
       ["affects", "affects from"],
       ["serves", "serves from"],
@@ -22131,7 +22111,7 @@ describe("executeDispatchTool", () => {
               source_seq: 77,
             },
             {
-              kind: "child_of",
+              kind: "part_of",
               direction: "in",
               node: {
                 kind: "issue",
@@ -22390,12 +22370,12 @@ describe("executeDispatchTool", () => {
         { block_id: "b3", text: "This issue ships the parser." },
         "2026-09-05T10:00:00Z"
       ),
-      edgeIn("attached_to", nodes.spec, { text: "spec.md" }, "2026-09-01T10:00:00Z"),
-      edgeIn("attached_to", nodes.checks, { text: "checks.md" }, "2026-09-02T10:00:00Z"),
+      edgeIn("part_of", nodes.spec, { text: "spec.md" }, "2026-09-01T10:00:00Z"),
+      edgeIn("part_of", nodes.checks, { text: "checks.md" }, "2026-09-02T10:00:00Z"),
     ];
     const structuralIn = [
-      edgeIn("child_of", nodes.child, { text: "Child work" }, "2026-09-10T10:00:00Z"),
-      edgeIn("blocked_by", nodes.waiting, { text: "Waiting work" }, "2026-09-12T10:00:00Z"),
+      edgeIn("part_of", nodes.child, { text: "Child work" }, "2026-09-10T10:00:00Z"),
+      edgeIn("needs", nodes.waiting, { text: "Waiting work" }, "2026-09-12T10:00:00Z"),
     ];
     const structuralInLines = [
       "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
@@ -22426,7 +22406,7 @@ describe("executeDispatchTool", () => {
     ];
 
     const purposefulKinds =
-      "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by";
+      "part_of,needs,followed_by,affects,has_kind,triggered_by,constrained_by,prevented_by";
     const smallSummary = {
       links: summarySide(
         [links[2]],
@@ -22457,7 +22437,7 @@ describe("executeDispatchTool", () => {
     ];
     const linksSection = [
       "Links:",
-      "- child_of issue dispatch://DSP-40 (Parent work · 2026-09-01T10:00:00Z)",
+      "- part_of issue dispatch://DSP-40 (Parent work · 2026-09-01T10:00:00Z)",
     ];
 
     const summaryPath = "/api/v2/issues/DSP-42/reference-summary";
@@ -22567,7 +22547,7 @@ describe("executeDispatchTool", () => {
           graphIn.push(kinds ?? "");
           if (edgesInto instanceof Response) return edgesInto;
           const asked = kinds?.split(",");
-          const edges = asked === undefined ? edgesInto : linksNamedAsAsked(edgesInto, asked);
+          const edges = edgesInto.filter(({ kind }) => asked?.includes(kind) ?? true);
           return linksResponse({ node: issueNode, edges });
         }
         if (target.pathname === LINKS_PATH) {
@@ -22576,7 +22556,7 @@ describe("executeDispatchTool", () => {
               node: issueNode,
               edges: [
                 {
-                  kind: "child_of",
+                  kind: "part_of",
                   direction: "out",
                   node: nodes.parent,
                   excerpt: { text: "Parent work" },
@@ -22749,7 +22729,7 @@ describe("executeDispatchTool", () => {
       )
     );
     const olderBlock = edgeIn(
-      "blocked_by",
+      "needs",
       nodes.waiting,
       { text: "Waiting work" },
       "2026-08-01T10:00:00Z"
@@ -22758,7 +22738,7 @@ describe("executeDispatchTool", () => {
       ["edges into the issue", [...edgesIn, partOfIn], [...structuralInLines, partOfInLine]],
       ["no edge set on purpose into the issue", [...mentionsIn, ...ownContentIn], []],
       [
-        "200 mentions and one blocked_by link older than all of them",
+        "200 mentions and one needs link older than all of them",
         [...mentionsOfOthers, olderBlock],
         ["- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
       ],
@@ -22985,7 +22965,6 @@ describe("executeDispatchTool", () => {
       const kinds = [
         "followed_by",
         "affects",
-        "depends_on",
         "has_kind",
         "triggered_by",
         "constrained_by",
@@ -23011,11 +22990,10 @@ describe("executeDispatchTool", () => {
           partOfInLine,
           "- follows issue dispatch://DSP-60 (followed_by · 2026-09-13T10:00:00Z)",
           "- affects from issue dispatch://DSP-61 (affects · 2026-09-13T10:00:00Z)",
-          "- depends_on from issue dispatch://DSP-62 (depends_on · 2026-09-13T10:00:00Z)",
-          "- has_kind from issue dispatch://DSP-63 (has_kind · 2026-09-13T10:00:00Z)",
-          "- triggered_by from issue dispatch://DSP-64 (triggered_by · 2026-09-13T10:00:00Z)",
-          "- constrained_by from issue dispatch://DSP-65 (constrained_by · 2026-09-13T10:00:00Z)",
-          "- prevented_by from issue dispatch://DSP-66 (prevented_by · 2026-09-13T10:00:00Z)",
+          "- has_kind from issue dispatch://DSP-62 (has_kind · 2026-09-13T10:00:00Z)",
+          "- triggered_by from issue dispatch://DSP-63 (triggered_by · 2026-09-13T10:00:00Z)",
+          "- constrained_by from issue dispatch://DSP-64 (constrained_by · 2026-09-13T10:00:00Z)",
+          "- prevented_by from issue dispatch://DSP-65 (prevented_by · 2026-09-13T10:00:00Z)",
           ...linksSection,
         ].join("\n")
       );
@@ -23062,7 +23040,7 @@ describe("executeDispatchTool", () => {
       );
     });
 
-    test("a successful summary with more than two hundred mentions still prints an older blocked_by", async () => {
+    test("a successful summary with more than two hundred mentions still prints an older needs", async () => {
       const incoming = mentionRows("in", 50);
       const answer = {
         links: summarySide([], []),

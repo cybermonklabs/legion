@@ -256,14 +256,13 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 		{"parent", data.Parent != nil && *data.Parent == parent},
 		{"ancestors", slices.Contains(data.Ancestors, parent)},
 		{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
-		{"needs", slices.Contains(data.Needs, blocker)},
 		{"references_changed", apitest.NamesReference(data.ReferencesChanged, "issue", cited)},
 	} {
 		if !row.found {
 			t.Errorf("%s on %s contains a private issue: %t, want true", row.field, subject, row.found)
 		}
 	}
-	if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
+	if !slices.Contains(data.BlockedBy, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
 		t.Errorf("public relationships missing: %s", raw)
 	}
 }
@@ -531,7 +530,6 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 					{"ancestors (parent)", slices.Contains(payload.Ancestors, parent)},
 					{"ancestors (root)", slices.Contains(payload.Ancestors, root)},
 					{"blocked_by", slices.Contains(payload.BlockedBy, blocker)},
-					{"needs", slices.Contains(payload.Needs, blocker)},
 					{"references_changed", apitest.NamesReference(payload.ReferencesChanged, "issue", cited)},
 					{"references_changed artifact", slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
 						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+cited+"/spec"
@@ -541,7 +539,7 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 						t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
 					}
 				}
-				if !slices.Contains(payload.BlockedBy, public) || !slices.Contains(payload.Needs, public) ||
+				if !slices.Contains(payload.BlockedBy, public) ||
 					!apitest.NamesReference(payload.ReferencesChanged, "issue", public) ||
 					!slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
 						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+public+"/spec"

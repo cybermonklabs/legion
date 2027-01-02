@@ -70,11 +70,8 @@ func TestADeliveredRoleIsLeftOutPastTheAddressBound(t *testing.T) {
 	}
 
 	requireLiveNode(t, database, graphstore.KindRole, atBound)
-	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(atBound))
 	requireNoNode(t, database, graphstore.KindRole, pastBound)
-	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(pastBound))
 	requireNoNode(t, database, graphstore.KindRole, blowsBound)
-	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(blowsBound))
 
 	nextMsg := appendEvent(t, database, broker, model.Event{
 		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},

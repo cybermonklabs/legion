@@ -37,6 +37,10 @@ var (
 	SeqPosition = routing.PositionField{Field: "seq", Type: routing.PositionInteger}
 )
 
+// IssueEventNeedsText says what the blocked_by of an issue's event holds.
+const IssueEventNeedsText = " In the payload of an issue's event, blocked_by is every issue that the issue needs, done ones " +
+	"included. An older event also holds that list as needs."
+
 const OwnerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
 	"exclude_types=<type>,<type>... (event types, at most 50) leaves out the events of those types before limit and total " +

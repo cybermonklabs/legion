@@ -51,7 +51,7 @@ type WireLegionRead struct {
 var (
 	WireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
 	wireLegionStateMembers = []string{
-		"blocked_by", "needs", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
+		"blocked_by", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
 	}
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
@@ -80,9 +80,6 @@ func DecodeLegionIssue(t *testing.T, raw []byte) WireLegionIssue {
 		stateMembers := requireLegionMembers(t, "the answer's state", state, wireLegionStateMembers)
 		if string(stateMembers["blocked_by"]) == "null" {
 			t.Fatalf("the answer's state.blocked_by is null, want an array, [] where nothing blocks the issue: %s", raw)
-		}
-		if string(stateMembers["needs"]) != string(stateMembers["blocked_by"]) {
-			t.Fatalf("the answer's state.needs (%s) != state.blocked_by (%s): %s", stateMembers["needs"], stateMembers["blocked_by"], raw)
 		}
 	}
 	if read := members["read"]; string(read) != "null" {

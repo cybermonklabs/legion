@@ -23,7 +23,7 @@ type issueSnapshot struct {
 	Rank             string          `json:"rank"`
 	Labels           []string        `json:"labels"`
 	Parent           *string         `json:"parent"`
-	BlockedBy        []string        `json:"blocked_by"`
+	Needs            []string        `json:"needs"`
 	Assignee         *string         `json:"assignee"`
 	Components       json.RawMessage `json:"components"`
 	Route            *string         `json:"route"`
@@ -70,7 +70,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error)
 	switch tool.Class {
 	case goingtools.CreatePlain:
 		shown.Item = change.project
-		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+		made := pickFields(change.body, "title", "parent", needsField, "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
 		named, err := json.Marshal(made["assignee"])
 		if err != nil {
 			return Observation{}, err
@@ -131,14 +131,14 @@ func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error)
 // FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
-		return field == "issue" || field == "parent" || IssueField(field) == blockersField || field == "priority" || field == "rank"
+		return field == "issue" || field == "parent" || IssueField(field) == needsField || field == "priority" || field == "rank"
 	}) {
 		return nil
 	}
 	type projection struct {
 		body                 map[string]json.RawMessage
 		parent, priorityFrom string
-		blockers             [len(blockersWords)][]string
+		blockers             [len(needsWords)][]string
 		neighbours           map[string]*string
 	}
 	values := [...]*json.RawMessage{&shown.Before, &shown.After}
@@ -159,7 +159,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 				return err
 			}
 		}
-		for w, word := range blockersWords {
+		for w, word := range needsWords {
 			if raw, ok := p.body[word]; ok {
 				if err := json.Unmarshal(raw, &p.blockers[w]); err != nil {
 					return err
@@ -211,7 +211,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 			p.body["resolved_priority"] = p.body["priority"]
 			changed = true
 		}
-		for w, word := range blockersWords {
+		for w, word := range needsWords {
 			kept := slices.DeleteFunc(p.blockers[w], hidden)
 			switch {
 			case len(kept) != len(p.blockers[w]):
@@ -295,7 +295,7 @@ func observedFields(tool string, class goingtools.WriteClass, args goingtools.Ar
 		return []string{"following"}
 	}
 	if tool != issueUpdate {
-		return []string{"blocked_by"}
+		return []string{needsField}
 	}
 	var fields []string
 	for argument := range args {
@@ -306,7 +306,7 @@ func observedFields(tool string, class goingtools.WriteClass, args goingtools.Ar
 		case "labels_add":
 			field = "labels"
 		case "status", "title", "labels", "priority", "assignee", "route", "parent", "components",
-			"repo", "due_date", "external_links", "advances", "blocked_by":
+			"repo", "due_date", "external_links", "advances":
 		default:
 			continue
 		}
@@ -332,20 +332,20 @@ func proposedIssueValues(issue *issueSnapshot, fields []string, body goingtools.
 		}
 	}
 	if added, ok := goingtools.ArgumentList[string](body["needs_add"]); ok {
-		blockers := append([]string{}, issue.BlockedBy...)
+		needs := append([]string{}, issue.Needs...)
 		for _, key := range added {
-			if !slices.Contains(blockers, key) {
-				blockers = append(blockers, key)
+			if !slices.Contains(needs, key) {
+				needs = append(needs, key)
 			}
 		}
-		if err := after.Put("blocked_by", blockers); err != nil {
+		if err := after.Put(needsField, needs); err != nil {
 			return nil, err
 		}
 	}
 	if removed, ok := goingtools.ArgumentList[string](body["needs_remove"]); ok {
-		blockers := append([]string{}, issue.BlockedBy...)
-		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
-		if err := after.Put("blocked_by", blockers); err != nil {
+		needs := append([]string{}, issue.Needs...)
+		needs = slices.DeleteFunc(needs, func(key string) bool { return slices.Contains(removed, key) })
+		if err := after.Put(needsField, needs); err != nil {
 			return nil, err
 		}
 	}

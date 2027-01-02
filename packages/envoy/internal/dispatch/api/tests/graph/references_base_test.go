@@ -83,7 +83,8 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // pull request (referencesBaseCapture): a capture made to pass this test would hide a fault.
 //
 // The seed is one issue, ACME-1, and a link into it of each kind the routes list: a child
-// (child_of), an issue it blocks (blocked_by), its spec (attached_to), two blocks of a document
+// (child_of, and part_of on /api/v2), an issue it blocks (blocked_by, and needs), its spec
+// (attached_to, and part_of), two blocks of a document
 // that cite it, one whose text calls a footnote the document defines outside the block, a second
 // document's own mention, its blocks left unindexed so that the document itself is listed with
 // the excerpt the index stored and a footnote call in it, a comment of the issue's own, from its

@@ -47,11 +47,11 @@ const (
 	mentionPendingDelay = 2 * time.Second
 	// recordTimeout bounds the write of a batch's or a pass's outcome (recordBatch,
 	// recordExpiredCopies), which a stopping process still makes after its context has ended: one
-	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
-	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
-	// takes longer is left undone, and the batch, or the row, is read again. Where the database
-	// refuses a batch's statement for its data, the same one bound covers that statement and those
-	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
+	// statement, and before a batch's the read of the mention deliveries that the store already
+	// states (statedMentionDeliveries), each of which a healthy database answers in milliseconds, so
+	// a write that takes longer is left undone, and the batch, or the row, is read again. Where the
+	// database refuses a batch's statement for its data, the same one bound covers that statement and
+	// those that then record its owners one by one (settleAndRecord). It bounds the one read a turn
 	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
 	// gives the turn up. The ends of a batch's refused copies (endUntakenSends) have it once
 	// together, before the batch's record has it.

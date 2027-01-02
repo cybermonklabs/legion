@@ -6,14 +6,13 @@ import (
 	"testing"
 )
 
-func TestIssueEventsKeepEqualDependencySpellings(t *testing.T) {
+func TestAnIssueEventHoldsBlockedByAlone(t *testing.T) {
 	t.Parallel()
 	for _, issue := range []Issue{
 		{},
-		{BlockedBy: []string{"CORE-2"}},
+		{BlockedBy: []string{"CORE-2"}, Needs: []string{"CORE-2"}},
 	} {
-		payload := NewIssueEventPayload(issue, ReferenceChanges{})
-		encoded, err := json.Marshal(payload)
+		encoded, err := json.Marshal(NewIssueEventPayload(issue, ReferenceChanges{}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -21,19 +20,12 @@ func TestIssueEventsKeepEqualDependencySpellings(t *testing.T) {
 		if err := json.Unmarshal(encoded, &fields); err != nil {
 			t.Fatal(err)
 		}
-		var needs, blockedBy []string
-		if err := json.Unmarshal(fields["needs"], &needs); err != nil {
-			t.Fatal(err)
+		var blockedBy []string
+		if err := json.Unmarshal(fields["blocked_by"], &blockedBy); err != nil || blockedBy == nil || !slices.Equal(blockedBy, issue.BlockedBy) {
+			t.Fatalf("blocked_by = %s, want %v, err %v", fields["blocked_by"], issue.BlockedBy, err)
 		}
-		if err := json.Unmarshal(fields["blocked_by"], &blockedBy); err != nil {
-			t.Fatal(err)
-		}
-		if needs == nil || blockedBy == nil || !slices.Equal(needs, blockedBy) {
-			t.Fatalf("dependency spellings differ or are null: %s", encoded)
-		}
-		want := issue.BlockedBy
-		if !slices.Equal(needs, want) {
-			t.Fatalf("needs = %v, want %v", needs, want)
+		if needs, sent := fields["needs"]; sent {
+			t.Fatalf("the event holds needs %s beside blocked_by", needs)
 		}
 	}
 }

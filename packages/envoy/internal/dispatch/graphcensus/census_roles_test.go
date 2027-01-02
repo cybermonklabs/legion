@@ -451,11 +451,11 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 }
 
 // The store census holds the people and agents of the store to every role a row addresses now and
-// every role an event of the log ever addressed (R19), and the outbox writes a role's node and its
-// page for every role an event it publishes addresses. A node is history and never goes, so this
+// every role an event of the log ever addressed (R19), and the outbox writes a role's node for
+// every role an event it publishes addresses. A node is history and never goes, so this
 // drives the six ways a role is addressed through the writes that address it, and requires the
-// census to read zero differences over the roles and pages they named, and each of those roles
-// and pages to stand in the store.
+// census to read zero differences over the roles they named, and each of those roles to stand in
+// the store.
 //
 //   - An issue routed to a role, published, then re-routed to another and published again: the
 //     measured case of CORE-12, where the census read the first role as a live node no row
@@ -473,7 +473,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's
 //     attempt, and of the events only the edit's comment.edited does, whose payload lists the
-//     comment's mentions after the edit. So the outbox writes the role's node and its page from
+//     comment's mentions after the edit. So the outbox writes the role's node from
 //     that event, before the backfill fills in anything, and the census dates the role by it: the
 //     first event its row side (addressedRoles) reads naming the role.
 //
@@ -531,9 +531,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
 }
 
-// requireRoleCausedBy fails unless the store holds role's node and its page live, with the page
-// part_of the role now, and the role's node caused by cause: the outbox wrote them from the
-// comment.edited event cause, the one event that names the role.
+// requireRoleCausedBy fails unless the store holds role's node live, caused by cause: the outbox
+// wrote it from the comment.edited event cause, the one event that names the role.
 func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindRole, role,
@@ -546,7 +545,7 @@ func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause
 			"the comment.edited that added the role's mention names it, and the outbox's addressedRoles reads that payload's mentions",
 			role, found, held.SourceEvent, cause)
 	}
-	requireRoleAndPage(t, database, role)
+	requireLiveRole(t, database, role)
 }
 
 // requireFirstAddressedBy fails unless the census's role row side (addressedRoles) names role and
@@ -582,13 +581,11 @@ func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {
 }
 
 // requireTheRoleCensusAgrees takes the store census and fails unless it reads no difference over
-// any kind, and reads exactly one role row and one page row, each with its live node, per role of
-// addressed. Each of those roles must hold its node and its page live, with the page part_of the
-// role now.
+// any kind, and reads exactly one role row with its live node per role of addressed.
 //
 // The fixture seeds no block, so the census as a whole refuses on the kinds it checked no row of
-// (StoreReport.Refused); what this holds it to is the two kinds the fixture is about, each of
-// which checked rows and read no difference.
+// (StoreReport.Refused); what this holds it to is the kind the fixture is about, which
+// checked rows and read no difference.
 func requireTheRoleCensusAgrees(t *testing.T, database *store.Store, addressed ...string) {
 	t.Helper()
 	if len(addressed) == 0 {
@@ -605,42 +602,23 @@ func requireTheRoleCensusAgrees(t *testing.T, database *store.Store, addressed .
 	if report.Differences() != 0 {
 		t.Fatalf("the census read %d difference(s), want none", report.Differences())
 	}
-	for _, name := range []string{graphstore.KindRole, graphstore.KindPage} {
-		if kind := censusKind(t, report, name); kind.Rows != int64(len(addressed)) || kind.Nodes != int64(len(addressed)) {
-			t.Fatalf("the census read %d rows and %d live nodes of kind %s, want %d of each: one per role addressed",
-				kind.Rows, kind.Nodes, name, len(addressed))
-		}
+	if kind := censusKind(t, report, graphstore.KindRole); kind.Rows != int64(len(addressed)) || kind.Nodes != int64(len(addressed)) {
+		t.Fatalf("the census read %d rows and %d live nodes of roles, want %d of each: one per role addressed",
+			kind.Rows, kind.Nodes, len(addressed))
 	}
 	for _, role := range addressed {
-		requireRoleAndPage(t, database, role)
+		requireLiveRole(t, database, role)
 	}
 }
 
-// requireRoleAndPage fails unless the store holds role's node and its page live, with the page
-// part_of the role now, and answers the role's node.
-func requireRoleAndPage(t *testing.T, database *store.Store, role string) graphstore.Node {
+// requireLiveRole fails unless the store holds role's node live.
+func requireLiveRole(t *testing.T, database *store.Store, role string) {
 	t.Helper()
-	ctx := context.Background()
-	page := graphstore.RolePageID(role)
-	var roleNode graphstore.Node
-	for _, node := range []struct{ kind, id string }{{graphstore.KindRole, role}, {graphstore.KindPage, page}} {
-		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
-		if err != nil {
-			t.Fatalf("read node %s %s: %v", node.kind, node.id, err)
-		}
-		if !found || held.State != graphstore.StateLive {
-			t.Fatalf("the store holds node %s %s %t in state %q, want it live", node.kind, node.id, found, held.State)
-		}
-		if node.kind == graphstore.KindRole {
-			roleNode = held
-		}
-	}
-	parts, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindPage, page, []string{graphstore.TuplePartOf})
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindRole, role)
 	if err != nil {
-		t.Fatalf("read what the page %s is part of: %v", page, err)
+		t.Fatalf("read the node of role %s: %v", role, err)
 	}
-	if len(parts) != 1 || parts[0].ToKind != graphstore.KindRole || parts[0].ToID != role {
-		t.Fatalf("the page %s is part of %+v now, want the role %s alone", page, parts, role)
+	if !found || held.State != graphstore.StateLive {
+		t.Fatalf("the store holds the node of role %s %t in state %q, want it live", role, found, held.State)
 	}
-	return roleNode
 }

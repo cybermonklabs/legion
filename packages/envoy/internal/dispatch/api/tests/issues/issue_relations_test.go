@@ -37,6 +37,17 @@ func requireIssueWaits(t *testing.T, what string, fields map[string]json.RawMess
 	}
 }
 
+func requireBlockedByAlone(t *testing.T, what string, fields map[string]json.RawMessage, want []string) {
+	t.Helper()
+	var got []string
+	if err := json.Unmarshal(fields["blocked_by"], &got); err != nil || got == nil || !slices.Equal(got, want) {
+		t.Fatalf("%s blocked_by = %s, want %v, err %v", what, fields["blocked_by"], want, err)
+	}
+	if needs, sent := fields["needs"]; sent {
+		t.Fatalf("%s holds needs %s beside blocked_by %v, want blocked_by alone", what, needs, want)
+	}
+}
+
 func requireIssueSummaryWaits(t *testing.T, what string, issue displaymodel.IssueSummary, want []string) {
 	t.Helper()
 	if issue.Needs == nil || issue.BlockedBy == nil || !slices.Equal(issue.Needs, want) || !slices.Equal(issue.BlockedBy, want) {
@@ -107,19 +118,19 @@ func TestIssueDependencySpellingsShareAnswersAndEvents(t *testing.T) {
 				}
 			}
 			check("create", apitest.DecodeBody[map[string]json.RawMessage](t, created), keys[0])
-			requireIssueWaits(t, "issue.created", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.created", key), []string{keys[0]})
+			requireBlockedByAlone(t, "issue.created", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.created", key), []string{keys[0]})
 			patched := apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+key, body(keys[1]), "alice")
 			if patched.Code != http.StatusOK {
 				t.Fatalf("%s %s patch: %d %s", version, spelling, patched.Code, patched.Body.String())
 			}
 			check("patch", apitest.DecodeBody[map[string]json.RawMessage](t, patched), keys[1])
-			requireIssueWaits(t, "issue.updated", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", key), []string{keys[1]})
+			requireBlockedByAlone(t, "issue.updated", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", key), []string{keys[1]})
 			closed := apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+key, map[string]any{"status": "done"}, "alice")
 			if closed.Code != http.StatusOK {
 				t.Fatalf("%s %s close: %d %s", version, spelling, closed.Code, closed.Body.String())
 			}
 			check("close", apitest.DecodeBody[map[string]json.RawMessage](t, closed), keys[1])
-			requireIssueWaits(t, "issue.closed", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.closed", key), []string{keys[1]})
+			requireBlockedByAlone(t, "issue.closed", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.closed", key), []string{keys[1]})
 		}
 	}
 }
@@ -165,7 +176,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 		t.Fatal("the v2 listing contains no waiting issue")
 	}
 	requireIssueSummaryWaits(t, "the v2 summary", summary, []string{keys[1]})
-	requireNeeds("the event", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", keys[0]))
+	requireBlockedByAlone(t, "the event", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", keys[0]), []string{keys[1]})
 }
 
 func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
@@ -495,7 +506,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 			t.Fatalf("%s retitle: %d %s", phase, retitle.Code, retitle.Body.String())
 		}
 		requireIssueWaits(t, phase+" retitle answer", apitest.DecodeBody[map[string]json.RawMessage](t, retitle), want)
-		requireIssueWaits(t, phase+" issue.updated event", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", subject), want)
+		requireBlockedByAlone(t, phase+" issue.updated event", apitest.NewestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", subject), want)
 	}
 
 	predecessorWrite([]string{targets[0], targets[1]})
