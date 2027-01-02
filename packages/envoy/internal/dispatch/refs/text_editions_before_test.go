@@ -34,7 +34,16 @@ func readIndexBefore(ctx context.Context, tx store.Queryer, kind ItemKind, itemI
 	if err != nil {
 		return ItemIndex{}, err
 	}
-	if index.stored, index.excerpts, err = scanStoredItemBlocks(rows, tables.kind, itemID); err != nil {
+	index.excerpts = map[string]string{}
+	var block itemblocks.Stored
+	var excerpt string
+	if _, err := pgx.ForEachRow(rows, []any{&block.ID, &block.Type, &block.Hash, &block.Position, &excerpt}, func() error {
+		index.stored = append(index.stored, block)
+		if block.Position >= 0 {
+			index.excerpts[block.ID] = excerpt
+		}
+		return nil
+	}); err != nil {
 		return ItemIndex{}, err
 	}
 	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, tx, tables.kind, tables, itemID)

@@ -28,7 +28,7 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 			left join embedding_window_states w
 			       on w.kind = '` + kind.WindowKind() + `'
 			      and w.owner_key = ` + ownerKey + `
-			      and w.block_state = ` + itemBlockState + `
+			      and w.block_state = coalesce(s.body_sha256, '')
 			left join (
 				select split_part(e.id, '#', 1) as owner_key from embeddings e
 				where e.kind = '` + kind.WindowKind() + `' and e.kind in ` + WindowKinds + `
@@ -174,7 +174,7 @@ var windowStates = []windowState{{
 	window:  true,
 	marker:  false,
 	owed:    false,
-	comment: "a state row with no sum stamps and compares as '' (itemBlockState's coalesce)",
+	comment: "a state row with no sum stamps and compares as ''",
 }, {
 	name:    "no sum, and the stamp reads a sum",
 	block:   currentBlock,
@@ -458,8 +458,7 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 // index it is read through rather than by a scan of the whole table.
 var windowPlanSettings = []string{"set local enable_seqscan = off"}
 
-// A message's listing of the items owed their windows is held to its own partial index, and that of a comment or a
-// question to the key of refs_forms_owed, which has the kind of each mark first.
+// The listing of the items owed their windows is held to the key of refs_forms_owed, which has the kind of each mark first.
 //
 // Each kind is read in a parallel subtest of its own, on a database of its own holding that
 // kind's states and windowFixtureFillers more items whose windows stand. A subtest reads its
@@ -494,14 +493,9 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 				subject:      fmt.Sprintf("the %ss owed windows", kind),
 				statement:    itemsOwedWindowsQuery(tables),
 				control:      itemsOwedWindowsAntiJoins(kind, tables),
-				driving:      tables.state,
-				probed:       []string{tables.blocks},
-				owedIndex:    tables.state + "_windows_owed",
-				otherIndexes: []string{tables.state + "_pkey", tables.state + "_owed"},
-			}
-			if tables.revisions() {
-				read.driving, read.probed = RefsFormsOwed.Table(), nil
-				read.owedIndex, read.otherIndexes = "refs_forms_owed_pkey", []string{"refs_forms_owed_enqueued"}
+				driving:      RefsFormsOwed.Table(),
+				owedIndex:    "refs_forms_owed_pkey",
+				otherIndexes: []string{"refs_forms_owed_enqueued"},
 			}
 			requireOwedWindowsReadsThePartialIndex(t, connection, keys, read)
 		})

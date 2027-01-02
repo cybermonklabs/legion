@@ -325,5 +325,8 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
 			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
 	}
+	if _, err := w.database.Pool.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, w.comment, body); err != nil {
+		t.Fatalf("write the comment's words: %v", err)
+	}
 	return sentBy(t, ctx, indexing.Queue)
 }
