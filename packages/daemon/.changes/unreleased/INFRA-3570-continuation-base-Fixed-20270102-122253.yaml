@@ -15,6 +15,9 @@ body: >-
   creates a missing branch at the base's head, moves one still at or behind the merged head there,
   keeps later commits and says when the base holds commits the branch lacks, which the brief tells
   the agent to merge, and uses the recorded default branch where origin no longer holds the base.
+  From that default branch, the command moves an existing branch, of a task or of the issue, only
+  when the default branch holds the branch's tip; otherwise it leaves the branch in place and says
+  so, which keeps work that only the gone base held.
 time: 2027-01-02T12:22:53Z
 custom:
   Issue: INFRA-3570-continuation-base

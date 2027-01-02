@@ -892,6 +892,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   For a task's branch the command prepares the branch on origin alone (`startTaskBranch` in `internal/workspace/start_at_branch.go`): a branch with later commits stays, and the command says when the base holds commits that the branch lacks, which the brief tells the agent to merge.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
+  Where origin no longer holds the base, the start is the recorded default branch, and the reset also needs that branch to hold the old tip (`startHolds`); otherwise the branch stays and the command logs why.
   It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.

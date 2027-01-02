@@ -752,6 +752,7 @@ It moves a branch that still points to `<head>` or one of its ancestors to that 
 It leaves a branch with later commits in place and says when `<base>` holds commits that the branch lacks.
 The agent then merges origin's `<base>` into the branch before its first edit.
 Where origin no longer holds `<base>`, the command uses the recorded default branch.
+It moves an existing branch there only when the default branch holds the branch's tip, and otherwise leaves the branch in place and says so.
 Where the placement names a revision, the command carries `--from <revision>` instead.
 For a missing branch, the first input commit in the brief supplies `<revision>`.
 With no inputs, use the default branch tip.

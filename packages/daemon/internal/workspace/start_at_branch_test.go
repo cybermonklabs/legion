@@ -25,6 +25,7 @@ type branchFixture struct {
 	root, home, remote, seed, clone string
 	ws                              string
 	mergedHead                      string
+	logged                          []string
 }
 
 func newBranchFixture(t *testing.T) *branchFixture {
@@ -885,7 +886,7 @@ func (f *branchFixture) startTask(base string) (started StartedAt, created []str
 	start := WorkingCopyStart{
 		Branch: nextTaskBranch, Base: base, MergedHead: f.mergedHead,
 		AuthorizedRepository: ghrepo.MustParse("acme/widgets"), AuthorizedOrigin: f.remote,
-		Clock: clock, Log: func(string) {}, Deadline: clock.Now().Add(time.Minute),
+		Clock: clock, Log: func(line string) { f.logged = append(f.logged, line) }, Deadline: clock.Now().Add(time.Minute),
 	}
 	create := func(repo, ref, commit string) (bool, error) {
 		created = append(created, repo+" "+ref+" "+commit)
@@ -1015,5 +1016,43 @@ func TestPrepareStartsATaskBranchAtTheRecordedDefaultBranchWhereTheBaseIsGone(t 
 	}
 	if got := f.originTip(nextTaskBranch); got != merged {
 		t.Fatalf("origin's %s is at %q after Prepare, want main's head %s", nextTaskBranch, got, merged)
+	}
+}
+
+// TestPrepareLeavesATaskBranchTheRecordedDefaultBranchDoesNotHoldWhereTheBaseIsGone starts a next
+// change's task branch that stands at the final head of a pull request merged into release, whose
+// file only release held, after origin deleted release: the recorded default branch does not hold
+// that head, so Prepare leaves the branch on origin where it is and says so.
+func TestPrepareLeavesATaskBranchTheRecordedDefaultBranchDoesNotHoldWhereTheBaseIsGone(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.git("switch", "--quiet", "--detach", "main")
+	f.writeIn(f.seed, "release.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "chore: release only")
+	f.writeIn(f.seed, "fix.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "fix: the change on release (#3)")
+	f.mergedHead = f.git("rev-parse", "HEAD")
+	f.git("push", "--quiet", "origin", f.mergedHead+":refs/heads/release", f.mergedHead+":refs/heads/"+nextTaskBranch)
+	f.git("push", "--quiet", "origin", ":refs/heads/release")
+	f.git("switch", "--quiet", "main")
+	tip := f.git("rev-parse", "main")
+
+	started, created, err := f.startTask("release")
+	if err != nil {
+		t.Fatalf("Prepare of %s from the gone base release: %v", nextTaskBranch, err)
+	}
+	if got := f.originTip(nextTaskBranch); got != f.mergedHead {
+		t.Fatalf("origin's %s is at %q after Prepare, want %s left in place: main at %s does not hold it", nextTaskBranch, got, f.mergedHead, tip)
+	}
+	if want := (StartedAt{From: f.mergedHead, At: f.mergedHead, Base: "main"}); started != want {
+		t.Fatalf("Prepare = %+v, want %+v", started, want)
+	}
+	if len(created) != 0 {
+		t.Fatalf("Prepare created %q, want the existing branch kept", created)
+	}
+	if want := "Branch " + nextTaskBranch + " stays at " + f.mergedHead + ": origin no longer holds release, and the recorded default branch main, at " + tip + ", does not hold that commit."; !slices.Contains(f.logged, want) {
+		t.Fatalf("Prepare logged %q, want %q", f.logged, want)
 	}
 }
