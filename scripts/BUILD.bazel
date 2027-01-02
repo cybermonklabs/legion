@@ -10,8 +10,11 @@ load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
+load(":proof-selection-test.bzl", "proof_selection_live_test", "proof_selection_test_inventory")
 
 live_proofs()
+
+proof_selection_test_inventory(name = "proof_selection_graph")
 
 # keep
 delivery_rank_tests()
@@ -502,27 +505,37 @@ harness_test(
     ],
 )
 
+_PROOF_SELECTION_TEST_DATA = [
+    "BUILD.bazel",
+    "proof-selection-predecessor.json",
+    "proof-selection-removals.tsv",
+    "proof-selection.tsv",
+    "proof_selection_graph.py",
+    "proof_selection_report.py",
+    "proof_selection_test.py",
+    "proof_selection_live.py",
+    ":e2e_files",
+    ":proof_selection_graph",
+    "//bazel/go:wrapper.sh",
+    "//packages/daemon/internal/daemon:all_files",
+    "//packages/daemon/internal/runtime/sandbox:all_files",
+    "//packages/daemon/internal/runtime/tmux:all_files",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/internal/dispatch/pmdoc:all_files",
+    "//scripts/e2e/lib:all_files",
+]
+
 harness_test(
     name = "proof_selection_test",
     size = "small",
     timeout = "short",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts",
-        "proof_selection_test",
-    ],
-    data = [
-        "BUILD.bazel",
-        "proof-selection.tsv",
-        "proof_selection_test.py",
-        ":e2e_files",
-        "//packages/daemon/internal/daemon:all_files",
-        "//packages/daemon/internal/runtime/sandbox:all_files",
-        "//packages/daemon/internal/runtime/tmux:all_files",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc:all_files",
-        "//scripts/e2e/lib:all_files",
-    ],
+    src = "proof-selection-test.sh",
+    data = _PROOF_SELECTION_TEST_DATA,
+)
+
+proof_selection_live_test(
+    name = "proof_selection_live_test",
+    data = _PROOF_SELECTION_TEST_DATA,
 )
 
 harness_test(
