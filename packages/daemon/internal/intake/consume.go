@@ -1536,7 +1536,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 
 func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
 	log(slog.LevelWarn, DispatchEventNotStoredLine,
-		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
+		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "seq", decoded.ClaimedSeq}, attributes...)...)
 	return ackOutcome()
 }
 
