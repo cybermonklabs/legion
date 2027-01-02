@@ -1319,11 +1319,10 @@ func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLa
 
 func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	prepared, loc := saved.PreparedPod, observed.Locator
-	generation, launched := loc.LauncherGeneration()
 	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || loc.OutsideTask ||
-		prepared == nil || prepared.OutsideTask || !launched ||
+		prepared == nil || prepared.OutsideTask || prepared.Sandbox == nil || loc.Sandbox == nil ||
 		loc.Claim != saved.Claim || prepared.Claim != saved.Claim || loc.Incarnation != prepared.Incarnation ||
-		!loc.SameLauncherRun(*prepared) || generation != saved.ProcessGeneration {
+		*loc.Sandbox != *prepared.Sandbox || loc.Sandbox.Generation != saved.ProcessGeneration {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
