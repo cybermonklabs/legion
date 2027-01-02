@@ -76,6 +76,48 @@ function blockType(block: RootContent): string {
   }
 }
 
+function placesInTree(
+  { children }: Root,
+  waiting: ReadonlySet<string>,
+  at: (offset: number) => number
+): TextPlaces {
+  const code: TextPlaces["code"][number][] = [];
+  const links: TextPlaces["links"][number][] = [];
+  const questions = new Map<string, TextPlaces["questions"][number]>();
+  const answers: Span[] = [];
+  let decision: TextPlaces["decision"];
+
+  const find = (node: Nodes, block: RootContent, position: number): void => {
+    const start = node.position?.start.offset as number;
+    const end = node.position?.end.offset as number;
+    const words = wordsEnd.get(node);
+    if (node.type === "code" || node.type === "inlineCode") {
+      code.push({ start: at(start), end: at(end), block: node.type === "code" });
+    } else if (words !== undefined && LINKS.has(node.type)) {
+      links.push({ open: at(start), words: at(words), close: at(end) });
+    } else if (node.type === "containerDirective" && waiting.has(node.name)) {
+      decision ??= { position, type: blockType(block) };
+      const { id, copied_from } = node.attributes ?? {};
+      if (id && !questions.has(id)) questions.set(id, { id, copiedFrom: copied_from ?? "" });
+      for (const answer of answersOf.get(node) ?? []) {
+        answers.push({ start: at(answer.start), end: at(answer.end) });
+      }
+    }
+    if (!("children" in node)) return;
+    for (const child of node.children) find(child, block, position);
+  };
+
+  const blocks = children.filter(({ type }) => type !== "definition");
+  for (const [index, block] of blocks.entries()) find(block, block, index + 1);
+  return {
+    code,
+    links,
+    questions: [...questions.values()],
+    answers,
+    ...(decision && { decision }),
+  };
+}
+
 export function textPlaces(
   blockSchema: BlockSchema
 ): (pieces: readonly TextPiece[]) => TextPlaces[] {
@@ -88,49 +130,12 @@ export function textPlaces(
     typedBlocks: { mode: "none" },
   }).use(remarkNotePlaces);
 
-  function placesIn({ markdown, place }: TextPiece): TextPlaces {
-    const before = place === "inside" ? "\n" : "";
-    const bytes = utf8Offsets(markdown);
-    const dropped = before === "" && markdown.startsWith("\ufeff") ? 1 : 0;
-    const at = (offset: number) => bytes(offset + dropped - before.length);
-    const code: TextPlaces["code"][number][] = [];
-    const links: TextPlaces["links"][number][] = [];
-    const questions = new Map<string, TextPlaces["questions"][number]>();
-    const answers: Span[] = [];
-    let decision: TextPlaces["decision"];
-
-    const find = (node: Nodes, block: RootContent, position: number): void => {
-      const start = node.position?.start.offset as number;
-      const end = node.position?.end.offset as number;
-      const words = wordsEnd.get(node);
-      if (node.type === "code" || node.type === "inlineCode") {
-        code.push({ start: at(start), end: at(end), block: node.type === "code" });
-      } else if (words !== undefined && LINKS.has(node.type)) {
-        links.push({ open: at(start), words: at(words), close: at(end) });
-      } else if (node.type === "containerDirective" && waiting.has(node.name)) {
-        decision ??= { position, type: blockType(block) };
-        const { id, copied_from } = node.attributes ?? {};
-        if (id && !questions.has(id)) questions.set(id, { id, copiedFrom: copied_from ?? "" });
-        for (const answer of answersOf.get(node) ?? []) {
-          answers.push({ start: at(answer.start), end: at(answer.end) });
-        }
-      }
-      if (!("children" in node)) return;
-      for (const child of node.children) find(child, block, position);
-    };
-
-    const blocks = (parser.parse(before + markdown) as Root).children.filter(
-      ({ type }) => type !== "definition"
-    );
-    for (const [index, block] of blocks.entries()) find(block, block, index + 1);
-    return {
-      code,
-      links,
-      questions: [...questions.values()],
-      answers,
-      ...(decision && { decision }),
-    };
-  }
-
-  return (pieces) => pieces.map(placesIn);
+  return (pieces) =>
+    pieces.map(({ markdown, place }) => {
+      const before = place === "inside" ? "\n" : "";
+      const dropped = before === "" && markdown.startsWith("\ufeff") ? 1 : 0;
+      const bytes = utf8Offsets(markdown);
+      const at = (offset: number) => bytes(offset + dropped - before.length);
+      return placesInTree(parser.parse(before + markdown) as Root, waiting, at);
+    });
 }
