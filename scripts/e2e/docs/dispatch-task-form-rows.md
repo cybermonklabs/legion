@@ -21,10 +21,9 @@ The deployment supplies the Job's image, resources and result storage; this scri
 
 - For `drawing`, every Chromium row of `e2e/task-comment-drawing.e2e.ts`, its iPhone inbox-question row, and every row of `e2e/task-comment-drawing.multiprocess.e2e.ts` with two processes of this tree (`DISPATCH_E2E_PROCESSES=2`).
 
-- For `writers`, `gen/compare-writers.ts` in `packages/envoy/internal/dispatch/pmdoc` compares the base and checkout on both the base's fixtures and the checkout's fixtures.
-  Both strict checks require a nonempty set of verdicts containing only `equal` or `refused at both`.
-  The driver installs the base from a Git archive and compares both builds without changing their writers.
-  Each report's `fixtures` is an array of fixture paths, including a single-element array for an explicit `--fixtures`.
+- For `writers`, `gen/differential.sh` in `packages/envoy/internal/dispatch/pmdoc` compares how the server and the editor read and write Markdown, at the checkout and at the base, on the fixed texts and on 400 new ones.
+  It fails on a difference that the base does not have, and on a text that the base stores and the checkout refuses.
+  The base is built from a Git archive with the checkout's installed packages.
 
 - For `go-excerpts`, the four Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText`, `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` and `TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts` run against real Postgres.
   Two pmdoc tests run beside them: `TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped` proves that the display read of a whole text the weighed element limit refuses, or whose table row is wider than its header, shows the list as literal text, and `TestADefinitionOfTheBoxAfterATaskReadsAsNoLink` logs Go's reading of a `[x]: /url` and a `[ ]: /url` definition after a task.
@@ -94,10 +93,10 @@ A production check requires matching hashes and no modified checkout; `--allow-d
 `inputs.txt` leaves `writers_base` empty when no base was supplied.
 For writer runs it also records the resolved base commit as `writers_base_commit`, matching `writers-base-commit.txt`.
 Each step writes `<step>.log` and appends `name=exit` to `statuses`.
-The driver keeps each Playwright JSON report, copied JSON results, error contexts and traces from `packages/dispatch/e2e/test-results`, both writer reports, the resolved writer-base commit and its work and builds under `--out`.
+The driver keeps each Playwright JSON report, copied JSON results, error contexts and traces from `packages/dispatch/e2e/test-results`, the writers' report (`writers-report.jsonl`), the resolved writer-base commit and its work and builds under `--out`.
 A report is copied before the next Playwright run can replace its results.
 
 Independent steps continue after failures so their records remain available.
-The driver exits `1` if any step failed, including strict checks, passed-checks, slow-row checks or Postgres teardown, and exits `2` for refused inputs or checkout provenance.
+The driver exits `1` if any step failed, including passed-checks, slow-row checks or Postgres teardown, and exits `2` for refused inputs or checkout provenance.
 A failed row is not converted into a pass or hidden as an expected failure.
 The task-form and drawing checks run their respective selections, and the production check runs `all` from the serving commit with the merge's first parent as `--writers-base`.

@@ -31,7 +31,7 @@ import (
 
 const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
 
-func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *testing.T) {
+func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
@@ -40,17 +40,17 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *te
 	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
-	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
+	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "off"})
 	waitTwoBuildHealthy(t, current)
 	run.process("head-writer", current)
-	recipientOrderSetting(t, current, "")
-	run.facts["recipients_at_commit"] = "unset"
+	recipientOrderSetting(t, current, "off")
+	run.facts["recipients_at_commit"] = "off"
 
 	const routeA = "recipient-order-route-a"
 	const routeB = "recipient-order-route-b"
 	const follower = "recipient-order-follower"
 	project := uniqueProjectKey(t, "ROU")
-	current.createProject(t, project, "Recipients with the setting unset")
+	current.createProject(t, project, "Recipients with the setting off")
 	issue, _ := current.createIssueIn(t, project, "An old publisher reads the new writer's events", "The writer is a person.")
 	run.route(current, issue, "session:"+routeA)
 	ask := run.postID(current, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -74,9 +74,9 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *te
 	defer func() { _ = previous.Cmd.Process.Signal(syscall.SIGCONT) }()
 	recipientOrderStopProcess(t, previous)
 
-	firstID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The first comment with the setting unset."})
+	firstID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The first comment with the setting off."})
 	first := recipientOrderEventOf(t, builds.database, "comment.created", firstID)
-	secondID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The second comment with the setting unset."})
+	secondID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The second comment with the setting off."})
 	second := recipientOrderEventOf(t, builds.database, "comment.created", secondID)
 	run.send(current, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Keep them"}, "text": "Keep the drafts.", "expected_edited_at": nil,
@@ -779,7 +779,7 @@ func (r *recipientOrderRun) requireUnmarked(database *store.Store, ids ...int64)
 		r.t.Fatalf("schedule: read marks of events %v: %v", ids, err)
 	}
 	if marked != 0 {
-		r.productErrorf("recipient marking: %d marks on events %v with the setting unset, want none", marked, ids)
+		r.productErrorf("recipient marking: %d marks on events %v of a writer that records none, want none", marked, ids)
 	}
 }
 
@@ -790,7 +790,7 @@ func (r *recipientOrderRun) requireNoRecipientRows(database *store.Store, ids ..
 		r.t.Fatalf("schedule: read recipient rows of events %v: %v", ids, err)
 	}
 	if rows != 0 {
-		r.productErrorf("recipient rows: unset writer stored %d rows for events %v before publishing, want none", rows, ids)
+		r.productErrorf("recipient rows: a writer that records none stored %d rows for events %v before publishing, want none", rows, ids)
 	}
 }
 
@@ -801,7 +801,7 @@ func (r *recipientOrderRun) requireNoCommitRows(database *store.Store, ids ...in
 		r.t.Fatalf("schedule: read commit recipient rows of events %v: %v", ids, err)
 	}
 	if rows != 0 {
-		r.productErrorf("recipient rows: %d commit rows on events %v with the setting unset, want none", rows, ids)
+		r.productErrorf("recipient rows: %d commit rows on events %v of a writer that records none, want none", rows, ids)
 	}
 }
 

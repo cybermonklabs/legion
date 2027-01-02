@@ -12,6 +12,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boundBlockNesting } from "../src/block-nesting.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
+import {
+  chains,
+  deepDocument,
+  heavyShapes,
+  lazyDocument,
+  mixedDocument,
+  nestedByIndentation,
+  tails,
+} from "./markdown-texts.js";
 
 const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
@@ -97,11 +106,28 @@ function patchState(at: Tree): Record<string, boolean> {
   return state;
 }
 
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
-  }
+function pinned(from: string): Record<string, string> {
+  const versions: Record<string, string> = {};
+  const walked = new Set<string>();
+  const walk = (directory: string, names: string[]): void => {
+    for (const name of names) {
+      const at = dirname(Bun.resolveSync(`${name}/package.json`, directory));
+      if (walked.has(at)) continue;
+      walked.add(at);
+      const { version, dependencies } = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
+      if (versions[name] !== undefined && versions[name] !== version) {
+        throw new Error(`the workspace has ${name} at ${versions[name]} and at ${version}`);
+      }
+      versions[name] = version;
+      walk(at, Object.keys(dependencies ?? {}));
+    }
+  };
+  walk(from, ["remark-parse", "remark-gfm"]);
+  return versions;
+}
+
+function installOracle(directory: string, from: string): Tree {
+  const dependencies = pinned(from);
   const manifest = `${JSON.stringify(
     { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
     null,
@@ -174,188 +200,6 @@ function answer(reading: Reading, key: "html" | "tree", body: string): string {
   }
 }
 
-function random(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 4294967296;
-  };
-}
-
-const pick = <T>(next: () => number, from: readonly T[]): T =>
-  from[Math.floor(next() * from.length)];
-
-const bodies = [
-  "",
-  "x",
-  "lazy text",
-  "a *b* `c` &amp; d",
-  "- item",
-  "* item",
-  "+ item",
-  "1. item",
-  "3) item",
-  "> quoted",
-  ">",
-  "two words",
-  "    indented code",
-  "\tx",
-  "```",
-  "```js",
-  "~~~",
-  "~~~ruby",
-  "code line",
-  "<div>",
-  "</div>",
-  "<!-- open",
-  "-->",
-  "[a]: /u",
-  '[b]: /v "t"',
-  "[^1]: note",
-  "see [a] and [^1]",
-  "see [b][a] and ![a]",
-  "![a](u)",
-  "[",
-  "]",
-  "![",
-  "](",
-  "[[[]]]",
-  "[a](",
-  ":::callout{}",
-  ":::callout{#c}",
-  ":::",
-  ":::callout[",
-  "]{#a}",
-  "# heading",
-  "---",
-  "| a | b |",
-  "| - | - |",
-  "~~s~~ and www.a.co",
-  "- [x] task",
-] as const;
-
-const prefixes = [
-  "",
-  "  ",
-  "    ",
-  "\t",
-  "> ",
-  ">",
-  "> > ",
-  "- ",
-  "  - ",
-  "- > ",
-  "> - ",
-  "1. ",
-  "   ",
-  "      ",
-] as const;
-
-function mixedDocument(seed: number): string {
-  const next = random(seed);
-  const lines = 1 + Math.floor(next() * (next() < 0.12 ? 60 : 10));
-  let prefix: string = pick(next, prefixes);
-  const out: string[] = [];
-  for (let line = 0; line < lines; line++) {
-    if (next() < 0.3) prefix = pick(next, prefixes);
-    out.push((next() < 0.25 ? "" : prefix) + pick(next, bodies));
-  }
-  return out.join("\n") + (next() < 0.7 ? "\n" : "");
-}
-
-const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
-
-const closedBlocks = [
-  "a",
-  "# h",
-  "```\nc\n```",
-  "[d]: /u",
-  "<div>\nx\n</div>",
-  "    code",
-  "---",
-  "x\n---",
-  "x\n===",
-  "> inner",
-  "- item",
-  "~~~\nc\n~~~",
-  "| a |\n| - |",
-] as const;
-
-const lazyLines = [
-  "lazy",
-  "more lazy",
-  "---",
-  "===",
-  "[e]: /v",
-  "<div>",
-  "    code",
-  "- item",
-  "> q",
-  "# h",
-  "```",
-  "~~~",
-  "<!-- c",
-  "]",
-  "[",
-] as const;
-
-function lazyDocument(seed: number): string {
-  const next = random(seed);
-  const container = pick(next, containers);
-  const blank = container.trimEnd();
-  const out: string[] = [];
-  const rounds = 1 + Math.floor(next() * 4);
-  for (let round = 0; round < rounds; round++) {
-    for (const line of pick(next, closedBlocks).split("\n")) out.push(container + line);
-    if (next() < 0.7) out.push(blank);
-    out.push(`${container}open`);
-    const lines = 1 + Math.floor(next() * 4);
-    for (let line = 0; line < lines; line++) out.push(pick(next, lazyLines));
-    if (next() < 0.4) out.push(blank);
-  }
-  return out.join("\n") + (next() < 0.7 ? "\n" : "");
-}
-
-const chains = [
-  { open: "> ", blocks: 1 },
-  { open: ">", blocks: 1 },
-  { open: "- ", blocks: 2 },
-  { open: "* ", blocks: 2 },
-  { open: "1. ", blocks: 2 },
-  { open: "> - ", blocks: 3 },
-  { open: "- > ", blocks: 3 },
-] as const;
-
-const tails = [
-  "x\n",
-  "x\n\ntail\n",
-  "x\nlazy\n",
-  "x\n\n\n\ntail\n",
-  "x\n- next\n",
-  "x\n```\ncode\n",
-  "",
-] as const;
-
-const nestedByIndentation = (levels: number): string =>
-  Array.from({ length: levels }, (_, level) => `${"  ".repeat(level)}- a\n`).join("");
-
-function deepDocument(seed: number): string {
-  const next = random(seed);
-  const chain = pick(next, chains);
-  const levels =
-    next() < 0.65
-      ? Math.max(1, Math.round((86 + next() * 28) / chain.blocks))
-      : 1 + Math.floor(next() * Math.ceil(120 / chain.blocks));
-  if (next() < 0.25) {
-    const lines: string[] = [];
-    for (let level = 0; level < levels; level++) {
-      lines.push("  ".repeat(level) + pick(next, ["- a", "* a", "1. a", "- "]));
-    }
-    return `${lines.join("\n")}\n${pick(next, tails)}`;
-  }
-  return chain.open.repeat(levels) + pick(next, tails);
-}
-
 interface Document {
   label: string;
   body: string;
@@ -370,33 +214,6 @@ function specPath(): string {
       throw new Error("could not download the CommonMark 0.31.2 examples");
   }
   return path;
-}
-
-function heavyShapes(): [string, string][] {
-  const definitions = "[a]: /u\n[^1]: note\n\n";
-  const shapes: [string, string][] = [
-    ["lazy-quote", `> x\n${"x\n".repeat(1000)}`],
-    ["lazy-item", `- x\n${"x\n".repeat(1000)}`],
-    ["lazy-quote-blank", `> x\n${"x\n\n".repeat(400)}`],
-    ["brackets", "[".repeat(1000) + "]".repeat(1000)],
-    ["brackets-images", "![".repeat(700) + "](".repeat(300) + "]".repeat(700)],
-    ["brackets-calls", "[a]".repeat(400) + "[^1]".repeat(400)],
-    ["typed-brackets", `:::callout[${"[".repeat(1000)}${"]".repeat(989)}`],
-    ["plain-list", "- x\n".repeat(1000)],
-    ["plain-list-ordered", "1. x\n".repeat(1000)],
-    ["nested-blank", `${nestedByIndentation(49)}${"\n".repeat(600)}`],
-    ["nested-lazy", `${nestedByIndentation(49)}${"x\n".repeat(600)}`],
-    ["nested-100-blank", `${nestedByIndentation(100)}${"\n".repeat(600)}`],
-    ["chain-dashes", `${"- ".repeat(1000)}x`],
-    ["chain-quotes", `${"> ".repeat(1000)}x`],
-    ["fence-open-in-items", `${nestedByIndentation(20)}\n${"  ".repeat(20)}\`\`\`\ncode\n`],
-    ["html-open-in-quote", `> <!-- open\n${"x\n".repeat(400)}`],
-    ["indented-code-after-item", `- x\n\n${"    code\n".repeat(400)}`],
-  ];
-  return shapes.flatMap(([name, body]): [string, string][] => [
-    [name, body],
-    [`${name}-defined`, definitions + body],
-  ]);
 }
 
 function* documents(settings: Settings): Generator<Document> {
@@ -511,7 +328,7 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
+const oracleAt = installOracle(settings.oracle, packageDirectory);
 const patched = patchState(patchedAt);
 const unpatched = patchState(oracleAt);
 for (const { name } of packages) {

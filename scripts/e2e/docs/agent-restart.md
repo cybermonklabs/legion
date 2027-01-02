@@ -50,7 +50,7 @@ The case does not show the other groups of the check `c-daemon-restart`: a daemo
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops` and `daemon-rollout` end the daemon of the whole project, so run them alone.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these two cases, one run a line, and `alone` in front of those three.
-When the script ends early, it starts the daemon again and ends the fault.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For the other two cases, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
