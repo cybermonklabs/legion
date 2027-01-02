@@ -59,7 +59,9 @@ go_library(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/comments",
         "//packages/envoy/dispatchwire/invocations",
+        "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

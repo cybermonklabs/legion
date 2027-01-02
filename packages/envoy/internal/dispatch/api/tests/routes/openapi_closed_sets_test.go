@@ -111,9 +111,11 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	listsOfTheirOwn := map[string]bool{
 		"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true,
 		"TimelineOutput/oneOf/0.state": true, "TimelineChildStatusSpan.status": true,
+		"PostedComment.state": true,
 	}
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
+		"CommentPost.urgency":        nil,
 		"CreateMessageInput.urgency": nil,
 		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,

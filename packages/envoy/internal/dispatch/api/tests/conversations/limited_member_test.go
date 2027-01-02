@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -523,31 +524,70 @@ type readThread struct {
 	Replies []readPost
 }
 
-// directAddress is one of the two addresses at which a person writes to an agent and reads the conversation.
+// directAddress is one of the addresses at which a person writes to an agent, with the one that reads the conversation.
 type directAddress struct {
 	name string
 	path func(session string) string
 	read func(t *testing.T, response *httptest.ResponseRecorder) []readThread
+	post func(session string, body map[string]any) (path string, sent map[string]any)
+	sent func(t *testing.T, response *httptest.ResponseRecorder) readPost
+}
+
+func (address directAddress) write(session string, body map[string]any) (path string, sent map[string]any) {
+	if address.post == nil {
+		return address.path(session), body
+	}
+	return address.post(session, body)
+}
+
+func (address directAddress) written(t *testing.T, response *httptest.ResponseRecorder) readPost {
+	t.Helper()
+	apitest.WantStatus(t, "a text to an agent", response, http.StatusCreated)
+	if address.sent == nil {
+		return apitest.DecodeBody[readPost](t, response)
+	}
+	return address.sent(t, response)
 }
 
 func directAddresses() []directAddress {
 	return []directAddress{
-		{"messages", func(session string) string { return "/api/v1/agents/" + session + "/messages" }, func(t *testing.T, response *httptest.ResponseRecorder) []readThread {
+		{name: "messages", path: func(session string) string { return "/api/v1/agents/" + session + "/messages" }, read: func(t *testing.T, response *httptest.ResponseRecorder) []readThread {
 			return apitest.DecodeBody[[]readThread](t, response)
 		}},
-		{"comments", func(session string) string { return "/api/v2/agents/" + session + "/comments" }, func(t *testing.T, response *httptest.ResponseRecorder) []readThread {
-			var threads []readThread
-			for _, item := range apitest.DecodeBody[struct {
-				Items []struct {
-					readPost
-					Replies []readPost
+		{name: "comments", path: commentsOfAgent, read: readCommentThreads},
+		{name: "one address", path: commentsOfAgent, read: readCommentThreads,
+			post: func(session string, body map[string]any) (string, map[string]any) {
+				return commentsAddress, with(body, "agent", session)
+			},
+			sent: func(t *testing.T, response *httptest.ResponseRecorder) readPost {
+				t.Helper()
+				answer := apitest.DecodeBody[struct {
+					ID, Body   string
+					Deliveries []struct{ Attempts []struct{ State string } }
+				}](t, response)
+				post := readPost{ID: answer.ID, Body: answer.Body}
+				for _, delivery := range answer.Deliveries {
+					post.Deliveries = append(post.Deliveries, delivery.Attempts...)
 				}
-			}](t, response).Items {
-				threads = append(threads, readThread{Message: item.readPost, Replies: item.Replies})
-			}
-			return threads
-		}},
+				return post
+			}},
 	}
+}
+
+func commentsOfAgent(session string) string { return "/api/v2/agents/" + session + "/comments" }
+
+func readCommentThreads(t *testing.T, response *httptest.ResponseRecorder) []readThread {
+	t.Helper()
+	var threads []readThread
+	for _, item := range apitest.DecodeBody[struct {
+		Items []struct {
+			readPost
+			Replies []readPost
+		}
+	}](t, response).Items {
+		threads = append(threads, readThread{Message: item.readPost, Replies: item.Replies})
+	}
+	return threads
 }
 
 func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing.T) {
@@ -563,7 +603,7 @@ func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing
 func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	const bob = "bob@example.com"
 	listener, _ := apitest.NewMentionListener(t)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Register: apptest.RegisterModules})
 	quay := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before")
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Dredge the basin", "before")
 	testserver.SeedMember(t, database, deps, bob, "restricted", "TEST")
@@ -581,7 +621,8 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	}
 	send := func(session, body, login string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodPost, address.path(session), map[string]any{"body": body, "delivery": "steer"}, login)
+		path, sent := address.write(session, map[string]any{"body": body, "delivery": "steer"})
+		return apitest.DispatchRequest(t, handler, http.MethodPost, path, sent, login)
 	}
 	requireThreads := func(what, session string, want ...string) {
 		t.Helper()
@@ -595,25 +636,25 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	}
 	requireUnknown := func(session string) {
 		t.Helper()
-		answer := apitest.WantStatus(t, "bob writes to "+session, send(session, "Is it dry?", bob), http.StatusCreated)
-		sent := apitest.DecodeBody[struct {
-			readPost
+		answer := send(session, "Is it dry?", bob)
+		sent := address.written(t, answer)
+		recipients := apitest.DecodeBody[struct {
 			Recipients model.WriteRecipients `json:"write_recipients"`
-		}](t, answer)
-		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != model.DeliveryStatePending || sent.Recipients.Known || len(sent.Recipients.Items) != 0 {
+		}](t, answer).Recipients
+		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != model.DeliveryStatePending || recipients.Known || len(recipients.Items) != 0 {
 			t.Errorf("a message to %s answers %s, want a pending attempt and no recipient", session, answer.Body)
 		}
 		testserver.AwaitIntentsSettled(t, database, sent.ID)
 		requireThreads("an agent he may not write to", session)
 	}
 
-	asked := requireCreatedMessage(t, send("s1", "Is the quay dry?", bob)).ID
+	asked := address.written(t, send("s1", "Is the quay dry?", bob)).ID
 	testserver.AwaitIntentsSettled(t, database, asked)
 	token := apitest.MintPersonalToken(t, handler, "alice", "alice's machine", nil).Token
 	apitest.WantStatus(t, "s1 answers", apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
 		map[string]any{"body": "It is dry.", "attempt": 1, "actor": apitest.NamedSession("s1")}, token), http.StatusCreated)
 	for _, session := range []string{"s1", "s3"} {
-		requireCreatedMessage(t, send(session, "Alice asks.", "alice"))
+		address.written(t, send(session, "Alice asks.", "alice"))
 	}
 
 	if got := threads("s1"); len(got) != 1 || got[0].Message.ID != asked || len(got[0].Message.Deliveries) != 1 || got[0].Message.Deliveries[0].State != model.DeliveryStateSent ||
@@ -642,9 +683,9 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	requireThreads("somebody else's agent", "s1", "Alice, and bob below.", "Bob's agent asks.", "Is the quay dry?")
 	keyed := func() string {
 		t.Helper()
-		answer := apitest.WantStatus(t, "bob writes to s1 under a key", apitest.KeyedRequest(t, handler, http.MethodPost, address.path("s1"),
-			map[string]any{"body": "Is the crane free?", "delivery": "steer"}, bob, "crane"), http.StatusCreated)
-		sent := apitest.DecodeBody[readPost](t, answer)
+		path, body := address.write("s1", map[string]any{"body": "Is the crane free?", "delivery": "steer"})
+		answer := apitest.KeyedRequest(t, handler, http.MethodPost, path, body, bob, "crane")
+		sent := address.written(t, answer)
 		testserver.AwaitIntentsSettled(t, database, sent.ID)
 		if len(sent.Deliveries) != 1 {
 			t.Errorf("bob's write to s1 under a key answers %s, want one attempt", answer.Body)
@@ -667,8 +708,8 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	for _, from := range []struct{ session, token, body string }{
 		{"s1", token, "Her agent asks."}, {"s4", token, "An agent of OTHER asks that also works in TEST."}, {"s2", inOther, "An agent of OTHER asks."},
 	} {
-		last = requireCreatedMessage(t, apitest.AgentRequest(t, handler, http.MethodPost, address.path("s3")+"?session="+from.session,
-			map[string]any{"body": from.body, "delivery": "steer"}, from.token)).ID
+		path, body := address.write("s3", map[string]any{"body": from.body, "delivery": "steer"})
+		last = address.written(t, apitest.AgentRequest(t, handler, http.MethodPost, path+"?session="+from.session, body, from.token)).ID
 	}
 	testserver.AwaitIntentsSettled(t, database, last)
 	requireThreads("his own agent", "s3", "Alice asks.", "Her agent asks.")

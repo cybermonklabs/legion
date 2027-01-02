@@ -53,6 +53,7 @@ func delegationFault(route core.ApiRoute) string {
 
 var (
 	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
+	delegationPostMembers         = []string{"body", "actor", "issue", "artifact", "reply_to", "reply_to_block", "quote", "occurrence", "ask", "turn", "anchor"}
 	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
 
 	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
@@ -62,6 +63,8 @@ var (
 
 func DelegationMembers(operation routing.DelegationWrite) []string {
 	switch operation {
+	case routing.DelegationComment:
+		return delegationPostMembers
 	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		return delegationCommentMembers
 	case routing.DelegationCommentReply:

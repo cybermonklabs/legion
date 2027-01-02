@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,6 +39,34 @@ func CallerProjectIn(ctx context.Context) (ProjectTie, error) {
 		return ProjectTie{}, ErrNoAdmittedCaller
 	}
 	return TieOf(actor), nil
+}
+
+// ProjectWriteRefusal is why the caller that ctx carries may not write to the row that resolve finds by path, and nil where it may.
+// A credential that is bound to one project writes there alone, and every other caller writes wherever it reads.
+func (s *Server) ProjectWriteRefusal(ctx context.Context, resolve ProjectResolver, path PathValues) error {
+	tie, err := CallerProjectIn(ctx)
+	if err != nil || !tie.Tied() {
+		return err
+	}
+	caller, _, admitted := AdmittedCallerIn(ctx)
+	if !admitted {
+		return ErrNoAdmittedCaller
+	}
+	reader, err := s.RequestViewer(WithRequestViewer(ctx, caller))
+	if err != nil {
+		return err
+	}
+	token := caller.Credential
+	delegated := token != nil && token.Delegated
+	reader.Restricted = reader.Restricted || delegated || token != nil && token.ResultsOnly
+	project, private, err := resolve(ctx, s.Database(), path)
+	if err != nil {
+		return fmt.Errorf("read the project of the write's target: %w", err)
+	}
+	if project == "" || !access.CredentialCovers(tie.Credential(reader, token), project, private) {
+		return OutsideScopeRefusal(tie, delegated)
+	}
+	return nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

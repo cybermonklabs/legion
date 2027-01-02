@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -74,6 +75,10 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			whole := string(encoded)
+			want := apicode.InvalidJSON.Name()
+			if route.Ref.NamesOperation() {
+				want = apicode.InvalidInput.Name()
+			}
 			before := delegationEffectSnapshot(t, rig)
 			requireDelegationRefusal(t, "the body alone", send(t, operation, whole, int64(len(whole))))
 			bodies := []apitest.JSONBodyTail{{Name: "no value"}, {Name: "a list", Text: "[]"}}
@@ -84,8 +89,8 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				body := row.Text
 				for _, length := range []int64{int64(len(body)), -1} {
 					response := send(t, operation, body, length)
-					if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" {
-						t.Errorf("%s, content length %d = %d %s; want 400 INVALID_JSON", row.Name, length, response.Code, response.Body.String())
+					if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != want {
+						t.Errorf("%s, content length %d = %d %s; want 400 %s", row.Name, length, response.Code, response.Body.String(), want)
 					}
 				}
 			}

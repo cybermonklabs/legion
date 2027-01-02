@@ -1,0 +1,178 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, where the credential proves none."
+    },
+    "after": {
+      "description": "With under: the dispatch:// address of the node right above the comment's place, or the one in under for the first place. Without it the comment stands last.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "agent": {
+      "description": "The session id of the agent that a person writes to. The text goes to that agent alone.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AnchorInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The words of a document that the comment is about."
+    },
+    "artifact": {
+      "description": "The id of the project document that the comment is on.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask": {
+      "description": "The id of the question that the comment stands under.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "body": {
+      "description": "The text, in Markdown. Only a suggestion can leave it out.",
+      "type": "string"
+    },
+    "connected_only": {
+      "description": "With agent, or with a reply in an agent's conversation: send the text only while the agent is connected.",
+      "type": "boolean"
+    },
+    "delivery": {
+      "description": "How an agent gets the text: btw, aside or steer.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "description": "The key of the issue that the comment is on.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mentions": {
+      "description": "Whom the comment is sent to: session:\u003cid\u003e, role:\u003cname\u003e or person:\u003clogin\u003e. Not with agent, and not with a reply in an agent's conversation: such a text goes to that agent alone.",
+      "items": {
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "occurrence": {
+      "description": "With quote: which of the places in the block that hold those words, counted from 0.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "quote": {
+      "description": "With reply_to_block: the words of the block that the comment answers.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_to": {
+      "description": "The id of the comment that this one answers.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_to_block": {
+      "description": "With reply_to or ask: the id of the one block of that text that the comment answers.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "responds_to": {
+      "description": "With issue: the dispatch:// address of an earlier question or comment beside which the comment stands, as a response to it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "suggestion": {
+      "description": "With anchor: the text that the comment proposes in place of the words.",
+      "properties": {
+        "replace_with": {
+          "type": "string"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "turn": {
+      "description": "With ask: whom the question waits on after an agent's comment, human or agent.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "under": {
+      "description": "With issue: the dispatch:// address of the node of the issue's conversation tree that the comment is written under: the issue itself, a requirement or a check of it, a question or a comment.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "urgency": {
+      "description": "How much the text presses. Only a text that is sent takes it: with agent, or with mentions.",
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "description": "Who reads the comment: everybody who reads its issue or document, or its writer alone. Not with agent.",
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -12,9 +12,9 @@
     }
   },
   "required": [
+    "context",
     "from",
-    "to",
-    "context"
+    "to"
   ],
   "type": "object"
 }

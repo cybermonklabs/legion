@@ -90,6 +90,7 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("the hidden agent's comment resolved", put, v+"/comments/{id}/state", v+"/comments/"+theirs+"/state", map[string]any{"state": "resolved"})
 				ask("the hidden agent's comment opened again", put, v+"/comments/{id}/state", v+"/comments/"+theirs+"/state", map[string]any{"state": "open"})
 				ask("the thread read", patch, v+"/me/marks/{kind}/{id}", v+"/me/marks/thread/"+theirs, map[string]any{"read_through": now()})
+				ask("a reply by its issue to the hidden agent, which cites a hidden issue", post, v+"/comments", v+"/comments", map[string]any{"issue": visible, "body": "Agreed." + cite, "reply_to": theirs})
 			}
 		}
 		if mine != "" {
@@ -99,6 +100,11 @@ func (w *sightWalk) answers(writer sightCaller) {
 				w.try(writer, "", sightWrite{step: "the reply's body saved", method: put, pattern: v + "/comments/{id}/body", path: v + "/comments/" + mine + "/body",
 					body: map[string]any{"body": "Agreed, saved." + cite}, headers: map[string]string{texttrees.Header: "1", "If-Match": read.Header().Get("ETag")}, sent: []string{cited}})
 			}
+		}
+		if !first {
+			pair("a comment by its issue that mentions the hidden agent", post, v+"/comments", v+"/comments",
+				map[string]any{"issue": visible, "body": "Look here.", "mentions": []map[string]any{{"target": "session:" + hidden}}, "delivery": "btw"})
+			ask("a comment by its document, which cites a hidden issue", post, v+"/comments", v+"/comments", map[string]any{"artifact": w.f.Seen.Document, "body": "A remark." + cite})
 		}
 		mention := sightMadeID(pair("a comment that mentions the hidden agent", post, v+"/issues/{key}/comments", on+"/comments",
 			map[string]any{"body": "Look here.", "mentions": []map[string]any{{"target": "session:" + hidden}}, "delivery": "btw"}))
@@ -327,6 +333,15 @@ func (w *sightWalk) posts(writer sightCaller) {
 			body: map[string]any{"project": apitest.SightSeen, "title": "A step of a hidden one by " + writer.who, "parent": w.routed.above.Key, "force": true}, sent: []string{w.routed.above.Key}, pair: true})
 		w.try(writer, "", sightWrite{step: "a new issue below it", method: http.MethodPost, pattern: version + "/issues", path: version + "/issues",
 			body: map[string]any{"project": apitest.SightSeen, "title": "A step of it by " + writer.who, "parent": visible, "force": true}})
+	}
+	const comments = "/api/v2/comments"
+	for step, body := range map[string]map[string]any{
+		"a reply to a hidden comment":    {"issue": visible, "body": "Yes.", "reply_to": w.f.Hidden.Comment},
+		"a remark on a hidden question":  {"issue": visible, "body": "Yes.", "ask_id": w.f.Hidden.Ask},
+		"a comment on a hidden document": {"issue": visible, "body": "Yes.", "anchor": map[string]any{"artifact": w.f.Hidden.Document, "quote": "A project document."}},
+	} {
+		w.try(writer, "", sightWrite{step: step, method: http.MethodPost, pattern: comments, path: comments, body: body,
+			sent: []string{w.f.Hidden.Comment, w.f.Hidden.Ask, w.f.Hidden.Document}, pair: true})
 	}
 	w.meaning(writer)
 }

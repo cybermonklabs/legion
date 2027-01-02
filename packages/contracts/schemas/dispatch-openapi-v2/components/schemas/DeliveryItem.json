@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "description": "Each try to deliver the comment to the target, in the order of attempt.",
+      "items": {
+        "$ref": "#/components/schemas/AttemptItem"
+      },
+      "type": "array"
+    },
+    "id": {
+      "description": "The id of the comment, a colon and the target: it stays the same when a role moves to another agent.",
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "target",
+    "attempts"
+  ],
+  "type": "object"
+}

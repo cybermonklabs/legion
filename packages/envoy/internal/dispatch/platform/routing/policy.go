@@ -29,6 +29,7 @@ func (rule AuthorityRule) String() string {
 type DelegationWrite string
 
 const (
+	DelegationComment         DelegationWrite = "comment"
 	DelegationIssueComment    DelegationWrite = "issue-comment"
 	DelegationDocumentComment DelegationWrite = "document-comment"
 	DelegationCommentReply    DelegationWrite = "comment-reply"

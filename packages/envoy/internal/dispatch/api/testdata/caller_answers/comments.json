@@ -1,0 +1,1 @@
+{"mounts": [{"method":"POST","pattern":"/api/v2/comments","hooks":"off","answers":{}},{"method":"POST","pattern":"/api/v2/comments","hooks":"off","projects":"public","answers":{}}]}

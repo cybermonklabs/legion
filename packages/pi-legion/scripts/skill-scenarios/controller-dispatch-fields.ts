@@ -111,6 +111,10 @@ const UPLOAD_FORM = exclusions(
 
 const SCOPED_BODY = [
   {
+    match: routes([["POST", "/api/v2/comments"]]),
+    fields: exclusions(["ask", "references to other records"]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/artifacts/{id}/asks"],
       ["POST", "/api/v1/issues/{key}/asks"],

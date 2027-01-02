@@ -106,7 +106,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 	}
-	if r != nil && s.Deps.Store != nil {
+	if _, stated := current["write_recipients"]; !stated && r != nil && s.Deps.Store != nil {
 		var previous struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}

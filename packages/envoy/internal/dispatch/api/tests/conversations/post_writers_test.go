@@ -9,16 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 var postRouteSegments = []string{"comments", "notice-comments", "messages", "broadcasts", "replies", "reply", "direct-replies", "deliveries", "interrupts"}
 
 func postRoutes(reads bool) []string {
 	var selected []string
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if (route.Method == http.MethodGet) != reads {
 			continue
 		}
@@ -41,7 +41,7 @@ func namesAPost(route core.ApiRouteForTest) bool {
 
 func servedRoutes() map[string]bool {
 	served := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		served[route.Method+" "+route.Pattern] = true
 	}
 	return served

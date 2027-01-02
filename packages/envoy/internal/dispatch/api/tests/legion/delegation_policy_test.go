@@ -78,6 +78,8 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 		path = strings.ReplaceAll(path, "/comments/00000000-0000-0000-0000-000000000001", "/comments/"+scene.Mentioned)
 		path = strings.ReplaceAll(path, "/messages/00000000-0000-0000-0000-000000000001", "/messages/"+scene.Delivered)
 		switch {
+		case route.Pattern == "/api/v2/comments":
+			body = json.RawMessage(`{"issue":"` + scene.Issue + `","body":"Text alone."}`)
 		case strings.HasSuffix(route.Pattern, "/state"):
 			body = json.RawMessage(`{"state":"resolved"}`)
 		case strings.HasSuffix(route.Pattern, "/resolve"):
