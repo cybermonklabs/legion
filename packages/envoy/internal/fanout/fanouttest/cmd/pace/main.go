@@ -482,11 +482,8 @@ func judge(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pace judge: %v\n", err)
 		return 1
 	}
-	rec, err := pace.OpenRecord(record, replay)
+	rec, err := pace.OpenRecord(record, replay, records.Decoder{})
 	if err != nil {
-		return fail(err)
-	}
-	if err := rec.FindLists(records.Decoder{}); err != nil {
 		return fail(err)
 	}
 	if hosts != "" {

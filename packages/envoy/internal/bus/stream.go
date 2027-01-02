@@ -135,12 +135,12 @@ const (
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
 	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. Only the role service opens
 	// them; the account layout places the first two each in an account of its own (natslayout).
-	RoleLeasesBucket     = "envoy_role_leases"
-	RoleSuccessionBucket = "envoy_role_succession"
-	RoleGroupsBucket     = "envoy_role_groups"
-	RoleGroupsCopyBucket = "envoy_role_groups_copy"
+	RoleLeasesBucket     = topology.RoleLeasesBucket
+	RoleSuccessionBucket = topology.RoleSuccessionBucket
+	RoleGroupsBucket     = topology.RoleGroupsBucket
+	RoleGroupsCopyBucket = topology.RoleGroupsCopyBucket
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
-	RoleOutcomesBucket = "envoy_role_outcomes"
+	RoleOutcomesBucket = topology.RoleOutcomesBucket
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -365,16 +365,13 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
-// stream, the one it stores in the mailbox stream and the one it stores in the role mailboxes'
-// stream, each to mark where the hold began. Only the held operator publishes them (natsgrant's
-// operatorHeldRows). Every grant built on the listener grant denies the first two: Dispatch's
-// through natsgrant.FamilyDeny, each other one from listenerGrant. FamilyDeny denies the third with
-// all role mail. It lies under the prefix of the role mailboxes and is no copy: a copy has three
-// tokens after the prefix, the barrier two.
+// stream and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes them (natsgrant's operatorHeldRows). Every grant built on the listener
+// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
+// Each stream of role mail has a barrier of its own (topology.RoleMailStream.HoldBarrier).
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
-	RoleMailboxHoldBarrier   = native.RoleMailboxPrefix + "hold.barrier"
 )
 
 // The protected families of fan-out in the notification stream, each written by fan-out alone: its
@@ -1550,6 +1547,9 @@ const (
 	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
 	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
 	RepairSessionListener
+	// RepairRoleStoreByHand is for a store of the role service, which no program of this release makes:
+	// the role service's guide has the steps and the settings.
+	RepairRoleStoreByHand
 )
 
 func (r Repair) String() string {
@@ -1560,6 +1560,8 @@ func (r Repair) String() string {
 		return "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
 	case RepairSessionListener:
 		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	case RepairRoleStoreByHand:
+		return "no program makes this store of the role service: where it was lost, follow \"When one store is lost\" in packages/envoy/cmd/role-service/README.md, and make it with the settings listed there"
 	default:
 		return fmt.Sprintf("Repair(%d)", int(r))
 	}
@@ -1576,7 +1578,20 @@ func MissingStoreRepair(stream string) Repair {
 			return RepairTopologyJob
 		}
 	}
+	if isRoleServiceStore(stream) {
+		return RepairRoleStoreByHand
+	}
 	return RepairSessionListener
+}
+
+func isRoleServiceStore(stream string) bool {
+	for n := range topology.RoleMailStreams {
+		if n.Name() == stream {
+			return true
+		}
+	}
+	bucket, ok := strings.CutPrefix(stream, "KV_")
+	return ok && slices.Contains([]string{RoleLeasesBucket, RoleSuccessionBucket, RoleGroupsBucket, RoleGroupsCopyBucket, RoleOutcomesBucket}, bucket)
 }
 
 // StoreNotMadeError is a store of a row or of the session listener's start that a process with
