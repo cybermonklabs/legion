@@ -36,4 +36,4 @@
 # The document reads (24), with the 27.3 of the two replaced queries added to the first: the
 # requirement file of one part document, and the part document itself by its file name.
 48.3 loop agent GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200
-3 loop agent GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text
+3 loop agent GET /api/v2/artifacts?issue={key}&slug={part_slug}&include=text
