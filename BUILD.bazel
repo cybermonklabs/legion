@@ -341,6 +341,7 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     data = [
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_guards_test.py",
+        "MODULE.bazel",
     ],
     tags = ["block-network"],
     tools = ["git"],

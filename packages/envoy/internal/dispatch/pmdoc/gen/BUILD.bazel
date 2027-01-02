@@ -1,7 +1,7 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_head")
+load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_base_editor", "pmdoc_differential_head")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
 # each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
@@ -43,6 +43,27 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The rules of judge.ts, and the texts that new-texts.ts makes for it.
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = [
+        "judge.test.ts",
+        "new-texts.test.ts",
+    ],
+    data = [
+        "args.ts",
+        "judge.ts",
+        "lines.ts",
+        "new-texts.ts",
+        "package.json",
+        "tsconfig.json",
+        "//packages/proof-editor:scripts/markdown-texts.ts",
+    ],
+    install = False,
+    script = None,
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
@@ -50,59 +71,120 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
-# package in the sandbox, within a 3-minute deadline: `bash gen/differential.sh --base-build <dir>
-# --head-test <binary> --out <dir> --rendering-reported`. Its base is the commit the change lands
-# onto (LEGION_BASE_SHA in Bazel's client environment, or the no-base fact CI_COMPARISON_KIND=none),
-# whose files the change_base repository pmdoc_base reads (MODULE.bazel); differential.bzl builds
-# pmdoc's test binary from those files (:differential_base) and from the head's declared ones
-# (:differential_head), each a cached action with the rules_go SDK, offline. The script runs those
-# binaries and reads the corpus with the declared bun through the install bun_checkout publishes
-# into the tree of the declared files (source_tree): gen/'s scripts, pmdoc's corpus and block schema,
-# and the proof editor's sources. The key holds the binaries, those files and the base's state, and
-# no commit id, so a result is reused until pmdoc or a package it imports changes at the head or at
-# the base, or the corpus, the scripts or the proof editor change.
+_COMPARISON = [
+    "args.ts",
+    "corpus-texts.ts",
+    "differential.sh",
+    "judge.ts",
+    "lines.ts",
+    "new-texts.ts",
+    ":differential_head",
+    ":differential_head_editor",
+    "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
+    "//packages/proof-editor:scripts/markdown-texts.ts",
+]
+
+_HEAD = [
+    "--in",
+    "packages/envoy/internal/dispatch/pmdoc",
+    "--",
+    "bash",
+    "gen/differential.sh",
+    "--head-test",
+    "$${TEST_SRCDIR}/$(rlocationpath :differential_head)",
+    "--head-editor",
+    "$${TEST_SRCDIR}/$(rlocationpath :differential_head_editor)",
+    "--out",
+    "$${TEST_TMPDIR}/pmdoc-differential",
+    "--generated",
+    "400",
+]
+
+_TOOLS = [
+    "bun",
+    "jq",
+    "source_tree",
+]
+
+# The comparison of pmdoc's reading with the browser editor's, run from the pmdoc package in the
+# sandbox, on the fixed texts and on new ones. Its base is the commit the change lands onto
+# (LEGION_BASE_SHA in Bazel's client environment, or the no-base fact CI_COMPARISON_KIND=none), whose
+# files the change_base repositories pmdoc_base and pmdoc_editor_base read (MODULE.bazel).
+# differential.bzl builds pmdoc's test binary and the editor's bundle from those files, and the two
+# head targets build them from the head's declared ones, each a cached action, offline. The key holds
+# the binaries, the bundles, the scripts and the texts, and no commit id, so a result is reused until
+# one of them changes at the head or at the base.
 with_tools_test(
-    name = "differential",
-    size = "medium",
-    args = [
-        "--in",
-        "packages/envoy/internal/dispatch/pmdoc",
-        "--",
-        "bash",
-        "gen/differential.sh",
+    name = "differential_against_base",
+    size = "small",
+    args = _HEAD + [
         "--base-build",
         "$${TEST_SRCDIR}/$(rlocationpath :differential_base)",
-        "--head-test",
-        "$${TEST_SRCDIR}/$(rlocationpath :differential_head)",
-        "--out",
-        "$${TEST_TMPDIR}/pmdoc-differential",
-        "--rendering-reported",
+        "--base-editor",
+        "$${TEST_SRCDIR}/$(rlocationpath :differential_base_editor)",
     ],
-    data = [
-        "args.ts",
-        "differential.sh",
-        "differential.ts",
-        "engine.ts",
-        "package.json",
-        "tsconfig.json",
+    data = _COMPARISON + [
         ":differential_base",
-        ":differential_head",
-        "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
-        "//packages/proof-editor:srcs",
+        ":differential_base_editor",
     ],
-    deadline = 180,
+    deadline = 60,
     tags = [
         "block-network",
         "x86_64",
     ],
     test = "//bazel/sh:checkout.sh",
-    tools = [
-        "bun",
-        "bun_checkout",
-        "jq",
-        "source_tree",
+    tools = _TOOLS,
+)
+
+# The same comparison of main's content alone, in the full run of a commit on main: pmdoc_main's ref
+# says whether this run is one, and any other run passes and judges nothing.
+with_tools_test(
+    name = "differential",
+    size = "medium",
+    args = _HEAD + [
+        "--no-base",
+        "--at-main",
+        "$${TEST_SRCDIR}/$(rlocationpath @pmdoc_main//:ref)",
     ],
+    data = _COMPARISON + ["@pmdoc_main//:ref"],
+    deadline = 60,
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = _TOOLS,
+)
+
+# gen/differential.sh on new texts alone, with an editor that reads each heading as level 1: a fault
+# that the base has too, a new one, and one of a run with no base.
+with_tools_test(
+    name = "differential_rules",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy/internal/dispatch/pmdoc",
+        "--",
+        "bun",
+        "test",
+        "gen/differential-rules.test.ts",
+    ],
+    data = _COMPARISON + [
+        "differential-rules.test.ts",
+        "package.json",
+        "tsconfig.json",
+    ],
+    deadline = 60,
+    env = {
+        "PMDOC_RULES_EDITOR": "$(rlocationpath :differential_head_editor)",
+        "PMDOC_RULES_TEST": "$(rlocationpath :differential_head)",
+    },
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = _TOOLS,
 )
 
 # The head's build: pmdoc's test binary from the declared sources of pmdoc's test and of every
@@ -128,6 +210,42 @@ pmdoc_differential_base(
     base = "@pmdoc_base//:base",
     proxy = "@pmdoc_comparison_proxy//:proxy",
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
+)
+
+# The head's editor as one file, with its block schema and its texts (editor-build.sh).
+bun_output(
+    name = "differential_head_editor",
+    srcs = [
+        "args.ts",
+        "differential.ts",
+        "editor-build.sh",
+        "engine.ts",
+        "lines.ts",
+        "package.json",
+        "tsconfig.json",
+        "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
+        "//packages/proof-editor:srcs",
+    ],
+    command = [
+        "bash",
+        "packages/envoy/internal/dispatch/pmdoc/gen/editor-build.sh",
+        ".",
+    ],
+)
+
+# The base's editor, built in the same way from the base's files and its own install, with the head's
+# program that reads the texts (differential.bzl).
+pmdoc_differential_base_editor(
+    name = "differential_base_editor",
+    editor = "@pmdoc_editor_base//:base",
+    install = "@pmdoc_comparison_install//:install",
+    pmdoc = "@pmdoc_base//:base",
+    reading = [
+        "args.ts",
+        "differential.ts",
+        "editor-build.sh",
+        "lines.ts",
+    ],
 )
 
 # This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
