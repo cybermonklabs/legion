@@ -233,6 +233,15 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
                 self.assertEqual(receipt["rerank_fallback"], True if field == "rerank_fallback" else "timed_out")
 
+    def test_v3_run_saves_each_reason_the_server_gives_for_a_degraded_answer_by_name(self):
+        self.write_set(self.a, version=3)
+        for reason in ("embedder_unavailable", "meaning_timeout", "meaning_partial", "indexes_building"):
+            with self.subTest(reason=reason):
+                self.server.answers = [(200, {"items": [{"id": "ACME-1", "kind": "issue"}], "degraded": reason})]
+                path = self.directory / f"{reason}.gz"
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", path)
+                self.assertEqual(read_saved_run(path).lines[0]["requests"][0]["degraded"], reason)
+
     def test_a_set_of_bare_queries_is_refused_before_any_search(self):
         bare = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
         write_rows(self.set_path, {"meta": {"version": 2}}, bare)
