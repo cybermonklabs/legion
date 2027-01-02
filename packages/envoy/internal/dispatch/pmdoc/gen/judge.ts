@@ -94,8 +94,10 @@ function same(a: DocumentNode, b: DocumentNode, source: string, spacing = true):
   return one === other;
 }
 
-const breaksAtEnd = ({ content = [] }: DocumentNode): number =>
-  content.length - 1 - content.findLastIndex(({ type }) => type !== "hardbreak");
+function breaksAtEnd({ content = [] }: DocumentNode): number {
+  const breaks = [...content].reverse().findIndex(({ type }) => type !== "hardbreak");
+  return breaks < 0 ? content.length : breaks;
+}
 
 function mayBeMissing(parent: DocumentNode, index: number): boolean {
   const { content = [], attrs } = parent;
