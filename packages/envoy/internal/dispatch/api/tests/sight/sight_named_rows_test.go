@@ -911,16 +911,23 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 	})
 
-	t.Run("a restricted member's token creates nothing", func(t *testing.T) {
+	t.Run("a restricted member's token creates in the projects it lists alone", func(t *testing.T) {
 		const title = "Filed by SEEN's restricted token"
-		for _, project := range []string{two.Key, apitest.SightSeen} {
-			created := send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
-			if code, _ := testserver.RefusalOf(t, created); created.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
-				t.Errorf("%s creates in %s: %d %s, want 403 %s", restricted, project, created.Code, created.Body.String(), apicode.RestrictedMember.Name())
+		create := func(project string) *httptest.ResponseRecorder {
+			return send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
+		}
+		missing := create("NOBODY")
+		for _, project := range []string{two.Key, open.Key} {
+			if refused := create(project); refused.Code != http.StatusNotFound || refused.Code != missing.Code || refused.Body.String() != missing.Body.String() {
+				t.Errorf("%s creates in %s, which it does not list: %d %s, want what a project nobody holds answers, %d %s",
+					restricted, project, refused.Code, refused.Body.String(), missing.Code, missing.Body.String())
 			}
 		}
-		if made := f.Lookup(`select count(*)::text from issues where title = $1`, title); made != "0" {
-			t.Errorf("%s's refused creates left %s issues titled %q, want none", restricted, made, title)
+		if own := create(apitest.SightSeen); own.Code != http.StatusCreated {
+			t.Errorf("%s creates in SEEN, the project it lists: %d %s, want it created", restricted, own.Code, own.Body.String())
+		}
+		if made := f.Lookup(`select string_agg(project_key, ' ') from issues where title = $1`, title); made != apitest.SightSeen {
+			t.Errorf("%s's creates left issues in %q, want one in SEEN", restricted, made)
 		}
 	})
 
