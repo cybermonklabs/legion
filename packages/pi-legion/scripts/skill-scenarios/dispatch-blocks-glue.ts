@@ -986,6 +986,28 @@ export const MARK_QUOTE_GLUE = {
   refusal: namedRefusal("mark-quote glue"),
 } as const satisfies Glue;
 
+export const REMOVAL_RULE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_removal_rule.go",
+  declarations: {
+    refuseUnquotedRemoval: declaredFunction("refuseUnquotedRemoval"),
+    applyJudgedBatch: declaredFunction("applyJudgedBatch"),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-docs-with-removal-rule.go",
+      declares: {
+        refuseUnquotedRemoval:
+          /^func refuseUnquotedRemoval\(\w+ \*pmdoc\.Node\) operationValidator\b/,
+        applyJudgedBatch:
+          /^func applyJudgedBatch\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+, \w+ operationValidator, \w+ stillWorking\) \(editBatch, error\)/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-docs-without-removal-rule.go", declares: {} },
+  },
+  refusal: namedRefusal("removal-rule glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -1002,6 +1024,7 @@ type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 type MarkQuoteGlue = SourceOf<typeof MARK_QUOTE_GLUE>;
+type RemovalRuleGlue = SourceOf<typeof REMOVAL_RULE_GLUE>;
 
 export function writtenAskGlue(
   module: string,
@@ -1131,6 +1154,14 @@ export function markQuoteGlue(
   return formSource(MARK_QUOTE_GLUE, module, commit, docs);
 }
 
+export function removalRuleGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): RemovalRuleGlue {
+  return formSource(REMOVAL_RULE_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   SPLIT_ROOT_GLUE,
@@ -1154,6 +1185,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
   MARK_QUOTE_GLUE,
+  REMOVAL_RULE_GLUE,
 ];
 
 export type ParserBuildForms = {
@@ -1180,6 +1212,7 @@ export type ParserBuildForms = {
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
   markQuoteGlue: MarkQuoteGlue;
+  removalRuleGlue: RemovalRuleGlue;
 };
 
 export type ParserBuildSelection = {
@@ -1236,6 +1269,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
       markQuoteGlue: markQuoteGlue(module, commit, code.docs),
+      removalRuleGlue: removalRuleGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -1302,6 +1336,7 @@ export function parserOverlay(
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
     placed(MARK_QUOTE_GLUE.placed, forms.markQuoteGlue),
+    placed(REMOVAL_RULE_GLUE.placed, forms.removalRuleGlue),
   ]);
   const templates = path.resolve(import.meta.dir, "../../../envoy");
   if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;

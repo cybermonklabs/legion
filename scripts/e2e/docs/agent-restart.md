@@ -5,7 +5,7 @@ It judges what the store refused, what happened to the pod or to the call and wh
 
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
 For `save-failure`, `FILE` asks for work that keeps the implementer busy for at least 15 minutes, and for `frozen-pod` at least 45 minutes with one command of 10 minutes at its start.
-For `hung-call` and `daemon-restart`, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, and the script takes it when `--spec-file` is missing.
+For `hung-call` and `daemon-restart`, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
 
 In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
 It does so for 30 seconds, and nobody may be told of that.
@@ -32,13 +32,19 @@ Only a notice that Envoy took counts, and one that the daemon sent again with th
 A call that only takes long must get its answer, and nobody may be told.
 
 The text of each run makes the agent begin the call.
-A tool call that never returns is a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
+A tool call that never returns is for Claude Code a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
+For Oh My Pi it is a `bash` command with `pty` and no time limit: its `read` refuses a named pipe, and without `pty` it moves a command to the background after 60 seconds.
+Oh My Pi answers its tool `task` at once, so its text starts the subagent in a cell of the tool `eval` that waits for it: that one call lasts as long as the subagent.
+Both programs write a result for a cancelled call too, each with a mark of its own, and the script does not take it for an answer.
 A call of the model that never returns, or that takes 3 minutes, is a fault that the staging side plants.
 It stands before the agent starts, and the script says UNKNOWN when no call of the model met it.
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
 
 The case `daemon-restart` has four runs, each with an issue of its own, in which a part of Legion ends while a command of the agent runs.
+Each command of Claude Code takes 4 minutes and has a time limit of its own, which the launcher reads.
+Each command of Oh My Pi takes 100 seconds, which is below the limit for a tool call.
+The fault begins while the first command runs.
 In `daemon-stops` the daemon is down, in `daemon-rollout` a new daemon takes its place, and in `daemon-cut` the pod reaches no daemon, each time for at least two minutes or until the new daemon is ready.
 The same agent process must work on in the same pod with the same launch, its command must go on without a pause of more than 10 seconds, and a message that was sent during the fault must reach it.
 In `daemon-stops` and `daemon-cut` the message must reach it before the fault ends.
@@ -46,11 +52,11 @@ In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
-`hung-call` and `daemon-restart` need `--program claude-code`, because only its conversation can be read.
+`hung-call` and `daemon-restart` need `--program omp` or `--program claude-code`, because only their conversations can be read.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops` and `daemon-rollout` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these two cases, one run a line, and `alone` in front of those three.
-When the script ends early, it starts the daemon again and ends the fault.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these two cases but `architect-hangs`, one run a line, and `alone` in front of those three.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For the other two cases, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
