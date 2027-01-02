@@ -114,6 +114,16 @@ kind_sandbox_install_kind "$work"
 kind_sandbox_create "issue-create-production-$$" "$work" "$work/storage"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
+if [ -n "${ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER:-}" ]; then
+  registry=${image%%/*}
+  [[ $registry =~ ^127\.0\.0\.1:[0-9]+$ && $ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER =~ ^[a-z0-9-]+$ ]] ||
+    fail 'the local worker registry must use a loopback address and a Docker container name'
+  registry_dir="/etc/containerd/certs.d/$registry"
+  kind_sandbox_deadline 60 docker network connect kind "$ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER"
+  kind_sandbox_deadline 60 docker exec "$kind_node" mkdir -p "$registry_dir"
+  printf '[host."http://%s:5000"]\n' "$ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER" |
+    kind_sandbox_deadline 60 docker exec -i "$kind_node" tee "$registry_dir/hosts.toml" >/dev/null
+fi
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 

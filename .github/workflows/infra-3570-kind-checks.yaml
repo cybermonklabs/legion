@@ -1,0 +1,246 @@
+name: Kind issue creation proof
+
+on:
+  push:
+    branches: [infra-3570/kind-issue-create]
+
+permissions:
+  contents: read
+cache-mode: read
+
+env:
+  CHECK_ID: v-issue-create-production-candidate
+
+jobs:
+  installed:
+    name: installed (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [treatment, close-reason]
+    env:
+      ARM: ${{ matrix.arm }}
+      REGISTRY: 127.0.0.1:5001
+      ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER: issue-create-proof-registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Record the checkout and prepare the worker source
+        id: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$RUNNER_TEMP/issue-proof/$ARM"
+          mkdir -p "$out"
+          printf 'ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR=%s\n' "$out" >> "$GITHUB_ENV"
+          printf 'head=%s\nrun=%s\nattempt=%s\narm=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" > "$out/input.txt"
+          mapfile -t maps < <(git ls-files "tests/census/*/$CHECK_ID.tsv")
+          test "${#maps[@]}" -eq 1
+          cp "${maps[0]}" "$out/cases.tsv"
+          patch="${maps[0]%/*}/faults/$CHECK_ID/2.patch"
+          if [[ $ARM == close-reason ]]; then
+            sha256sum -- "$patch" > "$out/fault.sha256"
+            git apply --check "$patch"
+            git apply "$patch"
+            test "$(git diff --name-only)" = packages/envoy-client/src/dispatch-commands/issues.ts
+          else
+            git diff --exit-code
+          fi
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test -n "$stamp"
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp=%s\n' "$stamp" "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
+      - name: Free disk space and install proof tools
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Start the runner-local registry
+        run: |
+          set -euo pipefail
+          docker run -d --name "$ISSUE_CREATE_LOCAL_REGISTRY_CONTAINER" --publish "$REGISTRY:5000" \
+            docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          curl --fail --silent --show-error --max-time 5 --retry 10 --retry-all-errors --retry-delay 1 "http://$REGISTRY/v2/"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: builder
+        with:
+          driver-opts: |
+            network=host
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."127.0.0.1:5001"]
+              http = true
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.REGISTRY }}/worker:${{ github.sha }}-${{ matrix.arm }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            dev.legion.omp-version=${{ steps.source.outputs.omp }}
+            dev.legion.proof-arm=${{ matrix.arm }}
+          build-args: |
+            LEGION_REVISION=${{ github.sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+      - name: Record the image and extract its kubectl
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          BUILDER: ${{ steps.builder.outputs.name }}
+        run: |
+          set -euo pipefail
+          [[ $IMAGE_DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="$REGISTRY/worker@$IMAGE_DIGEST"
+          docker buildx prune --builder "$BUILDER" --all --force
+          docker pull "$image"
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$image" /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+          printf 'LEGION_E2E_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+          printf 'image=%s\n' "$image" >> "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR/input.txt"
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+      - name: Run the installed candidate and pre-scope control
+        id: run
+        run: |
+          set -euo pipefail
+          out=$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR
+          status=0
+          bash scripts/e2e/issue-create-production-kind.sh 2>&1 | tee "$out/installed.log" || status=$?
+          printf 'status=%s\n' "$status" >> "$GITHUB_OUTPUT"
+      - name: Verify the subtests and the expected close-reason outcome
+        env:
+          PROOF_STATUS: ${{ steps.run.outputs.status }}
+        run: |
+          set -euo pipefail
+          out=$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR
+          proof="$out/proof.log"
+          grep -q '^ISSUE-CREATE control architect-create-refused FAIL: ' "$proof"
+          if [[ $ARM == treatment ]]; then
+            test "$PROOF_STATUS" = 0
+            grep -Eq '^    --- PASS: TestIssueCreateProductionKind/candidate \(' "$proof"
+            grep -Eq '^    --- PASS: TestIssueCreateProductionKind/control \(' "$proof"
+            grep -q '^ISSUE-CREATE control close-reason PASS: ' "$proof"
+          else
+            test "$PROOF_STATUS" = 1
+            grep -Eq '^    --- FAIL: TestIssueCreateProductionKind/control \(' "$proof"
+            grep -F 'holds no stored reason for its close' "$proof"
+          fi
+          printf '%s PASS\n' "$ARM" > "$out/verdict.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: issue-create-part-${{ github.run_attempt }}-${{ matrix.arm }}
+          path: ${{ runner.temp }}/issue-proof
+          if-no-files-found: error
+          retention-days: 14
+
+  bazel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Run the mapped API cases and scope-removal patch
+        env:
+          CHECK_PROOFS_BAZEL_STARTUP: --output_base=${{ runner.temp }}/bazel-proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$RUNNER_TEMP/issue-proof/bazel"
+          proof="$RUNNER_TEMP/mapped-proof"
+          driver=29c7331a4eb0046dea8fa19f9c930d5ec916c20e
+          mkdir -p "$out" "$proof"
+          if ! git cat-file -e "$driver^{commit}"; then
+            git fetch --no-tags --filter=blob:none origin "$driver"
+          fi
+          git archive "$driver" scripts/check-proofs/check_proofs.py | tar -x -C "$proof"
+          mapfile -t maps < <(git ls-files "tests/census/*/$CHECK_ID.tsv")
+          test "${#maps[@]}" -eq 1
+          awk -F '\t' 'NR == 1 || $2 == "bazel"' "${maps[0]}" > "$proof/$CHECK_ID.tsv"
+          cp "$proof/$CHECK_ID.tsv" "$out/cases.tsv"
+          sha256sum -- "${maps[0]%/*}/faults/$CHECK_ID/1.patch" > "$out/fault.sha256"
+          CHECK_PROOFS_DRIVER_HEAD="$driver" CHECK_PROOFS_MAP_HEAD="$GITHUB_SHA" \
+            python3 "$proof/scripts/check-proofs/check_proofs.py" run "$CHECK_ID" \
+              --map "$proof" --patch-root "$GITHUB_WORKSPACE" --out "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: issue-create-part-${{ github.run_attempt }}-bazel
+          path: ${{ runner.temp }}/issue-proof
+          if-no-files-found: error
+          retention-days: 14
+
+  proof:
+    name: infra-3570/v-issue-create-production-candidate
+    needs: [installed, bazel]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: issue-create-part-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/issue-proof
+          merge-multiple: true
+      - name: Verify all legs belong to this hosted attempt
+        env:
+          INSTALLED_RESULT: ${{ needs.installed.result }}
+          BAZEL_RESULT: ${{ needs.bazel.result }}
+        run: |
+          set -euo pipefail
+          test "$INSTALLED_RESULT" = success
+          test "$BAZEL_RESULT" = success
+          cd "$RUNNER_TEMP/issue-proof"
+          for arm in treatment close-reason; do
+            grep -Fx "head=$GITHUB_SHA" "$arm/input.txt"
+            grep -Fx "run=$GITHUB_RUN_ID" "$arm/input.txt"
+            grep -Fx "attempt=$GITHUB_RUN_ATTEMPT" "$arm/input.txt"
+            grep -Fx "$arm PASS" "$arm/verdict.txt"
+          done
+          test -s close-reason/fault.sha256
+          test -s bazel/fault.sha256
+          jq -e --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '.outcome == "passed" and .head == $sha and .run_id == $run and .attempt == $attempt' \
+            "bazel/$CHECK_ID.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: v-issue-create-production-candidate
+          path: ${{ runner.temp }}/issue-proof
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
