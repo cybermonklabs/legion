@@ -10608,6 +10608,7 @@ reuse_copy_run() {
   github_fake_start
   [ "$CMD" != shape ] || shape_targets_check # after the pull request heads that github_fake_start writes, which the mix reads
   start_copy
+  SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // ""' "$file") || die "start --reuse-copy: $file does not say what its copy was made from"
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"

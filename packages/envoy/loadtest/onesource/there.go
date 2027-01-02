@@ -524,11 +524,27 @@ func (t *There) clear(ctx context.Context) error {
 }
 
 func (t *There) pods(ctx context.Context, which string) ([]string, error) {
-	raw, err := t.got(ctx, "get", "pods", "-l", runLabel+"="+t.run+","+which, "--field-selector=status.phase=Running", "-o", "jsonpath={range .items[?(!@.metadata.deletionTimestamp)]}{.metadata.name}{\"\\n\"}{end}")
+	raw, err := t.got(ctx, "get", "pods", "-l", runLabel+"="+t.run+","+which, "--field-selector=status.phase=Running", "-o", "json")
+	var found struct {
+		Items []struct {
+			Metadata struct {
+				Name    string     `json:"name"`
+				Deleted *time.Time `json:"deletionTimestamp"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &found)
+	}
 	if err != nil {
 		return nil, Fail("the pods of the run", err)
 	}
-	names := strings.Fields(string(raw))
+	var names []string
+	for _, one := range found.Items {
+		if one.Metadata.Deleted == nil {
+			names = append(names, one.Metadata.Name)
+		}
+	}
 	if len(names) == 0 {
 		return nil, Refuse("no such pod of the run is running")
 	}

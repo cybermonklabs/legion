@@ -40,10 +40,13 @@ up() { [ -e "$F/up" ]; }
 case $1 in
 get)
   if [ "$2" = pods ]; then
+    [ "$5 $6 $7" = "--field-selector=status.phase=Running -o json" ] || { echo "error: a-planted-word" >&2; exit 1; }
+    there=
     case $4 in
-    dispatch-loadtest/run=a-run,dispatch-loadtest/role=runner) echo runner-0 ;;
-    dispatch-loadtest/run=a-run,dispatch-loadtest/deployment=*) ! up || echo "${4##*=}-0" ;;
+    dispatch-loadtest/run=a-run,dispatch-loadtest/role=runner) there=runner-0 ;;
+    dispatch-loadtest/run=a-run,dispatch-loadtest/deployment=*) ! up || there=${4##*=}-0 ;;
     esac
+    jq -n --arg there "$there" '{items: ([{metadata: {name: "a-pod-that-goes", deletionTimestamp: "2027-01-14T07:00:00Z"}}] + [select($there != "") | {metadata: {name: $there}}])}'
   elif grep -qxs Forbidden "$F/$2/$3"; then echo "Error from server (Forbidden): a-planted-word" >&2; exit 1
   elif [ -e "$F/$2/$3" ]; then cat "$F/$2/$3"
   else echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; fi ;;

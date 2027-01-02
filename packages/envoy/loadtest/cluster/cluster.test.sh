@@ -8762,10 +8762,12 @@ run_cluster down --namespace "$ns"
 pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a complete copy on the run's database, and only then starts the listener, reads ENVOY_NOTIFICATIONS and scales Dispatch up; once Dispatch serves it runs loadgen seed-finish and waits for it before it says the copy is ready; it runs no loadgen copy that writes copy.json"
 
 reuse_up "$tmp/root-reuse-image"
-jq '.image_migrated = true | .ready_at = "2026-12-01T06:00:00Z"' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
+jq '.image_migrated = true | .ready_at = "2026-12-01T06:00:00Z" | .source = {kind: "seed"}' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
 ((RC == 0)) && grep -qF -- ' -image-migrated -timeout ' "$fake/runner-starts" ||
   fail "a reused image-migrated copy lost its schema-aware seed finish: $(cat "$tmp/out")"
+grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts" | grep -qF -- ' -unindexed-documents 4 ' ||
+  fail "start --reuse-copy on a seed's copy waits for the four documents that no server indexes: $(grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts")"
 jq -e '.copy_image_migrated == true' "$run_dir/state.json" >/dev/null ||
   fail "start did not keep the reused copy's image-migrated mode"
 grep -qE -- '-check-complete .* -upkeep-counted -private-projects ' "$fake/reuse-checks" ||
