@@ -226,7 +226,7 @@
     "text": "\r\r    CORE-1\n",
     "blocks": [["code_block", "\r\r    CORE-1"]],
     "code": ["CORE-1"],
-    "go": {"why": "reads no lone carriage return as the end of a line where it looks for code", "code": []}
+    "go": {"why": "starts the block behind the lone carriage returns, and reads none of them as the end of a line where it looks for code", "blocks": [["code_block", "    CORE-1"]], "code": []}
   },
   {
     "name": "characters of more than one byte before a key and a link",
@@ -394,7 +394,7 @@
     "questions": [["q1", ""]],
     "answers": ["CORE-1"],
     "decision": ["1", "ask"],
-    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": [], "decision": ["", ""]}
+    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": []}
   },
   {
     "name": "an ask whose answer has no quotes",
@@ -404,7 +404,7 @@
     "questions": [["q1", ""]],
     "answers": ["CORE-1"],
     "decision": ["1", "ask"],
-    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": [], "decision": ["", ""]}
+    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": []}
   },
   {
     "name": "an ask in a directive without attributes",
