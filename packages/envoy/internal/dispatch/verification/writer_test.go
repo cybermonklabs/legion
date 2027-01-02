@@ -867,6 +867,29 @@ func TestClosingTheBasePullRequestAtAHeadRedecidesTheForksThere(t *testing.T) {
 	}
 }
 
+func TestClosingTheOnlyOwnerRedecidesTheUnownedForkAtItsHead(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, "")
+	r.claim(1, true)
+	r.claim(2, false)
+	r.reader.pass(issue1, 1, head1)
+	r.round()
+	r.wantConclusion(head1, "success", "only the owned base pull request decided")
+	if got := r.decisionRevision(2, head1); got != 0 {
+		t.Fatalf("the excluded fork had a decision at revision %d", got)
+	}
+
+	r.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#2 has no issue") {
+		t.Fatalf("after the base pull request closed, the run was %q with summary %q, want failure naming the unowned fork",
+			run.Conclusion, run.Summary)
+	}
+}
+
 // TestAPullRequestMovingOffAHeadRedecidesTheForksLeftThere holds a pull request of the repository
 // and two forks at one head, so the run is #1's success, and then pushes #1 to another head. The
 // forks left at the first head now decide, and #3 fails there. Only the mark of the head #1 left
