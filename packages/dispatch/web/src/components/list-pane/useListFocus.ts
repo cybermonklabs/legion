@@ -1,5 +1,3 @@
-import type { AskRead } from "@legion/contracts";
-import type { QueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type RefObject,
@@ -9,9 +7,6 @@ import {
   useRef,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery } from "../../api/queries";
-import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import {
   focusEmptyList,
   landWhereRowStood,
@@ -25,6 +20,7 @@ import {
   roveIndex,
 } from "../../features/shell/roving";
 import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
+import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -49,15 +45,10 @@ export interface PhoneBarFocus {
   matchingControl: string | undefined;
 }
 
-/** Whether the focus is in the reading column `pane`, or in a dialog a control in it opened
- *  (`controlBehind`). */
-export function focusWithin(pane: Element | null): boolean {
-  return pane?.contains(controlBehind(pane, document.activeElement)) === true;
-}
-
 export function useListFocus<Row extends ListRow>({
   bulkBarRef,
   byId,
+  openItem,
   columns,
   composing,
   dismissedRowIndex,
@@ -69,13 +60,12 @@ export function useListFocus<Row extends ListRow>({
   listScroller,
   mode,
   ownSend,
-  paneAt,
   paneRef,
   paneScroller,
   paneSelection,
   phoneBarFocus,
   presented,
-  queryClient,
+  openItemClosed,
   readerTook,
   regionRef,
   rows,
@@ -84,10 +74,11 @@ export function useListFocus<Row extends ListRow>({
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   byId: ReadonlyMap<string, Row>;
+  openItem: () => Row | undefined;
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
-  dismissedWindow: RefObject<DismissedWindowHandle | null>;
+  dismissedWindow: RefObject<RowWindow | null>;
   done: boolean;
   idOf: (row: Row) => string;
   keysOnShownRow: boolean;
@@ -95,14 +86,12 @@ export function useListFocus<Row extends ListRow>({
   listScroller: RefObject<HTMLElement | null>;
   mode: InboxMode;
   ownSend: { tookRow: (id: string) => boolean };
-  /** Told the column wrapper as React attaches it and lets it go (`PaneHands`). */
-  paneAt: (pane: HTMLElement | null) => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: PaneSelection<Row>;
   phoneBarFocus: RefObject<PhoneBarFocus | null>;
-  presented: () => readonly PlacedRow<Row>[];
-  queryClient: QueryClient;
+  presented: RefObject<readonly PlacedRow<Row>[]>;
+  openItemClosed: (id: string) => boolean;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
   rows: () => HTMLElement[];
@@ -119,7 +108,7 @@ export function useListFocus<Row extends ListRow>({
     }
     const handle = dismissedWindow.current;
     if (handle === null) return;
-    const placed = presented();
+    const placed = presented.current;
     const currentId = handle.focusTarget() ?? current?.dataset.inboxRow ?? handle.windowedOrigin();
     const at = currentId === undefined ? -1 : dismissedRowIndex(currentId);
     const next = roveIndex(placed.length, at, delta);
@@ -129,7 +118,10 @@ export function useListFocus<Row extends ListRow>({
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
-  const focusInPane = () => focusWithin(paneRef.current);
+  const focusInPane = () => {
+    const pane = paneRef.current;
+    return pane?.contains(controlBehind(pane, document.activeElement)) === true;
+  };
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
@@ -256,21 +248,17 @@ export function useListFocus<Row extends ListRow>({
    *  calls a ref callback with null whenever the callback's identity changes, so this one is
    *  stable - an arrow written into the JSX would be a new callback every render, called with
    *  null each time, and would drop a record the reader is still owed. */
-  const holdPane = useCallback(
-    (node: HTMLDivElement | null) => {
-      paneRef.current = node;
-      paneAt(node);
-      // The column has gone, taking the question the record was made on off the screen and the
-      // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
-      // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
-      // covers the commit a snooze or a withdrawal of the selected question leaves with nothing
-      // shown, before the next question is handed the selection - it is first there, ahead of
-      // the layout effect above - and the only one that covers the Inbox falling below the
-      // column's width, where the selection stands and the column goes.
-      if (node === null) paneReturn.current = null;
-    },
-    [paneAt, paneRef]
-  );
+  const holdPane = useCallback((node: HTMLDivElement | null) => {
+    paneRef.current = node;
+    // The column has gone, taking the question the record was made on off the screen and the
+    // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
+    // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
+    // covers the commit a snooze or a withdrawal of the selected question leaves with nothing
+    // shown, before the next question is handed the selection - it is first there, ahead of the
+    // layout effect above - and the only one that covers the Inbox falling below the column's
+    // width, where the selection stands and the column goes.
+    if (node === null) paneReturn.current = null;
+  }, []);
   // Fact (b), stated as itself: wherever the focus lands, the record stands only while that
   // place is inside the column. A focus the column itself takes - the head's Snooze under `h`,
   // a link in the drawn document, the scroller `l` focuses as it writes the record - lands
@@ -292,9 +280,9 @@ export function useListFocus<Row extends ListRow>({
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
   // record-shaped subscription on, and making one would mean rendering the Inbox twice per `l`.
-  // The handler reads refs alone and nothing of this render, so it never goes stale, and the
-  // refs it depends on are the page's ref objects, the same ones on every render: it binds once
-  // on mount, unbinds on unmount, and no render in between churns it.
+  // The handler reads refs alone and nothing of this render, so it never goes stale and the
+  // effect has nothing to depend on: it binds once on mount, unbinds on unmount, and no render
+  // in between churns it.
   useEffect(() => {
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
@@ -334,7 +322,7 @@ export function useListFocus<Row extends ListRow>({
     };
     document.addEventListener("focusin", followFocus);
     return () => document.removeEventListener("focusin", followFocus);
-  }, [bulkBarRef, listScroller, paneRef, phoneBarFocus, regionRef]);
+  }, [bulkBarRef]);
   /** The drop a focus that lands nowhere makes, which is the half of fact (b) no `focusin`
    *  reports: React's `onBlur` bubbles from the column's descendants, so a reader whose control
    *  blurs itself, or who clicks the page outside its focusable `main`, has left the column with
@@ -375,8 +363,7 @@ export function useListFocus<Row extends ListRow>({
   const shownQuestionClosed = (): boolean => {
     const id = paneSelection.paneId;
     if (id === undefined || byId.get(id)?.kind !== "ask") return false;
-    const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
-    return state !== undefined && state !== "open";
+    return openItemClosed(id);
   };
   /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
    *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it
@@ -463,7 +450,8 @@ export function useListFocus<Row extends ListRow>({
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): Row | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    return id === undefined ? undefined : byId.get(id);
+    if (id === undefined) return undefined;
+    return byId.get(id) ?? (keysOnShownRow ? openItem() : undefined);
   };
   /** Where the Inbox's keys act: the reading column while it is on - the Snooze in its card's
    *  head band, and Open page and Copy reference in that head's More, and the answer form of whatever it is showing - else the row holding
@@ -521,7 +509,7 @@ export function useListFocus<Row extends ListRow>({
   const lostFocusStop = (): HTMLElement | null | undefined => {
     const stop = paneScroller();
     const lost = focusLost();
-    if (stop === null && lost && mode === "columns" && presented().length > 0) {
+    if (stop === null && lost && mode === "columns" && presented.current.length > 0) {
       return undefined;
     }
     return lost ? stop : null;

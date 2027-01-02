@@ -4,7 +4,6 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
@@ -55,6 +54,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { useDrawnThroughOwnAnswer } from "./own-send-forms";
 import { ownerReadKeys } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
@@ -108,31 +108,7 @@ export function useRequestDocuments(
     }
     return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
-  return useDrawnThroughOwnAnswer(ask.id, drawn, sameDocuments);
-}
-
-function sameDocument(drawn: RequestDocument, next: RequestDocument): boolean {
-  return (
-    drawn.state === next.state &&
-    drawn.artifact === next.artifact &&
-    drawn.document.artifact_id === next.document.artifact_id &&
-    drawn.document.name === next.document.name &&
-    drawn.document.requested_version === next.document.requested_version &&
-    drawn.document.version === next.document.version
-  );
-}
-
-function sameDocuments(
-  drawn: readonly RequestDocument[],
-  next: readonly RequestDocument[]
-): boolean {
-  return (
-    drawn.length === next.length &&
-    drawn.every((document, at) => {
-      const other = next[at];
-      return other !== undefined && sameDocument(document, other);
-    })
-  );
+  return useDrawnThroughOwnAnswer(ask.id, drawn);
 }
 
 export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {

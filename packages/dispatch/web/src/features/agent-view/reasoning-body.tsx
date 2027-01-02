@@ -152,8 +152,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
     };
   }, [readerIn, takeDrawn]);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
-  const waitsForTheScroll =
-    near && drawnHeld && !readerIn && !running && theReaderIsScrolling();
+  const waitsForTheScroll = near && drawnHeld && !readerIn && !running && theReaderIsScrolling();
   useEffect(() => {
     if (!waitsForTheScroll) return;
     const stop = watchTheReadersScroll(scrollEnded);

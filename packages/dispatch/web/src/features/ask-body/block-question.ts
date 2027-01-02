@@ -1,6 +1,10 @@
+import type { Ask, AskOption, TextRewrite, TextWording } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
+  Component,
   createContext,
+  createElement,
+  type ReactNode,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -9,8 +13,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-
-import type { Ask, AskOption, TextRewrite, TextWording } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { DocumentWitness } from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";
@@ -232,6 +234,20 @@ interface ResizeProgress {
   step: number;
 }
 
+interface ReturnedHeights {
+  readonly question: number;
+  readonly marginBottom: string;
+  readonly options: number | undefined;
+}
+
+interface SettledRead {
+  readonly askId: string;
+  readonly asked: Ask["options"];
+  readonly at: string | undefined;
+  readonly options: TextWording;
+  readonly slot: HTMLElement;
+}
+
 interface SavedQuestion {
   readonly askId: string;
   readonly slot: HTMLElement;
@@ -311,6 +327,31 @@ function settleReturnedHeight(
   };
 }
 
+function optionFieldset(root: Element | null): HTMLElement | null {
+  return root?.querySelector<HTMLElement>("fieldset:has([data-ask-option])") ?? null;
+}
+
+interface HandBackScrollProps {
+  readonly drawn: boolean;
+  readonly frame: HTMLElement | null;
+  readonly instant: boolean;
+  readonly scroll: QuestionScroll;
+}
+
+class HandBackScroll extends Component<HandBackScrollProps> {
+  getSnapshotBeforeUpdate({ drawn }: Readonly<HandBackScrollProps>): null {
+    const { frame, instant, scroll } = this.props;
+    if (drawn && !this.props.drawn && instant && frame !== null) scroll.capture(frame);
+    return null;
+  }
+
+  componentDidUpdate(): void {}
+
+  render(): ReactNode {
+    return null;
+  }
+}
+
 export function useBlockQuestionPlacement({
   ask,
   draft,
@@ -330,6 +371,7 @@ export function useBlockQuestionPlacement({
   readonly showSaved: boolean;
   readonly onSavedRendered: () => void;
   readonly ref: (box: HTMLElement | null) => void;
+  readonly handBackScroll: ReactNode;
 } {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const [held, setHeld] = useState<HeldRun>();
@@ -337,6 +379,7 @@ export function useBlockQuestionPlacement({
     askId: string;
     slot: HTMLElement;
     at: string | undefined;
+    instant: boolean;
   }>();
   const [prepared, setPrepared] = useState<{ question: SavedQuestion; instant: boolean }>();
   const [scroll] = useState(() => new QuestionScroll());
@@ -344,20 +387,10 @@ export function useBlockQuestionPlacement({
     if (slot === null) return;
     return () => scroll.release();
   }, [scroll, slot]);
-  const lastRead = useRef<
-    | {
-        askId: string;
-        slot: HTMLElement;
-        at: string | undefined;
-        options: TextWording;
-      }
-    | undefined
-  >(undefined);
+  const [lastRead, setLastRead] = useState<SettledRead>();
   const questionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
   const optionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
-  const returnedHeights = useRef<
-    { question: number; marginBottom: string; options: number | undefined } | undefined
-  >(undefined);
+  const returnedHeights = useRef<ReturnedHeights | undefined>(undefined);
   const own = held?.askId === ask.id && held.slot === slot ? held : undefined;
   const at = rewrite?.at ?? ask.edited_at ?? undefined;
   const handedBack = released?.askId === ask.id && released.slot === slot && released.at === at;
@@ -368,10 +401,7 @@ export function useBlockQuestionPlacement({
         : draft
       : undefined;
   const receipt = !growing && rewrite?.state === "rewritten" ? rewrite.block_receipt : undefined;
-  const previous =
-    lastRead.current?.askId === ask.id && lastRead.current.slot === slot
-      ? lastRead.current
-      : undefined;
+  const previous = lastRead?.askId === ask.id && lastRead.slot === slot ? lastRead : undefined;
   const newRead =
     previous !== undefined &&
     at !== undefined &&
@@ -418,11 +448,9 @@ export function useBlockQuestionPlacement({
     scroll.capture(frame);
     setPrepared({ question: pendingQuestion, instant: false });
   }, [frame, pendingQuestion, preparedForReceipt, scroll]);
-  useLayoutEffect(() => {
-    if (paintSaved && prepared !== undefined && !prepared.instant) {
-      setPrepared({ question: prepared.question, instant: true });
-    }
-  }, [paintSaved, prepared]);
+  if (paintSaved && prepared !== undefined && !prepared.instant) {
+    setPrepared({ question: prepared.question, instant: true });
+  }
   const savedQuestion = ready && !preparedForReceipt ? undefined : pendingQuestion;
   const holding =
     slot !== null &&
@@ -430,15 +458,15 @@ export function useBlockQuestionPlacement({
       (growing
         ? (received !== undefined && received !== null) || box !== null
         : !handedBack && (box !== null || showSaved || (newRead && !ready && !staging))));
-  const lastDrawing = useRef<
-    { askId: string; slot: HTMLElement; wording: string | null } | undefined
-  >(undefined);
+  const [lastDrawing, setLastDrawing] = useState<{
+    askId: string;
+    slot: HTMLElement;
+    wording: string | null;
+  }>();
   const editorReadyBeforePaint =
     returning && ready && pendingQuestion !== undefined && !preparedForReceipt;
   const previousDrawing =
-    lastDrawing.current?.askId === ask.id && lastDrawing.current.slot === slot
-      ? lastDrawing.current.wording
-      : undefined;
+    lastDrawing?.askId === ask.id && lastDrawing.slot === slot ? lastDrawing.wording : undefined;
   const draftStillShown = growing ? received : staging && ownReceipt ? own?.draft : undefined;
   const fallback = useEditorWording(
     holding && draftStillShown === undefined && (growing || staging) ? editor?.document : undefined,
@@ -461,69 +489,82 @@ export function useBlockQuestionPlacement({
               : ask.question));
   const wording = drawingWording === null ? "" : drawingWording;
 
-  useLayoutEffect(() => {
-    lastDrawing.current =
-      slot === null || drawingWording === undefined
-        ? undefined
-        : { askId: ask.id, slot, wording: drawingWording };
-  }, [ask.id, drawingWording, slot]);
+  if (slot === null || drawingWording === undefined) {
+    if (lastDrawing !== undefined) setLastDrawing(undefined);
+  } else if (
+    lastDrawing?.askId !== ask.id ||
+    lastDrawing.slot !== slot ||
+    lastDrawing.wording !== drawingWording
+  ) {
+    setLastDrawing({ askId: ask.id, slot, wording: drawingWording });
+  }
 
-  useLayoutEffect(() => {
-    if (slot === null) {
-      lastRead.current = undefined;
-    } else if (!growing && !holding && !staging) {
-      lastRead.current = {
+  if (slot === null) {
+    if (lastRead !== undefined) setLastRead(undefined);
+  } else if (
+    !growing &&
+    !holding &&
+    !staging &&
+    (previous === undefined ||
+      previous.at !== at ||
+      previous.asked !== ask.options ||
+      previous.options.body !== ask.question)
+  ) {
+    setLastRead({
+      askId: ask.id,
+      asked: ask.options,
+      at,
+      options: { body: ask.question, options: ask.options ?? [] },
+      slot,
+    });
+  }
+
+  if (slot === null) {
+    if (held !== undefined) setHeld(undefined);
+    if (prepared !== undefined) setPrepared(undefined);
+    if (released !== undefined) setReleased(undefined);
+  } else if (growing) {
+    if (released !== undefined) setReleased(undefined);
+    if (prepared !== undefined) setPrepared(undefined);
+    const prior =
+      held?.askId === ask.id && held.slot === slot && held.at === runAt ? held : undefined;
+    if (runAt === undefined) {
+      if (held !== undefined) setHeld(undefined);
+    } else if (prior === undefined || (draft !== undefined && prior.draft !== draft)) {
+      setHeld({
         askId: ask.id,
         slot,
-        at,
-        options: { body: ask.question, options: ask.options ?? [] },
-      };
-    }
-  }, [ask.id, ask.options, ask.question, at, growing, holding, staging, slot]);
-
-  useLayoutEffect(() => {
-    if (slot === null) {
-      setHeld(undefined);
-      setPrepared(undefined);
-      setReleased(undefined);
-    } else if (growing) {
-      setReleased(undefined);
-      setPrepared(undefined);
-      setHeld((last) => {
-        if (runAt === undefined) return undefined;
-        const prior =
-          last?.askId === ask.id && last.slot === slot && last.at === runAt ? last : undefined;
-        if (prior !== undefined && (draft === undefined || prior.draft === draft)) return prior;
-        return {
-          askId: ask.id,
-          slot,
-          at: runAt,
-          draft,
-          options: prior?.options ??
-            previous?.options ?? { body: ask.question, options: ask.options ?? [] },
-        };
+        at: runAt,
+        draft,
+        options: prior?.options ??
+          previous?.options ?? { body: ask.question, options: ask.options ?? [] },
       });
-    } else if (original !== undefined) {
-      setReleased(undefined);
-    } else if (!holding && !staging) {
-      setHeld(undefined);
-      setPrepared(undefined);
     }
-  }, [
-    ask.id,
-    ask.options,
-    ask.question,
-    draft,
-    growing,
-    holding,
-    original,
-    previous?.options,
-    runAt,
-    slot,
-    staging,
-  ]);
+  } else if (original !== undefined) {
+    if (released !== undefined) setReleased(undefined);
+  } else if (!holding && !staging) {
+    if (held !== undefined) setHeld(undefined);
+    if (prepared !== undefined) setPrepared(undefined);
+  }
 
-  const options = root?.querySelector<HTMLElement>("fieldset:has([data-ask-option])") ?? null;
+  const handingBack = returning && ready;
+  const returningSaved = handingBack && rewrite?.state === "rewritten";
+  const returningRefused = handingBack && rewrite?.state === "failed";
+  const instantResize = reducedMotion || paintSaved;
+  if (
+    instantResize &&
+    handingBack &&
+    !handedBack &&
+    box !== null &&
+    frame !== null &&
+    slot !== null
+  ) {
+    if (held !== undefined) setHeld(undefined);
+    setReleased({ askId: ask.id, slot, at, instant: true });
+  }
+  const handedBackInstantly = handedBack && released?.instant === true;
+
+  const options = optionFieldset(root);
   const optionBox = options?.parentElement ?? null;
   const hasBox = box !== null;
   useLayoutEffect(() => {
@@ -545,22 +586,22 @@ export function useBlockQuestionPlacement({
 
   const locksOptions = (holding || staging) && !paintSaved;
   useLayoutEffect(() => {
-    if (!locksOptions || optionBox === null) return undefined;
+    const locked = locksOptions ? (optionFieldset(root)?.parentElement ?? null) : null;
+    if (locked === null) return undefined;
     optionProgress.current.step = 0;
-    optionBox.style.height = `${optionBox.getBoundingClientRect().height}px`;
-    optionBox.style.overflow = "clip";
+    locked.style.height = `${locked.getBoundingClientRect().height}px`;
+    locked.style.overflow = "clip";
     return () => {
-      optionBox.style.removeProperty("height");
-      optionBox.style.removeProperty("overflow");
+      locked.style.removeProperty("height");
+      locked.style.removeProperty("overflow");
     };
-  }, [locksOptions, optionBox]);
+  }, [locksOptions, root]);
 
-  const redrawn = original !== undefined || (received !== undefined && received !== null);
   useLayoutEffect(() => {
-    if (!handedBack || hasBox || redrawn || frame === null) return undefined;
+    if (!handedBack || hasBox || locksOptions || frame === null) return undefined;
     const heights = returnedHeights.current;
     returnedHeights.current = undefined;
-    if (reducedMotion || heights === undefined) return undefined;
+    if (reducedMotion || handedBackInstantly || heights === undefined) return undefined;
     const editorBox = frame.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
     const stopQuestion =
       editorBox === null
@@ -583,30 +624,31 @@ export function useBlockQuestionPlacement({
       stopQuestion?.();
       stopOptions?.();
     };
-  }, [frame, handedBack, hasBox, optionBox, options, redrawn, reducedMotion]);
+  }, [
+    frame,
+    handedBack,
+    handedBackInstantly,
+    hasBox,
+    locksOptions,
+    optionBox,
+    options,
+    reducedMotion,
+  ]);
 
   useLayoutEffect(() => {
     if (showSaved || (handedBack && !hasBox)) scroll.restore();
   }, [handedBack, hasBox, scroll, showSaved]);
 
-  const handingBack = returning && ready;
-  const returningSaved = handingBack && rewrite?.state === "rewritten";
-  const returningRefused = handingBack && rewrite?.state === "failed";
-  const instantResize = reducedMotion || paintSaved;
   useLayoutEffect(() => {
     if (box === null || frame === null || slot === null || !box.isConnected) return undefined;
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
-    const release = (heights?: typeof returnedHeights.current) => {
+    const release = (heights?: ReturnedHeights) => {
       returnedHeights.current = heights;
       setHeld(undefined);
-      setReleased({ askId: ask.id, slot, at });
+      setReleased({ askId: ask.id, slot, at, instant: false });
     };
-    if (handingBack && instantResize) {
-      scroll.capture(frame);
-      release();
-      return undefined;
-    }
+    if (handingBack && instantResize) return undefined;
     if (returningSaved) {
       let pending = requestAnimationFrame(() => {
         pending = requestAnimationFrame(() => {
@@ -710,7 +752,6 @@ export function useBlockQuestionPlacement({
     returning,
     returningRefused,
     returningSaved,
-    scroll,
     slot,
     staging,
   ]);
@@ -718,6 +759,12 @@ export function useBlockQuestionPlacement({
   const holdOptions = growing || staging || (holding && !showSaved && (!ready || reducedMotion));
   return {
     ref: setBox,
+    handBackScroll: createElement(HandBackScroll, {
+      drawn: slot !== null && (drawingWording !== undefined || showSaved),
+      frame,
+      instant: handedBackInstantly,
+      scroll,
+    }),
     wording,
     savedQuestion,
     showSaved,

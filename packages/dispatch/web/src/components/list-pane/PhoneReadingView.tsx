@@ -1,6 +1,13 @@
 import type { OpenAskOwner } from "@legion/contracts";
 import { IconButton } from "@legion/design/ui";
-import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { putTheBoxAt } from "../../features/doc/readers-place";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/inbox/AskOwnerLink";
@@ -98,11 +105,9 @@ export function PhoneReadingView({
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
-  const [stripWas, setStripWas] = useState({ selectionShown, strip });
-  if (stripWas.selectionShown !== selectionShown || stripWas.strip !== strip) {
-    setStripWas({ selectionShown, strip });
+  useLayoutEffect(() => {
     if (!strip || selectionShown) setStripHiddenFor(undefined);
-  }
+  }, [selectionShown, strip]);
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
@@ -133,26 +138,30 @@ export function PhoneReadingView({
       element.removeEventListener("focusin", onFocus);
     };
   }, [id, selectionShown, strip]);
-  const stepTo = (go: (event: Event) => void, event: { nativeEvent: Event }) => {
-    const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-    if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
-    go(event.nativeEvent);
-  };
-  const { next, previous } = steps;
+  const step = (go: ((event: Event) => void) | undefined) =>
+    go === undefined
+      ? undefined
+      : (event: { nativeEvent: Event }) => {
+          const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+          if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
+          go(event.nativeEvent);
+        };
+  const previous = step(steps.previous);
+  const next = step(steps.next);
   const itemControls = (
     <>
       <IconButton
         data-inbox-previous=""
         icon="chevron-left"
         label="Previous item"
-        onClick={previous === undefined ? undefined : (event) => stepTo(previous, event)}
+        onClick={previous}
         refused={previous === undefined ? "No item comes before this one." : undefined}
       />
       <IconButton
         data-inbox-next=""
         icon="chevron-right"
         label="Next item"
-        onClick={next === undefined ? undefined : (event) => stepTo(next, event)}
+        onClick={next}
         refused={next === undefined ? "No item comes after this one." : undefined}
       />
     </>

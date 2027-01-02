@@ -1,11 +1,10 @@
 import { jest, spyOn } from "bun:test";
+import type { Agent } from "@legion/contracts";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { api } from "../api/client";
-import type { Agent } from "../api/types";
 import { AgentRegistryPoller } from "../features/refs/agent-registry";
 import { realClock, tick } from "./fake-clock";
 import { statesOf } from "./registry-states";

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { type RefObject, useRef } from "react";
 
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import type { InboxSection } from "../../features/inbox/sections";
@@ -25,7 +25,7 @@ interface Neighbours {
 }
 
 export interface SelectionPlace<Row extends ListRow> {
-  notePlace: (held: boolean, visible: readonly PlacedRow<Row>[]) => void;
+  notePlace: (held: boolean) => void;
   stoodAt: (visible: readonly PlacedRow<Row>[]) => number;
   neighbourOfSelected: () => string | undefined;
   movedSelected: () => string | undefined;
@@ -33,7 +33,7 @@ export interface SelectionPlace<Row extends ListRow> {
 }
 
 export function useSelectionPlace<Row extends ListRow>(
-  presented: () => readonly PlacedRow<Row>[],
+  presented: RefObject<readonly PlacedRow<Row>[]>,
   selectedId: string | undefined,
   keepBegun: (id: string) => KeepBegun | undefined,
   idOf: (row: Row) => string
@@ -46,23 +46,24 @@ export function useSelectionPlace<Row extends ListRow>(
     selectedId === undefined || keepBegun(selectedId) !== undefined
       ? undefined
       : askMovedTo(
-          presented().map(({ row }) => row),
+          presented.current.map(({ row }) => row),
           selectedAsk.current,
           selectedId
         );
   const nextAfterSelected = (): string | undefined => {
     const neighbour = movedSelected() ?? neighbourOfSelected();
     if (neighbour !== undefined) return neighbour;
-    const first = presented().find(({ row }) => idOf(row) !== selectedId);
+    const first = presented.current.find(({ row }) => idOf(row) !== selectedId);
     return first === undefined ? undefined : idOf(first.row);
   };
-  const notePlace = (held: boolean, visible: readonly PlacedRow<Row>[]): void => {
+  const notePlace = (held: boolean): void => {
     if (selectedId === undefined) {
       stoodBetween.current = { above: undefined, below: undefined };
       selectedAsk.current = undefined;
       return;
     }
     if (held) return;
+    const visible = presented.current;
     const at = visible.findIndex(({ row }) => idOf(row) === selectedId);
     if (at === -1) return;
     stoodBetween.current = {

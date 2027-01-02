@@ -1,7 +1,7 @@
+import type { Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type SubmitEvent, useState } from "react";
-
 import {
   type ArtifactOwner,
   api,
@@ -11,7 +11,6 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";

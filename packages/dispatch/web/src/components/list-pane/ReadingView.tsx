@@ -1,11 +1,4 @@
-import {
-  Component,
-  type ReactNode,
-  type RefObject,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { askOptionForKey } from "../../features/inbox/option-digits";
@@ -78,87 +71,54 @@ export function landingIn(
   }
 }
 
-interface AnswerFocus {
-  readonly source: HTMLTextAreaElement;
-  readonly selector: string;
-  readonly start: number;
-  readonly end: number;
-  readonly direction: "backward" | "forward" | "none";
-}
-
-interface SplitFlip {
-  readonly answer: AnswerFocus | undefined;
-}
-
-function focusedAnswerIn(view: HTMLElement | null): AnswerFocus | undefined {
-  const source = document.activeElement;
-  if (!(source instanceof HTMLTextAreaElement) || view?.contains(source) !== true) return undefined;
-  const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
-  const selector =
-    card !== undefined && card !== null && source.matches("[data-ask-answer]")
-      ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
-      : source.matches(INBOX_REPLY_BOX)
-        ? INBOX_REPLY_BOX
-        : undefined;
-  if (selector === undefined) return undefined;
-  return {
-    direction: source.selectionDirection,
-    end: source.selectionEnd,
-    selector,
-    source,
-    start: source.selectionStart,
-  };
-}
-
-interface AnswerFocusBeforeSplitProps {
-  readonly columns: boolean;
-  readonly flip: RefObject<SplitFlip | null>;
-  readonly viewRef: RefObject<HTMLElement | null>;
-}
-
-class AnswerFocusBeforeSplit extends Component<
-  AnswerFocusBeforeSplitProps,
-  object,
-  SplitFlip | null
-> {
-  getSnapshotBeforeUpdate({ columns }: Readonly<AnswerFocusBeforeSplitProps>): SplitFlip | null {
-    if (columns === this.props.columns) return null;
-    return { answer: focusedAnswerIn(this.props.viewRef.current) };
-  }
-
-  componentDidUpdate(
-    _before: Readonly<AnswerFocusBeforeSplitProps>,
-    _state: Readonly<object>,
-    flip: SplitFlip | null
-  ): void {
-    if (flip !== null) this.props.flip.current = flip;
-  }
-
-  render(): ReactNode {
-    return null;
-  }
-}
-
-/** The focused answer box and its selection, read while the old layout is still drawn
- *  (`AnswerFocusBeforeSplit`, which this returns for the caller to draw), go to the same box in
- *  the layout the split flips to. */
 export function useAnswerFocusAcrossInboxSplit(
   columns: boolean,
   openId: string | undefined,
   viewRef: RefObject<HTMLElement | null>
-): ReactNode {
-  const flip = useRef<SplitFlip | null>(null);
-  const pending = useRef<(AnswerFocus & { readonly openId: string }) | undefined>(undefined);
+): void {
+  const lastColumns = useRef(columns);
+  const pending = useRef<
+    | {
+        readonly openId: string;
+        readonly source: HTMLTextAreaElement;
+        readonly selector: string;
+        readonly start: number;
+        readonly end: number;
+        readonly direction: "backward" | "forward" | "none";
+      }
+    | undefined
+  >(undefined);
+
+  if (lastColumns.current !== columns) {
+    lastColumns.current = columns;
+    const source = document.activeElement;
+    pending.current = undefined;
+    if (
+      source instanceof HTMLTextAreaElement &&
+      viewRef.current?.contains(source) === true &&
+      openId !== undefined
+    ) {
+      const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+      const selector =
+        card !== undefined && card !== null && source.matches("[data-ask-answer]")
+          ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
+          : source.matches(INBOX_REPLY_BOX)
+            ? INBOX_REPLY_BOX
+            : undefined;
+      if (selector !== undefined) {
+        pending.current = {
+          direction: source.selectionDirection,
+          end: source.selectionEnd,
+          openId,
+          selector,
+          source,
+          start: source.selectionStart,
+        };
+      }
+    }
+  }
 
   useLayoutEffect(() => {
-    const flipped = flip.current;
-    if (flipped !== null) {
-      flip.current = null;
-      pending.current =
-        flipped.answer === undefined || openId === undefined
-          ? undefined
-          : { ...flipped.answer, openId };
-    }
     const held = pending.current;
     if (held === undefined) return;
     if (held.openId !== openId || held.source.isConnected) {
@@ -186,7 +146,6 @@ export function useAnswerFocusAcrossInboxSplit(
     observer.observe(view, { childList: true, subtree: true });
     return () => observer.disconnect();
   });
-  return <AnswerFocusBeforeSplit columns={columns} flip={flip} viewRef={viewRef} />;
 }
 
 export function useReadingViewLanding({

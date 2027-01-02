@@ -420,7 +420,9 @@ export function OpenAgentsColumn({
           { ...enterRow, when: () => inSheet() && enterRow.when?.() !== false },
           { ...rowDown, when: () => inSheet() && rowDown.when?.() !== false },
           { ...rowUp, when: () => inSheet() && rowUp.when?.() !== false },
-          ...(compact ? [] : [{ ...openSide, when: () => inSheet() && openSide.when?.() !== false }]),
+          ...(compact
+            ? []
+            : [{ ...openSide, when: () => inSheet() && openSide.when?.() !== false }]),
         ]
       : []
   );

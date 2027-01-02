@@ -41,8 +41,11 @@ import {
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { DrawnRecords, useDrawnRecord } from "../../components/list-pane/drawn-records";
-import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
+import {
+  type OwnSendHold as ListOwnSendHold,
+  useInboxOwnSend,
+} from "../../components/list-pane/own-send-landing";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { loadDraftParties } from "../refs/draft-party-reader";
@@ -52,6 +55,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { useListSendHold } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -71,6 +75,8 @@ beforeAll(async () => {
 
 installAskCardApiMocks();
 
+type ListOwnSend = ListOwnSendHold<InboxListRow>;
+
 function OwnSendHold({
   children,
   onLanded,
@@ -83,23 +89,24 @@ function OwnSendHold({
   viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const [records] = useState(() => new DrawnRecords<InboxListRow>());
-  const drawn = useDrawnRecord(records);
+  const renders = useRef(0);
+  renders.current += 1;
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
-    drawn: drawn.own,
     idOf: rowId,
     inInbox: () => true,
-    presented: () => [],
+    presented,
     readsAdopted: true,
-    records,
     release: () => setReleased((count) => count + 1),
+    renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
     viewStop: () => viewStop?.() ?? null,
   });
   useEffect(() => ownSend.afterSelection());
-  useEffect(() => records.publish());
   const host = ownSend.contextFor(subject);
   return (
     <InboxOwnSendContext
@@ -1183,22 +1190,23 @@ function KeptHostInbox({
   subject: InboxListRow;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const [records] = useState(() => new DrawnRecords<InboxListRow>());
-  const drawn = useDrawnRecord(records);
+  const renders = useRef(0);
+  renders.current += 1;
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
-    drawn: drawn.own,
     idOf: rowId,
     inInbox: () => true,
-    presented: () => [],
+    presented,
     readsAdopted: true,
-    records,
     release: () => setReleased((count) => count + 1),
+    renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: [],
     viewStop: () => null,
   });
-  useEffect(() => records.publish());
   return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{children}</InboxOwnSendContext>;
 }
 

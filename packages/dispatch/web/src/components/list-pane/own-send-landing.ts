@@ -1,97 +1,69 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import {
-  type Context,
-  useContext,
-  useInsertionEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { useReadBound } from "../../api/read-bound";
-import { useHeldSendOutcomes, useHeldSendsUnder } from "../../features/conversation/held-sends";
-import { type AskPress, useInboxWrites } from "../../features/inbox/ask-writes";
-import {
-  INBOX_PANE_SELECTOR,
-  INBOX_THREAD_SEND,
-  inboxThreadSentBy,
-  ROW_ATTRIBUTE,
-  ROW_SELECTOR,
-} from "../../features/inbox/inbox-row";
-import { inboxRowOf } from "../../features/inbox/list-row";
-import {
-  AskAnswerWritesContext,
-  AskClarificationWritesContext,
-  AskDeclineWritesContext,
-  AskReplyWritesContext,
-  type OutstandingAnswerWrites,
-} from "../../features/inbox/outstanding-answers";
-import { type InboxOwnSend, InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import type { WritePress } from "../focus-place";
-import type { DrawnRecords } from "./drawn-records";
-import {
-  type AskSendMark,
-  changedMarks,
-  NO_MARKS,
-  newerMarks,
-  type OwnMarks,
-  type PendingAskSend,
-  type SendMark,
-  withPastRead,
-} from "./own-marks";
+import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./list-types";
 import type { ListRow, PlacedRow } from "./selection-place";
 
-export function useInboxAskForm() {
-  const host = useContext(InboxOwnSendContext);
-  const [inInbox, setInInbox] = useState(false);
-  return {
-    host,
-    inInbox,
-    onAttach: (form: HTMLFormElement) =>
-      setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
+export interface SendPress {
+  readonly ask: { readonly id: string };
+}
+
+export interface AskWritesRead {
+  readonly of: (askId: string) => {
+    readonly isError: boolean;
+    readonly isPending: boolean;
+    readonly order?: number | undefined;
+    readonly variables?: SendPress | undefined;
   };
 }
 
-export function askSendReadKey(action: "answer" | "reply" | "review", askId: string) {
-  return ["inbox-ask-send", action, askId] as const;
+export interface ComposerSend {
+  readonly focus?: WritePress | null | undefined;
+  readonly mutationKey: readonly unknown[];
+  readonly status: string;
 }
 
-interface InboxSendHold {
-  readonly pending: boolean;
-  readonly unsettled: string | undefined;
-  readonly writing: boolean;
+export interface ComposerOutcome {
+  readonly kind: string;
+  readonly readBack?: Promise<void> | undefined;
+  readonly send: ComposerSend;
 }
 
-export function useInboxSendHold(
-  writes: Context<OutstandingAnswerWrites | undefined>,
-  action: "answer" | "reply",
-  askId: string
-): InboxSendHold | undefined {
-  const inbox = useContext(writes);
-  const host = useContext(InboxOwnSendContext);
-  const [unsettled, , readHolding] = useReadBound(askSendReadKey(action, askId));
-  if (inbox === undefined) return undefined;
-  const { isPending, variables } = inbox.of(askId);
-  return {
-    pending:
-      isPending || readHolding || (variables !== undefined && host?.settling(variables) === true),
-    unsettled,
-    writing: isPending,
-  };
+export interface RowSend {
+  readonly id: string;
+  readonly kind: "answered" | "ask" | "ask-thread" | "composer";
 }
 
-export function useDrawnThroughOwnAnswer<T>(
-  askId: string,
-  value: T,
-  sameDrawing: (drawn: T, next: T) => boolean
-): T {
-  const held = useInboxSendHold(AskAnswerWritesContext, "answer", askId)?.pending === true;
-  const [drawn, setDrawn] = useState({ askId, value });
-  const sameAsk = drawn.askId === askId;
-  if ((!held || !sameAsk) && !(sameAsk && sameDrawing(drawn.value, value))) {
-    setDrawn({ askId, value });
-  }
-  return held && sameAsk ? drawn.value : value;
+export interface SendHoldInput<Row> {
+  readonly askWrites: readonly AskWritesRead[];
+  readonly composerSends: readonly ComposerSend[];
+  readonly sendOf: (row: Row) => RowSend | undefined;
+  readonly threadOfSend: (key: readonly unknown[]) => string | undefined;
+}
+
+export interface OwnSendHost {
+  readonly canLand: (form: HTMLFormElement) => boolean;
+  readonly settling: (press: SendPress) => boolean;
+  readonly onAskSendStart: (press: SendPress, takesRow: boolean) => void;
+  readonly onAskSendRefused: (press: SendPress) => void;
+  readonly onAskSendLanded: (press: SendPress, readBack: Promise<void>) => void;
+  readonly onAskSendHandedOn: (press: SendPress) => void;
+  readonly composerHold: (thread: string) => WritePress | undefined;
+  readonly viewStop: () => HTMLElement | null;
+}
+
+interface AskSendMark {
+  readonly id: string;
+  readonly press: SendPress | undefined;
+  readonly through: number;
+}
+
+interface SendMark {
+  readonly ask: AskSendMark | undefined;
+  readonly press?: WritePress;
+  readonly takesRow: boolean;
+  settledAt: number | undefined;
 }
 
 function composerRows(thread: string): readonly string[] {
@@ -106,83 +78,45 @@ function askOfRow(id: string): string {
   return id.startsWith("reply:") ? id.slice("reply:".length) : id;
 }
 
-function withoutAll<T>(values: ReadonlySet<T>, gone: Iterable<T>): ReadonlySet<T> {
-  const left = new Set(values);
-  for (const value of gone) left.delete(value);
-  return left.size === values.size ? values : left;
-}
-
-/** What the reader's own sends say of a row, read against one record of the marks. */
-export interface OwnSendFace<Row extends ListRow> {
-  readonly askSendRefused: (id: string) => boolean;
-  readonly hasNewerPress: (id: string) => boolean;
-  readonly held: (row: Row) => boolean;
-  readonly landed: (id: string) => boolean;
-  readonly leaving: (id: string) => boolean;
-  readonly replyOut: (id: string) => boolean;
-  readonly reviewLanded: (id: string) => boolean;
-  readonly tookRow: (id: string) => boolean;
-}
-
 export function useInboxOwnSend<Row extends ListRow>({
-  drawn,
   idOf,
   inInbox,
   presented,
   readsAdopted,
-  records,
   release,
+  renders,
   retained,
+  sendHold: { askWrites, composerSends, sendOf: rowSendOf, threadOfSend },
   shownId,
   threads,
   viewStop,
 }: {
-  /** The marks in the list's record as this render reads it (`useDrawnRecord`). */
-  drawn: OwnMarks;
   idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
-  presented: () => readonly PlacedRow<Row>[];
+  presented: RefObject<readonly PlacedRow<Row>[]>;
   readsAdopted: boolean;
-  /** The list's record, which holds the marks as the last change left them. */
-  records: DrawnRecords<Row>;
   release: () => void;
+  renders: RefObject<number>;
   retained: () => Row | undefined;
+  sendHold: SendHoldInput<Row>;
   shownId: string | undefined;
   threads: readonly Row[];
   viewStop: () => HTMLElement | null;
 }) {
-  /** The marks as the last press's or write's change left them: what this list renders next. A
-   *  change a commit makes - a settled send dropped, a review forgotten, a row kept past a read -
-   *  reaches render through the list's record instead (`drawn`), and render reads whichever of
-   *  the two is newer. */
-  const [changed, setChanged] = useState(NO_MARKS);
-  const marks = newerMarks(changed, drawn);
-  /** The marks now, for the effects and handlers: the record holds every change, a press's or a
-   *  commit's, as it is made. */
-  const latest = (): OwnMarks => records.committed().own;
-  /** A press's or a write's change of the marks: written into the record at once, for the
-   *  effects and handlers after it, and set for the render it asks for. */
-  const change = (next: OwnMarks): void => {
-    records.commit({ own: next });
-    setChanged(next);
-  };
-  /** A commit's change of the marks: the record's alone, which the list's next render reads. */
-  const commitChange = (next: OwnMarks): void => {
-    records.commit({ own: next });
-  };
-  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
-  /** Which commit of the list's this is, counted as each commit begins: a mark settled after one
-   *  commit is dropped at a later one (`afterSelection`). */
-  const commits = useRef(0);
-  useInsertionEffect(() => {
-    commits.current += 1;
-  });
-  const renderedHost = useRef<InboxOwnSend | null>(null);
-  const committedHost = useRef<InboxOwnSend | null>(null);
+  const pendingAsks = useRef(
+    new Map<string, { ask: AskSendMark; rows: readonly string[]; takesRow: boolean }>()
+  );
+  const sentHere = useRef(new Map<string, SendMark>());
+  const refusedHere = useRef(new Set<string>());
+  const heldPastRead = useRef(new Set<string>());
+  const reviewedHere = useRef(new Set<string>());
+  const thisRender = renders.current;
+  const renderedHost = useRef<OwnSendHost | null>(null);
+  const committedHost = useRef<OwnSendHost | null>(null);
   useLayoutEffect(() => {
     committedHost.current = renderedHost.current;
   });
-  const keptHost = useRef<{ readonly host: InboxOwnSend; readonly state: string } | null>(null);
+  const keptHost = useRef<{ readonly host: OwnSendHost; readonly state: string } | null>(null);
   const objectIds = useRef({ next: 1, of: new WeakMap<object, number>() });
   const objectId = (value: object | undefined): number => {
     if (value === undefined) return 0;
@@ -194,13 +128,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     ids.of.set(value, id);
     return id;
   };
-  const askWrites = [
-    useInboxWrites(AskAnswerWritesContext),
-    useInboxWrites(AskDeclineWritesContext),
-    useInboxWrites(AskClarificationWritesContext),
-    useInboxWrites(AskReplyWritesContext),
-  ];
-  const markAsk = (id: string, press?: AskPress): AskSendMark => {
+  const markAsk = (id: string, press?: SendPress): AskSendMark => {
     let through = 0;
     for (const writes of askWrites) through = Math.max(through, writes.of(id).order ?? 0);
     return { id, press, through };
@@ -219,116 +147,6 @@ export function useInboxOwnSend<Row extends ListRow>({
     mark.settledAt === undefined ||
     !noNewerPress(mark.ask) ||
     (!readsAdopted && (inInbox(id) || id === shownId));
-  const activeComposer = (id: string) =>
-    composerSends.find((send) => {
-      const thread = inboxThreadSentBy(send.mutationKey);
-      return thread !== undefined && composerRows(thread).includes(id);
-    });
-
-  /** What the sends say of a row under the marks `at`. */
-  const readOf = (at: OwnMarks) => {
-    const landed = (id: string): boolean => {
-      const mark = at.sent.get(id);
-      if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
-      return noNewerPress(mark.ask);
-    };
-    const held = (row: Row): boolean => {
-      const id = idOf(row);
-      const inbox = inboxRowOf(row);
-      const askId =
-        inbox === undefined
-          ? undefined
-          : inbox.kind === "ask"
-            ? inbox.ask.id
-            : inbox.kind === "answered"
-              ? inbox.answered.id
-              : inbox.thread.kind === "ask"
-                ? inbox.thread.thread_id
-                : undefined;
-      if (askId !== undefined && at.pending.has(askId)) return true;
-      const send =
-        inbox?.kind === "thread" && inbox.thread.kind !== "ask" ? activeComposer(id) : undefined;
-      if (send !== undefined) return send.status !== "refused";
-      const mark = at.sent.get(id);
-      return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
-    };
-    const ownSendOut = (id: string): boolean | undefined => {
-      const pending = at.pending.get(askOfRow(id));
-      if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return true;
-      const composer = activeComposer(id);
-      return composer === undefined ? undefined : composer.status !== "refused";
-    };
-    const sendOf = (id: string): { readonly leaving: boolean; readonly took: boolean } => {
-      const shown = !at.pastRead.has(id) && shownId === id;
-      const pending = at.pending.get(askOfRow(id));
-      if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) {
-        return { leaving: shown, took: shown && pending.takesRow };
-      }
-      const composer = activeComposer(id);
-      if (composer !== undefined) {
-        return { leaving: shown && composer.status !== "refused", took: false };
-      }
-      const mark = at.sent.get(id);
-      const marked = mark !== undefined && noNewerPress(mark.ask);
-      return { leaving: marked, took: marked && mark?.takesRow === true };
-    };
-    const replyOut = (id: string): boolean => {
-      const pending = at.pending.get(askOfRow(id));
-      if (pending?.rows.includes(id) === true && noNewerPress(pending.ask))
-        return !pending.takesRow;
-      const composer = activeComposer(id);
-      return composer !== undefined && composer.status !== "refused";
-    };
-    const composerLanded = (id: string): boolean => {
-      const mark = at.sent.get(id);
-      return mark !== undefined && mark.ask === undefined;
-    };
-    const face: OwnSendFace<Row> = {
-      askSendRefused: (id) => at.refused.has(id),
-      hasNewerPress: (id) =>
-        !noNewerPress(at.pending.get(askOfRow(id))?.ask ?? at.sent.get(id)?.ask),
-      held,
-      landed,
-      leaving: (id) => sendOf(id).leaving,
-      replyOut,
-      reviewLanded: (id) => at.reviewed.has(id),
-      tookRow: (id) => sendOf(id).took,
-    };
-    return {
-      canLand: (id: string): boolean => {
-        const send = sendOf(id);
-        return send.took || (send.leaving && inInbox(id) && composerLanded(id));
-      },
-      composerHold: (thread: string): WritePress | undefined => {
-        for (const id of composerRows(thread)) {
-          const mark = at.sent.get(id);
-          if (mark?.press !== undefined && keepsSend(id, mark)) return mark.press;
-        }
-        return undefined;
-      },
-      face,
-      ownSendOut,
-      settling: (press: AskPress): boolean => {
-        if (at.pending.get(press.ask.id)?.ask.press === press) return true;
-        for (const [id, mark] of at.sent) {
-          if (mark.ask?.press === press && keepsSend(id, mark)) return true;
-        }
-        return false;
-      },
-    };
-  };
-  const drawnRead = readOf(marks);
-  /** What the sends say now, for the effects, the handlers and the anchor's reads at a commit. */
-  const now: OwnSendFace<Row> = {
-    askSendRefused: (id) => readOf(latest()).face.askSendRefused(id),
-    hasNewerPress: (id) => readOf(latest()).face.hasNewerPress(id),
-    held: (row) => readOf(latest()).face.held(row),
-    landed: (id) => readOf(latest()).face.landed(id),
-    leaving: (id) => readOf(latest()).face.leaving(id),
-    replyOut: (id) => readOf(latest()).face.replyOut(id),
-    reviewLanded: (id) => readOf(latest()).face.reviewLanded(id),
-    tookRow: (id) => readOf(latest()).face.tookRow(id),
-  };
 
   const markSent = (
     id: string,
@@ -338,183 +156,214 @@ export function useInboxOwnSend<Row extends ListRow>({
     press?: WritePress
   ) => {
     const mark: SendMark = { ask, press, settledAt: undefined, takesRow };
-    const before = latest();
-    change(changedMarks(before, { sent: new Map(before.sent).set(id, mark) }));
+    sentHere.current.set(id, mark);
     const settled = () => {
-      const at = latest();
-      if (at.sent.get(id) !== mark) return;
-      change(
-        changedMarks(at, {
-          sent: new Map(at.sent).set(id, { ...mark, settledAt: commits.current }),
-        })
-      );
+      if (sentHere.current.get(id) !== mark) return;
+      mark.settledAt = renders.current;
       release();
     };
     void readBack.then(settled, settled);
   };
+  const activeComposer = (id: string) =>
+    composerSends.find((send) => {
+      const thread = threadOfSend(send.mutationKey);
+      return thread !== undefined && composerRows(thread).includes(id);
+    });
+  const landed = (id: string): boolean => {
+    const mark = sentHere.current.get(id);
+    if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
+    return noNewerPress(mark.ask);
+  };
+  const held = (row: Row): boolean => {
+    const id = idOf(row);
+    const rowSend = rowSendOf(row);
+    const askId = rowSend === undefined || rowSend.kind === "composer" ? undefined : rowSend.id;
+    if (askId !== undefined && pendingAsks.current.has(askId)) return true;
+    const send = rowSend?.kind === "composer" ? activeComposer(id) : undefined;
+    if (send !== undefined) return send.status !== "refused";
+    const mark = sentHere.current.get(id);
+    return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
+  };
 
-  const onAskSendStart = (press: AskPress, takesRow: boolean) => {
+  const sends = (row: Row | undefined, kind: RowSend["kind"], id: string): boolean => {
+    const rowSend = row === undefined ? undefined : rowSendOf(row);
+    return rowSend?.kind === kind && rowSend.id === id;
+  };
+  const onAskSendStart = (press: SendPress, takesRow: boolean) => {
     const { id } = press.ask;
-    const before = latest();
-    const refused = withoutAll(before.refused, [id, askReplyRow(id)]);
+    refusedHere.current.delete(id);
+    refusedHere.current.delete(askReplyRow(id));
     const subject = retained();
     const rows: string[] = [];
-    const askThread = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return (
-        inbox?.kind === "thread" && inbox.thread.kind === "ask" && inbox.thread.thread_id === id
-      );
-    };
-    const subjectRow = inboxRowOf(subject);
-    if (
-      (subjectRow?.kind === "ask" && subjectRow.ask.id === id) ||
-      presented().some(({ row }) => idOf(row) === id)
-    ) {
+    const askThread = (row: Row | undefined) => sends(row, "ask-thread", id);
+    if (sends(subject, "ask", id) || presented.current.some(({ row }) => idOf(row) === id)) {
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
-    const answered = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return inbox?.kind === "answered" && inbox.answered.id === id;
-    };
+    const answered = (row: Row | undefined) => sends(row, "answered", id);
     if (
       answered(subject) ||
       threads.some(answered) ||
-      presented().some(({ row }) => answered(row))
+      presented.current.some(({ row }) => answered(row))
     ) {
       if (!rows.includes(id)) rows.push(id);
       const reply = askReplyRow(id);
       if (!rows.includes(reply)) rows.push(reply);
     }
-    if (rows.length === 0) {
-      if (refused !== before.refused) change(changedMarks(before, { refused }));
-      return;
+    if (rows.length === 0) return;
+    for (const row of pendingAsks.current.get(id)?.rows ?? []) heldPastRead.current.delete(row);
+    pendingAsks.current.set(id, { ask: markAsk(id, press), rows, takesRow });
+    for (const row of rows) {
+      sentHere.current.delete(row);
+      heldPastRead.current.delete(row);
+      reviewedHere.current.delete(row);
     }
-    const sent = new Map(before.sent);
-    for (const row of rows) sent.delete(row);
-    change(
-      changedMarks(before, {
-        pastRead: withoutAll(before.pastRead, [...(before.pending.get(id)?.rows ?? []), ...rows]),
-        pending: new Map(before.pending).set(id, { ask: markAsk(id, press), rows, takesRow }),
-        refused,
-        reviewed: withoutAll(before.reviewed, rows),
-        sent,
-      })
-    );
   };
-  const endAskSend = (press: AskPress, settle: (row: string, pending: PendingAskSend) => void) => {
-    const before = latest();
-    const pending = before.pending.get(press.ask.id);
+  const endAskSend = (
+    press: SendPress,
+    settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
+  ) => {
+    const pending = pendingAsks.current.get(press.ask.id);
     if (pending?.ask.press !== press) return;
-    const left = new Map(before.pending);
-    left.delete(press.ask.id);
-    change(
-      changedMarks(before, { pastRead: withoutAll(before.pastRead, pending.rows), pending: left })
-    );
-    for (const row of pending.rows) settle(row, pending);
+    pendingAsks.current.delete(press.ask.id);
+    for (const row of pending.rows) {
+      heldPastRead.current.delete(row);
+      settle(row, pending);
+    }
     release();
   };
-  const addRefused = (row: string) => {
-    const before = latest();
-    change(changedMarks(before, { refused: new Set(before.refused).add(row) }));
-  };
-  const addReviewed = (row: string) => {
-    const before = latest();
-    change(changedMarks(before, { reviewed: new Set(before.reviewed).add(row) }));
-  };
-  const onAskSendRefused = (press: AskPress) => endAskSend(press, addRefused);
-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
+  const onAskSendRefused = (press: SendPress) =>
+    endAskSend(press, (row) => refusedHere.current.add(row));
+  const onAskSendLanded = (press: SendPress, readBack: Promise<void>) =>
     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
-  const onAskSendHandedOn = (press: AskPress) => {
-    addReviewed(press.ask.id);
-    endAskSend(press, addReviewed);
+  const onAskSendHandedOn = (press: SendPress) => {
+    reviewedHere.current.add(press.ask.id);
+    endAskSend(press, (row) => reviewedHere.current.add(row));
     release();
   };
 
-  useHeldSendOutcomes((outcome) => {
-    const id = inboxThreadSentBy(outcome.send.mutationKey);
+  const onComposerOutcome = (outcome: ComposerOutcome) => {
+    const id = threadOfSend(outcome.send.mutationKey);
     if (id === undefined) return;
-    const before = latest();
-    const pastRead = withoutAll(before.pastRead, composerRows(id));
-    if (pastRead !== before.pastRead) change(changedMarks(before, { pastRead }));
+    for (const row of composerRows(id)) heldPastRead.current.delete(row);
     if (outcome.kind !== "landed" || outcome.readBack === undefined) return;
     const { readBack } = outcome;
     const subject = retained();
-    const matches = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return (
-        inbox?.kind === "thread" && inbox.thread.kind !== "ask" && inbox.thread.thread_id === id
-      );
-    };
+    const matches = (row: Row | undefined) => sends(row, "composer", id);
     const row = matches(subject)
       ? subject
-      : (threads.find(matches) ?? presented().find(({ row }) => matches(row))?.row);
+      : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
     markSent(idOf(row), readBack, false, undefined, outcome.send.focus ?? null);
     release();
-  });
+  };
 
+  const ownSendOut = (id: string): boolean | undefined => {
+    const askId = askOfRow(id);
+    const pending = pendingAsks.current.get(askId);
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return true;
+    const composer = activeComposer(id);
+    return composer === undefined ? undefined : composer.status !== "refused";
+  };
+  const sendOf = (id: string): { readonly leaving: boolean; readonly took: boolean } => {
+    const shown = !heldPastRead.current.has(id) && shownId === id;
+    const pending = pendingAsks.current.get(askOfRow(id));
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) {
+      return { leaving: shown, took: shown && pending.takesRow };
+    }
+    const composer = activeComposer(id);
+    if (composer !== undefined) {
+      return { leaving: shown && composer.status !== "refused", took: false };
+    }
+    const mark = sentHere.current.get(id);
+    const marked = mark !== undefined && noNewerPress(mark.ask);
+    return { leaving: marked, took: marked && mark?.takesRow === true };
+  };
+  const leaving = (id: string): boolean => sendOf(id).leaving;
+  const tookRow = (id: string): boolean => sendOf(id).took;
+  const replyOut = (id: string): boolean => {
+    const pending = pendingAsks.current.get(askOfRow(id));
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return !pending.takesRow;
+    const composer = activeComposer(id);
+    return composer !== undefined && composer.status !== "refused";
+  };
+  const askSendRefused = (id: string): boolean => refusedHere.current.has(id);
+  const composerLanded = (id: string): boolean => {
+    const mark = sentHere.current.get(id);
+    return mark !== undefined && mark.ask === undefined;
+  };
   return {
-    ...now,
-    /** What the sends say of a row as this render draws the list, before its hold of rows. */
-    drawn: drawnRead.face,
-    /** Whether the hold keeps the row with this id past a read that left it out, were the read
-     *  to leave it out: its own send is out (`withPastRead`). */
-    keepsPastRead: (id: string): boolean => drawnRead.ownSendOut(id) === true,
-    /** What the sends say of a row as this render draws the list, once its hold has kept the rows
-     *  `pastRead` past the read; the commit that draws it writes them into the record. */
-    afterHold: (pastRead: readonly string[]): OwnSendFace<Row> =>
-      readOf(withPastRead(marks, pastRead)).face,
     markOtherAnswer: (id: string) => {
-      const before = latest();
-      change(
-        changedMarks(before, {
-          sent: new Map(before.sent).set(id, {
-            ask: markAsk(id),
-            settledAt: commits.current,
-            takesRow: true,
-          }),
-        })
-      );
+      sentHere.current.set(id, {
+        ask: markAsk(id),
+        settledAt: renders.current,
+        takesRow: true,
+      });
       release();
     },
-    forgetReviewsOutside: (drawnIds: ReadonlySet<string>) => {
-      const before = latest();
-      const reviewed = withoutAll(
-        before.reviewed,
-        [...before.reviewed].filter((id) => !drawnIds.has(id))
-      );
-      if (reviewed !== before.reviewed) commitChange(changedMarks(before, { reviewed }));
+    held,
+    landed,
+    onComposerOutcome,
+    hasNewerPress: (id: string): boolean => {
+      const askId = askOfRow(id);
+      return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
     },
-    contextFor: (subject: Row | undefined): InboxOwnSend => {
+    leaving,
+    askSendRefused,
+    replyOut,
+    tookRow,
+    holdPastRead: (id: string) => {
+      if (ownSendOut(id) === true) heldPastRead.current.add(id);
+    },
+    reviewLanded: (id: string): boolean => reviewedHere.current.has(id),
+    forgetReviewsOutside: (drawn: ReadonlySet<string>) => {
+      for (const id of reviewedHere.current) {
+        if (!drawn.has(id)) reviewedHere.current.delete(id);
+      }
+    },
+    contextFor: (subject: Row | undefined): OwnSendHost => {
       const paneId = subject === undefined ? undefined : idOf(subject);
       renderedHost.current = {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
-          return id !== undefined && readOf(latest()).canLand(id);
+          if (id === undefined) return false;
+          const send = sendOf(id);
+          return send.took || (send.leaving && inInbox(id) && composerLanded(id));
         },
-        settling: drawnRead.settling,
+        settling: (press) => {
+          if (pendingAsks.current.get(press.ask.id)?.ask.press === press) return true;
+          for (const [id, mark] of sentHere.current) {
+            if (mark.ask?.press === press && keepsSend(id, mark)) return true;
+          }
+          return false;
+        },
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
         onAskSendHandedOn,
-        composerHold: drawnRead.composerHold,
+        composerHold: (thread) => {
+          for (const id of composerRows(thread)) {
+            const mark = sentHere.current.get(id);
+            if (mark?.press !== undefined && keepsSend(id, mark)) return mark.press;
+          }
+          return undefined;
+        },
         viewStop,
       };
-      const pending = [...marks.pending].map(
+      const pending = [...pendingAsks.current].map(
         ([askId, { ask }]) => `${askId}:${objectId(ask.press)}`
       );
-      const sent = [...marks.sent].map(
+      const marks = [...sentHere.current].map(
         ([id, mark]) =>
           `${id}:${objectId(mark)}:${mark.settledAt ?? "-"}:${keepsSend(id, mark) ? 1 : 0}`
       );
-      const reviews = [...marks.reviewed];
-      const state = [paneId ?? "", ...pending, "|", ...sent, "|", ...reviews].join(" ");
+      const reviews = [...reviewedHere.current];
+      const state = [paneId ?? "", ...pending, "|", ...marks, "|", ...reviews].join(" ");
       const kept = keptHost.current;
       if (kept !== null && kept.state === state) return kept.host;
-      const rendered = () => renderedHost.current as InboxOwnSend;
-      const committed = () => (committedHost.current ?? renderedHost.current) as InboxOwnSend;
-      const host: InboxOwnSend = {
+      const rendered = () => renderedHost.current as OwnSendHost;
+      const committed = () => (committedHost.current ?? renderedHost.current) as OwnSendHost;
+      const host: OwnSendHost = {
         canLand: (form) => committed().canLand(form),
         settling: (press) => rendered().settling(press),
         onAskSendStart: (press, takesRow) => committed().onAskSendStart(press, takesRow),
@@ -528,16 +377,11 @@ export function useInboxOwnSend<Row extends ListRow>({
       return host;
     },
     afterSelection: () => {
-      const before = latest();
-      const count = commits.current;
-      const gone = [...before.sent].filter(
-        ([id, mark]) =>
-          mark.settledAt !== undefined && mark.settledAt < count && !keepsSend(id, mark)
-      );
-      if (gone.length === 0) return;
-      const sent = new Map(before.sent);
-      for (const [id] of gone) sent.delete(id);
-      commitChange(changedMarks(before, { sent }));
+      for (const [id, mark] of sentHere.current) {
+        if (mark.settledAt !== undefined && mark.settledAt < thisRender && !keepsSend(id, mark)) {
+          sentHere.current.delete(id);
+        }
+      }
     },
   };
 }

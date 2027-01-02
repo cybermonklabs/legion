@@ -133,6 +133,7 @@ function Hunk({
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
+  const placed = oldLine > 0 || newLine > 0;
   const lines: (AgentStreamDiffHunk["lines"][number] & { from: number; number: number })[] = [];
   for (const line of hunk.lines) {
     const removed = line.kind === "removed";
@@ -156,7 +157,7 @@ function Hunk({
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
           {line.kind === "context" ? null : <span className="sr-only">{SPOKEN[line.kind]}</span>}
-          {line.number}
+          {placed ? line.number : null}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}

@@ -100,12 +100,16 @@ export function shortRowMarks(
   };
 }
 
-export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
+export function shortRowMark(
+  row: InboxListRow,
+  part: ShortRowPart,
+  withinIssue?: string
+): ReactNode {
   if (part === "approval") {
     return (
       <>
         <CheckInMark checkIn={row.kind === "thread" ? row.thread.check_in : undefined} />
-        <RowApprovalMark gate={rowApprovalGate(row)} />
+        <RowApprovalMark gate={rowApprovalGate(row)} tooltip={withinIssue === undefined} />
       </>
     );
   }
@@ -231,7 +235,7 @@ export function ThreadShortRow({
           case "approval":
           case "handled":
           case "kind":
-            return shortRowMark(row, part);
+            return shortRowMark(row, part, withinIssue);
         }
       }}
     </ShortRowFrame>

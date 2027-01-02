@@ -14,7 +14,7 @@ export function useListOpening<Row extends ListRow>({
   paneSelection,
   phonePage,
   phoneSearching,
-  searchRef,
+  searchField,
   setPhoneSearching,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
@@ -26,7 +26,7 @@ export function useListOpening<Row extends ListRow>({
   paneSelection: PaneSelection<Row>;
   phonePage: boolean;
   phoneSearching: boolean;
-  searchRef: RefObject<HTMLInputElement | null>;
+  searchField: () => HTMLElement | null;
   setPhoneSearching: (open: boolean) => void;
 }) {
   const mode: InboxMode = columns
@@ -37,10 +37,10 @@ export function useListOpening<Row extends ListRow>({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
-  const answerFocusBefore = useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
-  const searchFocusBefore = useSearchFocusAcrossLayouts(
+  useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
+  useSearchFocusAcrossLayouts(
     phonePage,
-    searchRef,
+    searchField,
     phoneSearching,
     setPhoneSearching,
     phoneReading ? paneScroller : phonePage && bulkBarShown ? () => bulkBarRef.current : undefined
@@ -57,5 +57,5 @@ export function useListOpening<Row extends ListRow>({
     openId: paneSelection.paneId,
     viewRef: paneRef,
   });
-  return { answerFocusBefore, keysOnShownRow, landOnRow, mode, phoneReading, searchFocusBefore };
+  return { keysOnShownRow, landOnRow, mode, phoneReading };
 }

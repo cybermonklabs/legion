@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -15,7 +15,6 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { answerAskInput } from "../inbox/answer-ask";
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -1,9 +1,9 @@
+import type { RefObject } from "react";
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { LATER_GROUP_KEY } from "../../features/inbox/grouping";
-import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
 import { matchesInboxSearch } from "../../features/inbox/inbox-search";
 import { inboxRowOf } from "../../features/inbox/list-row";
-import type { OwnSendFace } from "./own-send-landing";
+import type { OwnSendHold } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -52,21 +52,19 @@ function heldRow<Row extends ListRow>(
 }
 
 export function holdRows<Row extends ListRow>({
-  handId,
+  anchor,
   askWriteOut,
   bands,
   bulkSnoozing,
   byId,
   candidates,
-  done,
-  filter,
   focusInPane,
-  groupBy,
   heldUnder,
+  layoutKey,
   idOf,
   inInbox,
-  keepsPastRead,
   leavingNow,
+  listKey,
   mode,
   ownSend,
   paneSelection,
@@ -75,40 +73,37 @@ export function holdRows<Row extends ListRow>({
   repliesOut,
   snoozing,
   takeLanded,
+  withdrawn,
   words,
   writtenHere,
 }: {
-  /** The row under the reader's hand as the page stands at this render (`PaneHand`). */
-  handId: string | undefined;
+  anchor: { readonly id: string; readonly row: HTMLElement } | null;
   askWriteOut: (id: string) => boolean;
   bands: readonly { readonly key: string; readonly rows: readonly Row[] }[];
   bulkSnoozing: ReadonlySet<string>;
   byId: ReadonlyMap<string, Row>;
   candidates: readonly Row[];
-  done: boolean;
-  filter: InboxRoute;
-  /** Whether the focus is in the reading pane at this render (`PaneHand`). */
-  focusInPane: boolean;
-  groupBy: NonNullable<InboxRoute["group"]>;
-  /** The row under the reader's hand the list held at its last commit, and the words it was held
-   *  under; `holdRows` returns this render's. */
-  heldUnder: { readonly id: string; readonly words: string } | undefined;
+  focusInPane: () => boolean;
+  heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
+  layoutKey: string;
   idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
   leavingNow: (id: string) => boolean;
+  listKey: string;
   mode: InboxMode;
-  /** Whether the row with this id is kept past a read that leaves it out: its own send is out. */
-  keepsPastRead: (id: string) => boolean;
-  ownSend: Pick<OwnSendFace<Row>, "hasNewerPress" | "leaving" | "reviewLanded">;
+  ownSend: Pick<OwnSendHold<Row>, "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded">;
   paneSelection: PaneSelection<Row>;
-  presented: readonly PlacedRow<Row>[];
-  presentedBands: { readonly layout: string | undefined; readonly query: string | undefined };
+  presented: RefObject<readonly PlacedRow<Row>[]>;
+  presentedBands: RefObject<{
+    readonly layout: string | undefined;
+    readonly query: string | undefined;
+  }>;
   repliesOut: ReadonlySet<string>;
   snoozing: ReadonlySet<string>;
   takeLanded: (id: string) => boolean;
+  withdrawn: (id: string) => boolean;
   words: readonly string[];
-  /** The marks of the reader's own writes as the list's last commit left them. */
-  writtenHere: ReadonlyMap<string, number | null>;
+  writtenHere: RefObject<ReadonlyMap<string, number | null>>;
 }) {
   // The rows held where the reader saw them: the row under their hand (focus or pointer), with
   // or without the reading column, and a row whose Assign to me, hand-on, answer, decline,
@@ -128,23 +123,19 @@ export function holdRows<Row extends ListRow>({
   //
   // A hover left on a row of the list the reading view hides is no live hand. The list the page
   // draws while the view has no row to show is not hidden, and its hand holds as anywhere else.
+  const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
   const typed = words.join(" ");
-  const heldBefore = heldUnder;
+  const heldBefore = heldUnder.current;
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
   // A write that removed this row releases it as it settles, even under a resting pointer.
   // While the write is live the anchor can still keep the row so its control can show a refusal.
   const ownRemoval =
-    handId !== undefined && !byId.has(handId) && typeof writtenHere.get(handId) === "number";
-  const listQuery = buildInboxPath({
-    agent: filter.agent,
-    answeredBy: filter.answeredBy,
-    assignees: filter.assignees,
-    filters: filter.filters,
-    section: filter.section,
-    show: filter.show,
-  });
-  const sameQuery = presentedBands.query === listQuery;
+    handId !== undefined &&
+    !byId.has(handId) &&
+    typeof writtenHere.current.get(handId) === "number";
+  const listQuery = listKey;
+  const sameQuery = presentedBands.current.query === listQuery;
   // A row an approval's Request changes has reviewed is no row to hold for the hand either, as a
   // row the reader answered is not (`ownSend.reviewLanded`).
   const matchesWords = matchesWordsOf(words);
@@ -156,7 +147,7 @@ export function holdRows<Row extends ListRow>({
     ownRemoval ||
     !(sameQuery || byId.has(handId))
       ? undefined
-      : presented.find(
+      : presented.current.find(
           (placed) => idOf(placed.row) === handId && (heldUnderWords || matchesWords(placed.row))
         );
   // A snooze out, from the row or the bar, keeps its listed row in its band until the write
@@ -165,7 +156,7 @@ export function holdRows<Row extends ListRow>({
   // hand does not hold it (`leavingNow`). An Assign to me, hand-on, answer, decline, question
   // back, reply or review out holds its row as the hand does. An own Send follows the live read
   // only while its pane or view keeps that row's form, and only until this hold has kept its row
-  // past a read that left it out (`keepsPastRead`, `pastRead`): from then on the row's own Send no
+  // past a read that left it out (`ownSend.holdPastRead`): from then on the row's own Send no
   // longer lets it follow a read until the write answers. An ask's Answer or Reply keeps the row
   // whichever row the reader picks (`written`); a thread's composer Send keeps it only while it
   // is the row under the reader's hand. A form in the row itself keeps this hold until the write
@@ -174,23 +165,21 @@ export function holdRows<Row extends ListRow>({
   // Under the same layout, `keptBands` keeps the band a write or the hand holds a row in,
   // whether the row moved to another band or dropped from the list. The band stays even
   // when no other row is left in it, so the held row and its focused control stay drawn.
-  const layout = done ? "done" : groupBy;
-  const sameLayout = presentedBands.layout === layout;
+  const layout = layoutKey;
+  const sameLayout = presentedBands.current.layout === layout;
   const held: PlacedRow<Row>[] = [];
   const keptBands = new Set<string>();
   // The Reply rows this list last drew whose reply is out, by id. The anchor is told they are
   // leaving, as it is told of the rows an ask write keeps.
   const replying = new Set<string>();
   let handHeld: PlacedRow<Row> | undefined;
-  // The rows this hold keeps past a read that left them out while their own Send is out: the
-  // commit that draws the hold writes them into the list's record (`withPastRead`).
-  const pastRead: string[] = [];
   // The drawer's cards the reader's hand holds after their row left this view, by no write of
   // theirs: the page says they left, and they draw no control that needs the row listed, as for
   // a row the reading column keeps (`subjectLeft`).
   let cardsLeft: Set<string> | undefined;
-  for (const placed of presented) {
+  for (const placed of presented.current) {
     const id = idOf(placed.row);
+    if (withdrawn(id)) continue;
     const listed = byId.get(id);
     // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand
     // holds no second copy of it where it stood.
@@ -200,7 +189,7 @@ export function holdRows<Row extends ListRow>({
         (listed !== undefined ||
           (!takeLanded(id) &&
             askMovedTo(byId.values(), changedAskOf(placed.row), id) === undefined))) ||
-      (paneSelection.paneId === id && focusInPane && ownSend.hasNewerPress(id));
+      (paneSelection.paneId === id && focusInPane() && ownSend.hasNewerPress(id));
     const out = sameLayout && (snoozing.has(id) || bulkSnoozing.has(id));
     const inboxRow = inboxRowOf(placed.row);
     const written =
@@ -227,7 +216,7 @@ export function holdRows<Row extends ListRow>({
     );
     if (kept === undefined) continue;
     held.push(kept);
-    if (listed === undefined && keepsPastRead(id)) pastRead.push(id);
+    if (listed === undefined) ownSend.holdPastRead(id);
     if (sameLayout) {
       keptBands.add(kept.group);
     }
@@ -237,17 +226,35 @@ export function holdRows<Row extends ListRow>({
       cardsLeft.add(id);
     }
   }
-  return {
-    cardsLeft,
-    handHeld,
-    held,
-    // The row under the reader's hand this render holds, and the words it holds it under: the
-    // commit that draws the hold writes it into the list's record.
-    heldUnder: handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed },
-    keptBands,
-    layout,
-    listQuery,
-    pastRead,
-    replying,
-  };
+  heldUnder.current = handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed };
+  return { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying };
+}
+
+/** The rows of one band, with each held row - one the server no longer lists here, or lists in
+ *  another band, while the reader is still on it or a write of theirs on it is still out - kept
+ *  after the nearest row above it that is still drawn here, so it does not move while they
+ *  finish. `held` is in the order the reader last saw the rows, so of two held rows the lower is
+ *  kept after the upper. */
+export function withHeld<Row extends ListRow>(
+  rows: readonly Row[],
+  held: readonly Row[],
+  previous: readonly PlacedRow<Row>[],
+  idOf: (row: Row) => string
+): readonly Row[] {
+  let banded = rows;
+  for (const row of held) {
+    const heldId = idOf(row);
+    const ids = banded.map((each) => idOf(each));
+    let at = -1;
+    for (
+      let index = previous.findIndex((placed) => idOf(placed.row) === heldId) - 1;
+      index >= 0 && at === -1;
+      index -= 1
+    ) {
+      const above = previous[index];
+      at = above === undefined ? -1 : ids.indexOf(idOf(above.row));
+    }
+    banded = [...banded.slice(0, at + 1), row, ...banded.slice(at + 1)];
+  }
+  return banded;
 }

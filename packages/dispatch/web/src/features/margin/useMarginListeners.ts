@@ -1,5 +1,4 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
-
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import { scrollMarginTo, useCardHold } from "./useCardHold";
