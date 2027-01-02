@@ -233,7 +233,7 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 				return err
 			}
 			var count int
-			if err := tx.QueryRow(ctx, `select count(*) from going_requests where words = 'copied owner words'`).Scan(&count); err != nil {
+			if err := tx.QueryRow(ctx, `select count(*) from going_requests`).Scan(&count); err != nil {
 				return err
 			}
 			if count != row.want {

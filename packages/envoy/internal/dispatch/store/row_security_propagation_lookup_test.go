@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,8 +60,16 @@ func propagationStatements(classes RowSecurityList, tables []string) (rowSecurit
 	return generated.statements, generated.err
 }
 
+func isDroppedCopy(table string) bool {
+	_, dropped := droppedCopies()[table]
+	return dropped
+}
+
+// installPropagation leaves out the tables that the newest schema no longer has, which the classes of an older stage name.
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
+	classes = maps.Clone(classes)
+	maps.DeleteFunc(classes, func(name string, _ RowSecurityTable) bool { return isDroppedCopy(name) })
 	statements, err := propagationStatements(classes, tables)
 	if err != nil {
 		t.Fatal(err)

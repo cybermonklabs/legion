@@ -68,11 +68,12 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			first, firstPID, second, secondPID := editor, editorPID, request, requestPID
 			edit := `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`
-			retain := `update going_requests set copied_project_keys = array_append(copied_project_keys, 'GAMMA') where id = $1`
-			firstSQL, firstArg, secondSQL, secondArg := edit, orderedMessage, retain, orderedRequest
+			move := `with node as (update graph_nodes set project_key = 'GAMMA' where kind = 'interaction' and id = $1::text)
+				update going_requests set project = 'GAMMA' where id = $1::text::uuid`
+			firstSQL, firstArg, secondSQL, secondArg := edit, orderedMessage, move, orderedRequest
 			if !editFirst {
 				first, firstPID, second, secondPID = request, requestPID, editor, editorPID
-				firstSQL, firstArg, secondSQL, secondArg = retain, orderedRequest, edit, orderedMessage
+				firstSQL, firstArg, secondSQL, secondArg = move, orderedRequest, edit, orderedMessage
 			}
 			if _, err := first.Exec(ctx, `select set_config('propagation_test.gate', 'on', true)`); err != nil {
 				t.Fatal(err)
@@ -91,11 +92,11 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			firstErr := finishPropagationRequest(t, first, firstAnswered, "the first writer after its source is free")
 			secondErr := finishPropagationRequest(t, second, secondAnswered, "the second writer after the first ends")
 			if firstErr != nil || secondErr != nil {
-				t.Fatalf("a message's late copy and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
+				t.Fatalf("a message's late copy and its request's other project cannot both commit: first %v; second %v", firstErr, secondErr)
 			}
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, orderedMessage), `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from going_requests t where id = $1`, orderedRequest),
-				`{"project_key":"ALPHA", "target_project_keys":["ALPHA","BETA","GAMMA"]}`)
+				`{"project_key":"GAMMA", "target_project_keys":["ALPHA","BETA"]}`)
 			requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts", "going_request_sources"})
 		})
 	}
