@@ -138,7 +138,7 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		return model.Viewer{}, ErrNoRequestViewer
 	}
 	lazy.Once.Do(func() {
-		lazy.Epoch = s.SocketAccess.Epoch()
+		lazy.Epoch, lazy.At = s.SocketAccess.Epoch(), s.Clock().Now()
 		lazy.Viewer, lazy.Err = s.ViewerOf(ctx, lazy.Caller)
 		lazy.Read.Store(true)
 	})
