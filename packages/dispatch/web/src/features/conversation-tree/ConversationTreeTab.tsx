@@ -427,7 +427,7 @@ function ReadersTree({
   });
 
   const opened = useRef(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
@@ -439,7 +439,7 @@ function ReadersTree({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        first.focusFirst(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [
