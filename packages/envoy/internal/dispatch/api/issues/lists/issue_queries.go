@@ -366,10 +366,10 @@ func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string
 }
 
 func IssueAdvancesFilterTermsWalking(live, stated, children string, seen func(alias string) string) string {
-	seedSeen, childSeen := "", ""
+	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
-		seedSeen, childSeen = ` and `+seen("si"), ` and `+seen("c")
+		seedJoin, seedSeen, childSeen = stated, ` and `+seen("si"), ` and `+seen("c")
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
 	}
 	return `advances_relations as (
@@ -384,7 +384,7 @@ func IssueAdvancesFilterTermsWalking(live, stated, children string, seen func(al
 		from advances_relations
 		group by key
 	), advances_spread as (
-		select s.key, s.named, 0 as depth from advances_stated s` + stated + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
+		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
 		from advances_spread a ` + children + `
