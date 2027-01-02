@@ -829,8 +829,12 @@ func askOpeningLine(markdown, blockID string) string {
 	return ""
 }
 
+func attributeRemovalReason(from int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
+}
+
 // If this test fails because it is brittle, delete it.
-func TestACarryOverAnAskThatRepeatsItsAnswerSaysTheTextStandsUnchanged(t *testing.T) {
+func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *testing.T) {
 	t.Parallel()
 	const reading = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
 	const spec = "Context\n\n::::decision{#d1}\nWe ship on Friday.\n\n" + reading + "::::\n\n" +
@@ -869,8 +873,8 @@ func TestACarryOverAnAskThatRepeatsItsAnswerSaysTheTextStandsUnchanged(t *testin
 	if reviews, approvals := carriedReviews(t, service.store, artifactID); reviews != 2 || approvals != 1 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to the named version", reviews, approvals)
 	}
-	if reason, want := approvedReasonAt(t, service, artifactID, named), fmt.Sprintf(restoreReason, approved); reason != want {
-		t.Fatalf("the review carried to version %d reads %q, want %q: the state of a question is no part of the text", named, reason, want)
+	if reason := approvedReasonAt(t, service, artifactID, named); reason != attributeRemovalReason(approved) {
+		t.Fatalf("the review carried to version %d reads %q, want %q: its readings stand as they were", named, reason, attributeRemovalReason(approved))
 	}
 }
 
@@ -935,9 +939,9 @@ func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T)
 			if named != approved+1 {
 				t.Fatalf("the latest version is %d after the named version, want %d", named, approved+1)
 			}
-			if reason, want := approvedReasonAt(t, service, artifactID, named), fmt.Sprintf(restoreReason, approved); reason != want {
+			if reason := approvedReasonAt(t, service, artifactID, named); reason != attributeRemovalReason(approved) {
 				t.Fatalf("the review carried to version %d over alice's approval of version %d, whose reason reads %q, reads %q; want %q",
-					named, approved, test.reason, reason, want)
+					named, approved, test.reason, reason, attributeRemovalReason(approved))
 			}
 		})
 	}
@@ -948,8 +952,8 @@ func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) 
 	t.Parallel()
 	service, artifactID, approved := approvedBeforeOneBuild(t, "")
 	dropped := namedVersionByTheAgent(t, service, artifactID, "The state dropped")
-	if reason, want := approvedReasonAt(t, service, artifactID, dropped), fmt.Sprintf(restoreReason, approved); reason != want {
-		t.Fatalf("the review carried to version %d reads %q, want %q", dropped, reason, want)
+	if reason := approvedReasonAt(t, service, artifactID, dropped); reason != attributeRemovalReason(approved) {
+		t.Fatalf("the review carried to version %d reads %q, want %q", dropped, reason, attributeRemovalReason(approved))
 	}
 	droppedText := latestVersionMarkdown(t, service, artifactID)
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

@@ -45,9 +45,9 @@ func installCalloutDefaults(t *testing.T, kind, title any) {
 	}
 }
 
-func installCalloutWithoutTitle(t *testing.T) {
+func installCalloutWithoutTitle(t *testing.T, kind any) {
 	t.Helper()
-	schema := calloutDefaults(t, nil, nil)
+	schema := calloutDefaults(t, kind, nil)
 	for index := range schema.Types {
 		if typ := &schema.Types[index]; typ.Name == "callout" {
 			typ.Attributes = slices.DeleteFunc(slices.Clone(typ.Attributes), func(attribute pmdoc.BlockAttribute) bool { return attribute.Name == "title" })
@@ -349,7 +349,10 @@ func TestAVersionStoredAcrossAnInstallKeepsAnApprovalOnlyWhereItsTextSaysItsTree
 		}, stage: installNote, says: "```go extra\n"},
 		{name: "an install during the step brings the approved spelling back", opens: `kind="note"`, edit: withoutKind, step: installNote, says: ":::callout{#c1}\n", holds: true},
 		{name: "its tree flags the question", opens: `kind="warning"`, flag: func(ask pmdoc.AskView) { ask.SetInvalid("the question has no text") }, step: installNote, says: ` kind="warning"`, holdsRequest: true},
-		{name: "an install during the step withdraws an attribute that it holds", opens: `kind="warning" title="Draft"`, step: installCalloutWithoutTitle, says: ` title="Draft"`},
+		{name: "an install during the step withdraws an attribute that it holds", opens: `kind="note" title="Draft"`, edit: withoutKind,
+			step: func(t *testing.T) { installCalloutWithoutTitle(t, "note") }, says: ":::callout{#c1 title=\"Draft\"}\n"},
+		{name: "an install during the step withdraws an attribute of the approved text", opens: `kind="warning" title="Draft"`,
+			step: func(t *testing.T) { installCalloutWithoutTitle(t, nil) }, says: ` title="Draft"`, holds: true},
 	} {
 		for _, step := range steps {
 			t.Run(row.name+"/"+step.name, func(t *testing.T) {

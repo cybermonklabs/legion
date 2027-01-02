@@ -131,22 +131,25 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	if err != nil || !agrees {
 		return carryDecision{}, err
 	}
+	var restored carryDecision
 	if !parent {
-		restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
+		held, same, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
 		if err != nil {
 			return carryDecision{}, err
 		}
-		if restored {
-			reason, origin := restoredReason(newest)
-			return carryDecision{reason: reason, origin: origin}, nil
+		if held {
+			restored.reason, restored.origin = restoredReason(newest)
+		}
+		if same {
+			return restored, nil
 		}
 	}
 	if !provedByItsText(overtaken, rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsBlockOf(tree, "check", "requirement") {
-		return carryDecision{}, nil
+		return restored, nil
 	}
 	earlier, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 	if err != nil || !readable {
-		return carryDecision{}, err
+		return restored, err
 	}
 	approved := earlier.tree
 	answered, err := answeredAskBlocks(ctx, tx, shown, approved)
@@ -162,11 +165,11 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		input.carriedTo = newest.Version
 	}
 	change, carried, err := carryVerdictOver(input, cases)
-	if err != nil {
+	if err != nil && restored.reason == "" {
 		return carryDecision{unreadable: err}, nil
 	}
-	if !carried {
-		return carryDecision{}, nil
+	if err != nil || !carried {
+		return restored, nil
 	}
 	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, earlier)}, nil
 }
@@ -434,12 +437,12 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (held, same bool, err error) {
 	stored, read, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil || !read {
-		return false, err
+		return false, false, err
 	}
-	return stored.holdsText(markdown, stored.same), nil
+	return stored.holdsText(markdown, stored.same), stored.same(stored.markdown, markdown), nil
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {
