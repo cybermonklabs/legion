@@ -265,6 +265,17 @@ live_rig_proof() {
   done
   release=${pins[PinnedRelease]} revision=${pins[PinnedRevision]} image=${pins[PinnedImage]}
   grants_release=${pins[PinnedGrantsRelease]} grants_revision=${pins[PinnedGrantsRevision]}
+  case ${LIVE_RIG_GRANTS:-pinned} in
+    pinned) ;;
+    checkout)
+      # The checkout's own Dispatch may need rights no released envoy-infra grants yet (a candidate's new
+      # stream, say): render the three users' grants from the checkout's own packages/envoy instead.
+      [[ ${checkout_revision:-} =~ ^[0-9a-f]{40}$ ]] ||
+        refuse "LIVE_RIG_GRANTS=checkout renders the checkout's own grants, and needs a checkout service build"
+      grants_release="the checkout's own grants" grants_revision=$checkout_revision
+      ;;
+    *) refuse "LIVE_RIG_GRANTS must be pinned or checkout" ;;
+  esac
   note "the grants: $grants_release ($grants_revision)"
   : >"$evidence/listener-build.log"
   if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
@@ -383,6 +394,7 @@ EOF
     LEGION_E2E_NATS_BIN="$nats_bin" \
     LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
+    LEGION_E2E_RIG_GRANTS_REVISION="$grants_revision" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
