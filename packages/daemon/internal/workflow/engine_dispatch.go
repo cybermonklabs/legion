@@ -122,7 +122,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	taskClose := taskSynchronize && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
-	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
+	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil && fact.DaemonActor
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
 	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
