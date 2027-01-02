@@ -1617,6 +1617,7 @@ func TestAnUpgradeKeepsAlreadySelectedPullBindings(t *testing.T) {
 		f.HoldSettlementRepository(t)
 		openNextChangePulls(t, f, p)
 		apitest.WantStatus(t, "select the plan before it has the two results", f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, body), http.StatusOK)
+		observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, p.pull)
 		var binding string
 		var writer testserver.TourCaller
 		work, binding, writer = p.launch(t, f, "implementer", "session-kept-work")
