@@ -181,6 +181,15 @@ exports_files(
 
 exports_files(
     [
+        "src/content/docs/dispatch/running-dispatch.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "src/content/docs/dispatch/server/access-log.md",
     ],
     visibility = [
