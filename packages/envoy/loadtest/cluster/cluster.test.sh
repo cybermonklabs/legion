@@ -10111,12 +10111,14 @@ local replay_kinds=$tmp/replay-graph-kinds.json
 printf '{"bounds":{"issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = '"'"'issue'"'"'","bound":5100,"large_when":">="},"ask_part":{"key":"ask","column":"embedding_prefix","predicate":"kind = '"'"'ask_part'"'"'","bound":10000,"large_when":">"}}}\n' >"$replay_kinds"
 local top_up=$tmp/replay-top-up.json
 printf '{"schema":1,"source":{"day":"2026-12-26","hour":"2026-12-26T20:00:00Z"},"routes":[]}\n' >"$top_up"
+local agent_sessions=$tmp/replay-agent-sessions.json
+printf '{"hour":"2026-11-30T15:00:00Z","requests_by_session":[3,1],"routes":{}}\n' >"$agent_sessions"
 local search_profile=$tmp/replay-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
 run_cluster probe-visibility --namespace "$ns" private
 ((RC == 0)) || fail "probe-visibility private before replay-mix --probe exited $RC: $(cat "$tmp/out")"
 LOADTEST_CLUSTER_COMMIT=cccccccccccccccccccccccccccccccccccccccc run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
-  --rate-multiple 10 --session-multiple 1 --registered-session-multiple 0.1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --probe both --production-peak "$peak_file" --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
+  --rate-multiple 10 --session-multiple 1 --registered-session-multiple 0.1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --agent-sessions "$agent_sessions" --search-profile "$search_profile" --probe both --production-peak "$peak_file" --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
@@ -10126,6 +10128,8 @@ cmp -s "$fake/runner/work/steps/smoke/production-peak.json" "$peak_file" ||
   fail "replay-mix did not put --production-peak's file into the step as production-peak.json: $(ls -l "$fake/runner/work/steps/smoke/production-peak.json" 2>&1)"
 cmp -s "$top_up" "$fake/runner/work/steps/smoke/mix-top-up-${top_up##*/}" ||
   fail "replay-mix did not copy the top-up file's bytes into the runner"
+cmp -s "$agent_sessions" "$fake/runner/work/steps/smoke/agent-sessions-of-the-hour.json" ||
+  fail "replay-mix did not copy the bytes of --agent-sessions into the runner"
 cmp -s "$search_profile" "$fake/runner/work/steps/smoke/search-profile-${search_profile##*/}" ||
   fail "replay-mix did not copy the search profile's bytes into the runner"
 grep -q 'name: DISPATCH_VERSION_PASS' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_VERSION_PASS"
@@ -10173,6 +10177,7 @@ grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files di
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-live-resume " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1 -registered-session-multiple 0.1 -duration 2m -warmup 30s " "-mix-top-up /work/steps/smoke/mix-top-up-${top_up##*/}" \
+  "-agent-sessions /work/steps/smoke/agent-sessions-of-the-hour.json" \
   "-search-profile /work/steps/smoke/search-profile-${search_profile##*/}" "-search-pools /work/search-pools.json" \
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"

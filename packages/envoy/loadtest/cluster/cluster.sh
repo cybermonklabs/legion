@@ -636,7 +636,7 @@
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'leave-out <METHOD> <route>' | 'redraw ...']...
-#                 [--mix-top-up FILE] [--mix-items FILE]
+#                 [--mix-top-up FILE] [--mix-items FILE] [--agent-sessions FILE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
@@ -768,6 +768,9 @@
 #       mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour: the generator draws whole addresses
 #       from it. It holds production's keys, so the runner keeps it with mode 600, no part of it
 #       goes to the Job's log, and run-job gives it a Secret of its own.
+#       --agent-sessions FILE is what each session sent in that hour of production, without its id
+#       (loadgen run -agent-sessions): the requests of agents then come from as many sessions as
+#       production's, each with its own rate. Without it they all come from one session.
 #       --search-profile FILE is an aggregate profile of production's search texts: loadgen
 #       search-prepare draws the window's texts from the copy to fit it before any load, and stops the
 #       run where the copy lacks a class of them. --search-replace-missing, for a trial on a seed
@@ -9652,7 +9655,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-po
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items agent-sessions search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
@@ -10564,6 +10567,7 @@ replay_mix_check_opts() {
   [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
   [ -z "${OPT[mix-top-up]:-}" ] || [ -f "${OPT[mix-top-up]}" ] || die "$cmd: --mix-top-up '${OPT[mix-top-up]}' is not a file"
   [ -z "${OPT[mix-items]:-}" ] || [ -f "${OPT[mix-items]}" ] || die "$cmd: --mix-items '${OPT[mix-items]}' is not a file"
+  [ -z "${OPT[agent-sessions]:-}" ] || [ -f "${OPT[agent-sessions]}" ] || die "$cmd: --agent-sessions '${OPT[agent-sessions]}' is not a file"
   [ -z "${OPT[search-profile]:-}" ] || [ -f "${OPT[search-profile]}" ] || die "$cmd: --search-profile '${OPT[search-profile]}' is not a file"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
   positive_number "$rate" || die "$cmd: --rate-multiple '$rate' is not a number above 0"
@@ -12596,6 +12600,7 @@ replay_mix_run() {
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do runner_put "$staged" "/work/steps/$name/${staged##*/}"; done
   [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}"
   [ -z "${OPT[mix-items]:-}" ] || runner_put_private "${OPT[mix-items]}" "/work/steps/$name/mix-items-${OPT[mix-items]##*/}"
+  [ -z "${OPT[agent-sessions]:-}" ] || runner_put "${OPT[agent-sessions]}" "/work/steps/$name/agent-sessions-of-the-hour.json"
   [ -z "${OPT[search-profile]:-}" ] || runner_put "${OPT[search-profile]}" "/work/steps/$name/search-profile-${OPT[search-profile]##*/}"
   if [ -n "$schedule" ]; then
     schedule_path=/work/steps/$name/schedule/${schedule##*/}
@@ -12716,6 +12721,7 @@ replay_mix_run() {
   [ -z "${OPT[share]:-}" ] || probe_args+=(-share "${OPT[share]}")
   [ -z "${OPT[mix-top-up]:-}" ] || probe_args+=(-mix-top-up "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}")
   [ -z "${OPT[mix-items]:-}" ] || probe_args+=(-mix-items "/work/steps/$name/mix-items-${OPT[mix-items]##*/}")
+  [ -z "${OPT[agent-sessions]:-}" ] || probe_args+=(-agent-sessions "/work/steps/$name/agent-sessions-of-the-hour.json")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-profile "/work/steps/$name/search-profile-${OPT[search-profile]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-pools /work/search-pools.json)
   [ -z "${OPT[search-replace-missing]+set}" ] || probe_args+=(-search-replace-missing)
@@ -13426,7 +13432,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --mix-items | --search-profile | --reuse-copy | --copy-record | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
+      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --mix-items | --agent-sessions | --search-profile | --reuse-copy | --copy-record | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
