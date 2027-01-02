@@ -49,6 +49,11 @@ func newOneSourceServers(t *testing.T) *oneSourceServers {
 	t.Helper()
 	builds := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
 	dispatchSlots.reserve(t, 2)
+	return oneSourceServersOn(t, builds)
+}
+
+func oneSourceServersOn(t *testing.T, builds *twoBuilds) *oneSourceServers {
+	t.Helper()
 	answers := &oneSourceModel{held: map[string]chan struct{}{}}
 	service := httptest.NewServer(answers)
 	t.Cleanup(service.Close)

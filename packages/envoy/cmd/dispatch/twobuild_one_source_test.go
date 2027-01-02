@@ -97,42 +97,71 @@ func (s *oneSourceServers) startOlderAlone(t *testing.T, steps []oneSourceStep) 
 	return alone
 }
 
-func runInTurn(t *testing.T, steps []oneSourceStep, copied ...string) {
-	s := newOneSourceServers(t)
-	alone := s.startOlderAlone(t, steps)
-	s.startNewer(t)
-	for _, mainly := range s.running() {
-		w := s.newWorld(t, mainly, "the list through the "+s.builds.buildName(mainly))
-		w.run(t, steps, mainly)
-		w.requireAsAlone(t, alone)
+func startBesideTheOlderAlone(t *testing.T) (single, s *oneSourceServers) {
+	t.Helper()
+	build := openReleaseBeforeBuild(t)
+	apart, shared := newTwoBuildsOf(t, build), newTwoBuildsOf(t, build)
+	dispatchSlots.reserve(t, 3)
+	single, s = oneSourceServersOn(t, apart), oneSourceServersOn(t, shared)
+	for _, servers := range []*oneSourceServers{single, s} {
+		servers.older = servers.builds.launchPrevious(t, servers.named(oneSourceOlder))
 	}
-	requireCopiesEqualTheGraph(t, s.builds, copied...)
+	for _, servers := range []*oneSourceServers{single, s} {
+		waitTwoBuildHealthy(t, servers.older)
+	}
+	s.startNewer(t)
+	return single, s
 }
 
-func runAtOnce(t *testing.T, steps []oneSourceStep, copied ...string) {
-	s := newOneSourceServers(t)
-	alone := s.startOlderAlone(t, steps)
-	s.startNewer(t)
-	servers := s.running()
-	worlds := make([]*oneSourceWorld, len(servers))
-	for i, mainly := range servers {
-		worlds[i] = s.newWorld(t, mainly, "the list beside the other build's, mainly through the "+s.builds.buildName(mainly))
-	}
+func takeTogether(t *testing.T, steps []oneSourceStep, worlds []*oneSourceWorld, mainly []*dispatchProcess) {
+	t.Helper()
 	for _, step := range steps {
 		failed := make([]error, len(worlds))
-		var both sync.WaitGroup
+		var all sync.WaitGroup
 		for i, w := range worlds {
-			both.Go(func() { failed[i] = w.take(step, servers[i]) })
+			all.Go(func() { failed[i] = w.take(step, mainly[i]) })
 		}
-		both.Wait()
+		all.Wait()
 		if err := errors.Join(failed...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, w := range worlds {
+}
+
+func runInTurn(t *testing.T, steps []oneSourceStep, copied ...string) {
+	single, s := startBesideTheOlderAlone(t)
+	alone := single.newWorld(t, single.older, "the older build alone")
+	through := func(p *dispatchProcess) *oneSourceWorld {
+		return s.newWorld(t, p, "the list through the "+s.builds.buildName(p))
+	}
+	first := through(s.older)
+	takeTogether(t, steps, []*oneSourceWorld{alone, first}, []*dispatchProcess{single.older, s.older})
+	alone.noteEvents(t)
+	first.requireAsAlone(t, alone)
+	second := through(s.newer)
+	second.run(t, steps, s.newer)
+	second.requireAsAlone(t, alone)
+	for _, builds := range []*twoBuilds{single.builds, s.builds} {
+		requireCopiesEqualTheGraph(t, builds, copied...)
+	}
+}
+
+func runAtOnce(t *testing.T, steps []oneSourceStep, copied ...string) {
+	single, s := startBesideTheOlderAlone(t)
+	alone := single.newWorld(t, single.older, "the older build alone")
+	worlds, mainly := []*oneSourceWorld{alone}, []*dispatchProcess{single.older}
+	for _, p := range s.running() {
+		worlds = append(worlds, s.newWorld(t, p, "the list beside the other build's, mainly through the "+s.builds.buildName(p)))
+		mainly = append(mainly, p)
+	}
+	takeTogether(t, steps, worlds, mainly)
+	alone.noteEvents(t)
+	for _, w := range worlds[1:] {
 		w.requireAsAlone(t, alone)
 	}
-	requireCopiesEqualTheGraph(t, s.builds, copied...)
+	for _, builds := range []*twoBuilds{single.builds, s.builds} {
+		requireCopiesEqualTheGraph(t, builds, copied...)
+	}
 }
 
 func runWhileTheNewerBuildIsAway(t *testing.T, steps []oneSourceStep, copied ...string) {
