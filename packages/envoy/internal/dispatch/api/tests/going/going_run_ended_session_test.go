@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -102,7 +103,8 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 // TestARunJudgesASessionByTheRuleOfTheAgentRoutes: Dispatch places a session in a project by what it
 // recorded itself, and the listener's list of projects counts for nothing. The rows a run reads and
 // the sources of its answer take that one rule, so a run hides a session from its person exactly
-// where the agent routes hide it, for a full and for a restricted member.
+// where the agent routes hide it. For a full member they hide the session in a private project he
+// does not see; a restricted member reads no agent route, so they hide both sessions from him.
 func TestARunJudgesASessionByTheRuleOfTheAgentRoutes(t *testing.T) {
 	t.Parallel()
 	const listed, placed = "ses-listed-vault", "ses-placed-vault"
@@ -129,22 +131,35 @@ func TestARunJudgesASessionByTheRuleOfTheAgentRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, session := range []string{listed, placed} {
-				hidden, err := sessionanswers.OutOfSight(t.Context(), w.Db.Pool, viewer, session)
+				outOfSight, err := sessionanswers.OutOfSight(t.Context(), w.Db.Pool, viewer, session)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if want := session == placed; hidden != want {
-					t.Fatalf("control: the agent routes hide %s from bob: %t, want %t", session, hidden, want)
+				if want := session == placed; outOfSight != want {
+					t.Fatalf("control: Dispatch places %s out of bob's sight: %t, want %t", session, outOfSight, want)
 				}
 				path := "/api/v2/agents/" + session + "/artifacts"
+				own := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
+				refused := own.Code == http.StatusForbidden && strings.Contains(own.Body.String(), `"code":"RESTRICTED_MEMBER"`)
+				if refused != (kind == "restricted") || !refused && own.Code != http.StatusOK {
+					t.Fatalf("control: bob reads %s himself as %d %s", path, own.Code, own.Body.String())
+				}
+				hidden := outOfSight || refused
 				listener, run := w.PlannerLease(t, w.Bob, "what did "+session+" make")
 				answer, refusal := going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1,
 					Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
 				if refusal != nil {
 					t.Fatalf("read %s: %v", path, refusal)
 				}
-				if withheld := answer.Status == http.StatusNotFound; withheld != hidden {
-					t.Errorf("bob's run reads %s as %d %s, withheld %t, where the agent routes hide the session: %t", path, answer.Status, answer.Body, withheld, hidden)
+				want := http.StatusOK
+				switch {
+				case refused:
+					want = http.StatusForbidden
+				case hidden:
+					want = http.StatusNotFound
+				}
+				if answer.Status != want {
+					t.Errorf("bob's run reads %s as %d %s, want %d, where the agent routes hide the session: %t", path, answer.Status, answer.Body, want, hidden)
 				}
 				var sources going.GoingSourceListForTest
 				if err := going.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, viewer, "/api/v2/agents",
