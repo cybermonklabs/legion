@@ -17,28 +17,52 @@ var ErrNotConfigured = errors.New("activity: the deployment sets no telemetry re
 // made with the access of an earlier moment.
 var ErrNoRecheck = errors.New("activity: the read carries no Recheck of the viewer's access")
 
-// Pair names one session of one host, as the store's session views take them.
+// The store views the cut reads. Each is a row view of the activity set, which publishes rows of
+// one source table with the visibility rule applied and no content in them. A read by issue names
+// no view of the experiment set: those wait on the store's access proof, and a read by issue never
+// waits with them.
+const (
+	// ViewLoads is the view of the batches that landed, with the block that holds each (V0a).
+	ViewLoads = "events.activity_loads_public"
+	// ViewLoadStarts is the view of the batches whose load began (V0b).
+	ViewLoadStarts = "events.activity_load_starts_public"
+	// ViewHostInvalidations is the view of the invalidations of a host that name no session (V0c).
+	ViewHostInvalidations = "events.activity_host_invalidations_public"
+	// ViewSessionBatches is the view of the batches that wrote each session (V1b).
+	ViewSessionBatches = "events.activity_session_batches_public"
+	// ViewSessionResets is the view of the resets of each session's files (V1c).
+	ViewSessionResets = "events.activity_session_resets_public"
+	// ViewSessionInvalidations is the view of the invalidations of each session (V1d).
+	ViewSessionInvalidations = "events.activity_session_invalidations_public"
+)
+
+// CutViewNames are the store views Cut reads, in the order it reads them.
+func CutViewNames() []string {
+	return []string{ViewLoads, ViewLoadStarts, ViewHostInvalidations, ViewSessionBatches,
+		ViewSessionResets, ViewSessionInvalidations}
+}
+
+// Pair names one session of one host, as the store's session views take them. HostRef is the
+// host reference the views carry, never the host's name.
 type Pair struct {
-	Host      string
+	HostRef   string
 	SessionID string
 }
 
 // LoadRow is one row of the store's public load view: a batch of one host, when it landed, the
-// block that holds it, how many parts it carried and how many sessions it reset. The view answers
-// every row of a batch, so the row of the greatest block is the one that stands.
+// block that holds it. The view answers every row of a batch, so the row of the greatest block is
+// the one that stands.
 type LoadRow struct {
-	Host          string
-	Batch         int32
-	LoadedAt      time.Time
-	LoadBlock     int64
-	Parts         uint32
-	ResetSessions uint32
+	HostRef   string
+	Batch     int32
+	LoadedAt  time.Time
+	LoadBlock int64
 }
 
 // LoadStartRow is one row of the store's public load-start view: a batch of one host whose load
 // began. A batch that has a start and no load is still landing at the cut.
 type LoadStartRow struct {
-	Host      string
+	HostRef   string
 	Batch     int32
 	StartedAt time.Time
 }
@@ -46,7 +70,7 @@ type LoadStartRow struct {
 // HostInvalidationRow is one row of the store's public host invalidation view: an invalidation of
 // one host with no session of its own, and the block that holds it.
 type HostInvalidationRow struct {
-	Host       string
+	HostRef    string
 	At         time.Time
 	InvalBlock int64
 }
@@ -55,7 +79,7 @@ type HostInvalidationRow struct {
 // wrote a session. A committed batch that names a session proves the session at the cut even
 // where no transcript row of it is present.
 type SessionBatchRow struct {
-	Host      string
+	HostRef   string
 	Batch     int32
 	SessionID string
 }
@@ -64,7 +88,7 @@ type SessionBatchRow struct {
 // session in one batch. Scope is nil for a whole reset, and a reset whose scope is usage changes
 // no transcript row.
 type SessionResetRow struct {
-	Host        string
+	HostRef     string
 	Batch       int32
 	SessionID   string
 	RawFileHash uint64
@@ -74,7 +98,7 @@ type SessionResetRow struct {
 // SessionInvalidationRow is one row of the store's public session invalidation view: an
 // invalidation of one session, when it was made, what made it and the block that holds it.
 type SessionInvalidationRow struct {
-	Host       string
+	HostRef    string
 	SessionID  string
 	At         time.Time
 	Source     string
@@ -85,9 +109,9 @@ type SessionInvalidationRow struct {
 // invalidations of the hosts, and the batches, the resets and the invalidations of the pairs.
 // Every read binds the Scope it is given, and answers nothing for an empty host or pair list.
 type CutViews interface {
-	Loads(ctx context.Context, scope Scope, hosts []string) ([]LoadRow, error)
-	LoadStarts(ctx context.Context, scope Scope, hosts []string) ([]LoadStartRow, error)
-	HostInvalidations(ctx context.Context, scope Scope, hosts []string) ([]HostInvalidationRow, error)
+	Loads(ctx context.Context, scope Scope, hostRefs []string) ([]LoadRow, error)
+	LoadStarts(ctx context.Context, scope Scope, hostRefs []string) ([]LoadStartRow, error)
+	HostInvalidations(ctx context.Context, scope Scope, hostRefs []string) ([]HostInvalidationRow, error)
 	SessionBatches(ctx context.Context, scope Scope, pairs []Pair) ([]SessionBatchRow, error)
 	SessionResets(ctx context.Context, scope Scope, pairs []Pair) ([]SessionResetRow, error)
 	SessionInvalidations(ctx context.Context, scope Scope, pairs []Pair) ([]SessionInvalidationRow, error)
@@ -123,7 +147,7 @@ const (
 // newest block and how many are at or after the cut. A host with a load still landing or an
 // invalidation at or after the cut is behind the cut, whatever its sessions say.
 type HostCut struct {
-	Host                string
+	HostRef             string
 	NewestLoad          time.Time
 	NewestLoadBlock     int64
 	Committed           int
@@ -186,7 +210,7 @@ func (s SessionCut) Unknown() *Unknown {
 type Committed struct {
 	At       time.Time
 	Scope    Scope
-	Hosts    []string
+	HostRefs []string
 	Pairs    []Pair
 	loads    map[loadKey]LoadRow
 	hosts    map[string]HostCut
@@ -195,23 +219,23 @@ type Committed struct {
 
 // Holds says that the batch of the host landed before the cut. A batch with no load, or with a
 // load at or after the cut, is not in the committed set.
-func (c *Committed) Holds(host string, batch int32) bool {
-	_, ok := c.loads[batchKey(host, batch)]
+func (c *Committed) Holds(hostRef string, batch int32) bool {
+	_, ok := c.loads[batchKey(hostRef, batch)]
 	return ok
 }
 
 // LoadedAt is when the batch of the host landed, and false for a batch the cut does not hold.
-func (c *Committed) LoadedAt(host string, batch int32) (time.Time, bool) {
-	row, ok := c.loads[batchKey(host, batch)]
+func (c *Committed) LoadedAt(hostRef string, batch int32) (time.Time, bool) {
+	row, ok := c.loads[batchKey(hostRef, batch)]
 	return row.LoadedAt, ok
 }
 
 // Host is what the cut says about the host, and the zero HostCut for a host it read nothing of.
-func (c *Committed) Host(host string) HostCut {
-	if cut, ok := c.hosts[host]; ok {
+func (c *Committed) Host(hostRef string) HostCut {
+	if cut, ok := c.hosts[hostRef]; ok {
 		return cut
 	}
-	return HostCut{Host: host}
+	return HostCut{HostRef: hostRef}
 }
 
 // Session is what the cut says about the session, and the zero SessionCut for a pair it read
@@ -230,7 +254,7 @@ func (c *Committed) RowState(pair Pair, batches []int32) RowState {
 	kept, hasKept := int32(0), false
 	newer := 0
 	for _, batch := range batches {
-		if !c.Holds(pair.Host, batch) {
+		if !c.Holds(pair.HostRef, batch) {
 			newer++
 			continue
 		}
@@ -267,11 +291,11 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 		return nil, ErrNotConfigured
 	}
 	asked := uniquePairs(pairs)
-	hosts := hostsOf(asked)
+	hostRefs := hostRefsOf(asked)
 	committed := &Committed{
 		At:       read.Now,
 		Scope:    read.Scope,
-		Hosts:    hosts,
+		HostRefs: hostRefs,
 		Pairs:    asked,
 		loads:    map[loadKey]LoadRow{},
 		hosts:    map[string]HostCut{},
@@ -291,21 +315,21 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 		return nil
 	}
 
-	loads, err := read.Store.Loads(ctx, scope, hosts)
+	loads, err := read.Store.Loads(ctx, scope, hostRefs)
 	if err != nil {
 		return nil, err
 	}
 	if err := next(); err != nil {
 		return nil, err
 	}
-	starts, err := read.Store.LoadStarts(ctx, scope, hosts)
+	starts, err := read.Store.LoadStarts(ctx, scope, hostRefs)
 	if err != nil {
 		return nil, err
 	}
 	if err := next(); err != nil {
 		return nil, err
 	}
-	hostInvalidations, err := read.Store.HostInvalidations(ctx, scope, hosts)
+	hostInvalidations, err := read.Store.HostInvalidations(ctx, scope, hostRefs)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +367,7 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 func (c *Committed) readLoads(loads []LoadRow) {
 	newest := map[loadKey]LoadRow{}
 	for _, row := range loads {
-		key := batchKey(row.Host, row.Batch)
+		key := batchKey(row.HostRef, row.Batch)
 		if stood, ok := newest[key]; ok && stood.LoadBlock >= row.LoadBlock {
 			continue
 		}
@@ -354,8 +378,8 @@ func (c *Committed) readLoads(loads []LoadRow) {
 			continue
 		}
 		c.loads[key] = row
-		cut := c.hosts[row.Host]
-		cut.Host = row.Host
+		cut := c.hosts[row.HostRef]
+		cut.HostRef = row.HostRef
 		cut.Committed++
 		if row.LoadedAt.After(cut.NewestLoad) {
 			cut.NewestLoad = row.LoadedAt
@@ -363,14 +387,14 @@ func (c *Committed) readLoads(loads []LoadRow) {
 		if row.LoadBlock > cut.NewestLoadBlock {
 			cut.NewestLoadBlock = row.LoadBlock
 		}
-		c.hosts[row.Host] = cut
+		c.hosts[row.HostRef] = cut
 	}
 }
 
 func (c *Committed) readHosts(starts []LoadStartRow, invalidations []HostInvalidationRow) {
 	landing := map[loadKey]bool{}
 	for _, row := range starts {
-		key := batchKey(row.Host, row.Batch)
+		key := batchKey(row.HostRef, row.Batch)
 		if _, ok := c.loads[key]; ok {
 			continue
 		}
@@ -378,21 +402,21 @@ func (c *Committed) readHosts(starts []LoadStartRow, invalidations []HostInvalid
 			continue
 		}
 		landing[key] = true
-		cut := c.hosts[row.Host]
-		cut.Host = row.Host
+		cut := c.hosts[row.HostRef]
+		cut.HostRef = row.HostRef
 		cut.Landing++
-		c.hosts[row.Host] = cut
+		c.hosts[row.HostRef] = cut
 	}
 	for _, row := range invalidations {
-		cut := c.hosts[row.Host]
-		cut.Host = row.Host
+		cut := c.hosts[row.HostRef]
+		cut.HostRef = row.HostRef
 		if row.InvalBlock > cut.NewestInvalidation {
 			cut.NewestInvalidation = row.InvalBlock
 		}
 		if !row.At.Before(c.At) {
 			cut.FutureInvalidations++
 		}
-		c.hosts[row.Host] = cut
+		c.hosts[row.HostRef] = cut
 	}
 }
 
@@ -403,7 +427,7 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 	}
 	seen := map[Pair]map[int32]bool{}
 	for _, row := range batches {
-		pair := Pair{Host: row.Host, SessionID: row.SessionID}
+		pair := Pair{HostRef: row.HostRef, SessionID: row.SessionID}
 		if seen[pair] == nil {
 			seen[pair] = map[int32]bool{}
 		}
@@ -413,7 +437,7 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		seen[pair][row.Batch] = true
 		cut := c.sessionCut(pair)
 		cut.Batches++
-		load, committed := c.loads[batchKey(row.Host, row.Batch)]
+		load, committed := c.loads[batchKey(row.HostRef, row.Batch)]
 		if !committed {
 			cut.UnprovenBatches++
 			c.sessions[pair] = cut
@@ -429,7 +453,7 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		c.sessions[pair] = cut
 	}
 	for pair, cut := range c.sessions {
-		if c.Host(pair.Host).Landing > 0 {
+		if c.Host(pair.HostRef).Landing > 0 {
 			cut.Landing = true
 			c.sessions[pair] = cut
 		}
@@ -438,9 +462,9 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		if row.Scope != nil && *row.Scope == ResetScopeUsage {
 			continue
 		}
-		pair := Pair{Host: row.Host, SessionID: row.SessionID}
+		pair := Pair{HostRef: row.HostRef, SessionID: row.SessionID}
 		cut := c.sessionCut(pair)
-		load, committed := c.loads[batchKey(row.Host, row.Batch)]
+		load, committed := c.loads[batchKey(row.HostRef, row.Batch)]
 		if !committed {
 			cut.UnprovenResets++
 			c.sessions[pair] = cut
@@ -452,7 +476,7 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		c.sessions[pair] = cut
 	}
 	for _, row := range invalidations {
-		pair := Pair{Host: row.Host, SessionID: row.SessionID}
+		pair := Pair{HostRef: row.HostRef, SessionID: row.SessionID}
 		cut := c.sessionCut(pair)
 		if row.InvalBlock > cut.NewestInvalidation {
 			cut.NewestInvalidation = row.InvalBlock
@@ -476,12 +500,12 @@ func (c *Committed) sessionCut(pair Pair) SessionCut {
 const ResetScopeUsage = "usage"
 
 type loadKey struct {
-	Host  string
-	Batch int32
+	HostRef string
+	Batch   int32
 }
 
-func batchKey(host string, batch int32) loadKey {
-	return loadKey{Host: host, Batch: batch}
+func batchKey(hostRef string, batch int32) loadKey {
+	return loadKey{HostRef: hostRef, Batch: batch}
 }
 
 func uniquePairs(pairs []Pair) []Pair {
@@ -495,24 +519,24 @@ func uniquePairs(pairs []Pair) []Pair {
 		unique = append(unique, pair)
 	}
 	sort.Slice(unique, func(i, j int) bool {
-		if unique[i].Host != unique[j].Host {
-			return unique[i].Host < unique[j].Host
+		if unique[i].HostRef != unique[j].HostRef {
+			return unique[i].HostRef < unique[j].HostRef
 		}
 		return unique[i].SessionID < unique[j].SessionID
 	})
 	return unique
 }
 
-func hostsOf(pairs []Pair) []string {
+func hostRefsOf(pairs []Pair) []string {
 	seen := map[string]bool{}
-	hosts := make([]string, 0, len(pairs))
+	refs := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
-		if seen[pair.Host] {
+		if seen[pair.HostRef] {
 			continue
 		}
-		seen[pair.Host] = true
-		hosts = append(hosts, pair.Host)
+		seen[pair.HostRef] = true
+		refs = append(refs, pair.HostRef)
 	}
-	sort.Strings(hosts)
-	return hosts
+	sort.Strings(refs)
+	return refs
 }

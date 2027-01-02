@@ -104,15 +104,15 @@ func TestACutHoldsTheBatchesThatLandedBeforeIt(t *testing.T) {
 	t.Parallel()
 	views := &cutViews{
 		loads: []LoadRow{
-			{Host: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10},
-			{Host: "h1", Batch: 2, LoadedAt: at(0), LoadBlock: 11},
-			{Host: "h1", Batch: 3, LoadedAt: at(60), LoadBlock: 12},
-			{Host: "h1", Batch: 4, LoadedAt: at(-30), LoadBlock: 13},
-			{Host: "h1", Batch: 4, LoadedAt: at(30), LoadBlock: 14},
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(0), LoadBlock: 11},
+			{HostRef: "h1", Batch: 3, LoadedAt: at(60), LoadBlock: 12},
+			{HostRef: "h1", Batch: 4, LoadedAt: at(-30), LoadBlock: 13},
+			{HostRef: "h1", Batch: 4, LoadedAt: at(30), LoadBlock: 14},
 		},
-		batches: []SessionBatchRow{{Host: "h1", Batch: 1, SessionID: "s1"}},
+		batches: []SessionBatchRow{{HostRef: "h1", Batch: 1, SessionID: "s1"}},
 	}
-	committed := cutOf(t, views, Pair{Host: "h1", SessionID: "s1"})
+	committed := cutOf(t, views, Pair{HostRef: "h1", SessionID: "s1"})
 	for _, c := range []struct {
 		batch int32
 		holds bool
@@ -145,23 +145,23 @@ func TestACutStatesWhatEachSessionsRowsProve(t *testing.T) {
 	t.Parallel()
 	views := &cutViews{
 		loads: []LoadRow{
-			{Host: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
-			{Host: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
-			{Host: "h1", Batch: 9, LoadedAt: at(60), LoadBlock: 19},
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
+			{HostRef: "h1", Batch: 9, LoadedAt: at(60), LoadBlock: 19},
 		},
 		batches: []SessionBatchRow{
-			{Host: "h1", Batch: 1, SessionID: "exact"},
-			{Host: "h1", Batch: 1, SessionID: "approximate"},
-			{Host: "h1", Batch: 2, SessionID: "approximate"},
-			{Host: "h1", Batch: 1, SessionID: "replaced"},
-			{Host: "h1", Batch: 1, SessionID: "rowless"},
-			{Host: "h1", Batch: 9, SessionID: "absent"},
+			{HostRef: "h1", Batch: 1, SessionID: "exact"},
+			{HostRef: "h1", Batch: 1, SessionID: "approximate"},
+			{HostRef: "h1", Batch: 2, SessionID: "approximate"},
+			{HostRef: "h1", Batch: 1, SessionID: "replaced"},
+			{HostRef: "h1", Batch: 1, SessionID: "rowless"},
+			{HostRef: "h1", Batch: 9, SessionID: "absent"},
 		},
 	}
 	pairs := []Pair{
-		{Host: "h1", SessionID: "exact"}, {Host: "h1", SessionID: "approximate"},
-		{Host: "h1", SessionID: "replaced"}, {Host: "h1", SessionID: "rowless"},
-		{Host: "h1", SessionID: "absent"},
+		{HostRef: "h1", SessionID: "exact"}, {HostRef: "h1", SessionID: "approximate"},
+		{HostRef: "h1", SessionID: "replaced"}, {HostRef: "h1", SessionID: "rowless"},
+		{HostRef: "h1", SessionID: "absent"},
 	}
 	committed := cutOf(t, views, pairs...)
 	for _, c := range []struct {
@@ -175,14 +175,14 @@ func TestACutStatesWhatEachSessionsRowsProve(t *testing.T) {
 		{"rowless", nil, RowRowless},
 		{"absent", []int32{9}, RowAbsent},
 	} {
-		if got := committed.RowState(Pair{Host: "h1", SessionID: c.session}, c.rows); got != c.state {
+		if got := committed.RowState(Pair{HostRef: "h1", SessionID: c.session}, c.rows); got != c.state {
 			t.Errorf("%s: got %q, want %q", c.session, got, c.state)
 		}
 	}
-	if got := committed.RowState(Pair{Host: "h1", SessionID: "approximate"}, []int32{1, 2, 9}); got != RowExact {
+	if got := committed.RowState(Pair{HostRef: "h1", SessionID: "approximate"}, []int32{1, 2, 9}); got != RowExact {
 		t.Errorf("a row of the newest committed batch beside a later row: got %q, want %q", got, RowExact)
 	}
-	if got := committed.Session(Pair{Host: "h1", SessionID: "absent"}).Named; got != nil {
+	if got := committed.Session(Pair{HostRef: "h1", SessionID: "absent"}).Named; got != nil {
 		t.Errorf("a session named only outside the cut: Named = %v, want nil", got)
 	}
 }
@@ -197,45 +197,45 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 	whole := "messages"
 	views := &cutViews{
 		loads: []LoadRow{
-			{Host: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
-			{Host: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
-			{Host: "h1", Batch: 8, LoadedAt: at(120), LoadBlock: 18},
-			{Host: "h2", Batch: 1, LoadedAt: at(-90), LoadBlock: 20},
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
+			{HostRef: "h1", Batch: 8, LoadedAt: at(120), LoadBlock: 18},
+			{HostRef: "h2", Batch: 1, LoadedAt: at(-90), LoadBlock: 20},
 		},
 		starts: []LoadStartRow{
-			{Host: "h1", Batch: 1, StartedAt: at(-120)},
-			{Host: "h2", Batch: 7, StartedAt: at(-10)},
+			{HostRef: "h1", Batch: 1, StartedAt: at(-120)},
+			{HostRef: "h2", Batch: 7, StartedAt: at(-10)},
 		},
 		hostInvalidations: []HostInvalidationRow{
-			{Host: "h1", At: at(-30), InvalBlock: 5},
-			{Host: "h1", At: at(30), InvalBlock: 6},
+			{HostRef: "h1", At: at(-30), InvalBlock: 5},
+			{HostRef: "h1", At: at(30), InvalBlock: 6},
 		},
 		batches: []SessionBatchRow{
-			{Host: "h1", Batch: 1, SessionID: "settled"},
-			{Host: "h1", Batch: 2, SessionID: "settled"},
-			{Host: "h1", Batch: 1, SessionID: "unproven"},
-			{Host: "h1", Batch: 8, SessionID: "unproven"},
-			{Host: "h1", Batch: 1, SessionID: "reset"},
-			{Host: "h1", Batch: 1, SessionID: "invalidated"},
-			{Host: "h2", Batch: 1, SessionID: "landing"},
+			{HostRef: "h1", Batch: 1, SessionID: "settled"},
+			{HostRef: "h1", Batch: 2, SessionID: "settled"},
+			{HostRef: "h1", Batch: 1, SessionID: "unproven"},
+			{HostRef: "h1", Batch: 8, SessionID: "unproven"},
+			{HostRef: "h1", Batch: 1, SessionID: "reset"},
+			{HostRef: "h1", Batch: 1, SessionID: "invalidated"},
+			{HostRef: "h2", Batch: 1, SessionID: "landing"},
 		},
 		resets: []SessionResetRow{
-			{Host: "h1", Batch: 2, SessionID: "settled", Scope: &usage},
-			{Host: "h1", Batch: 2, SessionID: "settled", RawFileHash: 7, Scope: nil},
-			{Host: "h1", Batch: 8, SessionID: "reset", Scope: &whole},
-			{Host: "h1", Batch: 8, SessionID: "settled", Scope: &usage},
+			{HostRef: "h1", Batch: 2, SessionID: "settled", Scope: &usage},
+			{HostRef: "h1", Batch: 2, SessionID: "settled", RawFileHash: 7, Scope: nil},
+			{HostRef: "h1", Batch: 8, SessionID: "reset", Scope: &whole},
+			{HostRef: "h1", Batch: 8, SessionID: "settled", Scope: &usage},
 		},
 		invalidations: []SessionInvalidationRow{
-			{Host: "h1", SessionID: "settled", At: at(-45), InvalBlock: 3},
-			{Host: "h1", SessionID: "invalidated", At: at(15), InvalBlock: 4},
+			{HostRef: "h1", SessionID: "settled", At: at(-45), InvalBlock: 3},
+			{HostRef: "h1", SessionID: "invalidated", At: at(15), InvalBlock: 4},
 		},
 	}
 	committed := cutOf(t, views,
-		Pair{Host: "h1", SessionID: "settled"}, Pair{Host: "h1", SessionID: "unproven"},
-		Pair{Host: "h1", SessionID: "reset"}, Pair{Host: "h1", SessionID: "invalidated"},
-		Pair{Host: "h2", SessionID: "landing"})
+		Pair{HostRef: "h1", SessionID: "settled"}, Pair{HostRef: "h1", SessionID: "unproven"},
+		Pair{HostRef: "h1", SessionID: "reset"}, Pair{HostRef: "h1", SessionID: "invalidated"},
+		Pair{HostRef: "h2", SessionID: "landing"})
 
-	settled := committed.Session(Pair{Host: "h1", SessionID: "settled"})
+	settled := committed.Session(Pair{HostRef: "h1", SessionID: "settled"})
 	if !settled.Settled() || settled.Unknown() != nil {
 		t.Errorf("the settled session: %+v, unknown %v", settled, settled.Unknown())
 	}
@@ -247,7 +247,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 	}
 	for _, c := range []struct {
 		session string
-		host    string
+		hostRef string
 		want    string
 	}{
 		{"unproven", "h1", "a batch that wrote the session did not land before the cut"},
@@ -255,7 +255,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 		{"invalidated", "h1", "the session was invalidated at or after the cut"},
 		{"landing", "h2", "a load of the session is still landing at the cut"},
 	} {
-		cut := committed.Session(Pair{Host: c.host, SessionID: c.session})
+		cut := committed.Session(Pair{HostRef: c.hostRef, SessionID: c.session})
 		if cut.Settled() {
 			t.Errorf("%s: settled, want the cut to state what it cannot prove (%+v)", c.session, cut)
 			continue
@@ -271,7 +271,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 	if host := committed.Host("h2"); host.Landing != 1 || !host.Behind() {
 		t.Errorf("a host whose load is still landing: got %+v", host)
 	}
-	if host := committed.Host("h3"); host.Host != "h3" || host.Behind() {
+	if host := committed.Host("h3"); host.HostRef != "h3" || host.Behind() {
 		t.Errorf("a host the cut read nothing of: got %+v", host)
 	}
 }
@@ -282,7 +282,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 // ErrOutOfReach when the viewer loses the project.
 func TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead(t *testing.T) {
 	t.Parallel()
-	views := &cutViews{batches: []SessionBatchRow{{Host: "h1", Batch: 1, SessionID: "s1"}}}
+	views := &cutViews{batches: []SessionBatchRow{{HostRef: "h1", Batch: 1, SessionID: "s1"}}}
 	rechecks := 0
 	read := readOf(views, &rechecks)
 	narrowed := Scope{Project: "ACT", Issues: []string{}, Visible: []string{"ACT"}}
@@ -290,7 +290,7 @@ func TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead(t *testing.T) {
 		rechecks++
 		return narrowed, nil
 	}
-	committed, err := Cut(t.Context(), read, []Pair{{Host: "h1", SessionID: "s1"}})
+	committed, err := Cut(t.Context(), read, []Pair{{HostRef: "h1", SessionID: "s1"}})
 	if err != nil {
 		t.Fatalf("the cut: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead(t *testing.T) {
 
 	lost := readOf(views, nil)
 	lost.Recheck = func(context.Context) (Scope, error) { return Scope{}, ErrOutOfReach }
-	if _, err := Cut(t.Context(), lost, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrOutOfReach) {
+	if _, err := Cut(t.Context(), lost, []Pair{{HostRef: "h1", SessionID: "s1"}}); !errors.Is(err, ErrOutOfReach) {
 		t.Errorf("a viewer who loses the project: got %v, want ErrOutOfReach", err)
 	}
 }
@@ -329,12 +329,12 @@ func TestACutWithoutAStoreOrARecheckIsRefused(t *testing.T) {
 	t.Parallel()
 	read := readOf(nil, nil)
 	read.Store = nil
-	if _, err := Cut(t.Context(), read, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNotConfigured) {
+	if _, err := Cut(t.Context(), read, []Pair{{HostRef: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("no telemetry reader: got %v, want ErrNotConfigured", err)
 	}
 	noRecheck := readOf(&cutViews{}, nil)
 	noRecheck.Recheck = nil
-	if _, err := Cut(t.Context(), noRecheck, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNoRecheck) {
+	if _, err := Cut(t.Context(), noRecheck, []Pair{{HostRef: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNoRecheck) {
 		t.Errorf("no recheck: got %v, want ErrNoRecheck", err)
 	}
 }
@@ -344,7 +344,7 @@ func TestACutWithoutAStoreOrARecheckIsRefused(t *testing.T) {
 // states as unknown and never as a proved zero.
 func TestACutOfNoPairsReadsNothingAndProvesNothing(t *testing.T) {
 	t.Parallel()
-	views := &cutViews{loads: []LoadRow{{Host: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10}}}
+	views := &cutViews{loads: []LoadRow{{HostRef: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10}}}
 	rechecks := 0
 	committed, err := Cut(t.Context(), readOf(views, &rechecks), nil)
 	if err != nil {
@@ -356,7 +356,7 @@ func TestACutOfNoPairsReadsNothingAndProvesNothing(t *testing.T) {
 	if committed.Holds("h1", 1) {
 		t.Errorf("a cut that read nothing holds a batch")
 	}
-	pair := Pair{Host: "h1", SessionID: "s1"}
+	pair := Pair{HostRef: "h1", SessionID: "s1"}
 	if got := committed.RowState(pair, []int32{1}); got != RowAbsent {
 		t.Errorf("a session of a cut that read nothing: got %q, want %q", got, RowAbsent)
 	}
@@ -371,9 +371,9 @@ func TestACutAsksForEachPairOnceInKeyOrder(t *testing.T) {
 	t.Parallel()
 	views := &cutViews{}
 	committed := cutOf(t, views,
-		Pair{Host: "h2", SessionID: "b"}, Pair{Host: "h1", SessionID: "b"},
-		Pair{Host: "h1", SessionID: "a"}, Pair{Host: "h2", SessionID: "b"})
-	want := []Pair{{Host: "h1", SessionID: "a"}, {Host: "h1", SessionID: "b"}, {Host: "h2", SessionID: "b"}}
+		Pair{HostRef: "h2", SessionID: "b"}, Pair{HostRef: "h1", SessionID: "b"},
+		Pair{HostRef: "h1", SessionID: "a"}, Pair{HostRef: "h2", SessionID: "b"})
+	want := []Pair{{HostRef: "h1", SessionID: "a"}, {HostRef: "h1", SessionID: "b"}, {HostRef: "h2", SessionID: "b"}}
 	if len(committed.Pairs) != len(want) {
 		t.Fatalf("the pairs: got %v, want %v", committed.Pairs, want)
 	}
@@ -382,8 +382,8 @@ func TestACutAsksForEachPairOnceInKeyOrder(t *testing.T) {
 			t.Errorf("pair %d: got %v, want %v", i, committed.Pairs[i], pair)
 		}
 	}
-	if len(committed.Hosts) != 2 || committed.Hosts[0] != "h1" || committed.Hosts[1] != "h2" {
-		t.Errorf("the hosts: got %v, want h1 and h2 once each", committed.Hosts)
+	if len(committed.HostRefs) != 2 || committed.HostRefs[0] != "h1" || committed.HostRefs[1] != "h2" {
+		t.Errorf("the hosts: got %v, want h1 and h2 once each", committed.HostRefs)
 	}
 }
 
@@ -396,7 +396,7 @@ func TestACutAnswersTheStoresOwnFailure(t *testing.T) {
 	for _, view := range []string{"loads", "load_starts", "host_invalidations", "session_batches",
 		"session_resets", "session_invalidations"} {
 		views := &cutViews{fail: map[string]error{view: refused}}
-		_, err := Cut(t.Context(), readOf(views, nil), []Pair{{Host: "h1", SessionID: "s1"}})
+		_, err := Cut(t.Context(), readOf(views, nil), []Pair{{HostRef: "h1", SessionID: "s1"}})
 		if !errors.Is(err, refused) {
 			t.Errorf("a refused read of %s: got %v, want the store's error", view, err)
 		}
