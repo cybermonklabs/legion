@@ -186,6 +186,7 @@ func (s conversationSeeder) otherIssues() {
 		select gen_random_uuid()::text as id, case when n % 3 = 0 then 'check' else 'requirement' end as kind,
 			'CONV-' || (2 + n % 50) as issue, timestamptz '2026-12-01 00:00:00+00' + n * interval '1 second' as at
 		from generate_series(1, 50000) n`)
+	s.exec("their rows go in past the triggers, since nobody reads them", `set local session_replication_role = replica`)
 	s.exec("their rows", `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 		select kind, id, kind, 'project', 'proposed', '{}'::jsonb, at, $1::jsonb, 0, 'CONV' from conversation_others`, conversationScaleAgent)
 	s.exec("their tuples", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -194,6 +195,7 @@ func (s conversationSeeder) otherIssues() {
 			('of_issue', 'issue', o.issue), ('part_of', 'issue', o.issue), ('text', 'value', 'Another issue''s line ' || o.id),
 			('state', 'value', 'proposed'), ('visibility', 'value', 'project'), ('project', 'value', 'CONV')
 		) v(kind, to_kind, to_id)`, conversationScaleAgent)
+	s.exec("the triggers come back", `set local session_replication_role = origin`)
 }
 
 func (s conversationSeeder) nodes() {
