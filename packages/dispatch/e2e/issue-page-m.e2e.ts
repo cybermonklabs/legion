@@ -362,7 +362,7 @@ test("the issue's threads are in Threads and the history is in the panel", async
   await phase(browser, seedHistoryThreads, async (page, seeded) => {
     const settling = await watchLoad(page);
     await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation?conversation=tree`);
     });
     const turns = [
       ...seeded.comments.threads,
@@ -6196,7 +6196,7 @@ interface ReaderPlace {
 }
 
 const READER_PLACES: readonly ReaderPlace[] = (["t o", "t v"] as const).flatMap((opener, o) =>
-  [0.45, 0.1, 0.75].flatMap((historyTop, t) =>
+  [0.45, 0.1, 0.6].flatMap((historyTop, t) =>
     (["Details", "page"] as const).map((focus, f) => ({
       act: (["nothing", "Shift", "Tab"] as const)[(o + t * 2 + f) % 3] ?? "nothing",
       focus,

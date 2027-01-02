@@ -278,6 +278,7 @@
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/plan-filter/gantt-rows\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/property-labels\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/step-lines\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/reader-acts\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/role-document-tab\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/row-references\\.ts$",

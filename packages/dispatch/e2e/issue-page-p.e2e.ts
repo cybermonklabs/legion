@@ -437,9 +437,9 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await openDetails(page);
     await expect(detailsLabels(page)).toHaveText(["dispatch"]);
     await expect(assigneeTrigger(page, seeded.key), "Details draws no assignee").toBeVisible();
-    await expect(detailsGroup(page, "people").getByTestId("issue-route-unreachable")).toHaveCount(
-      0
-    );
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
@@ -457,9 +457,9 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
     const review = await openReview(page);
-    await expect(detailsGroup(page, "people").getByTestId("issue-route-unreachable")).toHaveCount(
-      1
-    );
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(1);
     await expect(review).toContainText(CONTROL_LABELS.not_requested);
     await expect(review.getByRole("button", { name: "Approve" })).toHaveCount(0);
     await expect(detailsLabels(page)).toHaveText(["dispatch"]);
@@ -1077,17 +1077,20 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 
 async function expectThePagesColours(
   button: Locator,
-  colorScheme: "light" | "dark"
+  colorScheme: "light" | "dark",
+  look: "small" | "text" = "small"
 ): Promise<void> {
   await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
     "data-palette",
     "page"
   );
   const looks = () =>
-    button.evaluate((element) => {
+    button.evaluate((element, shown) => {
       const probe = document.createElement("span");
       probe.style.cssText =
-        "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+        shown === "text"
+          ? "color: var(--color-page-ink); border: 0 solid"
+          : "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
       document.body.append(probe);
       const look = (one: Element) => {
         const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
@@ -1096,7 +1099,7 @@ async function expectThePagesColours(
       const read = { drawn: look(element), page: look(probe) };
       probe.remove();
       return read;
-    });
+    }, look);
   const { page: own } = await looks();
   await expect
     .poll(
@@ -1198,15 +1201,18 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
         "Details open does not say it is expanded"
       ).toHaveAttribute("aria-expanded", "true");
       await expectQuietColours(detailsControl(page), colorScheme, "open");
-      for (const button of [
+      await expectThePagesColours(
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
+        colorScheme
+      );
+      await expectThePagesColours(
         details(page).getByRole("button", {
           exact: true,
           name: `${CONTROL_LABELS.add} issues ${seeded.key} waits on`,
         }),
-      ]) {
-        await expectThePagesColours(button, colorScheme);
-      }
+        colorScheme,
+        "text"
+      );
     }
   });
 });
@@ -2611,13 +2617,16 @@ test("Details closed after a write removed the parent link while the palette was
           message: "the palette took no focus as it opened",
         })
         .toBe(true);
+      const parentUnderPalette = issueHeader(page)
+        .getByTestId("issue-path")
+        .locator(`a[href="/issues/${seeded.parentKey}"]`);
+      await expect(
+        parentUnderPalette,
+        "the parent link is not found under the palette"
+      ).toHaveCount(1);
       await patchIssue(seeded.key, { parent: null });
       await expect(
-        issueHeader(page).getByRole("link", {
-          exact: true,
-          includeHidden: true,
-          name: `${seeded.parentKey} ${parentTitle}`,
-        }),
+        parentUnderPalette,
         "a cleared parent still draws the parent link under the palette"
       ).toHaveCount(0);
       await page.keyboard.press("Escape");

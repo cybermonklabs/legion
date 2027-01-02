@@ -3,15 +3,15 @@ import { Link, useLocation } from "react-router-dom";
 
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { estimateWords } from "../../lib/estimate";
 import type { PlanEntry } from "../../lib/plan-order";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { EMPTY_STATE_LINES, PLAN_WORDS } from "../issue-page/page-words";
-import { estimateWords } from "../issue-page/plan-filter/gantt-rows";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { STEP_LINES } from "../issue-page/step-lines";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -210,7 +210,7 @@ function Task({
         )}
         <BlockLink reference={task.reference} target={targets.get(task.reference)} />
         <span className={`text-xs ${textMutedOnSurface}`} data-testid="plan-task-size">
-          {task.size === undefined ? PLAN_WORDS.no_estimate : estimateWords(task.size)}
+          {task.size === undefined ? STEP_LINES.no_estimate : estimateWords(task.size)}
         </span>
       </div>
       <Pointers
@@ -273,7 +273,7 @@ function OrderedSteps({
             data-plan-cycle={key}
             key={`cycle ${key}`}
           >
-            <span>{PLAN_WORDS.cycle}</span>
+            <span>{STEP_LINES.cycle}</span>
             {shown.map((task) => (
               <BlockLink
                 key={planTaskKey(task)}
@@ -415,7 +415,7 @@ function Tasks({
   } else if (kept !== undefined && kept.size === 0) {
     cards = (
       <p className={`text-sm ${textMutedOnCanvas}`} data-testid="plan-no-match">
-        {EMPTY_STATE_LINES.no_match}
+        {STEP_LINES.no_match}
       </p>
     );
   } else {

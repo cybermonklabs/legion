@@ -576,9 +576,9 @@ test("a picture open at full size keeps the focus and the page's keys from the p
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
-    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await gotoIssue(page, `/issues/${issue.key}/conversation?conversation=tree`);
     const shot = page
-      .locator(`[data-node-row][data-node-id="${comment.id}"]`)
+      .locator(`[data-tree-row="comment/${comment.id}"]`)
       .getByRole("img", { name: "shot.png" });
     await expectDrawn(shot, src);
     const keys = page.getByRole("dialog", { includeHidden: true, name: "Keyboard shortcuts" });

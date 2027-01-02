@@ -23,11 +23,11 @@ import { issueCoverageQuery, issueQuery, pageIssueRead } from "../../api/queries
 import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { tabInReach } from "../../components/FittingTabs";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
+import { tabInReach } from "../../components/tab-in-reach";
 import { useKeptElement } from "../../components/useKeptElement";
 import { WholeIssueRead } from "../../hooks/usePageIssueQuery";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";

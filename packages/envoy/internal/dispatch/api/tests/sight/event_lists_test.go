@@ -1082,6 +1082,8 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	f := testserver.NewSightFixture(t)
 	const agent = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "record the use of the visible agent", `insert into agent_sessions (id, person) values ($1, $2)
+		on conflict (id) do update set person = excluded.person`, agent, apitest.SightRestricted)
 	for session, person := range map[string]string{agent: apitest.SightRestricted, f.HiddenSession: apitest.SightControl} {
 		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
 	}
