@@ -1,7 +1,11 @@
 package threads
 
 import (
+	"context"
+	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -67,4 +71,20 @@ func PeopleIn(body string, origins text.Origins) []string {
 	var parties Parties
 	ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(body, origins))
 	return parties.People
+}
+
+// Place gives a person a place in a thread of an issue, read up to now, unless they have one.
+func Place(ctx context.Context, tx pgx.Tx, login, thread, issue string) error {
+	_, err := tx.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		values (user_threads_login($1), $2, 'comment', (select project_key from issues where key = $3), $3, clock_timestamp())
+		on conflict (login, thread_id) do nothing`, login, thread, issue)
+	return err
+}
+
+// ForgetDocument takes the threads of a removed document out of every Inbox.
+func ForgetDocument(ctx context.Context, tx pgx.Tx, artifact string) error {
+	if _, err := tx.Exec(ctx, `delete from user_threads where artifact_id = $1`, artifact); err != nil {
+		return fmt.Errorf("clear the inbox threads of the removed document: %w", err)
+	}
+	return nil
 }

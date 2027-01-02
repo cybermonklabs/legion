@@ -9,7 +9,6 @@ go_library(
         "apply.go",
         "batch.go",
         "doc.go",
-        "forget.go",
         "gate.go",
         "issue_queue.go",
         "issue_text.go",

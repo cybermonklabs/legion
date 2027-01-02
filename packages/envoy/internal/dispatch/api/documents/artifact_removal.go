@@ -176,17 +176,11 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := threads.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("clear the inbox threads of the removed document: %w", err))
-		return
-	}
-	if err := upkeep.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("clear the search index of the removed document: %w", err))
-		return
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	for _, forget := range []func(context.Context, pgx.Tx, string) error{threads.ForgetDocument, upkeep.ForgetDocument, refs.ForgetDocument} {
+		if err := forget(ctx, tx, artifact.ID); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
