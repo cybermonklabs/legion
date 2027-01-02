@@ -60,7 +60,8 @@ begin
     update user_threads
     set replied_at = greatest(replied_at, p_at),
         last_reply_id = case when replied_at is null or p_at >= replied_at then p_write else last_reply_id end,
-        dismissed_at = null,
+        dismissed_at = case when muted then dismissed_at end,
+        read_through = case when muted then greatest(read_through, p_at) else read_through end,
         version = version + 1
     where thread_id = p_thread and login is distinct from v_writer and read_through is not null;
   end if;
@@ -145,4 +146,4 @@ create or replace trigger asks_refs_forms_owed_update AFTER UPDATE OF question, 
 create or replace trigger asks_search_items_queue AFTER INSERT OR DELETE OR UPDATE OF question, options, answer, search, edited_at, issue_key, artifact_id, block_artifact_id, author ON public.asks FOR EACH ROW EXECUTE FUNCTION public.search_items_queue_by_id('ask');
 create or replace trigger asks_search_term_queue AFTER INSERT OR DELETE OR UPDATE OF question, options, answer, search ON public.asks FOR EACH ROW EXECUTE FUNCTION public.asks_search_term_queue();
 drop function if exists public.ask_answer(uuid);
-delete from public.schema_migrations where version = 20270101150200;
+delete from public.schema_migrations where version = 20270102070100;
