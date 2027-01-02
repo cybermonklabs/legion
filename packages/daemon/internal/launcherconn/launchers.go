@@ -378,13 +378,35 @@ func (s *Session) Ready() bool {
 	}
 }
 
+// ReadyInPod is every launcher of the pod that is connected and has told its state.
+func (d *Launchers) ReadyInPod(podUID string) []*Session {
+	return slices.DeleteFunc(d.Sessions(), func(s *Session) bool { return s.PodUID != podUID || !s.Ready() })
+}
+
+// AwaitOther returns a launcher of the pod that is none of known once it has told its state, and waits for one
+// until ctx ends.
+func (d *Launchers) AwaitOther(ctx context.Context, podUID string, known []*Session) (*Session, error) {
+	return awaitReady(ctx, func() *Session {
+		for _, session := range d.Sessions() {
+			if session.PodUID == podUID && !slices.Contains(known, session) && session.Ready() {
+				return session
+			}
+		}
+		return nil
+	})
+}
+
 // Await returns the pod's current launcher once it has told its state, and waits for one until ctx ends.
 func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string) (*Session, error) {
+	return awaitReady(ctx, func() *Session { return d.forPod(token, podUID) })
+}
+
+func awaitReady(ctx context.Context, current func() *Session) (*Session, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		session := d.forPod(token, podUID)
+		session := current()
 		var told <-chan struct{}
 		if session != nil {
 			select {

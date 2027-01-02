@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // probed says that Kubernetes asks the launcher of an issue pod whether it answers.
@@ -153,30 +156,75 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 // endIf ends the pod of loc when the API server too shows it as lost. A launch that holds the pod's turn
 // ends it itself, and the next look at the pod tries again after a failure.
 func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
-	r.endUnless(ctx, func(context.Context) bool { return false }, lost, loc)
-}
-
-func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
-	r.endUnless(ctx, func(ctx context.Context) bool { return r.launchers.answer(ctx, loc) }, r.lost, loc)
-}
-
-func (r *Runtime) endUnless(ctx context.Context, kept func(context.Context) bool, lost func(*corev1.Pod) bool, loc runtime.Locator) {
 	release, free := r.tryLockPod(loc.Sandbox.Name)
 	if !free {
 		return
 	}
 	go func() {
 		defer release()
+		r.endOrWarn(context.WithoutCancel(ctx), lost, loc)
+	}()
+}
+
+func (r *Runtime) endOrWarn(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
+	ctx, cancel := call(ctx)
+	defer cancel()
+	if err := r.endPodThatIs(ctx, lost, loc); err != nil {
+		r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
+	}
+}
+
+func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
+	uid := loc.Sandbox.PodUID
+	if _, asked := r.asking.LoadOrStore(uid, struct{}{}); asked {
+		return
+	}
+	go func() {
+		defer r.asking.Delete(uid)
 		ctx := context.WithoutCancel(ctx)
-		if kept(ctx) {
+		if !r.silent(ctx, uid, r.answerWait) {
 			return
 		}
-		ctx, cancel := call(ctx)
-		defer cancel()
-		if err := r.endPodThatIs(ctx, lost, loc); err != nil {
-			r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
+		release, free := r.tryLockPod(loc.Sandbox.Name)
+		if !free {
+			return
+		}
+		defer release()
+		if r.silent(ctx, uid, r.lastAnswerWait) {
+			r.endOrWarn(ctx, r.lost, loc)
 		}
 	}()
+}
+
+func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration) bool {
+	waiting, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	asked := r.launchers.ReadyInPod(podUID)
+	heard := make(chan struct{}, len(asked)+1)
+	for _, session := range asked {
+		go func() {
+			asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+			defer cancel()
+			ask := shimwire.LauncherRefreshGitHub{ID: rand.Text()}
+			_, _, err := r.launchers.RequestSession(asking, session, ask, ask.ID)
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
+				heard <- struct{}{}
+			}
+		}()
+	}
+	go func() {
+		if _, err := r.launchers.AwaitOther(waiting, podUID, asked); err == nil {
+			heard <- struct{}{}
+		}
+	}()
+	select {
+	case <-heard:
+		return false
+	case <-r.launchersClosed:
+		return false
+	case <-waiting.Done():
+		return len(heard) == 0 && ctx.Err() == nil
+	}
 }
 
 // lost says that no start needs to wait for the launcher of a pod: it is frozen, or it did not answer once
@@ -206,6 +254,8 @@ func (r *Runtime) logUnprobedPods() {
 			"pods", names)
 	}
 }
+
+func (r *Runtime) neverReady(pod *corev1.Pod) bool { return r.lost(pod) && !r.frozen(pod) }
 
 // endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer. A
 // start that was cut, for example by the stop of the daemon, did not wait in vain.
