@@ -91,6 +91,7 @@ export interface NativeChannelHost {
   ) => SessionMailHarness
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
+  readonly isResumed: (session: string) => boolean
   readonly left: (session: string) => Promise<readonly string[]>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
@@ -290,7 +291,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
 
   const replacedBefore = async (session: string): Promise<readonly string[]> => {
     const replaced: string[] = []
-    for (const left of await host.left(session)) {
+    for (const left of host.isResumed(session) ? [] : await host.left(session)) {
       const isReplaced = await native.startsNew?.(left, replaced.at(-1) ?? session)
       if (isReplaced === false) break
       replaced.push(left)
@@ -338,6 +339,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         openSessionMail: native.openSessionMail,
         broker: native.broker,
         runtime,
+        isResumed: host.isResumed(sessionId),
         process: host.clientInstanceID,
         capabilities: {
           durableRecords: true,

@@ -170,6 +170,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
 
+- During a turn the mod keeps each card itself, since Claude Code gives back nothing that it holds, and hands it over at the last moment that still reaches the next request (`hooks/card-keeper.ts`).
+  That moment is the next result of a tool that the agent itself called, or the end of the turn.
+  A card that is taken back before it is never written.
+  The mod answers for such a card at once, since on the relay a request without an answer holds back the session's later messages.
+  The answer has a name of the mod's own (`holdRow` in `hooks/mod-writer.ts`), which no row of the conversation has.
+  After a Stop or an Escape the mod keeps its cards two seconds more, since the server asks for a card only once the Stop has ended, and then writes them as rows that start no turn.
+  A tool that a Stop cuts off still has a result, so no card goes in at a result while a Stop is armed.
+  Neither a tool's result nor the end of a turn waits more than two seconds for the cards: one whose save takes longer as the turn ends goes back to Envoy.
+  A line that Claude Code is writing as the turn ends does not go back, since it can stand: once it does, it starts a turn itself (`storing` in `hooks/mod-writer.ts`).
+  Where Claude Code does not report the end of a turn, the cards go in once no step and no tool call has been under way for eight seconds.
+
 - Where a turn of Claude Code ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
@@ -202,6 +213,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
   A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
+  Where another session has handled the message since, that line cannot say so any more, and a note of its own names the message (`noteHandled` in `src/claude-mail-harness.ts`).
   Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
