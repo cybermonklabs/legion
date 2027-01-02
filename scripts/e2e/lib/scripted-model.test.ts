@@ -150,8 +150,8 @@ test("a slot, a role and an agent without a role each have a list, and a new lis
 
 test("an agent whose role text names no topic gets its issue from its first message", async () => {
   const { agent, log } = world({
-    architect: [{ say: "the issue is ${ISSUE}" }],
-    planner: [{ say: "the issue is ${ISSUE}" }],
+    architect: [{ say: `the issue is \${ISSUE}` }],
+    planner: [{ say: `the issue is \${ISSUE}` }],
   });
   const said = async (system: string, text: string) =>
     (await agent(system).prompt(text)).text?.split("\n")[0];

@@ -33,8 +33,8 @@ case $runtime in gvisor | microvm) ;; *) echo "--runtime is gvisor or microvm" >
 
 started=$SECONDS
 note() { printf '%s %4ss  %s\n' "$(date -u +%H:%M:%S)" "$((SECONDS - started))" "$*"; }
-fail() { said=$*; exit 2; }
-verdict=UNKNOWN said='' judged=''
+fail() { case_said=$*; exit 2; }
+verdict=UNKNOWN case_said='' judged=''
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-microvm.sh
@@ -83,23 +83,14 @@ database=kind-case-pg-$$
 children=()
 
 claude_logs() {
-  local pod
   [ "$program" = claude-code ] || return 0
-  for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project --field-selector=status.phase=Running -o name); do
-    # shellcheck disable=SC2016
-    kind_k_within 120 -n legion exec "$pod" -- sh -c '
-      homes=$(for role in /proc/[0-9]*; do
-        home=$(tr "\0" "\n" <"$role/environ" | sed -n "s/^CLAUDE_CONFIG_DIR=//p")
-        [ -z "$home" ] || [ ! -d "$role/root$home" ] || echo "$home $role/root"
-      done 2>/dev/null | sort -u -k 1,1)
-      [ -n "$homes" ] || exit 1
-      echo "$homes" | while read -r home root; do
-        ls -la "$root$home/claude-envoy" >&2
-        find "$root$home/debug" "$root$home/projects" "$root/home/legion/.cache/claude-cli-nodejs" -type f
-      done | tar -czf - -T -' >"$work/claude.tgz" 2>"$work/claude.err" || { [ ! -s "$work/claude.tgz" ] || sed 1q "$work/claude.err" >&2; continue; }
-    mv "$work/claude.tgz" "$evidence/claude-${pod##*/}.tgz"
-    mv "$work/claude.err" "$evidence/claude-${pod##*/}.txt"
-  done
+  sudo -n find "$work/storage" -path '*/claude/*' -printf '%TT %M %s %P\n' 2>/dev/null | sort >"$work/claude.txt" || true
+  [ -s "$work/claude.txt" ] || return 0
+  sudo -n find "$work/storage" -type f \( -path '*/claude/debug/*' -o -path '*/claude/projects/*' -o -path '*/claude/envoy-*' \) -print0 2>/dev/null |
+    sudo -n tar -C "$work/storage" --null --ignore-failed-read --warning=no-file-changed --transform "s|^${work#/}/storage/||" -czf - -T - >"$work/claude.tgz" 2>"$work/claude.err" || true
+  tar -tzf "$work/claude.tgz" >/dev/null 2>&1 || { sed 1q "$work/claude.err" >&2; return 0; }
+  mv "$work/claude.tgz" "$evidence/claude.tgz"
+  mv "$work/claude.txt" "$evidence/claude.txt"
 }
 
 collect() {
@@ -149,17 +140,17 @@ cleanup() {
   sudo -n umount "$work/storage" 2>/dev/null
   sudo -n rm -rf "$work" 2>/dev/null || rm -rf "$work" 2>/dev/null || echo "could not remove $work" >&2
   case $judged in
-    0) verdict=PASS status=0 said=${said:-the case holds} ;;
-    1) verdict=FAIL status=1 said=${said:-the case does not hold} ;;
-    *) verdict=UNKNOWN status=2 said=${said:-a step of the system did not work} ;;
+    0) verdict=PASS status=0 case_said=${case_said:-the case holds} ;;
+    1) verdict=FAIL status=1 case_said=${case_said:-the case does not hold} ;;
+    *) verdict=UNKNOWN status=2 case_said=${case_said:-a step of the system did not work} ;;
   esac
   note "the evidence is in $evidence"
-  printf '%s %s %s scripted-model %s\n' "$case${run:+:$run}" "$program" "$verdict" "$(tr '\n' ' ' <<<"$said" | cut -c1-400)"
+  printf '%s %s %s scripted-model %s\n' "$case${run:+:$run}" "$program" "$verdict" "$(tr '\n' ' ' <<<"$case_said" | cut -c1-400)"
   exit "$status"
 }
 control_applied=
 trap cleanup EXIT
-trap 'said="it was ended by a signal"; exit 2' INT TERM
+trap 'case_said="it was ended by a signal"; exit 2' INT TERM
 
 filled() {
   local text name
@@ -335,10 +326,10 @@ note "the daemon"
   openssl genrsa -traditional -out "$work/daemon/review-app.pem" 2048 2>/dev/null
   cp "$(address .listener.token_file)" "$work/daemon/envoy-token"
   printf 'postgres://postgres:%s@%s:5432/legion?sslmode=disable' "$password" "$reach" >"$work/daemon/postgres-dsn"
-  printf 'postgres://postgres:%s@%s:5432/sessions?sslmode=disable' "$password" "$pass_through" >"$work/session-dsn"
+  printf 'postgres://postgres:%s@%s:5432/sessions?sslmode=disable' "$password" "$pass_through" >"$work/SESSION_DSN"
 )
 kind_k_within 60 -n legion create secret generic legion-daemon-files --from-file="$work/daemon" >/dev/null
-kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file=SESSION_DSN="$work/session-dsn" >/dev/null
+kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file="$work/SESSION_DSN" >/dev/null
 filled "$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
 case $program in
   claude-code)
@@ -405,6 +396,6 @@ else
   "$root/scripts/e2e/$script" --program "$program" --case "$case" ${run:+--run "$run"} ${spec:+--spec-file "$root/scripts/e2e/$spec"} \
     --run-dir "$evidence/case" 2>&1 | tee "$evidence/case.log" || answered=$?
 fi
-said=$(awk '/^(PASS|FAIL|UNKNOWN)/ { said = $0; more = /^FAIL/ ? 3 : 0; next } more > 0 && !/^[{]/ { said = said " " $0; more-- }
+case_said=$(awk '/^(PASS|FAIL|UNKNOWN)/ { said = $0; more = /^FAIL/ ? 3 : 0; next } more > 0 && !/^[{]/ { said = said " " $0; more-- }
   { last = $0 } END { print said == "" ? last : said }' "$evidence/case.log")
 judged=$answered

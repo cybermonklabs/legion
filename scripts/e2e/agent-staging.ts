@@ -2,20 +2,11 @@
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
@@ -1281,41 +1272,7 @@ function barring(role: string, seconds: number, file: string): string[] {
 }
 
 function runAsController(words: string[]) {
-  const { lstatSync, readdirSync, readFileSync, readlinkSync } =
-    require("node:fs") as typeof import("node:fs");
-  const within = (root: string, path: string) => {
-    const rest = path.split("/");
-    const at: string[] = [];
-    for (let links = 0; rest.length > 0 && links <= 40; ) {
-      const part = rest.shift() as string;
-      if (part === "" || part === ".") continue;
-      if (part === "..") {
-        at.pop();
-        continue;
-      }
-      let link: string | undefined;
-      try {
-        const here = [root, ...at, part].join("/");
-        if (lstatSync(here).isSymbolicLink()) link = readlinkSync(here);
-      } catch {}
-      if (link === undefined) {
-        at.push(part);
-        continue;
-      }
-      links++;
-      if (link.startsWith("/")) at.length = 0;
-      rest.unshift(...link.split("/"));
-    }
-    return [root, ...at].join("/");
-  };
-  const order = (env: Record<string, string>) => {
-    const argv = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
-    const { exitCode, stdout, stderr } = Bun.spawnSync(argv, { env, stdin: "ignore" });
-    process.stdout.write(stdout);
-    process.stderr.write(stderr);
-    process.exit(exitCode);
-  };
-  let first: Record<string, string> | undefined;
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
     let settings: string[] = [];
     try {
@@ -1325,16 +1282,16 @@ function runAsController(words: string[]) {
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
-    env.LEGION_BOOT_TOKEN_FILE = within(`/proc/${pid}/root`, env.LEGION_BOOT_TOKEN_FILE);
-    first ??= env;
-    try {
-      readFileSync(env.LEGION_BOOT_TOKEN_FILE);
-    } catch {
-      continue;
-    }
-    order(env);
+    env.LEGION_BOOT_TOKEN_FILE = env.LEGION_BOOT_TOKEN_FILE.replace(
+      /\/private\/(?=[^/]+\/[^/]+$)/,
+      "/roles/controller/private/"
+    );
+    const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
+    const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+    process.exit(exitCode);
   }
-  if (first) order(first);
   console.error("no controller runs in its pod");
   process.exit(1);
 }
@@ -2650,9 +2607,17 @@ async function selfTest() {
     noController = String(error);
   });
   same("an order without a controller", /no controller runs in its pod/.test(noController), true);
+  const ofStart = join("private", "g1", "LEGION_BOOT_TOKEN");
+  const secret = join(daemonFiles, "roles", "controller", ofStart);
+  mkdirSync(dirname(secret), { recursive: true });
+  writeFileSync(secret, "start\n");
+  writeFileSync(
+    join(daemonFiles, "legion"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
+  );
   const started = await asleep({
     LEGION_CONTROLLER: "1",
-    LEGION_BOOT_TOKEN_FILE: "/run/start",
+    LEGION_BOOT_TOKEN_FILE: join(daemonFiles, ofStart),
     PATH: `${daemonFiles}:${process.env.PATH}`,
   });
   same("an order of the controller", (await run(ordered)).split("\n"), [
@@ -2660,34 +2625,9 @@ async function selfTest() {
     "delete-pod",
     "--reason",
     "two words",
+    "start",
     "",
   ]);
-  const linkRoot = join(daemonFiles, "linked");
-  mkdirSync(join(linkRoot, "private"), { recursive: true });
-  writeFileSync(join(linkRoot, "private", "token"), "the-token\n");
-  symlinkSync(linkRoot, join(linkRoot, "run"));
-  const telling =
-    '#!/bin/sh\nprintf "%s\\n" "$@" "$LEGION_BOOT_TOKEN_FILE"\ncat "$LEGION_BOOT_TOKEN_FILE"\n';
-  writeFileSync(join(linkRoot, "legion"), telling, { mode: 0o755 });
-  const linked = await asleep({
-    LEGION_CONTROLLER: "1",
-    LEGION_BOOT_TOKEN_FILE: join(linkRoot, "run", "private", "token"),
-    PATH: `${linkRoot}:${process.env.PATH}`,
-  });
-  same(
-    "an order of the controller whose token is behind a link",
-    (await run(ordered)).split("\n"),
-    [
-      "controller",
-      "delete-pod",
-      "--reason",
-      "two words",
-      `/proc/${linked.pid}/root${realpathSync(linkRoot)}/private/token`,
-      "the-token",
-      "",
-    ]
-  );
-  linked.kill();
   started.kill();
   secretless.kill();
 
@@ -2886,14 +2826,7 @@ async function selfTest() {
   const behind = processesIn(
     JSON.stringify([
       { pid: 1, parent: 0, name: "legion", word: "launcher", settings: [], hidden: false },
-      {
-        pid: 8,
-        parent: 1,
-        name: "legion",
-        word: "worker-shim",
-        settings: shimSettings,
-        hidden: false,
-      },
+      { pid: 8, parent: 1, name: "legion", word: "worker-shim", settings: shimSettings, hidden: false },
       { pid: 9, parent: 8, name: "omp", ...masked },
       { pid: 10, parent: 9, name: "omp", ...masked },
       { pid: 11, parent: 1, name: "omp", ...masked },

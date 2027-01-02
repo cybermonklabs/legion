@@ -2480,6 +2480,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "silence in kind-case/faults.sh runs its two commands through docker exec and systemd-run in the container of the kind node, not on this host. Its callers give it fixed systemctl commands for kubelet.service: kill --signal=STOP and --signal=CONT, or stop and start.",
+        refused: [
+          'scripts/e2e/kind-case/faults.sh:68: sh "$stop; sleep $seconds; $go": a command string that is not literal text, which this reader does not read',
+        ],
+      },
+      {
         why: "The shared review's run takes a label and a command. Its callers in proof.sh's observe run git, python3 and cat on the fixture's own files.",
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',

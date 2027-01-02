@@ -7,7 +7,6 @@ kind_microvm_handler=kata-clh
 kind_microvm_config=/opt/kata/share/defaults/kata-containers/configuration-clh.toml
 kind_microvm_hypervisor=/opt/kata/bin/cloud-hypervisor
 kind_microvm_shim=/opt/kata/bin/containerd-shim-kata-v2
-kind_microvm_compute_class_label=cloud.google.com/compute-class
 kind_microvm_pid=
 
 kind_microvm_install() {
@@ -41,7 +40,7 @@ kind_microvm_install() {
     systemctl restart containerd' sh "$kind_microvm_handler" "$kind_microvm_config" "$kind_microvm_shim"
   kind_k_within 180 wait --for=condition=Ready "node/$node" --timeout=120s
   if [ -n "$compute_class" ]; then
-    kind_k_within 120 label node "$node" "$kind_microvm_compute_class_label=$compute_class" --overwrite
+    kind_k_within 120 label node "$node" "cloud.google.com/compute-class=$compute_class" --overwrite
   fi
   kind_k_within 120 apply -f - <<EOF
 apiVersion: node.k8s.io/v1
