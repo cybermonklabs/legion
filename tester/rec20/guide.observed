@@ -1,0 +1,40 @@
+The section "Merging two tables" of packages/envoy/internal/dispatch/store/README.md has four added lines since my last result (afa112e3 at 70e2af47), so this is a result of its own. No SQL block and no order of steps changed.
+
+THE FOUR NEW LINES, each run on PostgreSQL at the pod:
+- The new exclusion: if another table stores the number that old gives its own rows, the two tables do not merge by this guide. It is needed. Old had A, B and C under 2, 3 and 4, and new had them under 1, 2 and 3. After the merge a stored 2 that named A named B, with no error, and the comparison found 0 differences. That was so with a foreign key, with a number without one, and with a number inside a JSON value. Reviewer-2 found this fault; my passes up to 70e2af47 missed it.
+- THE TWO TABLES OF THIS CHECK DO NOT FALL UNDER THAT EXCLUSION: old has no number of its own (its key is the parent and a name), and no other table names it. So my runs stand, and they could not have shown this fault.
+- "The same holds where the rows of old name each other by that number": by the same reason. I only read this one.
+- The migration grants `execute` on the function of step 6 to `dispatch_app`. Without the grant the build's own call fails with "permission denied". With it the call works, also after the second release gives the function a new body. The triggers need no grant. My runs worked as the owner of the tables, so they did not need this line. It adds a grant to step 6 and changes nothing else in it.
+- In the form with one trigger, a key of another table that names new is deferred. Not deferred, a save of an item and of a row that names it in one transaction fails on that key. Deferred, it works.
+
+Everything below is carried from d3dc7c53 at 6b6a539f, where it was run or named.
+
+THE THREE FAULTS, each run on PostgreSQL:
+- A foreign key of old was dropped before the second release where the parent is a busy table. A build that reads old still runs then. With `on update cascade`, a change of the parent's key reached new alone, and the next save of that build wrote over the value in new ("five" became "c"). Repaired: the key now goes in the second release.
+- In the form with one trigger, a build of the first release that saves only a part of a row, beside the second release: the trigger copied old's stale row over new (a count went from 7 back to 1). An update alone found no row. A save of the whole row was right each time. The guide now says that such a table does not merge by this form.
+- In the main form, where old still takes a mark of owed work and the second release drops a key with `on update cascade`: the mark stayed at the parent's former key. The guide now says that such a table does not merge by it. No table of today's schema has such a key: its five keys with `on update cascade` also cascade a delete, and with that the mark followed.
+
+1. The repaired order, run on PostgreSQL through all three releases, with the older and the newer build of each release side by side and races of 8 connections for 4 s in each release. In each race: no error, no deadlock, no added one lost, no row that differs.
+- The key of old goes in the second release, in a file just before its main migration. Key with no action: 75 steps, 0 wrong. Key with `on delete cascade on update cascade`: 93 steps, 0 wrong. Key with `on update cascade` alone: 85 right, and 2 that my program judged by a wrong expectation: it deletes a parent that still has items, and the key of new refuses that, as it must.
+- A cascading key goes in the third release, before the migration that drops old: 120 steps, 0 wrong.
+- If the parent's key changes between the two files of the second release, the next write fails with an error. Nothing is lost silently.
+
+2. The new limit in the form with one trigger ("A table whose key of that kind has `on update cascade` does not merge by this form"), run: with old's key gone, an update of the first release's build finds 0 rows in old and new keeps the earlier value, with no error. With old's key in place it is right. So the limit is needed. I did not run that form through its three releases, and the guide says so.
+
+3. The steps of the check where no table is busy, carried from result c836326d at 7e1b1453. One line of these steps is new since then, the grant on the function of step 6, which I ran on its own (above); it changes no lock, no order and no body of a function: two small tables that share a parent, all three releases, four runs of 105 to 107 steps, none wrong, and no lost value in the races.
+
+4. The lines on locks, run at 3eddad65 on the cluster (run 20270102T062658Z-3eddad6517c1-5d3e), in the repository's own probe TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce. The lines that state these rules are the same at this head. As the guide says:
+- the third release drops old beside the one busy table to which old points: passes
+- only a foreign key of old goes, and old stays: refused, so it is "a case of its own", and the change that needs it adds that case
+- old points to a busy and to a quiet table: refused, so the other keys go first
+- only a trigger of a busy table goes, with a wait of 3 s: passes
+
+5. An independent reader read the four new lines against the section and the program of this check, and found none untrue and no step whose old result falls. An earlier independent reader read the whole section at a61422df and named the second and the third fault, which I then ran. The sentences since 6b6a539f answer them. The new sentence on the author's own test asks for each kind of write, one build after the other on the same row, and compares the whole row, so it would show all three faults.
+
+Known and left for the next change, and this one could go wrong with no error: the exclusion names numbers that a table stores, and not one that a client still holds. A client that got old's number from an older build and sends it to the new build can reach another row. The reader named it, and nobody has run it. My two tables have no such number.
+
+Also left, none of them a silent loss: for a busy parent and a key with `on update cascade`, a change of the parent's key between the two files of the second release makes later saves fail with an error. The guide does not say that the form with one trigger has no order where old itself is busy; the lock test refuses it. In the form with one trigger, a key with `restrict` is never deferred, so there the delete of a parent fails with an error. The third step of the view form locks new beside each parent; beside a busy parent the test refuses it.
+
+Programs: branch legion/INFRA-10502.tester-scratch, directory tester/faults (three6.py to three9.py, oneform2.py, oneform3.py, mark.py, number.py, grant.py).
+
+Rests on: packages/envoy/internal/dispatch/store/README.md, section "Merging two tables", and store/migration_lock_forms_generator_test.go.

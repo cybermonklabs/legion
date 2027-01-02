@@ -1,0 +1,11 @@
+# 1. the grant on the function of step 6
+ok    without the grant the build's own call gives: permission denied for function item_exists; the trigger runs without a grant, new holds ('w', 9)
+ok       after the second release gives it a new body: permission denied for function item_exists
+ok    with the grant the build's own call gives: True; the trigger runs without a grant, new holds ('w', 9)
+ok       after the second release gives it a new body: True
+# 2. the form with one trigger, second release: a key of another table that names new
+ok    key not deferred | the item, then the row that names it: ForeignKeyViolation: insert or update on table "child" violates foreign key constraint "child_fk"; new holds None, rows of the other table 0
+ok    key not deferred | a second save of the item, then the row: saved; new holds ('w', 9), rows of the other table 1
+ok    key deferred | the item, then the row that names it: saved; new holds ('w', 9), rows of the other table 1
+ok    key deferred | a second save of the item, then the row: saved; new holds ('w', 9), rows of the other table 1
+wrong: 0

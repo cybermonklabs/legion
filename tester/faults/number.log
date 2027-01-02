@@ -1,0 +1,7 @@
+numbers in old [('A', 2), ('B', 3), ('C', 4)] in new [('A', 1), ('B', 2), ('C', 3)]
+rows that the comparison by the kept number finds different: 0
+the foreign key moves to new with no error
+the third release drops old and the kept number with no error
+WRONG a foreign key that named A names B after the merge
+WRONG a number without a key that named A names B after the merge
+WRONG a number inside a JSON value that named A names B after the merge
