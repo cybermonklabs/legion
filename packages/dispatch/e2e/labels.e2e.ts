@@ -336,7 +336,7 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       .getByRole("heading", { level: 1, name: "Long labels" });
     for (const [width, height, moreHeight] of [
       [1280, 900, 28],
-      [390, 844, 44],
+      [390, 844, 36],
     ] as const) {
       await page.setViewportSize({ height, width });
       await patchIssue(issue.key, { labels: [] });

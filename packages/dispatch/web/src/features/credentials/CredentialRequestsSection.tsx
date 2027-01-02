@@ -1,6 +1,6 @@
 import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, ChipText } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +11,6 @@ import { useListReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -45,7 +44,7 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (
     <>
-      <LabelPill>{requestKindLabel(row)}</LabelPill>
+      <ChipText label={requestKindLabel(row)} tone="label" />
       <span>{requestIdentifiers(row)}</span>
       {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
       <Timestamp at={row.requested_at} className={textMutedOnCanvas} />
@@ -120,7 +119,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
     <>
       <div className={`${rowLineClass} ${pressClearanceAround}`}>
         <RequestSummary row={row} />
-        <LabelPill selected>Expired</LabelPill>
+        <ChipText label="Expired" />
         <Button
           aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           onClick={(event) => {
@@ -128,7 +127,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }));
           }}
           pending={dismiss.isPending}
-          variant="secondary-compact"
         >
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </Button>

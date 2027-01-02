@@ -8,12 +8,10 @@ import { useTooltips } from "./tooltips";
 export function CopyNote({
   className = "",
   marked = false,
-  showsValue = false,
   status,
 }: {
   readonly className?: string;
   readonly marked?: boolean;
-  readonly showsValue?: boolean;
   readonly status: CopyStatus;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -33,8 +31,6 @@ export function CopyNote({
     >
       {copied ? (
         "Copied"
-      ) : showsValue ? (
-        "Copy failed - select the text"
       ) : (
         <>
           Copy failed -{" "}

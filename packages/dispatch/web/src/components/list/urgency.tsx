@@ -1,4 +1,5 @@
 import type { Ask, AskUrgency } from "@legion/contracts";
+import { CARD_HEAD_HEIGHT } from "@legion/design/ui";
 import { type HTMLAttributes, type ReactNode, useContext } from "react";
 import { ASK_CARD_WORDS } from "../../features/ask-body/ask-body-words";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
@@ -16,7 +17,6 @@ import {
   surfaceBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { dsHeight } from "../design-controls";
 import { usePageWords, useTooltips } from "../tooltips";
 import { askUrgency, URGENCY_LABELS } from "./urgency-words";
 
@@ -59,7 +59,7 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
   return (
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex ${dsHeight} shrink-0 items-center text-xs font-semibold ${tone}`}
+      className={`inline-flex ${CARD_HEAD_HEIGHT} shrink-0 items-center text-xs font-semibold ${tone}`}
       data-ask-head-urgency=""
       data-ask-urgency={urgency}
       data-list-part="urgency"

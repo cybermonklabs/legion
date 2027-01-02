@@ -29,6 +29,7 @@ import {
   type Attempt,
   endedWithoutVerdict,
   endingOf,
+  isExpiredMute,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
@@ -342,6 +343,7 @@ export class Writes {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    if (isExpiredMute(entry.request, entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;

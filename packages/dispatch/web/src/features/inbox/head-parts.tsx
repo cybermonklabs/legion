@@ -1,9 +1,9 @@
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useFittedTitle } from "@legion/design/compositions";
 import { Sign } from "@legion/design/forms";
+import { CARD_HEAD_HEIGHT } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -19,7 +19,13 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DismissControl,
+  MuteControl,
+  RowDismissContext,
+  useMutedInDone,
+  useMuteOffered,
+} from "./DismissControl";
 import { useHeadPin } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -107,6 +113,7 @@ export interface HeadActions {
   readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
+  readonly muteInMore?: boolean;
   readonly snooze?: {
     readonly askId: string;
     readonly label: string;
@@ -263,7 +270,7 @@ function IssueUnit({
     <Link
       aria-label={fullName}
       // biome-ignore lint/plugin/literal-style: the issue link's 4 px corner, which only its focus ring shows; rounded-md would round the ring around the key and title to 6 px
-      className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
+      className={`ds-control flex ${CARD_HEAD_HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
       data-issue-unit={issueKey}
       title={tooltips ? fullName : undefined}
       to={to ?? buildIssuePath(where)}
@@ -284,7 +291,7 @@ function IssueUnit({
 }
 
 // biome-ignore lint/plugin/literal-style: the document link's 4 px corner, as the issue link's above, which only its focus ring shows
-const DOCUMENT_CONTROL = `ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`;
+const DOCUMENT_CONTROL = `ds-control flex ${CARD_HEAD_HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`;
 
 function DocumentLink({ document }: { document: NonNullable<HeadIssue["document"]> }): ReactNode {
   const where = { kind: "document", project: document.project, slug: document.slug } as const;
@@ -326,6 +333,7 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 
 const GIVES_WAY = {
   assign: "md:not-empty:@min-card-head-assign/askhead:flex",
+  mute: "md:not-empty:@min-card-head-mute/askhead:flex",
   pin: "md:not-empty:not-ask-tight:flex",
 } as const;
 
@@ -341,6 +349,7 @@ function GivesWay({
     <span
       className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
       data-head-assign={place === "assign" ? "" : undefined}
+      data-head-mute={place === "mute" ? "" : undefined}
       data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
         if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
@@ -458,6 +467,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
   const pin = useHeadPin(phone ? undefined : actsOf);
+  const mute = useMuteOffered(dismiss) ? dismiss : undefined;
+  const muted = useMutedInDone(dismiss);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -495,15 +506,16 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         </span>
       )}
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
-      {status === undefined ? null : (
+      {status === undefined && !muted ? null : (
         <span
           className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold ask-tight:gap-1"
           data-ask-head-status=""
         >
-          {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
-          {status.record === undefined ? null : (
+          {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
+          {status?.record === undefined ? null : (
             <span data-ask-state={status.record.state}>{status.record.word}</span>
           )}
+          {muted ? <span data-inbox-muted="">Muted</span> : null}
         </span>
       )}
       {replied === undefined ? null : (
@@ -537,6 +549,11 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
+        {mute === undefined || actions.muteInMore === true ? null : (
+          <GivesWay place="mute">
+            <MuteControl thread={mute} />
+          </GivesWay>
+        )}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
         {pin === null ? null : (
           <GivesWay place="pin">
@@ -548,7 +565,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             />
           </GivesWay>
         )}
-        <AskMoreMenu {...more} acts={actsOf} assign={assign} refusalIn={refusalHost} />
+        <AskMoreMenu {...more} acts={actsOf} assign={assign} mute={mute} refusalIn={refusalHost} />
       </span>
       {head.steps === undefined || stacked ? null : (
         <span className="flex shrink-0 items-center gap-2" data-ask-head-steps="" />
