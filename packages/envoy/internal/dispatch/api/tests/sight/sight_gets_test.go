@@ -374,9 +374,16 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
 		return reader.refusedElsewhere
 	case response.Code == http.StatusForbidden && code == apicode.SessionScope.V1Name():
-		return g.inside != nil && !slices.ContainsFunc(g.inside.agents, func(own string) bool { return strings.Contains(target, own) })
+		return g.inside.anothers(target)
+	case response.Code == http.StatusConflict && code == apicode.AgentHistoryNoAnswer.V1Name():
+		return reader.limited && g.inside.anothers(target)
 	}
 	return false
+}
+
+func (g *sightGets) unanswered(reader sightCaller, target string, response *httptest.ResponseRecorder) bool {
+	answer, _ := sightDecoded(response.Body.String()).(map[string]any)
+	return reader.limited && g.inside.anothers(target) && answer["supported"] == false
 }
 
 func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
@@ -423,7 +430,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		g.compared[name] = map[string]bool{}
 	}
 	g.compared[name][reader.who] = true
-	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) {
+	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) || g.unanswered(reader, call.Target, response) {
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
