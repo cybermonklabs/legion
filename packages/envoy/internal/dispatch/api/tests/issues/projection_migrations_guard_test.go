@@ -11,11 +11,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	t.Parallel()
-	migrations := store.Migrations()
+	migrations := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(migrations, "migrations")
 	if err != nil {
 		t.Fatalf("read the migrations: %v", err)
