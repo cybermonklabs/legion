@@ -333,6 +333,14 @@ func TestDefaultTasksWithNothingToDecideStartAtOnce(t *testing.T) {
 			r.board.shown.Plan.Tasks[0].Needs = nil
 			r.board.shown.Tasks, r.board.shown.Attempts = r.board.shown.Tasks[1:], nil
 		}},
+		{name: "the next task is the architect's own", want: "default/implementer", show: func(r *defaultPlanRig) {
+			r.turnStarts()
+			r.showPlannerReported()
+			r.board.shown.Plan.Tasks = r.board.shown.Plan.Tasks[:2]
+			r.board.shown.Plan.Tasks[1].Role, r.board.shown.Plan.Tasks[1].Type, r.board.shown.Plan.Tasks[1].Agent = "acceptance", "", "owner"
+			r.board.shown.Tasks = r.board.shown.Tasks[:2]
+			r.board.shown.Tasks[1].Role = "acceptance"
+		}},
 		{name: "the default implementer has worked before", want: "default/reviewer", show: func(r *defaultPlanRig) {
 			r.turnStarts()
 			r.showPlannerReported()

@@ -93,11 +93,14 @@ func tasksAfterDefaultPlanner(snapshot dispatch.WorkflowSnapshot) map[string]boo
 	}
 	planned, after := make(map[string]bool), make(map[string]bool)
 	for _, task := range plan.Tasks {
-		switch {
-		case task.Type == "planning" || task.Role == string(claim.RolePlanner):
-			planned[task.ID] = true
-		case slices.ContainsFunc(task.Needs, func(need string) bool { return planned[need] || after[need] }):
-			after[task.ID] = true
+		planned[task.ID] = task.Type == "planning" || task.Role == string(claim.RolePlanner)
+	}
+	for range plan.Tasks {
+		for _, task := range plan.Tasks {
+			if !planned[task.ID] && taskAgentIdentity(task.Agent) != string(claim.RoleArchitect) &&
+				slices.ContainsFunc(task.Needs, func(need string) bool { return planned[need] || after[need] }) {
+				after[task.ID] = true
+			}
 		}
 	}
 	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Attempt != "" && after[slot.ID] }) ||
