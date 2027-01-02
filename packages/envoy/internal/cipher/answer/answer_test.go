@@ -192,7 +192,7 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 			want := map[string]any{
 				"answer_id": id, "status": int64(row.status), "code": row.wantCode, "method": http.MethodPost, "route": "",
 				"caller_class": answer.CallerSession, "caller": "enrollment-1", "secrets": []string{"FIRST_SECRET", "SECOND_SECRET"},
-				"secrets_count": int64(2),
+				"secrets_count": int64(2), "person": "none", "member_kind": "unknown", "reason": row.wantCode,
 			}
 			for key, value := range want {
 				if got, err := json.Marshal(line[key]); err != nil || string(got) != mustJSON(t, value) {
@@ -211,6 +211,51 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 				t.Errorf("the refusal counted %s, want 1", got)
 			}
 		})
+	}
+}
+
+func TestARefusalRecordKeepsPersonAddressesPrivate(t *testing.T) {
+	const address = "ada@example.com"
+	const reason = "dispatch could not read Ada@Example.COM"
+	out := &logtest.Buffer{}
+	line := answer.RefusalLine{
+		Status: http.StatusForbidden, Code: "MEMBERSHIP_HELD",
+		Person: address, MemberKind: "full", Caller: "person:" + address,
+	}
+	slog.New(logging.NewCloudHandler(out)).Warn(answer.RefusalMessage, line.Fields([]any{"reason", reason})...)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &fields); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := fields["person"].(string)
+	if !regexp.MustCompile(`^p_[0-9a-f]{16}$`).MatchString(id) {
+		t.Errorf("person %q is not an opaque ID", id)
+	}
+	if strings.Contains(strings.ToLower(out.String()), address) {
+		t.Errorf("refusal record contains the fixture address: %s", out.String())
+	}
+	if fields["member_kind"] != "full" || fields["reason"] != "dispatch could not read [addr]" || fields["caller"] != "person:[addr]" {
+		t.Errorf("refusal record has incorrect member kind, reason or caller: %v", fields)
+	}
+}
+
+func TestLogPersonIDUsesTheIssuerSecretAndLowercasesTheAddress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ secret, address, want string }{
+		{"0123456789abcdef0123456789abcdef", "ada@example.com", "p_385493f40fefe5cb"},
+		{"0123456789abcdef0123456789abcdef", "ADA@Example.com", "p_385493f40fefe5cb"},
+		{"0123456789abcdef0123456789abcdef", "eve@outside.example", "p_9d76455891dcbea5"},
+		{"abcdefghijklmnopabcdefghijklmnop", "ada@example.com", "p_712b70a3056a8951"},
+		{"0123456789abcdef0123456789abcdef", "", "none"},
+		{"0123456789abcdef0123456789abcdef", "none", "none"},
+	} {
+		ids, err := answer.NewLogPersonIDs([]byte(row.secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ids.For(row.address); got != row.want {
+			t.Errorf("ID of %q = %q, want %q", row.address, got, row.want)
+		}
 	}
 }
 
@@ -762,13 +807,15 @@ func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 	line.Secrets.Note("A_SECRET")
 	want := []any{
 		"answer_id", line.ID, "status", line.Status, "code", line.Code, "method", line.Method, "route", "",
-		"caller_class", line.CallerClass, "caller", line.Caller, "secrets", []string{"A_SECRET"}, "secrets_count", 1, "hint", line.Hint,
+		"caller_class", line.CallerClass, "caller", line.Caller, "person", "none", "member_kind", "unknown",
+		"secrets", []string{"A_SECRET"}, "secrets_count", 1, "hint", line.Hint,
 	}
 	want = append(append(append(want, wantExtras...), "correlation_id", line.Correlation), wantTrailing...)
+	want = append(want, "reason", "REQUEST_NOT_ALLOWED")
 
 	got := line.Fields(extras, trailing...)
 	if len(got) != len(want) {
-		t.Fatalf("Fields answered %d values, want %d: the line's 20, %d extras, correlation_id's 2 and %d trailing", len(got), len(want), 2*pairs, 2*pairs)
+		t.Fatalf("Fields answered %d values, want %d including %d extras and %d trailing values", len(got), len(want), 2*pairs, 2*pairs)
 	}
 	for i := range want {
 		if !reflect.DeepEqual(got[i], want[i]) {

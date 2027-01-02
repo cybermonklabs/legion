@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,6 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+var logPersonIDPattern = regexp.MustCompile(`^p_[0-9a-f]{16}$`)
+
+func requireLogPerson(t *testing.T, fields map[string]any, fixtures ...string) string {
+	t.Helper()
+	id, _ := fields["person"].(string)
+	if !logPersonIDPattern.MatchString(id) {
+		t.Errorf("log person = %q, want an opaque ID", id)
+	}
+	text := strings.ToLower(fmt.Sprint(fields))
+	for _, fixture := range fixtures {
+		if strings.Contains(text, strings.ToLower(fixture)) {
+			t.Errorf("record contains a fixture address: %v", fields)
+		}
+	}
+	return id
+}
 
 // TestAMemberKindReadTheCallerEndedIsNoDispatchFailure: the proxy's refusal of a call whose
 // member-kind read failed because its caller gave up (context.Canceled) is 503
@@ -44,6 +62,19 @@ func TestAMemberKindReadTheCallerEndedIsNoDispatchFailure(t *testing.T) {
 					levels = append(levels, r.Level)
 				}
 				t.Fatalf("grantRefusal logged at %v; want one line at %v", levels, row.level)
+			}
+			fields := map[string]any{}
+			got[0].Attrs(func(attr slog.Attr) bool {
+				fields[attr.Key] = attr.Value.Any()
+				return true
+			})
+			requireLogPerson(t, fields, "uma@example.com")
+			for field, want := range map[string]any{
+				"member_kind": "unknown", "reason": "MEMBER_KIND_UNCHECKABLE", "error": row.failure,
+			} {
+				if fields[field] != want {
+					t.Errorf("the refusal log has %s=%v; want %v", field, fields[field], want)
+				}
 			}
 		})
 	}

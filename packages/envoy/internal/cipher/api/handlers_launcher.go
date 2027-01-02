@@ -227,7 +227,7 @@ func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
 	}
-	logUnavailable(op, err)
+	logRefusalUnavailable(w, op, "ROSTER_UNAVAILABLE", err)
 	w.Header().Set("Retry-After", "30")
 	var unread requests.RequesterGroupUnread
 	if errors.As(err, &unread) {

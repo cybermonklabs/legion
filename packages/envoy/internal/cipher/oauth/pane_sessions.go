@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -275,7 +275,8 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	case bound == "":
 		return exchange.Claims{}, refused
 	case bound != presented:
-		slog.Warn("broker: the token exchange refused a pane's trade proved with a key other than the one its registration is bound to",
+		logTradeRefusal(ctx, "broker: the token exchange refused a pane's trade proved with a key other than the one its registration is bound to",
+			"invalid_grant",
 			"machine", machine, "session", session, "bound_thumbprint", bound, "presented_thumbprint", presented)
 		return exchange.Claims{}, refused
 	}
@@ -283,6 +284,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	if !paneEntry(listing, listed) || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
 		return exchange.Claims{}, refused
 	}
+	answer.AttributionOf(ctx).NotePerson(fold.Login(listing.Person))
 	claims := exchange.Claims{Session: session, Principal: machine}
 	if err := claims.Grant(machine, machine, listing.Person, listing.Project, listing.Job, projects); err != nil {
 		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHintf("The pane's trade was refused: %s.", err).WithWrap(err).WithDebugError(err)

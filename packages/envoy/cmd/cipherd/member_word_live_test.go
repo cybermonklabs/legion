@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -210,6 +211,24 @@ func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
 			if in, err := maySend(p.program(t, client), sends); !in {
 				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
 			}
+			personID := brokerLogPersonID(t, s.binary, s.databaseURL, strings.ToUpper(row.person))
+			line := testwait.Until(t, "the broker to log the admitted session", func() (map[string]any, bool) {
+				for _, record := range recordsWith(s.brokers[0].Log(), "natscallout: decided a sign-in", nil) {
+					if signIn, ok := record["sign_in"].(map[string]any); ok && signIn["name"] == "session/"+p.name && signIn["answer"] == "yes" {
+						return record, true
+					}
+				}
+				return nil, false
+			})
+			signIn := line["sign_in"].(map[string]any)
+			if signIn["person"] != personID || signIn["member_kind"] != row.member || signIn["reason"] != "yes" {
+				t.Fatalf("the hub's sign-in log = %v, want the ID printed by the command, %s, member_kind=%s and reason=yes", signIn, personID, row.member)
+			}
+			raw, err := json.Marshal(line)
+			if err != nil || strings.Contains(strings.ToLower(string(raw)), row.person) {
+				t.Fatalf("cannot confirm the sign-in record excludes the fixture address: %s (%v)", raw, err)
+			}
+			t.Logf("log-person-id = %s; sign_in=%v", personID, signIn)
 		})
 	}
 }

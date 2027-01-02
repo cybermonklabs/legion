@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "answer",
-    srcs = ["answer.go"],
+    srcs = [
+        "answer.go",
+        "person_log.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/answer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

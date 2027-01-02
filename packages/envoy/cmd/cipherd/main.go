@@ -412,9 +412,12 @@ func main() {
 	}
 	enr.Sessions = oauthStore
 	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretReadTimeout(cfg))
-	_, err = oauthStore.Secret(secretCtx)
+	issuerSecret, err := oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
+	logPersonIDs, err := answer.NewLogPersonIDs(issuerSecret)
+	fatal(err)
+	answer.UseLogPersonIDs(logPersonIDs)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
 		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
@@ -2134,6 +2137,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return endSessions(ctx, strings.TrimSpace(args[1]), stdout, stderr)
 	case issuerKeysCommand:
 		return runIssuerKeys(ctx, args[1:], stdout, stderr)
+	case logPersonIDCommand:
+		return runLogPersonID(ctx, args[1:], os.Stdin, stdout, stderr)
 	case versionsCommand:
 		if !noArgument(args, stderr) {
 			return 2
@@ -2185,8 +2190,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, profilesCheckForm, programRecordsCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, logPersonIDCommand, profilesCheckForm, programRecordsCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 

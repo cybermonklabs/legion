@@ -12,6 +12,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -89,6 +90,7 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 }
 
 func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, time.Time, error) {
+	attribution := answer.AttributionOf(ctx)
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, time.Time{}, nil
 	}
@@ -128,6 +130,8 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 			return oauthwire.Introspection{}, time.Time{}, err
 		}
 		answer.SessionHeldByAnother = p.heldByAnother(held, answer, request.GetSession().GetUsername())
+	} else if asks == hubSignIn {
+		attribution.NotePerson(person)
 	}
 	answer, err = p.withHold(ctx, answer, person)
 	return answer, request.GetRequestedAt(), err

@@ -3,12 +3,12 @@
 # must fail: TestOnlyAListenerSaysThatItServesASession/a-listener-that-asks
 --- a/packages/envoy/internal/cipher/api/handlers_introspect.go
 +++ b/packages/envoy/internal/cipher/api/handlers_introspect.go
-@@ -84,7 +84,7 @@
+@@ -88,7 +88,7 @@
  		}
  		read = s.deps.OAuth.IntrospectServedPathAs
  	case asksForThePath:
 -		read = s.deps.OAuth.IntrospectStoredPathAs
 +		read = s.deps.OAuth.IntrospectServedPathAs
  	}
- 	var answer introspectionResponse
- 	answer, err := read(r.Context(), r.PostForm.Get("token"), reader)
+ 	var result introspectionResponse
+ 	result, err := read(r.Context(), r.PostForm.Get("token"), reader)

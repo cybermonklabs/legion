@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -53,7 +54,9 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			fake := clocktest.New(start)
 			keys := testnats.NewCalloutKeys(t)
 			server, hub := testnats.StartWithCalloutServer(t, keys)
-			a, b := newSession(t, "ses_a", time.Hour), newSession(t, "ses_b", time.Hour)
+			a := newSession(t, "ses_a", time.Hour).saysMember(t, "full")
+			b := newSession(t, "ses_b", time.Hour).saysMember(t, "limited")
+			b.answer.Person = "other@example.com"
 			log := &logtest.Buffer{}
 			registry := metrics.New()
 			deps := row.deps
@@ -84,7 +87,17 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			require.Equal(t, 1, lines("ses_b"), "the lines of a session that was refused once:\n%s", log.String())
 			says := strings.ReplaceAll(row.says, firstRefused, refusedFrom(t, server, refusals)+" at "+start.UTC().Format("2006-01-02T15:04:05.000Z"))
 			require.Contains(t, log.Lines("path_try_again_first="), says, "the log does not say why the sessions were refused")
-			require.NotContains(t, log.String(), "person@example.com")
+			require.NotContains(t, log.Lines("natscallout: refused NATS connections"), "person@example.com")
+			full := regexp.MustCompile(`session=ses_a reason=path_try_again person=(p_[0-9a-f]{16}) member_kind=full`).FindAllStringSubmatch(log.Lines(sessionLine), -1)
+			limited := regexp.MustCompile(`session=ses_b reason=path_try_again person=(p_[0-9a-f]{16}) member_kind=limited`).FindStringSubmatch(log.Lines(sessionLine))
+			require.Len(t, full, 2)
+			require.Len(t, limited, 2)
+			require.Equal(t, full[0][1], full[1][1])
+			require.NotEqual(t, full[0][1], limited[1])
+			for _, fixture := range []string{"person@example.com", "other@example.com"} {
+				require.NotContains(t, strings.ToLower(log.Lines(sessionLine)), fixture)
+			}
+			t.Log(log.Lines(sessionLine))
 		})
 	}
 }
@@ -122,7 +135,9 @@ func TestARefusalForAnUnreadableAuthorityIsLoggedWithItsCauseAlone(t *testing.T)
 	require.NotContains(t, log.String(), "the stored path cannot be told", "the log blames the store of the paths, which answered")
 	require.Contains(t, log.Lines(sessionLine), "session=ses_a reason=path_try_again")
 	require.Empty(t, log.Lines("cannot send to a role"), "the refused session is logged as an admitted one")
-	require.NotContains(t, log.String(), "person@example.com")
+	require.NotContains(t, log.Lines("natscallout: refused NATS connections"), "person@example.com")
+	require.Regexp(t, `person=p_[0-9a-f]{16} member_kind=unknown`, log.Lines(sessionLine))
+	require.NotContains(t, strings.ToLower(log.Lines(sessionLine)), "person@example.com")
 }
 
 func TestTheFirstRefusalForAPathHasTheNumbersOfItsRead(t *testing.T) {
@@ -171,15 +186,15 @@ func TestASessionIsDueALineOnceAMinute(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	refused := &refusedSessions{clock: fake}
-	refused.add("ses_a", labelPathTryAgain)
-	require.Equal(t, []refusedSession{{"ses_a", labelPathTryAgain}}, refused.take())
+	refused.add(refusedSession{id: "ses_a", label: labelPathTryAgain})
+	require.Equal(t, []refusedSession{{id: "ses_a", label: labelPathTryAgain}}, refused.take())
 	fake.Advance(time.Minute - time.Nanosecond)
-	refused.add("ses_a", labelPathNotMoved)
+	refused.add(refusedSession{id: "ses_a", label: labelPathNotMoved})
 	require.Empty(t, refused.take(), "a second line within a minute")
 	fake.Advance(time.Nanosecond)
-	refused.add("ses_a", labelPathNotMoved)
-	refused.add("ses_a", labelPathTryAgain)
-	require.Equal(t, []refusedSession{{"ses_a", labelPathNotMoved}}, refused.take())
+	refused.add(refusedSession{id: "ses_a", label: labelPathNotMoved})
+	refused.add(refusedSession{id: "ses_a", label: labelPathTryAgain})
+	require.Equal(t, []refusedSession{{id: "ses_a", label: labelPathNotMoved}}, refused.take())
 }
 
 func TestTheMemoryOfRefusedSessionsIsBounded(t *testing.T) {
@@ -187,19 +202,19 @@ func TestTheMemoryOfRefusedSessionsIsBounded(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	refused := &refusedSessions{clock: fake}
 	for i := range maxRefusedSessions + 10 {
-		refused.add(fmt.Sprintf("ses_%d", i), labelPathTryAgain)
+		refused.add(refusedSession{id: fmt.Sprintf("ses_%d", i), label: labelPathTryAgain})
 	}
 	require.Len(t, refused.logged, maxRefusedSessions)
 	due := refused.take()
 	require.Len(t, due, maxRefusedSessions)
-	require.Equal(t, refusedSession{"ses_0", labelPathTryAgain}, due[0])
+	require.Equal(t, refusedSession{id: "ses_0", label: labelPathTryAgain}, due[0])
 	require.Empty(t, refused.take(), "a line was given out twice")
 
 	fake.Advance(time.Minute)
 	require.Empty(t, refused.take())
 	require.Empty(t, refused.logged, "a session is remembered past its minute")
-	refused.add("ses_later", labelPathNotMoved)
-	require.Equal(t, []refusedSession{{"ses_later", labelPathNotMoved}}, refused.take())
+	refused.add(refusedSession{id: "ses_later", label: labelPathNotMoved})
+	require.Equal(t, []refusedSession{{id: "ses_later", label: labelPathNotMoved}}, refused.take())
 }
 
 func TestLinesThatTheLogDoesNotTakeAreBounded(t *testing.T) {
@@ -208,7 +223,7 @@ func TestLinesThatTheLogDoesNotTakeAreBounded(t *testing.T) {
 	refused := &refusedSessions{clock: fake}
 	for range 3 {
 		for i := range maxRefusedSessions {
-			refused.add(fmt.Sprintf("ses_%d", i), labelPathTryAgain)
+			refused.add(refusedSession{id: fmt.Sprintf("ses_%d", i), label: labelPathTryAgain})
 		}
 		fake.Advance(time.Minute)
 	}

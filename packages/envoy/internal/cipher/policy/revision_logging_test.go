@@ -15,7 +15,7 @@ import (
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault captures Current's process-wide adoption logger.
-func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
+func TestEachPolicyRevisionLogsHowItBecameCurrent(t *testing.T) {
 	r := newRevisionRig(t)
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -26,16 +26,26 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 	mustReread(t, current, "KEY")
 	r.current()
 	var identities []policy.HeadIdentity
+	var actions []string
 	for _, record := range capture.Records() {
 		if record.Message != policy.PolicyRevisionMessage {
 			continue
 		}
-		if record.Level != slog.LevelInfo || record.NumAttrs() != 1 {
-			t.Fatalf("adoption level=%s attributes=%d", record.Level, record.NumAttrs())
+		if record.Level != slog.LevelInfo {
+			t.Fatalf("policy revision log level=%s, want INFO", record.Level)
 		}
+		var how string
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key != "identity" || attr.Value.Kind() != slog.KindString {
-				t.Fatalf("adoption attribute=%v", attr)
+			switch attr.Key {
+			case "how":
+				how = attr.Value.String()
+				return true
+			case "identity":
+				if attr.Value.Kind() != slog.KindString {
+					t.Fatalf("revision identity attribute=%v", attr)
+				}
+			default:
+				t.Fatalf("unexpected revision attribute=%v", attr)
 			}
 			var identity policy.HeadIdentity
 			if err := json.Unmarshal([]byte(attr.Value.String()), &identity); err != nil {
@@ -48,9 +58,16 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 			identities = append(identities, identity)
 			return true
 		})
+		actions = append(actions, how)
 	}
 	if len(identities) != 3 {
-		t.Fatalf("adoptions=%d, want first load, changed revision and peer's first adoption", len(identities))
+		t.Fatalf("revision lines=%d, want first load, changed revision and peer's first adoption", len(identities))
+	}
+	for i, want := range []string{"committed", "committed", "adopted"} {
+		t.Logf("%s revision=%v how=%q", policy.PolicyRevisionMessage, identities[i].Revision, actions[i])
+		if actions[i] != want {
+			t.Errorf("revision record %d has how=%q, want %q", i+1, actions[i], want)
+		}
 	}
 	if identities[0].ValidatedAt == nil || identities[1].ValidatedAt != nil || identities[1].ValidatedRevision != nil || identities[2].ValidatedAt == nil {
 		t.Fatalf("validation pairs were not frozen at adoption: %+v", identities)

@@ -3,8 +3,7 @@
 # must fail: TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession/unknown-field
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -441,7 +441,7 @@
- 			a.sessions.add(refused.Session, refused.Label)
+@@ -469,6 +469,6 @@
  		}
  	}
 -	if decision.UnreadAuthority != nil {

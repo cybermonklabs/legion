@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -805,6 +806,19 @@ func (p *brokerProcess) AwaitRecord(t *testing.T, message string, fields map[str
 		return log, len(found) != 0
 	})
 	return found[0]
+}
+
+func brokerLogPersonID(t *testing.T, binary, databaseURL, address string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), binary, logPersonIDCommand)
+	cmd.Env = append(os.Environ(), "BROKER_DATABASE_URL="+databaseURL)
+	cmd.Stdin = strings.NewReader(address + "\n")
+	output, err := cmd.CombinedOutput()
+	id := strings.TrimSpace(string(output))
+	if err != nil || !regexp.MustCompile(`^p_[0-9a-f]{16}$`).MatchString(id) {
+		t.Fatalf("broker log-person-id = %q, %v; want one opaque ID", output, err)
+	}
+	return id
 }
 
 func awaitLogCaughtUp(t *testing.T, broker *brokerProcess) {

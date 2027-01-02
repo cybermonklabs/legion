@@ -67,7 +67,7 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 	ended, err := s.hasEnded(r.Context(), s.deps.Enroll.Store.Pool, verified)
 	switch {
 	case err != nil:
-		logUnavailable(readCallerEnd, err)
+		logRefusalUnavailable(w, readCallerEnd, sessionpath.RefusedTryAgain, err)
 		refusePathForNow(w, "the broker could not read whether the caller's pod or account has ended")
 	case ended:
 		writePathRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, sessionpath.Changed{})
@@ -215,7 +215,7 @@ func refusePathForNow(w http.ResponseWriter, why string) {
 }
 
 func refusePathUnread(w http.ResponseWriter, op string, err error, attrs ...any) {
-	logUnavailable(op, err, attrs...)
+	logRefusalUnavailable(w, op, sessionpath.RefusedTryAgain, err, attrs...)
 	refusePathForNow(w, "the broker could not read or store the paths of the sessions")
 }
 

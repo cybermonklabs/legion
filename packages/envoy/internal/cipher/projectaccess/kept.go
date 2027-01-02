@@ -541,7 +541,9 @@ func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause e
 	default:
 		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only a public one, to a kept full member, is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
 	}
-	if _, err := c.keptKind(KeptWithin(clock.Real(), readCtx, readCtx), key.person, cause); err != nil {
+	kind, err := c.keptKind(KeptWithin(clock.Real(), readCtx, readCtx), key.person, cause)
+	NoteMemberKind(whole, key.person, kind, err)
+	if err != nil {
 		return Answer{}, err
 	}
 	c.noteKeptProject(key, kept, standing, cause)

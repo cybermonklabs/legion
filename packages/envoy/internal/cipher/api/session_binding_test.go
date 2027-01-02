@@ -82,6 +82,7 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 		want = append(want, map[string]any{
 			"level": slog.LevelWarn, "msg": heldMessage, "service": "legion-daemon", "registrar": otherDaemonAccount, "holder": daemonAccount,
 			"account": ciphertest.ExchangeRolesAccount, "pod": pod, "session": session,
+			"person": "none", "member_kind": "unknown", "reason": "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 		})
 	}
 
@@ -147,11 +148,17 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 	if strings.Contains(answer.description, daemonAccount) {
 		t.Errorf("%s's refused trade under %s reads %q, which names %s, the daemon %s is bound to: no exchange refusal names another daemon", podB, session, answer.description, daemonAccount, session)
 	}
+	logged := loggedAs(capture, notThisRegistrarsMessage)
+	if len(logged) != 1 {
+		t.Fatalf("the refused trade wrote %d records, want one", len(logged))
+	}
+	personID := requireOpaqueLogPerson(t, logged[0], "ada@example.com")
 	wantWarned := []map[string]any{{
 		"level": slog.LevelWarn, "msg": notThisRegistrarsMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": podB, "session": session, "registrar": otherDaemonAccount, "holder": daemonAccount,
+		"person": personID, "member_kind": "unknown", "reason": "the session name belongs to another daemon",
 	}}
-	if logged := loggedAs(capture, notThisRegistrarsMessage); !reflect.DeepEqual(logged, wantWarned) {
+	if !reflect.DeepEqual(logged, wantWarned) {
 		t.Errorf("%s's refused trade under %s logged %v, want exactly %v", podB, session, logged, wantWarned)
 	}
 	if answer := ts.exchangePodToken(t, ts.rolesTradeToken(t, podB), ownSession); answer.status != http.StatusOK || !answer.issued {
@@ -185,11 +192,17 @@ func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
 	if strings.Contains(answer.description, daemonAccount) {
 		t.Errorf("%s's refused trade under %s reads %q, which names %s, the registrar of its registration; want a description that names no daemon", pod, session, answer.description, daemonAccount)
 	}
+	logged := loggedAs(capture, boundToNoDaemonMessage)
+	if len(logged) != 1 {
+		t.Fatalf("the refused trade wrote %d records, want one", len(logged))
+	}
+	personID := requireOpaqueLogPerson(t, logged[0], "ada@example.com")
 	wantWarned := []map[string]any{{
 		"level": slog.LevelWarn, "msg": boundToNoDaemonMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": pod, "session": session, "registrar": daemonAccount,
+		"person": personID, "member_kind": "unknown", "reason": "the session name is bound to no daemon",
 	}}
-	if logged := loggedAs(capture, boundToNoDaemonMessage); !reflect.DeepEqual(logged, wantWarned) {
+	if !reflect.DeepEqual(logged, wantWarned) {
 		t.Errorf("%s's refused trade under %s, a name bound to no daemon, logged %v, want exactly %v", pod, session, logged, wantWarned)
 	}
 	if logged := loggedAs(capture, notThisRegistrarsMessage); len(logged) != 0 {

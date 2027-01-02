@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -776,6 +777,7 @@ func (s *Server) endedRead(err error, before uint64) int {
 func (s *Server) readConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, int, error) {
 	before := s.values.generation()
 	grant, err := s.grants.AirlockConnection(ctx, placeholder)
+	answer.AttributionOf(ctx).NotePerson(grant.Operator)
 	if err != nil {
 		return grant, s.endedRead(err, before), err
 	}

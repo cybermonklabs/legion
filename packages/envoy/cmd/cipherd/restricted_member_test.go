@@ -137,8 +137,14 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		if strings.Contains(string(body), sharedSecretValue) {
 			t.Fatalf("the refused release carried the secret's value: %s", body)
 		}
+		personID := brokerLogPersonID(t, binary, databaseURL, unaskedMember)
+		fields := map[string]any{"person": personID, "member_kind": "unknown", "reason": uncheckableCode}
 		for _, what := range []string{"the enrollment", "the secret request", "the release"} {
-			checked.AwaitRecord(t, uncheckableLine+what+" is refused", map[string]any{"person": unaskedMember})
+			line := checked.AwaitRecord(t, uncheckableLine+what+" is refused", nil)
+			raw, err := json.Marshal(line)
+			if err != nil || !carries(line, fields) || strings.Contains(strings.ToLower(string(raw)), unaskedMember) {
+				t.Fatalf("the %s diagnostic = %s (%v), want fields %v and no address", what, raw, err, fields)
+			}
 		}
 
 		dispatch.SetDown(false)

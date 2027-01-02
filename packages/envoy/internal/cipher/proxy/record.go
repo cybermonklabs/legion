@@ -133,6 +133,7 @@ type answerWriter struct {
 // same, as the status it had written, or as the 500 it would have been.
 func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(answer.WithAttribution(r.Context()))
 		rec := &answerWriter{ResponseWriter: w, id: answer.NewID(), hijacked: hijacked}
 		defer rec.count(r.Context(), s.answers)
 		next(rec, r)

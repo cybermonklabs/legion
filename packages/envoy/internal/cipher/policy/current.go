@@ -561,6 +561,7 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 	if err != nil {
 		return cutWait, err
 	}
+	committedHere := false
 	if !c.holds(head) {
 		age := c.now().Sub(c.preparedAt)
 		switch {
@@ -589,6 +590,7 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 		case err != nil:
 			return cutWait, err
 		default:
+			committedHere = committed.Revision != head.Revision
 			head = committed
 		}
 	}
@@ -596,7 +598,7 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 	published.Head = head
 	c.base, c.prepared = &published, policyrev.Candidate{}
 	c.staged.Store(false)
-	c.publish(c.withhold(), true)
+	c.publish(c.withhold(), true, committedHere)
 	c.warnRedundantProxies()
 	return cutDone, nil
 }
@@ -765,6 +767,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	if len(describes) != 0 {
 		set = setOf(c.loader.Profiles, set)
 	}
+	committedHere := false
 	if c.loader.Revisions != nil {
 		var candidate policyrev.Candidate
 		if candidate, err = c.candidateOf(set, head.Revision, now, answered.fresh()); err != nil {
@@ -781,6 +784,8 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 				return nil, false, err
 			case c.older(set.Head):
 				return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
+			default:
+				committedHere = set.Head.Revision != candidate.Base
 			}
 		}
 		if prepare {
@@ -792,7 +797,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	c.base, c.recent = set, recent
 	reads = c.list()
 	if !c.staged.Load() {
-		c.publish(c.withhold(), first)
+		c.publish(c.withhold(), first, committedHere)
 		c.warnRedundantProxies()
 	}
 	if c.loader.Groups != nil {
@@ -1260,6 +1265,7 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		return Lookup{}, nil, err
 	}
 	moved := false
+	committedHere := false
 	if c.loader.Revisions != nil {
 		head, err := c.loader.Revisions.PolicyIdentity(ctx)
 		if err != nil {
@@ -1276,6 +1282,7 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 			candidate.Base = c.base.Head.Revision
 			if head.Revision == c.base.Head.Revision {
 				head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+				committedHere = err == nil && head.Revision != candidate.Base
 			}
 			if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
 				return stale(ErrPolicyStale)
@@ -1320,7 +1327,7 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 	c.base, c.recent = set, recent
 	read, unread := c.listOne(name)
 	if changed || moved {
-		c.publish(c.withhold(), false)
+		c.publish(c.withhold(), false, committedHere)
 	}
 	if !unread {
 		return lk, nil, nil
@@ -1562,7 +1569,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		}
 	}
 	if changed && !c.staged.Load() {
-		c.publish(c.withhold(), first)
+		c.publish(c.withhold(), first, false)
 	}
 	return cut
 }
@@ -1757,7 +1764,7 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 	was, wasWhy := state.refused, state.why
 	state.refused, state.refusedAt, state.why = true, version, why
 	if (!was || wasWhy != why) && !c.staged.Load() {
-		c.publish(c.withhold(), false)
+		c.publish(c.withhold(), false, false)
 	}
 }
 
@@ -1810,7 +1817,7 @@ func (c *Current) withhold() *Set {
 //
 // The first publish of c, the one with no live set before it, writes ProfilesAppliedMessage after
 // those lines, once: c is the process's one policy, so that is once per process.
-func (c *Current) publish(next *Set, first bool) {
+func (c *Current) publish(next *Set, first, committedHere bool) {
 	published := *next
 	next = &published
 	var before map[string]Refusal
@@ -1824,7 +1831,11 @@ func (c *Current) publish(next *Set, first bool) {
 		if err != nil {
 			panic(err)
 		}
-		slog.Info(PolicyRevisionMessage, "identity", string(identity))
+		how := "adopted"
+		if committedHere {
+			how = "committed"
+		}
+		slog.Info(PolicyRevisionMessage, "identity", string(identity), "how", how)
 	}
 	if live != nil {
 		before, waited = live.Refused, live.Pending

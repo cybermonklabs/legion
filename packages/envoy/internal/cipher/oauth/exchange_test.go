@@ -734,8 +734,8 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // session the trade was decided under and the principal it was decided for, as session and
 // subject, and, for a held name, the principal that holds it, as holder. The trade of a session
 // name another principal holds is the case, under a name with quotes in it, which the answer's
-// hint quotes and the line's reason does not. A refusal of another code names none of them: the
-// trade of a token of an account no entry lists is invalid_request, the control.
+// hint quotes and the line's reason does not. The control is a trade of a token of an account
+// no entry lists. Its reason is the `invalid_request` code, and it names no session, subject or holder.
 //
 // The named revert: drop writeError's call of noteGrantRefusal, and the invalid_grant's line names
 // no reason, session, subject or holder; take the answer's hint as reason, and the reason holds
@@ -792,7 +792,10 @@ func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) 
 		t.Errorf("the invalid_grant's line names session %v, subject %v and holder %v, want %s, %s and %s: %v",
 			line["session"], line["subject"], line["holder"], name, kubernetes.Principal(otherAccount), kubernetes.Principal(account), line)
 	}
-	for _, field := range []string{"reason", "session", "subject", "holder"} {
+	if reason := refusals["invalid_request"]["reason"]; reason != "invalid_request" {
+		t.Errorf("the invalid_request's line names reason %v, want invalid_request", reason)
+	}
+	for _, field := range []string{"session", "subject", "holder"} {
 		if value, named := refusals["invalid_request"][field]; named {
 			t.Errorf("the invalid_request's line names %s %v, want none: %v", field, value, refusals["invalid_request"])
 		}

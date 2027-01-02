@@ -12,7 +12,7 @@
  		if cut := (cutCall{status, code, why}); cut.endsCalls() {
 -			s.refuseCarriers(g, read, &cut)
 +			// MUTANT: what the values read failed with ends every call of the grant.
-+			s.refuseCalls(g, read, nil, &cut)
++			s.refuseCalls(g, read, nil, &cut, nil)
  		}
  	}()
  }
