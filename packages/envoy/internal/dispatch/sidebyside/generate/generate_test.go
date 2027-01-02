@@ -290,8 +290,6 @@ func TestEachPathIDIsReplacedByOneNoRowHolds(t *testing.T) {
 	})
 }
 
-// arrivals answers what read finds in each request of kind when it reaches a server that serves pattern,
-// in the order the requests are made.
 func arrivals(t *testing.T, of Declared, valid Template, kind sidebyside.Kind, read func(*http.Request) string) []string {
 	t.Helper()
 	got := make(chan string, 1)
@@ -342,7 +340,8 @@ func holdArrivals(t *testing.T, of string, got, want []string) {
 }
 
 // The values are held as a server decodes them: a target alone does not show that a blank, a plus sign or
-// a NUL character reaches the handler.
+// a NUL character reaches the handler. Many keys that take a time are declared as text, so the run's sample of
+// a key tells them, and session gets its other wrong texts as the kind of a value no column stores.
 func TestAQueryKeyIsSentEachWrongValueOfItsType(t *testing.T) {
 	t.Parallel()
 	integers := []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "201"}

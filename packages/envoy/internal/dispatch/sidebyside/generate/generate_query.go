@@ -80,11 +80,15 @@ func (g *generator) wrongValuesOf(key QueryKey) []string {
 	case "time":
 		return wrongTimes
 	}
-	// Most keys that take a time are declared as text, which their handler reads as a time.
-	if _, err := time.Parse(time.RFC3339, g.of.Samples[key.Name]); err == nil {
+	if g.textIsReadAsATime(key) {
 		return slices.Concat(wrongTimes, wrongTexts)
 	}
 	return wrongTexts
+}
+
+func (g *generator) textIsReadAsATime(key QueryKey) bool {
+	_, err := time.Parse(time.RFC3339, g.of.Samples[key.Name])
+	return err == nil
 }
 
 func (g *generator) wrongValues() {
@@ -103,7 +107,6 @@ func (g *generator) wrongValues() {
 	}
 	switch {
 	case g.of.Session:
-		// KindUnstorable sends session the other wrong texts.
 		send("session", strings.Repeat("x", sidebyside.LongText))
 	case len(g.of.Query) == 0:
 		g.cannot(kind, "", "it declares no query key")
