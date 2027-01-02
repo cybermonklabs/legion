@@ -11,6 +11,9 @@ go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/doctext .
 echo "LOOP new tests"
 go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/api/tests/conversations -run 'Codec|ReadsItsText|CutsItsLines|ReplyQuote|QuotesA|ABlockThatNames|InTheReading' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
 if ! grep -qE '^vet:|^#|FAIL' $V; then
+  echo "LOOP kept blocks"
+  go -C packages/envoy test -tags testhooks -count=1 -timeout 10m ./internal/dispatch/api/tests/documents -run 'Block' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -100
+  go -C packages/envoy test -tags testhooks -count=1 -timeout 10m ./internal/dispatch/docs -run 'ACopied|TheCopy|MovedBlock|MovedPost' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -100
   echo "LOOP conversations"
   go -C packages/envoy test -tags testhooks -count=1 -timeout 25m ./internal/dispatch/api/tests/conversations 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
 fi

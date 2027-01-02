@@ -746,23 +746,22 @@ func TestACommentKeepsTheBlocksItWasStoredWith(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stored blocks", "before")
-	const lead, table = "See #q1 😀:", "| a |\n|---|\n| 1 |"
-	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": lead + "\n" + table + "\n\nDone."}, "alice").ID
+	const lead, last = "See #q1 😀:\n| a |\n|---|\n| 1 |", "Done."
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": lead + "\n\n" + last}, "alice").ID
 	for _, write := range []struct {
 		statement string
 		args      []any
 	}{
-		{`update comment_blocks set type = 'paragraph', position = 2 where comment_id = $1 and block_id = 'b2'`, []any{comment}},
-		{`update comment_blocks set type = 'paragraph', text_sha256 = $2 where comment_id = $1 and block_id = 'b1'`, []any{comment, itemblocks.Hash(lead)}},
-		{`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, changed_revision)
-			values ($1::uuid, 'b3', 'comment/' || $1::text || '#b3', 1, 'table', $2, '| a |', now(), now(), 1)`, []any{comment, itemblocks.Hash(table)}},
+		{`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`, []any{comment}},
+		{`update comment_blocks set type = 'text', text_sha256 = $2 where comment_id = $1 and block_id = 'b1'`, []any{comment, itemblocks.Hash(lead)}},
+		{`update comment_blocks set type = 'text', text_sha256 = $2 where comment_id = $1 and block_id = 'b2'`, []any{comment, itemblocks.Hash(last)}},
 	} {
 		if tag, err := database.Pool.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("store the blocks as another reader divides the text: %s: %v (%v)", write.statement, tag, err)
 		}
 	}
 	ref := "dispatch://" + issue.Key + "/comment/" + comment + "#b-"
-	want := "b1:paragraph:0-11:1:" + lead + ":" + ref + "b1 | b3:table:12-29:1:" + table + ":" + ref + "b3 | b2:paragraph:31-36:1:Done.:" + ref + "b2"
+	want := "b1:text:0-29:1:" + lead + ":" + ref + "b1 | b2:text:31-36:1:" + last + ":" + ref + "b2"
 	for _, step := range []struct {
 		name string
 		run  func() (bool, error)
