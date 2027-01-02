@@ -5,6 +5,6 @@
 set local lock_timeout = '500ms';
 lock table public.workflow_nodes in access exclusive mode;
 lock table public.workflow_plan_cancellation_answers in access exclusive mode nowait;
--- legion-envoy-v103.0.0 names this key nowhere, and the key to graph_nodes holds the same.
+-- legion-envoy-v106.0.0 names this key nowhere, and the key to graph_nodes holds the same.
 -- squawk-ignore ban-drop-constraint
 alter table public.workflow_plan_cancellation_answers drop constraint workflow_plan_cancellation_answers_plan_kind_plan_id_fkey;

@@ -70,8 +70,8 @@ type NodeChange struct {
 // It states no fact of its own. The writers of work records decide which facts a record has, and
 // readers count them, so one fact more would change an answer. It refuses a field or a state whose
 // value Tuples does not state too, since the row shows what the facts say. A fact holds a text as it is
-// or as its JSON, as a milestone's times do. It also refuses a fact that names an event, since the old
-// names of these records answer the writer as the fact holds it. An error of judge ends the change and
+// or as its JSON, as a milestone's times do. It also refuses a fact that names an event, since the
+// readers of these records take the writer from the fact itself. An error of judge ends the change and
 // comes back as it is; the caller then rolls tx back, as it does for any other error.
 func ChangeNode(ctx context.Context, tx pgx.Tx, target NodeTarget, judge func(HeldNode) (NodeChange, error)) (HeldNode, int64, error) {
 	named := target.Type.Kind() + " " + target.ID

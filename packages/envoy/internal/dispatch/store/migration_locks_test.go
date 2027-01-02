@@ -148,6 +148,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102070300_priority_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 		},
+		"20270102070350_graph_nodes_issue_project": {"graph_nodes": {"ShareRowExclusiveLock"}},
 		"20270102070400_workflow_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_nodes": {"AccessExclusiveLock"},
 		},
@@ -160,6 +161,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"priority_nodes": {"AccessExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 			"workflow_nodes": {"AccessExclusiveLock"}, "workflow_tuples": {"AccessExclusiveLock"},
 		},
+		"20270102071100_graph_nodes_issue_project_gone": {"graph_nodes": {"AccessExclusiveLock"}},
 	}
 
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{

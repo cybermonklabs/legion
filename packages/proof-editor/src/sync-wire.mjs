@@ -13,8 +13,10 @@ const DERIVED_ATTRIBUTES = {
 };
 
 /**
- * Whether the editor derives attribute `key` of a `nodeName` element (`DERIVED_ATTRIBUTES`), so
- * that no person's change writes it; with no `nodeName`, whether it derives `key` of any element.
+ * Whether attribute `key` of a `nodeName` element is one that an editor derives, so that no person's
+ * change is told by it (`DERIVED_ATTRIBUTES`); with no `nodeName`, whether `key` of any element is.
+ * This editor derives a heading's `id` alone: the values of a list item are in the table because
+ * stored documents hold them and older pages write them.
  *
  * @param {string | undefined} nodeName
  * @param {string} key

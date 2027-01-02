@@ -314,7 +314,7 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 Dispatch keeps the priorities, and the steps, plans, milestones and attestations of the issues, in `graph_nodes` and `graph_tuples`.
 In older releases they had tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-`legion-envoy-v103.0.0` copies the rows of these tables and proves the copy, and this release no longer has the four names.
+`legion-envoy-v106.0.0` copies the rows of these tables and proves the copy, and this release no longer has the four names.
 So a database whose four tables hold rows has to run that release first, until this query answers `t`:
 
 ```sql
