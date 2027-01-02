@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func SeedInboxRead(t *testing.T) apitest.InboxReadSeed {
@@ -21,10 +20,7 @@ func SeedHeldInboxRead(t *testing.T) apitest.InboxReadSeed {
 
 func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadSeed {
 	t.Helper()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	options.EnvoyURL = listener.URL
 	handler, database, _ := NewTestServer(t, options)
 	seed := apitest.InboxReadSeed{Handler: handler, Database: database}

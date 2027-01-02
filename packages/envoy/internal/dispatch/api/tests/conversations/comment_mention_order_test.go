@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,13 +33,13 @@ type sessionCopy struct {
 
 const mentionChannel = "mention"
 
-func (v *sessionView) mentionLanded(send apitest.MentionListenerSend) {
+func (v *sessionView) mentionLanded(send envoytest.Send) {
 	if send.Session != "s1" {
 		return
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.copies = append(v.copies, sessionCopy{body: send.Body, channel: mentionChannel})
+	v.copies = append(v.copies, sessionCopy{body: send.Text, channel: mentionChannel})
 }
 
 func (v *sessionView) Connected() bool { return true }

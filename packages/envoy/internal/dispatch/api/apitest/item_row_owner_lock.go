@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -133,23 +133,13 @@ type ListenedFrame struct {
 	Message, EventBody string
 }
 
-func RecordingSessionListener(t *testing.T, capabilities ...string) (listener *httptest.Server, frames func() []ListenedFrame) {
+func RecordingSessionListener(t *testing.T, capabilities ...string) (listener *envoytest.Envoy, frames func() []ListenedFrame) {
 	t.Helper()
-	sessions := `[{"session_id":"s1","title":"planner","capabilities":["` +
-		strings.Join(capabilities, `","`) + `"]}]`
-	var mu sync.Mutex
-	var taken []ListenedFrame
-	listener = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				Message string `json:"message"`
-				Payload string `json:"payload"`
-			}
+	listener = ItemRowSessionListener(t, capabilities...)
+	return listener, func() []ListenedFrame {
+		t.Helper()
+		var taken []ListenedFrame
+		for _, send := range listener.Sends() {
 			var frame struct {
 				Event struct {
 					Payload struct {
@@ -157,31 +147,18 @@ func RecordingSessionListener(t *testing.T, capabilities ...string) (listener *h
 					} `json:"payload"`
 				} `json:"event"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-				t.Errorf("decode a send: %v", err)
-			} else if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
+			if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
 				t.Errorf("decode a send's frame %q: %v", send.Payload, err)
 			}
-			mu.Lock()
-			taken = append(taken, ListenedFrame{Message: send.Message, EventBody: frame.Event.Payload.Body})
-			mu.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"item-row-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+			taken = append(taken, ListenedFrame{Message: send.Text, EventBody: frame.Event.Payload.Body})
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener, func() []ListenedFrame {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]ListenedFrame(nil), taken...)
+		return taken
 	}
 }
 
-func ItemRowSessionListener(t *testing.T, capabilities ...string) *httptest.Server {
+func ItemRowSessionListener(t *testing.T, capabilities ...string) *envoytest.Envoy {
 	t.Helper()
-	listener, _ := RecordingSessionListener(t, capabilities...)
-	return listener
+	return envoytest.New(t, envoytest.Live("s1", "planner", capabilities...))
 }
 
 func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, storetest.CurrentPID) {

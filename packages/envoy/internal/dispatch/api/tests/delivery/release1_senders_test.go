@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -125,7 +126,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	statements := &storetest.StatementArgsRecorder{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: statements,

@@ -37,10 +37,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	documents := clocktest.New(time.Now())
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, DocumentClock: documents})
 	ctx := t.Context()

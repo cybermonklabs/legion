@@ -12,14 +12,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const AgentSessions = `[
-	{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"],"last_seen":200},
-	{"session_id":"s2","title":"reviewer","capabilities":["aside","btw","steer"],"last_seen":100}
-]`
+var AgentSessions = []envoytest.Session{
+	envoytest.Live("s1", "planner", "aside", "btw", "steer"),
+	envoytest.Live("s2", "reviewer", "aside", "btw", "steer"),
+}
 
 func PostAgentMessage(t *testing.T, handler http.Handler, sessionID string, input map[string]any, login string) *httptest.ResponseRecorder {
 	t.Helper()

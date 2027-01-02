@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +33,7 @@ import (
 // excludes the sessions that cannot take the mode rather than switching them to another one.
 func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{
@@ -78,7 +78,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("recipient sessions = %v", got)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("listener sends = %v, want one per recipient", got)
 	}
 
@@ -126,7 +126,7 @@ func sendTargets(response apitest.BroadcastResponse) []string {
 // never a body the server collapsed, and every recipient was sent the list.
 func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	body := "Three things:\n\n1. **Stop** the deploy\n2. Check `dispatch-deploy.yml`\n3. Report on dispatch://CORE-1\n"
@@ -145,14 +145,13 @@ func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 			t.Fatalf("%s stored message body = %q, want the input unchanged", recipient.SessionID, recipient.Message.Body)
 		}
 	}
-	sends.Lock()
-	defer sends.Unlock()
-	if len(sends.Sends) != 2 {
-		t.Fatalf("listener sends = %d, want one per recipient", len(sends.Sends))
+	sends := listener.Sends()
+	if len(sends) != 2 {
+		t.Fatalf("sends = %d, want one per recipient", len(sends))
 	}
-	for _, send := range sends.Sends {
-		if send.Body != body {
-			t.Fatalf("wire body to %s = %q, want the input unchanged", send.Target, send.Body)
+	for _, send := range sends {
+		if sent := decodeDeliveryFrame(t, send.Payload).Event.Payload.Body; sent != body {
+			t.Fatalf("wire body to %s = %q, want the input unchanged", send.Session, sent)
 		}
 	}
 }
@@ -161,7 +160,7 @@ func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 // read back together.
 func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
@@ -228,7 +227,7 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 // with, the Agents page's conversation list, and each reply in a thread.
 func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
@@ -294,7 +293,7 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 // rather than left with an empty broadcast to explain.
 func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{
@@ -307,7 +306,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 		!strings.Contains(body, "ghost "+contracts.NoLiveSession) {
 		t.Fatalf("the refusal must name each reason: %s", body)
 	}
-	if got := sends.Targets(); len(got) != 0 {
+	if got := listener.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 	if listed := broadcastCount(t, handler); listed != 0 {
@@ -321,12 +320,12 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 // store holds a record for, with nothing excluded.
 func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
-			return false
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskEverySession {
+			return envoytest.Refilling(time.Second)
 		}
-		_, _ = w.Write([]byte(`[]`))
-		return true
+		return nil
 	})
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
@@ -344,7 +343,7 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 		t.Fatalf("excluded = %#v, want nothing excluded for a list that holds neither", created.Excluded)
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("listener sends = %v, want one frame per recipient", got)
 	}
 }
@@ -359,14 +358,12 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 	t.Parallel()
 	var refusing atomic.Bool
 	refusing.Store(true)
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if !refusing.Load() || r.URL.Path != "/v1/registry/tester" {
-			return false
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if refusing.Load() && call.LooksUp("tester") {
+			return envoytest.Unavailable("the message bus did not answer: no responders")
 		}
-		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer: no responders"}`))
-		return true
+		return nil
 	})
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 
@@ -389,7 +386,7 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 	if messages := apitest.CountMessages(t, database); messages != 0 {
 		t.Fatalf("the database holds %d messages, want nothing written", messages)
 	}
-	if got := sends.Targets(); len(got) != 0 {
+	if got := listener.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 
@@ -412,16 +409,12 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *testing.T) {
 	t.Parallel()
 	const canary = "ghs_0123456789abcdefghijklmnopqrstuvwxyz"
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/tester" {
-			return false
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("tester") {
+			return envoytest.Unavailable("the lookup failed with " + canary)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		if err := json.NewEncoder(w).Encode(map[string]string{"error": "listener lookup failed with " + canary}); err != nil {
-			t.Errorf("write the listener's failure: %v", err)
-		}
-		return true
+		return nil
 	})
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
@@ -470,7 +463,7 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 // is still free for the same send once the budget allows it.
 func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	expired, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
 	*api.ServerBroadcastResolveBudgetForTest(served) = time.Nanosecond
@@ -493,7 +486,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	if messages := apitest.CountMessages(t, database); messages != 0 {
 		t.Fatalf("the database holds %d messages, want nothing written", messages)
 	}
-	if got := sends.Targets(); len(got) != 0 {
+	if got := listener.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 
@@ -525,7 +518,8 @@ func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
 	t.Parallel()
 	ids, rows := silentSessions(contracts.MaxBroadcastRecipients)
 	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
-	listener, _ := apitest.NewBroadcastListener(t, rows, hold)
+	listener := envoytest.New(t, rows...)
+	listener.Before(hold)
 	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": ids}, "alice")
@@ -545,7 +539,7 @@ func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
 // three rows, and the person's own token reads the list her browser reads.
 func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
@@ -586,7 +580,7 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 
 func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 
 	tooMany := make([]string, contracts.MaxBroadcastRecipients+1)
@@ -642,10 +636,7 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 // reading the selection. The control, sent first: the same selection without that id is sent.
 func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, `[
-		{"session_id":"planner","title":"Planner","capabilities":["btw","steer"],"last_seen":300},
-		{"session_id":"priv=held","title":"Held","capabilities":["btw","steer"],"last_seen":200}
-	]`)
+	listener := envoytest.New(t, envoytest.Live("planner", "Planner", "btw", "steer"), envoytest.Live("priv=held", "Held", "btw", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	broadcasts := func() int {
 		t.Helper()
@@ -660,7 +651,7 @@ func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIs
 		t.Fatalf("the control's broadcast to planner: status=%d body=%s, want 201", sent.Code, sent.Body.String())
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID)
-	before, sendsBefore := broadcasts(), len(sends.Targets())
+	before, sendsBefore := broadcasts(), len(listener.Targets())
 
 	refused := apitest.PostBroadcast(t, handler, map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{"planner", "priv=held"}}, "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"BROADCAST_INPUT"`) ||
@@ -670,7 +661,7 @@ func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIs
 	if after := broadcasts(); after != before {
 		t.Errorf("the refused broadcast left %d broadcasts, want %d", after, before)
 	}
-	if after := len(sends.Targets()); after != sendsBefore {
+	if after := len(listener.Targets()); after != sendsBefore {
 		t.Errorf("the listener took %d sends after the refused broadcast, want %d", after, sendsBefore)
 	}
 }
@@ -683,27 +674,13 @@ func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIs
 func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testing.T) {
 	t.Parallel()
 	release, releaseSends := apitest.HeldUntilReleased(t)
-	var listenerState struct {
-		sync.Mutex
-		sends int
-	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, apitest.BroadcastSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(apitest.BroadcastSessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Sends() {
 			<-release
-			listenerState.Lock()
-			listenerState.sends++
-			listenerState.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"envelope","recipient":"s"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		return nil
+	})
 	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	var response *httptest.ResponseRecorder
@@ -716,10 +693,7 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, response)
-	listenerState.Lock()
-	sends := listenerState.sends
-	listenerState.Unlock()
-	if sends != 0 {
+	if sends := len(listener.Sends()); sends != 0 {
 		t.Fatalf("%d sends completed before the create answered; delivery must run behind it", sends)
 	}
 	for _, recipient := range created.Recipients {
@@ -762,38 +736,24 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		sync.Mutex
 		seenCreate bool
 		holding    bool
-		sends      []string
 	}
 	listenerState.holding = true
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			listenerState.Lock()
-			first := !listenerState.seenCreate
-			listenerState.seenCreate = true
-			hold := listenerState.holding && !first
-			listenerState.Unlock()
-			if hold {
-				parked <- struct{}{}
-				<-release
-			}
-			apitest.WriteSessionRecord(t, w, apitest.BroadcastSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode send: %v", err)
-			}
-			listenerState.Lock()
-			listenerState.sends = append(listenerState.sends, request.IdempotencyKey)
-			listenerState.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"envelope","recipient":"planner"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if !call.LooksUp("") {
+			return nil
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		listenerState.Lock()
+		first := !listenerState.seenCreate
+		listenerState.seenCreate = true
+		hold := listenerState.holding && !first
+		listenerState.Unlock()
+		if hold {
+			parked <- struct{}{}
+			<-release
+		}
+		return nil
+	})
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
@@ -827,11 +787,8 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 			return pending, pending == 0
 		})
 
-	listenerState.Lock()
-	sends := append([]string(nil), listenerState.sends...)
-	listenerState.Unlock()
-	if len(sends) != 1 || sends[0] != message+":steer" {
-		t.Fatalf("listener sends = %#v, want only the human's mode change (%s:steer)", sends, message)
+	if sends := listener.Sends(); len(sends) != 1 || sends[0].Key != message+":steer" {
+		t.Fatalf("sends = %#v, want only the human's mode change (%s:steer)", sends, message)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -865,7 +822,7 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 				live = append(live, sessionID)
 				want = append(want, sessionID)
 			}
-			listener, _ := apitest.NewBroadcastListener(t, broadcastSessionsJSON(t, live))
+			listener := envoytest.New(t, broadcastSessions(live)...)
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 			installReverseBroadcastMessageIDDefault(t, database)
 
@@ -889,24 +846,12 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 	}
 }
 
-func broadcastSessionsJSON(t *testing.T, sessionIDs []string) string {
-	t.Helper()
-	sessions := make([]map[string]any, 0, len(sessionIDs))
-	for _, sessionID := range sessionIDs {
-		sessions = append(sessions, map[string]any{
-			"session_id": sessionID,
-			"title":      sessionID,
-			"capabilities": []string{
-				"btw",
-			},
-			"last_seen": 1,
-		})
+func broadcastSessions(ids []string) []envoytest.Session {
+	sessions := make([]envoytest.Session, 0, len(ids))
+	for _, id := range ids {
+		sessions = append(sessions, envoytest.Live(id, id, "btw"))
 	}
-	encoded, err := json.Marshal(sessions)
-	if err != nil {
-		t.Fatalf("encode broadcast sessions: %v", err)
-	}
-	return string(encoded)
+	return sessions
 }
 
 func installReverseBroadcastMessageIDDefault(t *testing.T, database *store.Store) {

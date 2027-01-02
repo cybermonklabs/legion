@@ -17,8 +17,7 @@ import (
 // program's words, so its frame names the program; a post that the person edited names the person.
 func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited posts", "before")
 	program := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)

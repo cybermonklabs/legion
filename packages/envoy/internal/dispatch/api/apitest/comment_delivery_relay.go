@@ -7,36 +7,28 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const senderTestSessions = `[{"session_id":"s1","title":"planner","capabilities":["steer","btw"]},` +
-	`{"session_id":"s2","title":"reviewer","capabilities":["steer"]},` +
-	`{"session_id":"s3","title":"tester","capabilities":["steer"]}]`
-
+// MentionListener is an Envoy with the sessions s1, s2 and s3 and some roles, whose sends and lookups a test can
+// hold.
 type MentionListener struct {
-	Mu              sync.Mutex
-	sends           []MentionListenerSend
-	held            map[string]chan struct{}
-	HeldLookups     map[string]chan struct{}
-	Refused         map[string]struct{}
-	stalls          map[string]*mentionStall
-	answers         map[string]*mentionStall
-	dedupe          bool
-	delivered       map[string]struct{}
-	Landed          func(MentionListenerSend)
-	arrived         chan string
-	lookupsHeld     int
-	LookupsAnswered int
+	*envoytest.Envoy
+
+	mu      sync.Mutex
+	held    map[string]chan struct{}
+	lookups map[string]chan struct{}
+	stalls  map[string]*mentionStall
+	answers map[string]*mentionStall
+	arrived chan string
 }
 
 type mentionStall struct {
@@ -44,196 +36,121 @@ type mentionStall struct {
 	release chan struct{}
 }
 
-type MentionListenerSend struct {
-	Session, Role, Body, Payload, Key string
-	Duplicate                         bool
-}
-
-func (s MentionListenerSend) Is(session, body string) bool {
-	return s.Session == session && s.Body == body
-}
-
-func NewMentionListener(t *testing.T) (*httptest.Server, *MentionListener) {
+func NewMentionListener(t *testing.T) *MentionListener {
 	t.Helper()
-	return NewMentionListenerOn(t, time.Now)
-}
-
-func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *MentionListener) {
-	t.Helper()
-	state := &MentionListener{
-		held: map[string]chan struct{}{}, HeldLookups: map[string]chan struct{}{},
-		Refused:   map[string]struct{}{},
-		stalls:    map[string]*mentionStall{},
-		answers:   map[string]*mentionStall{},
-		delivered: map[string]struct{}{},
-		arrived:   make(chan string, 64),
+	l := &MentionListener{
+		Envoy: envoytest.New(t,
+			envoytest.Live("s1", "planner", "steer", "btw"), envoytest.Live("s2", "reviewer", "steer"), envoytest.Live("s3", "tester", "steer")),
+		held: map[string]chan struct{}{}, lookups: map[string]chan struct{}{},
+		stalls: map[string]*mentionStall{}, answers: map[string]*mentionStall{}, arrived: make(chan string, 64),
 	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			state.Mu.Lock()
-			gate := state.HeldLookups[r.URL.Path]
-			if gate != nil {
-				state.lookupsHeld++
-			}
-			state.Mu.Unlock()
-			if gate != nil {
-				heldDone := func() {
-					state.Mu.Lock()
-					defer state.Mu.Unlock()
-					state.lookupsHeld--
+	l.Envoy.Hold("reviewer", "s1")
+	l.Envoy.Hold("legion-test-reviewer", "s1")
+	l.AnswerRole("lapsed", func(w http.ResponseWriter, _ *http.Request) {
+		envoytest.WriteJSON(w, http.StatusNotFound, map[string]string{
+			"error": "holder ses_gone of role lapsed is gone", "reason": "holder_lapsed", "holder": "ses_gone", "holder_state": "gone",
+		})
+	})
+	l.AnswerRole("unreadable", func(w http.ResponseWriter, _ *http.Request) {
+		envoytest.WriteJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "envoy: the claim record of role unreadable is unreadable: decode role claim",
+		})
+	})
+	l.AnswerRole("broken", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	l.AnswerRole("garbled", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"role":`)) })
+	l.Before(func(ctx context.Context, call envoytest.Call) error {
+		switch call.Ask {
+		case envoytest.AskPresent, envoytest.AskRead:
+			for _, session := range call.Sessions {
+				if err := awaitGate(ctx, l.gateOf(l.lookups, session)); err != nil {
+					return err
 				}
-				select {
-				case <-gate:
-				case <-r.Context().Done():
-					heldDone()
-					return
-				}
-				heldDone()
 			}
-			defer func() {
-				state.Mu.Lock()
-				defer state.Mu.Unlock()
-				state.LookupsAnswered++
-			}()
+		case envoytest.AskResolve, envoytest.AskRoleSend:
+			return l.take(l.stalls, call.Send.Session).await(ctx)
 		}
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			WriteSessionRecordAt(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/legion-test-reviewer":
-			_, _ = w.Write([]byte(`{"role":"legion-test-reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder for role unheld","reason":"unclaimed"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/lapsed":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"holder ses_gone of role lapsed is gone","reason":"holder_lapsed","holder":"ses_gone","holder_state":"gone"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unreadable":
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"envoy: the claim record of role unreadable is unreadable: decode role claim"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/broken":
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/garbled":
-			_, _ = w.Write([]byte(`{"role":`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(senderTestSessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				Role           string `json:"role"`
-				Message        string `json:"message"`
-				Payload        string `json:"payload"`
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			state.Mu.Lock()
-			stall := state.stalls[request.TargetSession]
-			delete(state.stalls, request.TargetSession)
-			state.Mu.Unlock()
-			if stall != nil {
-				close(stall.reached)
-				select {
-				case <-stall.release:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			state.Mu.Lock()
-			_, refused := state.Refused[request.TargetSession]
-			repeat := false
-			if state.dedupe && !refused {
-				frame := request.TargetSession + " " + request.IdempotencyKey
-				_, repeat = state.delivered[frame]
-				state.delivered[frame] = struct{}{}
-			}
-			landedSend := MentionListenerSend{
-				Session: request.TargetSession, Role: request.Role, Body: request.Message, Payload: request.Payload,
-				Key: request.IdempotencyKey, Duplicate: repeat,
-			}
-			state.sends = append(state.sends, landedSend)
-			if state.Landed != nil && !refused && !repeat {
-				state.Landed(landedSend)
-			}
-			gate := state.held[request.TargetSession]
-			answer := state.answers[request.TargetSession]
-			delete(state.answers, request.TargetSession)
-			state.Mu.Unlock()
-			state.arrived <- request.TargetSession
-			if answer != nil {
-				close(answer.reached)
-				select {
-				case <-answer.release:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			if gate != nil {
-				select {
-				case <-gate:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			if refused {
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"error":"the recipient's host refused the frame"}`))
-				return
-			}
-			if repeat {
-				_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"` +
-					request.TargetSession + `","duplicate":true}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"` + request.TargetSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+		return nil
+	})
+	l.Landed(func(ctx context.Context, send envoytest.Send) error {
+		l.arrived <- send.Session
+		if err := l.take(l.answers, send.Session).await(ctx); err != nil {
+			return err
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener, state
+		return awaitGate(ctx, l.gateOf(l.held, send.Session))
+	})
+	return l
 }
 
-func (l *MentionListener) Hold(sessions ...string) func() {
+func (l *MentionListener) gateOf(gates map[string]chan struct{}, session string) <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return gates[session]
+}
+
+func (l *MentionListener) take(stalls map[string]*mentionStall, session string) *mentionStall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	stall := stalls[session]
+	delete(stalls, session)
+	return stall
+}
+
+func (s *mentionStall) await(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	close(s.reached)
+	return awaitGate(ctx, s.release)
+}
+
+func awaitGate(ctx context.Context, gate <-chan struct{}) error {
+	if gate == nil {
+		return nil
+	}
+	select {
+	case <-gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *MentionListener) close(gates map[string]chan struct{}, sessions ...string) func() {
 	gate := make(chan struct{})
-	l.Mu.Lock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	for _, session := range sessions {
-		l.held[session] = gate
+		gates[session] = gate
 	}
-	l.Mu.Unlock()
 	return sync.OnceFunc(func() { close(gate) })
 }
 
-func (l *MentionListener) HoldAnswer(session string) (landed <-chan struct{}, release func()) {
-	answer := &mentionStall{reached: make(chan struct{}), release: make(chan struct{})}
-	l.Mu.Lock()
-	l.answers[session] = answer
-	l.Mu.Unlock()
-	return answer.reached, sync.OnceFunc(func() { close(answer.release) })
+// HoldSends holds the receipt of each message for sessions until release.
+func (l *MentionListener) HoldSends(sessions ...string) (release func()) {
+	return l.close(l.held, sessions...)
 }
 
-func (l *MentionListener) DropRepeats() {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.dedupe = true
+// HoldLookups holds each question what session is until release.
+func (l *MentionListener) HoldLookups(session string) (release func()) {
+	return l.close(l.lookups, session)
 }
 
-func (l *MentionListener) Stall(session string) (reached <-chan struct{}, release func()) {
+func (l *MentionListener) stall(stalls map[string]*mentionStall, session string) (reached <-chan struct{}, release func()) {
 	stall := &mentionStall{reached: make(chan struct{}), release: make(chan struct{})}
-	l.Mu.Lock()
-	l.stalls[session] = stall
-	l.Mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	stalls[session] = stall
 	return stall.reached, sync.OnceFunc(func() { close(stall.release) })
 }
 
-func (l *MentionListener) HoldLookups(path string) func() {
-	gate := make(chan struct{})
-	l.Mu.Lock()
-	l.HeldLookups[path] = gate
-	l.Mu.Unlock()
-	return sync.OnceFunc(func() { close(gate) })
+// HoldAnswer holds the receipt of the next message for session, which has landed once landed closes.
+func (l *MentionListener) HoldAnswer(session string) (landed <-chan struct{}, release func()) {
+	return l.stall(l.answers, session)
+}
+
+// Stall holds the next message for session before it lands.
+func (l *MentionListener) Stall(session string) (reached <-chan struct{}, release func()) {
+	return l.stall(l.stalls, session)
 }
 
 const PastAnyRun = 24 * time.Hour
@@ -260,23 +177,15 @@ func PostMentionedCommentInBackground(
 
 func (l *MentionListener) AwaitSend(t *testing.T) string {
 	t.Helper()
-	return testwait.Receive(t, "a mention send to reach the listener", l.arrived)
+	return testwait.Receive(t, "a mention send to land", l.arrived)
 }
 
-func (l *MentionListener) Sent() []MentionListenerSend {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	return slices.Clone(l.sends)
-}
-
-func (l *MentionListener) BodiesTo(session string) []string {
-	bodies := []string{}
-	for _, send := range l.Sent() {
-		if send.Session == session {
-			bodies = append(bodies, send.Body)
-		}
+func (l *MentionListener) TextsTo(session string) []string {
+	texts := []string{}
+	for _, send := range l.SendsTo(session) {
+		texts = append(texts, send.Text)
 	}
-	return bodies
+	return texts
 }
 
 func AllSent(attempts []model.CommentDelivery) bool {

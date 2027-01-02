@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -429,7 +430,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 // would have lapsed too.
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	at := newRestampAtFirstRead("message_deliveries")
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
@@ -512,7 +513,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 // sends no delivery attempt: the outbox's relay sends those (dispatch://INFRA-7343).
 func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	testserver.CreateTestIssue(t, handler, "LOOP", "An owed side question")
 	document := testserver.CreateProjectDocument(t, handler, "LOOP", "Glossary", "# Glossary\n\nA word.\n").ID
@@ -558,7 +559,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 // its own - and the sends are waited for rather than read off the pass.
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
 	})
@@ -985,7 +986,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 					}
 				},
 			}
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 			})
@@ -1067,7 +1068,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 						}
 					},
 				}
-				listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+				listener := envoytest.New(t, apitest.AgentSessions...)
 				handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 					EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 					RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1162,7 +1163,7 @@ func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
 					}
 				},
 			}
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 				RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1227,7 +1228,7 @@ func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T
 			wall := clock.Real()
 			lockResult := make(chan error, 1)
 			trace := &settlementLockTrace{t: t, wall: wall, result: lockResult}
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 			})
@@ -1313,7 +1314,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "Owner held at the cutoff")
@@ -1358,7 +1359,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 
 func TestTheTwoSettlementsOfASweepLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	rig := testserver.SweepRig{T: t, Database: database}
 	unsendable := testserver.CreateTestIssue(t, handler, "CANNOT", "A busy issue with attempts that nothing can send")
@@ -1388,7 +1389,7 @@ func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "A busy issue with an attempt to settle")
@@ -1519,7 +1520,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 			}
 		},
 	}
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1706,7 +1707,7 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 					}
 				},
 			}
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(),
 			})

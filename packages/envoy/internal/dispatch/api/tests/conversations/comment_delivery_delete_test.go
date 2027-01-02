@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func framesOf(listener *apitest.MentionListener, session, body string) (sends int, keys []string, handedOver int) {
-	for _, send := range listener.Sent() {
-		if !send.Is(session, body) {
+func framesOf(listener *apitest.MentionListener, session, text string) (sends int, keys []string, handedOver int) {
+	for _, send := range listener.SendsTo(session) {
+		if send.Text != text {
 			continue
 		}
 		sends++
@@ -47,7 +47,7 @@ type mentionRetryBehindADelete struct {
 
 func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehindADelete {
 	t.Helper()
-	listener, state := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -58,7 +58,7 @@ func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehind
 		t.Fatalf("the mention's first attempt = %#v, want one attempt sent to s1", settled)
 	}
 	return mentionRetryBehindADelete{
-		handler: handler, served: served, database: database, issueKey: issue.Key, comment: comment, listener: state,
+		handler: handler, served: served, database: database, issueKey: issue.Key, comment: comment, listener: listener,
 	}
 }
 
@@ -98,7 +98,7 @@ func endedByTheDelete(t *testing.T, answer *httptest.ResponseRecorder) {
 func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	t.Parallel()
 	mention := newMentionRetryBehindADelete(t, "A delete inside a send's resolution")
-	letResolve := mention.listener.HoldLookups("/v1/registry/s1")
+	letResolve := mention.listener.HoldLookups("s1")
 	testcleanup.Add(t, letResolve)
 	retried := mention.retry(t)
 	testserver.WaitForCommentDeliveries(t, mention.database, mention.comment.ID, "the Retry's claim of attempt 2",

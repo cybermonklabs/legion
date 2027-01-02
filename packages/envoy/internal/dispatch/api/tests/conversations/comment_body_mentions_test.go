@@ -37,8 +37,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 		{"a word typed straight after a mention's address", "[@Bob](dispatch://agent/s1)hello"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, sends := apitest.PartyListener(t)
-			defer listener.Close()
+			listener := apitest.PartyListener(t)
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Body mention", "before")
 
@@ -69,8 +68,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 // the set, so the comment is delivered once and nothing is refused.
 func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeated party", "before")
 
@@ -92,8 +90,7 @@ func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 // a target" refusal, which is about an array that repeats one of its own.
 func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Array and body", "before")
 
@@ -111,8 +108,7 @@ func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 // A person does not count toward the cap either: ten delivering parties and a person is ten.
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Person and the cap", "before")
 
@@ -136,8 +132,7 @@ func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 // server's side of that - `delivery requires mentions` in validateCommentMentions - stands here.
 func TestCommentPartySetRefusals(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party refusals", "before")
 
@@ -225,8 +220,7 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 // committed.
 func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited mention", "before")
 
@@ -269,8 +263,7 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 // resolved and nothing is sent for any of them.
 func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party in code", "before")
 
@@ -302,8 +295,7 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 // decides nothing but its own delivery, and the worded link is the ordinary mention it always was.
 func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Code and prose", "before")
 
@@ -464,8 +456,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 // Person mentions never enter the session delivery machinery, even with a delivery mode.
 func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two people", "before")
 

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,50 +52,43 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 
-	lateAnswer := func(l *apitest.TakeOverListener, w http.ResponseWriter, r *http.Request, send apitest.ResumeSend) {
-		l.Mu.Lock()
-		l.Sends = append(l.Sends, send)
-		l.Mu.Unlock()
-		answered := l.Calls.Holding()
-		<-r.Context().Done()
-		answered()
-	}
 	for _, tc := range []struct {
 		name          string
 		script        []apitest.TakeOverAnswer
 		failure       string
 		wantDuplicate bool
-		triesRoute    apitest.TakeOverRoute
+		failsAt       apitest.TakeOverStep
 	}{
-		{name: "the listener refuses the connection", script: []apitest.TakeOverAnswer{{Route: apitest.TakeOverAny, Answer: apitest.RefuseConnection}}},
+		{name: "the listener refuses the connection", script: []apitest.TakeOverAnswer{{Step: apitest.TakeOverAny, Answer: apitest.Unreachable}}},
 		{name: "the listener is starting", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)},
+			{Step: apitest.TakeOverRead, Answer: apitest.Failing(envoytest.Unavailable("service starting"))},
 		}},
 		{name: "the listener does not hold the session yet", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusNotFound, `{"error":"no live session s1"}`)},
+			{Step: apitest.TakeOverRead, Answer: apitest.Forgotten},
 		}},
 		{name: "the send finds no live session yet", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverSend, Answer: apitest.AnswerJSON(http.StatusNotFound, `{"error":"no live session s1"}`)},
+			{Step: apitest.TakeOverSend, Answer: apitest.Failing(envoytest.NoSession("s1"))},
 		}},
 		{name: "the send meets the listener's starting gate", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverSend, Answer: apitest.AnswerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)},
-			{Route: apitest.TakeOverSend, Answer: apitest.AnswerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)},
+			{Step: apitest.TakeOverSend, Answer: apitest.Failing(envoytest.Unavailable("service starting"))},
+			{Step: apitest.TakeOverSend, Answer: apitest.Failing(envoytest.Unavailable("service starting"))},
 		}},
-		{name: "a gateway answers for the listener", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverSend, Answer: func(_ *apitest.TakeOverListener, w http.ResponseWriter, _ *http.Request, _ apitest.ResumeSend) {
-				w.WriteHeader(http.StatusBadGateway)
-			}},
+		{name: "the question of the send gets no answer", script: []apitest.TakeOverAnswer{
+			{Step: apitest.TakeOverSend, Answer: apitest.Failing(envoytest.Unanswered("no answer came in time"))},
 		}},
-		{name: "the send's receipt timed out", script: []apitest.TakeOverAnswer{{Route: apitest.TakeOverSend, Answer: lateAnswer}}, wantDuplicate: true},
+		{name: "the send's receipt timed out", script: []apitest.TakeOverAnswer{{Step: apitest.TakeOverSend, Answer: apitest.LateReceipt}}, wantDuplicate: true},
 		{name: "the session does not take the mode", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusOK, `{"session_id":"s1","title":"planner","capabilities":["btw"]}`)},
-		}, failure: "session s1 (planner) does not advertise steer", triesRoute: apitest.TakeOverRegistry},
+			{Step: apitest.TakeOverRead, Answer: func(_ context.Context, l *apitest.TakeOverListener) error {
+				l.Set(envoytest.Live("s1", "planner", "btw"))
+				return nil
+			}},
+		}, failure: "session s1 (planner) does not advertise steer", failsAt: apitest.TakeOverRead},
 		{name: "the listener refuses the send", script: []apitest.TakeOverAnswer{
-			{Route: apitest.TakeOverSend, Answer: apitest.AnswerJSON(http.StatusBadRequest, `{"error":"message is required"}`)},
-		}, failure: "message is required", triesRoute: apitest.TakeOverSend},
+			{Step: apitest.TakeOverSend, Answer: apitest.Failing(envoytest.Refused("message is required"))},
+		}, failure: "message is required", failsAt: apitest.TakeOverSend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener.Play(tc.script...)
@@ -118,8 +111,8 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 				if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != tc.failure {
 					t.Fatalf("attempt = %#v, want failed with %q", attempt, tc.failure)
 				}
-				if tries := listener.RequestsTo(tc.triesRoute); tries != 1 {
-					t.Fatalf("the listener's %s was asked %d times, want once: a refusal is the listener's answer", tc.triesRoute, tries)
+				if tries := listener.StepsTaken(tc.failsAt); tries != 1 {
+					t.Fatalf("Envoy was asked for the %s %d times, want once: a refusal is its answer", tc.failsAt, tries)
 				}
 				if !slices.Equal(states, []string{"1:failed"}) {
 					t.Fatalf("attempts = %v, want attempt 1 alone, failed", states)
@@ -134,7 +127,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			}
 			key := message.ID + ":steer"
 			for _, send := range listener.Published() {
-				if send != (apitest.ResumeSend{Key: key, Target: "s1"}) {
+				if send.Key != key || send.Session != "s1" {
 					t.Fatalf("published %#v, want every send to s1 under %q", listener.Published(), key)
 				}
 			}
@@ -219,7 +212,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			clock := clocktest.New(time.Now())
 			listener.Calls.On(clock)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest, Relay: true,
+				EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest, Relay: true,
 			})
 			path := tc.path
 			if path == "" {
@@ -228,8 +221,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			}
 			var claimsMu sync.Mutex
 			var claims []time.Time
-			listener.Mu.Lock()
-			listener.Observe = func() {
+			listener.Observe(func() {
 				var claimed *time.Time
 				err := database.Pool.QueryRow(context.Background(),
 					`select claimed_at from `+tc.table+` where state = 'pending' and attempt = 1`).Scan(&claimed)
@@ -238,8 +230,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 					claims = append(claims, *claimed)
 					claimsMu.Unlock()
 				}
-			}
-			listener.Mu.Unlock()
+			})
 			listener.Refuse(true)
 
 			data, err := json.Marshal(tc.body)
@@ -313,7 +304,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			if states := apitest.AttemptStates(t, database, tc.table, tc.column, id); !slices.Equal(states, []string{"1:sent"}) {
 				t.Fatalf("attempts = %v, want attempt 1 alone, sent on the claim renewed last", states)
 			}
-			if sends := listener.Published(); len(sends) != 1 || sends[0] != (apitest.ResumeSend{Key: tc.key(id), Target: "s1"}) {
+			if sends := listener.Published(); len(sends) != 1 || sends[0].Key != tc.key(id) || sends[0].Session != "s1" {
 				t.Fatalf("published %#v, want one send to s1 under %q", sends, tc.key(id))
 			}
 			if receipts := deliveryReceiptsOf(t, database, tc.receipt, tc.column, id); receipts != 1 {

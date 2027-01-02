@@ -469,7 +469,7 @@ func (rig *expertPressRig) sendWithCapability(t *testing.T, sessionID, capabilit
 	if attempt.Attempt != 1 || attempt.SessionID != wantSession || attempt.State != wantState {
 		t.Errorf("response attempt=%d session=%q state=%q, want 1 %q %s", attempt.Attempt, attempt.SessionID, attempt.State, wantSession, wantState)
 	}
-	if got := rig.sends.Targets(); !apitest.EqualStrings(got, []string{sessionID}) {
+	if got := rig.listener.Targets(); !apitest.EqualStrings(got, []string{sessionID}) {
 		t.Fatalf("fake listener sends=%v, want [%s]", got, sessionID)
 	}
 	var attempts, sent int

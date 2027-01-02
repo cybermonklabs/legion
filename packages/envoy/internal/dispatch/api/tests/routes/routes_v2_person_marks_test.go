@@ -14,16 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "RACE", "Marks at once", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"

@@ -56,7 +56,7 @@ func assertQueuedEnvelope(
 		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
 			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
 	}
-	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	frame := decodeDeliveryFrame(t, envelope.Payload)
 	if frame.Event.Type != "message.created" || frame.Event.Payload.ID != message.ID ||
 		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
 		t.Fatalf("queued frame = %s, want message %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)

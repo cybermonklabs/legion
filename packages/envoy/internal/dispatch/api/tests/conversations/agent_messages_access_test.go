@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps core.Deps) {
@@ -30,10 +29,7 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
@@ -65,10 +61,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 
 func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
@@ -104,10 +97,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 
 func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")

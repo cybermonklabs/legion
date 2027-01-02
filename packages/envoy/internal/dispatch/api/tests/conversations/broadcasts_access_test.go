@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,15 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	vaultWord = "cobaltlantern"
-
-	broadcastAccessSessions = `[
-	{"session_id":"planner","title":"Planner","capabilities":["btw"],"last_seen":300},
-	{"session_id":"vaulted","title":"The cobaltlantern build","capabilities":["btw"],"last_seen":200},
-	{"session_id":"listening","title":"The cobaltlantern watch","capabilities":["aside"],"last_seen":100}
-]`
-)
+const vaultWord = "cobaltlantern"
 
 type broadcastAccessRig struct {
 	handler  http.Handler
@@ -43,14 +36,17 @@ type broadcastAccessRig struct {
 	deps     core.Deps
 }
 
-func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+func newBroadcastAccessRig(t *testing.T) broadcastAccessRig {
 	t.Helper()
-	return newBroadcastAccessRigOn(t, nil, intercepts...)
+	return newBroadcastAccessRigOn(t, nil)
 }
 
-func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+func newBroadcastAccessRigOn(t *testing.T, database *store.Store) broadcastAccessRig {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
+	listener := envoytest.New(t,
+		envoytest.Live("planner", "Planner", "btw"),
+		envoytest.Live("vaulted", "The cobaltlantern build", "btw"),
+		envoytest.Live("listening", "The cobaltlantern watch", "aside"))
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")

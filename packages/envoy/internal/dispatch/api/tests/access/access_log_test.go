@@ -311,10 +311,7 @@ func logsOnlyACommittedFilePickerUpload(t *testing.T, version string) {
 
 func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
 	issue := testserver.CreateTestIssue(t, handler, "ACTN", "Conversation action logs")
@@ -970,10 +967,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			live := true
-			var sent []map[string]any
-			listener := apitest.SessionListener(t, &live, &sent)
-			testcleanup.Add(t, listener.Close)
+			listener := apitest.SessionListener(t)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := apitest.CreateInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
 			apitest.AssignIssue(t, handler, issue.Key, "bob")
@@ -1043,10 +1037,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			live := true
-			var sent []map[string]any
-			listener := apitest.SessionListener(t, &live, &sent)
-			testcleanup.Add(t, listener.Close)
+			listener := apitest.SessionListener(t)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)

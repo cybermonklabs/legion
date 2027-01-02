@@ -535,7 +535,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			}()
 
 			envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
-			frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+			frame := decodeDeliveryFrame(t, envelope.Payload)
 			messageID := frame.Event.Payload.ID
 			if row.renewed {
 				if _, err := database.Pool.Exec(t.Context(), `

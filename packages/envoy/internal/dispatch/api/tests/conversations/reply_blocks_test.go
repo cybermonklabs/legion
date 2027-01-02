@@ -13,10 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -86,10 +85,7 @@ func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 // mark.
 func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply blocks", "before")
 	x := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
@@ -257,10 +253,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 // blocks were indexed from is indexed first.
 func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message reply blocks", "before")
 

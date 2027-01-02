@@ -13,8 +13,7 @@ import (
 
 func TestCommentBodyTargetOfNoRouteFormIsRefused(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Body target refusal", "before")
 

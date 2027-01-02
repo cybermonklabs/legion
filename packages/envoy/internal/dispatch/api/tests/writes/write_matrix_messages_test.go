@@ -68,7 +68,7 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	private: matrixMessagesPrivate,
 	public:  matrixMessages,
 	options: func(t *testing.T) testserver.TestServerOptions {
-		return testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL}
+		return testserver.TestServerOptions{EnvoyURL: apitest.SessionListener(t).URL}
 	},
 	fill:  fillWriteMatrixMessages,
 	cases: writeMatrixMessagesCases,

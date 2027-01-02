@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type OwnDismissFixture struct {
@@ -26,10 +25,7 @@ type OwnDismissFixture struct {
 
 func NewOwnDismissFixture(t *testing.T) *OwnDismissFixture {
 	t.Helper()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{
 		EnvoyURL: listener.URL, ParentStatusRuleProjects: []string{"OWND"},
 	})

@@ -15,6 +15,7 @@ import (
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,7 +29,7 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
 	sent := apitest.PostAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice", "press-1")
 	if sent.Code != http.StatusCreated {

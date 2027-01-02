@@ -8,11 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider sends through the API as AccessOwner, who owns HIDE: a
@@ -25,7 +25,7 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T
 	const outsider = "outsider@example.com"
 	const sessions = `[{"session_id":"hidden-agent","title":"Hidden","capabilities":["btw","aside","steer"],"last_seen":300}]`
 	ctx := t.Context()
-	listener, _ := apitest.NewBroadcastListener(t, sessions)
+	listener := envoytest.New(t, sessions...)
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, f.Database, f.Deps, outsider, "full", "")
 	f.Project(t, "HIDE")

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func loneCRForms(value string) []string {
@@ -271,10 +270,7 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
-	live := true
-	sends := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sends)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	options := testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub())
 	options.EnvoyURL, options.Files, options.Relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := testserver.NewTestServer(t, options)

@@ -14,16 +14,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,10 +95,7 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	registry := metrics.New()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Relay: true})
 	const body = "The private body of the test Send"
 	var sum float64
@@ -195,10 +191,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 
 func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
@@ -291,7 +284,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 	t.Parallel()
 	broadcastCopy := func(t *testing.T) (http.Handler, *store.Store, string) {
 		t.Helper()
-		listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+		listener := envoytest.New(t, apitest.BroadcastSessions...)
 		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 		created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner"},
@@ -306,10 +299,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 		{
 			name: "a message on an issue",
 			message: func(t *testing.T) (http.Handler, *store.Store, string) {
-				live := true
-				sent := []map[string]any{}
-				listener := apitest.SessionListener(t, &live, &sent)
-				testcleanup.Add(t, listener.Close)
+				listener := apitest.SessionListener(t)
 				handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Not a direct message", "before")
 				return handler, database, apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -617,10 +607,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	})
 
 	t.Run("a reply that inherits its thread's delivery", func(t *testing.T) {
-		live := true
-		sent := []map[string]any{}
-		listener := apitest.SessionListener(t, &live, &sent)
-		testcleanup.Add(t, listener.Close)
+		listener := apitest.SessionListener(t)
 		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Inherited delivery", "before")
 		question := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -654,7 +641,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	})
 
 	t.Run("a broadcast", func(t *testing.T) {
-		listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+		listener := envoytest.New(t, apitest.BroadcastSessions...)
 		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 		created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},

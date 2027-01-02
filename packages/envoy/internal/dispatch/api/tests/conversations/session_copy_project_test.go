@@ -80,8 +80,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			listener, sends := apitest.PartyListener(t)
-			testcleanup.Add(t, listener.Close)
+			listener := apitest.PartyListener(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionCopyForm: true})
 			id := tc.post(t, handler)
 			if tc.onMessage {
@@ -182,7 +181,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 				if *small.Payload != model.StandInFrame(*whole.Payload) {
 					t.Errorf("the small copy of attempt %d is %s, want the whole one with its payload left out", attempt+1, *small.Payload)
 				}
-				if frame := decodeDeliveryFrame(t, map[string]any{"payload": *small.Payload}); frame.Delivery.Attempt != attempt+1 {
+				if frame := decodeDeliveryFrame(t, *small.Payload); frame.Delivery.Attempt != attempt+1 {
 					t.Errorf("the copy of attempt %d says that it is attempt %d", attempt+1, frame.Delivery.Attempt)
 				}
 				if state := tc.state(t, database, id, attempt+1); state != model.DeliveryStateSent {
@@ -201,8 +200,7 @@ func TestADefinitionsQuestionIsSentForItsProject(t *testing.T) {
 	for _, form := range []subjectnames.SessionCopyForm{false, true} {
 		t.Run(fmt.Sprintf("the form %t", form), func(t *testing.T) {
 			t.Parallel()
-			listener, sends := apitest.PartyListener(t)
-			testcleanup.Add(t, listener.Close)
+			listener := apitest.PartyListener(t)
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
