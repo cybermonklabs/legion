@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -332,7 +331,7 @@ func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
 		return testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+role).Post
 	}
 	written, sent, again, sentAgain := post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage), post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage)
-	facts.ExecItems(t, rig.database.Pool, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
+	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
 	rig.Exec(t, `update messages set author = $2::text::jsonb where id = $1`, sent.ID, sender)
 	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, again.ID, sender)
 	rig.Exec(t, `update message_deliveries set requested_by = $2::text::jsonb where message_id = $1`, sentAgain.ID, sender)

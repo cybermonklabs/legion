@@ -107,7 +107,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
-	t.Run("every ask, comment, answer and follower says what the graph says", func(t *testing.T) {
+	t.Run("every ask, answer and follower says what the graph says", func(t *testing.T) {
 		storetest.RequireItemsFollowTheGraph(t, first)
 	})
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
@@ -1674,14 +1674,14 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 25
+const graphArmCount = 27
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 

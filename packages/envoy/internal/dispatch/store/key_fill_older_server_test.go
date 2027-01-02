@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1)`
@@ -131,7 +130,6 @@ func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T
 func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	fill := func() {
@@ -181,7 +179,6 @@ func stepsToBeginAgain(t *testing.T) string {
 func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	fill := func() {
@@ -263,7 +260,6 @@ func keysOwed(t *testing.T, database *Store, table string) (owed int) {
 func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
@@ -324,7 +320,6 @@ func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
 func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {

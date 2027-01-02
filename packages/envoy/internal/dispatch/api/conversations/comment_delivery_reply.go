@@ -36,7 +36,7 @@ type commentReplyInput struct {
 type commentReplyPlan struct {
 	replyRowPlan
 	thread conversationkit.CommentThreadTarget
-	stored graphstore.Uncaused
+	stored conversationkit.CommentStoreWrite
 }
 
 func (s *Server) planCommentReply(
@@ -324,6 +324,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		routing.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
+	author, err := json.Marshal(actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if plan.refusal != nil {
 		s.WriteHandlerError(w, r, plan.refusal)
 		return
@@ -334,16 +339,19 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	turn := plan.thread.ReplyTurn(actor, nil)
 	var reply model.Comment
+	nodeKind, nodeAddress := plan.stored.RowNode()
 	quote, occurrence := conversationkit.ReplyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, plan.stored)
+		if !plan.stored.Unprojected {
+			graphstore.QueueNodes(b, plan.stored.Written)
+		}
 		b.Queue("", `
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-			values ($1, $2, $3, null, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, null)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+inboxsql.CommentColumns+`
-		`, plan.id, comment.IssueKey, comment.ArtifactID, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
-			plan.thread.ReplyBlock.NodeID(), quote, occurrence, plan.thread.Answers, graphstore.KindComment, plan.id).QueryRow(func(row pgx.Row) error {
+		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
+			plan.thread.ReplyBlock.NodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = conversationkit.ScanComment(row)
 			return err
@@ -397,7 +405,10 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
-		graphstore.QueueCaused(b, plan.stored, event.ID)
+		if plan.stored.Unprojected {
+			return nil
+		}
+		graphstore.QueueCaused(b, plan.stored.Written, event.ID)
 		return graphstore.QueueAuthored(b, graphstore.KindComment, reply.ID, actor, reply.CreatedAt, event.ID)
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)

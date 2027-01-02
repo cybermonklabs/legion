@@ -93,63 +93,40 @@ func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *test
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
 	seedCommandBar(t, database)
 	seedItems(t, database)
-	copyOfMessages := func(done string) string {
-		return `drop table if exists moved_posts_copy; create table moved_posts_copy (done boolean not null); insert into moved_posts_copy values (` + done + `)`
-	}
-	author := func(table, id, kind string, size int) string {
-		return `update ` + table + ` set author = jsonb_build_object('kind', '` + kind + `', 'id', repeat('é', ` + strconv.Itoa(size/2) + `) || repeat('s', ` + strconv.Itoa(size%2) + `)) where id = '` + id + `'`
+	author := func(kind string, size int) string {
+		return `update asks set author = jsonb_build_object('kind', '` + kind + `', 'id', repeat('é', ` + strconv.Itoa(size/2) + `) || repeat('s', ` + strconv.Itoa(size%2) + `)) where id = '` + factsAsk + `'`
 	}
 	follower := func(size int) string {
 		return `insert into ask_followers (ask_id, session_id) values ('` + factsAsk + `', repeat('s', ` + strconv.Itoa(size) + `))`
 	}
 	misspelled := func(count int, ids ...string) string {
-		return fmt.Sprintf("nodes in another spelling than their rows: %d, the first by kind and id: %s", count, strings.Join(ids, ", "))
+		return fmt.Sprintf("nodes of questions in another spelling than their rows: %d, the first by id: %s", count, strings.Join(ids, ", "))
 	}
 	const manyNodes = "82000000-0000-4000-8000-00000000000"
 	capital := strings.ToUpper("8000000a-0000-4000-8000-000000000001")
 	plain := strings.ReplaceAll(factsNewAsk, "-", "")
 	var firstNodes []string
 	for n := 1; n <= 20; n++ {
-		firstNodes = append(firstNodes, fmt.Sprintf("comment {%s%02d}", manyNodes[:len(manyNodes)-1], n))
+		firstNodes = append(firstNodes, fmt.Sprintf("{%s%02d}", manyNodes[:len(manyNodes)-1], n))
 	}
 	address := func(size int) string {
 		return `update artifacts set slug = repeat('a', ` + strconv.Itoa(size-len("BAR-1/")) + `) where id = '` + factsDocument + `'`
 	}
-	withoutNode := func(count int, ids ...string) string {
-		return fmt.Sprintf("comments without a node: %d, the first by id: %s. Run the release before this one until it has written them", count, strings.Join(ids, ", "))
-	}
-	const manyComments = "81000000-0000-4000-8000-"
-	var firstTwenty []string
-	for n := 1; n <= 20; n++ {
-		firstTwenty = append(firstTwenty, fmt.Sprintf("%s%012d", manyComments, n))
-	}
-	const notCopied = `the copy of the messages has not ended. Run the release before this one until it has`
 	requireStops(t, database, itemsFactsCorrected, []stoppedMigration{
-		{"a database without the copy of the messages", `drop table if exists moved_posts_copy`, ``},
-		{"a copy of the messages that has ended", copyOfMessages("true"), ``},
-		{"a copy of the messages that has not ended", copyOfMessages("false"), notCopied},
-		{"a copy of the messages that has not begun", copyOfMessages("true") + `; delete from moved_posts_copy`, notCopied},
-		{"a node of each kind in another spelling", itemNodeSQL("message", capital) + itemNodeSQL("comment", capital) + itemNodeSQL("ask", plain),
-			misspelled(3, "ask "+plain, "comment "+capital, "message "+capital)},
+		{"two nodes of questions in another spelling", itemNodeSQL("ask", capital) + itemNodeSQL("ask", plain), misspelled(2, capital, plain)},
 		{"more nodes in another spelling than the message names", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'comment', '{` + manyNodes[:len(manyNodes)-1] + `' || lpad(n::text, 2, '0') || '}', 'comment', 'project', 'live', now(), '{}', 0 from generate_series(21, 1, -1) n`,
+			select 'ask', '{` + manyNodes[:len(manyNodes)-1] + `' || lpad(n::text, 2, '0') || '}', 'ask', 'project', 'live', now(), '{}', 0 from generate_series(21, 1, -1) n`,
 			misspelled(21, firstNodes...)},
-		{"a node of a comment under a word, and one of another kind in capital letters", itemNodeSQL("comment", "word") + itemNodeSQL("issue", capital), ``},
+		{"a node of a question under a word, and nodes of other kinds in capital letters", itemNodeSQL("ask", "word") + itemNodeSQL("issue", capital) + itemNodeSQL("comment", capital), ``},
 		{"follows of questions under words", linkSQL("ask", "word", "followed_by", "session", "s1") + linkSQL("ask", "word", "followed_by", "session", "s2") + linkSQL("ask", "another", "followed_by", "session", "s1"),
 			`followed questions whose id is no uuid: 2, the first by id: another, word`},
 		{"a mention under a word", linkSQL("ask", "word", "mentions", "session", "s1"), ``},
-		{"two comments without a node", `update comments set node_kind = null, node_address = null where id in ('` + factsComment + `', '` + factsDirectPost + `'); delete from graph_nodes where kind = 'comment' and id in ('` + factsComment + `', '` + factsDirectPost + `')`,
-			withoutNode(2, factsComment, factsDirectPost)},
-		{"more comments without a node than the message names", `insert into comments (id, artifact_id, body, author, created_at)
-			select ('` + manyComments + `' || lpad(n::text, 12, '0'))::uuid, '` + factsDocument + `', 'b', ` + authorAndTimeGiven + ` from generate_series(21, 1, -1) n`,
-			withoutNode(21, firstTwenty...)},
 		{"the longest address of a document", address(512), ``},
 		{"a document with a longer address", address(513), `document ` + factsDocument + ` has an address of 513 bytes`},
-		{"the longest session ids", author("comments", factsComment, "session", 1024) + `;` + author("asks", factsAsk, "session", 1024) + `;` + follower(1024), ``},
-		{"a comment of a session with a longer id", author("comments", factsComment, "session", 1025), `comment ` + factsComment + ` has an author whose session id has 1025 bytes`},
-		{"a question of a session with a longer id", author("asks", factsAsk, "session", 1025), `question ` + factsAsk + ` has an author whose session id has 1025 bytes`},
+		{"the longest session ids", author("session", 1024) + `;` + follower(1024), ``},
+		{"a question of a session with a longer id", author("session", 1025), `question ` + factsAsk + ` has an author whose session id has 1025 bytes`},
 		{"a follower with a longer id", follower(1025), `question ` + factsAsk + ` has a follower whose session id has 1025 bytes`},
-		{"a person with a longer id", author("comments", factsComment, "user", 1025) + `;` + author("asks", factsAsk, "user", 1025), ``},
+		{"a person with a longer id", author("user", 1025), ``},
 		{"two addresses that are too long", address(513) + `;` + follower(1025),
 			`document ` + factsDocument + ` has an address of 513 bytes; question ` + factsAsk + ` has a follower whose session id has 1025 bytes`},
 	})
@@ -334,33 +311,27 @@ func linkSQL(fromKind, fromID, kind, toKind, toID string) string {
 		('` + fromKind + `', '` + fromID + `', '` + kind + `', '` + toKind + `', '` + toID + `', '` + factsAskedAt + `', '{}', 0);`
 }
 
-func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
+func TestOneSourceFactsNameAQuestionAsItsRowDoes(t *testing.T) {
 	t.Parallel()
-	const capital, plain, message = "80000000-0000-4000-8000-00000000000C", "a000000000004000800000000000000d", "b0000000-0000-4000-8000-00000000000a"
-	stored := func(id string) string {
-		if id == plain {
-			return "a0000000-0000-4000-8000-00000000000d"
-		}
-		return strings.ToLower(id)
-	}
+	const capital, plain = "80000000-0000-4000-8000-00000000000C", "a000000000004000800000000000000d"
+	storedCapital, storedPlain := strings.ToLower(capital), "a0000000-0000-4000-8000-00000000000d"
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
 	seedCommandBar(t, database)
 	seedItems(t, database)
 	links := []string{
 		linkSQL("ask", plain, "followed_by", "session", "s2"),
-		linkSQL("ask", plain, "part_of", "artifact", "BAR-1/a"),
-		linkSQL("comment", capital, "part_of", "ask", plain),
-		linkSQL("requirement", "R-1", "part_of", "message", strings.ToUpper(message)),
+		linkSQL("ask", capital, "part_of", "artifact", "BAR-1/a"),
+		linkSQL("requirement", "R-1", "part_of", "ask", plain),
+		linkSQL("requirement", "R-2", "part_of", "comment", capital),
 	}
 	mentions := []string{
-		linkSQL("message", message, "mentions", "comment", capital),
-		linkSQL("message", message, "mentions", "ask", strings.ToUpper(stored(plain))),
-		linkSQL("message", message, "mentions", "message", strings.ToUpper(message)),
+		linkSQL("ask", plain, "mentions", "ask", capital),
+		linkSQL("message", plain, "mentions", "ask", strings.ToUpper(storedPlain)),
 	}
-	execFixture(t, t.Context(), database, "write the posts as an older server spells them",
-		itemNodeSQL("comment", stored(capital))+statedDocumentSQL("comment", stored(capital), "owned_by")+commentRowSQL(stored(capital), authorAndTimeGiven)+
-			itemNodeSQL("ask", stored(plain))+statedDocumentSQL("ask", stored(plain), "anchored_to")+
-			`insert into asks (id, node_kind, node_address, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+stored(plain)+`', 'ask', '`+stored(plain)+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
+	execFixture(t, t.Context(), database, "write the questions as an older server spells them",
+		itemNodeSQL("ask", storedCapital)+`
+			insert into asks (id, node_kind, node_address, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+storedCapital+`', 'ask', '`+storedCapital+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
+			itemNodeSQL("ask", storedPlain)+statedDocumentSQL("ask", storedPlain, "owned_by")+askRowSQL(storedPlain, authorAndTimeGiven)+
 			strings.Join(links, "")+strings.Join(mentions, ""))
 	linksOf := func(where string) string {
 		t.Helper()
@@ -374,7 +345,7 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 	const named, mentioned = `kind in ('followed_by', 'part_of') and from_id not like '90000000-%'`, `kind = 'mentions' and to_kind <> 'artifact'`
 	before := linksOf(mentioned)
 	if count := strings.Count(before, "\n") + 1; count != len(mentions) {
-		t.Fatalf("the texts mention %d posts, want %d:\n%s", count, len(mentions), before)
+		t.Fatalf("the texts mention %d questions, want %d:\n%s", count, len(mentions), before)
 	}
 	if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {
 		t.Fatal(err)
@@ -383,13 +354,13 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 		t.Errorf("the mentions of the texts are\n%s\nwant\n%s", after, before)
 	}
 	want := strings.Join([]string{
-		"ask " + stored(plain) + " followed_by session s2",
-		"ask " + stored(plain) + " part_of artifact BAR-1/a",
-		"comment " + stored(capital) + " part_of ask " + stored(plain),
-		"requirement R-1 part_of message " + message,
+		"ask " + storedPlain + " followed_by session s2",
+		"ask " + storedCapital + " part_of artifact BAR-1/a",
+		"requirement R-1 part_of ask " + storedPlain,
+		"requirement R-2 part_of comment " + capital,
 	}, "\n")
 	if got := linksOf(named); got != want {
-		t.Errorf("the links of the posts are\n%s\nwant\n%s", got, want)
+		t.Errorf("the links of the questions are\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -418,8 +389,8 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 	seedCommandBar(t, database)
 	seedItems(t, database)
 	seedAnswers(t, database)
-	const comment, ask, answered, resolved = ` where id = '` + factsComment + `'`, ` where id = '` + factsAsk + `'`, ` where id = '` + factsAnsweredAsk + `'`, ` where id = '` + factsResolvedAsk + `'`
-	const commentDiffers, askDiffers = `comment ` + factsComment + ` differs from the graph: `, `question ` + factsAsk + ` differs from the graph: `
+	const ask, answered, resolved = ` where id = '` + factsAsk + `'`, ` where id = '` + factsAnsweredAsk + `'`, ` where id = '` + factsResolvedAsk + `'`
+	const askDiffers = `question ` + factsAsk + ` differs from the graph: `
 	const otherwise, follower = `question ` + factsAnsweredAsk + ` is answered otherwise in the graph: `, `follower reader of question ` + factsAnsweredAsk
 	otherDocument := func(id string) string {
 		return ` set anchor = jsonb_set(anchor, '{artifact_id}', '"` + id + `"')`
@@ -427,17 +398,6 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 	answer := func(change string) string { return `update asks set answer = answer ` + change + answered }
 	requireStops(t, database, itemsCompared, []stoppedMigration{
 		{"every row equal to the graph", `select 1`, ``},
-		{"a comment without a node", `update comments set node_kind = null, node_address = null` + comment + `; delete from graph_nodes` + comment,
-			`comment ` + factsComment + ` has no node`},
-		{"another author of a comment", `update comments set author = '{}'` + comment, commentDiffers + `author`},
-		{"another time of a comment", `update comments set created_at = now()` + comment, commentDiffers + `created_at`},
-		{"another document of a comment", `update comments set artifact_id = '` + factsOtherDocument + `' where id = '` + factsDocumentComment + `'`,
-			`comment ` + factsDocumentComment + ` differs from the graph: artifact_id`},
-		{"another quoted document of a comment", `update comments` + otherDocument(factsOtherDocument) + comment, commentDiffers + `anchor`},
-		{"everything of a comment", `update comments set author = '{}', created_at = now(), artifact_id = '` + factsDocument + `', issue_key = null, anchor = null` + comment,
-			commentDiffers + `author, created_at, artifact_id, anchor`},
-		{"a comment that names no node", `update comments set node_kind = null, node_address = null` + comment, commentDiffers + `node_kind, node_address`},
-		{"a comment that names the node of another one", `update comments set node_address = '` + factsDirectPost + `'` + comment, commentDiffers + `node_address`},
 		{"a question without a node", `update asks set node_kind = null, node_address = null` + ask + `; delete from graph_nodes` + ask,
 			`question ` + factsAsk + ` has no node`},
 		{"another author of a question", `update asks set author = '{}'` + ask, askDiffers + `author`},
@@ -481,7 +441,7 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 		{"a follower whom the table lacks", `delete from ask_followers`, follower + ` is in the graph alone`},
 		{"another time of a follower", `update ask_followers set since = now()`, follower + ` differs from the graph: since`},
 		{"a follower who is not marked", `update ask_followers set node_kind = null, node_address = null`, follower + ` has no node_kind`},
-		{"two rows", `update comments set author = '{}'` + comment + `; delete from ask_followers`, commentDiffers + `author; ` + follower + ` is in the graph alone`},
+		{"two rows", `update asks set author = '{}'` + ask + `; delete from ask_followers`, follower + ` is in the graph alone; ` + askDiffers + `author`},
 	})
 }
 
@@ -516,8 +476,8 @@ func TestOneSourceFactsMigrateStoredItems(t *testing.T) {
 func TestEachDownFileOfTheItemsForgetsItsMigration(t *testing.T) {
 	t.Parallel()
 	downFiles, err := fs.Glob(migrationFiles, "migrations/"+strconv.Itoa(itemsFactsCorrected/1000)+"*.down.sql")
-	if err != nil || len(downFiles) != 7 {
-		t.Fatalf("the down files of the seven migrations: %q, %v", downFiles, err)
+	if err != nil || len(downFiles) != 6 {
+		t.Fatalf("the down files of the six migrations: %q, %v", downFiles, err)
 	}
 	slices.Reverse(downFiles)
 	versionOf := func(file string) int {
@@ -563,5 +523,5 @@ func TestOneSourceFactsOfItemsAreComparedBesideWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireComparedBesideWrites(t, database, itemsCompared, "ask_followers",
-		itemNodeSQL("comment", factsNewComment)+statedDocumentSQL("comment", factsNewComment, "owned_by")+commentRowSQL(factsNewComment, authorAndTimeGiven))
+		itemNodeSQL("ask", factsNewAsk)+statedDocumentSQL("ask", factsNewAsk, "owned_by")+askRowSQL(factsNewAsk, authorAndTimeGiven))
 }

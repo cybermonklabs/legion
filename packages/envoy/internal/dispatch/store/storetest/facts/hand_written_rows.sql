@@ -168,7 +168,8 @@ end $$;
 
 create function by_hand.read_statement() returns trigger language plpgsql as $$
 begin
-  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* ('insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M'))::text, true);
+  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* case tg_table_name when 'comments' then '\mnode_kind\M'
+    else 'insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M' end)::text, true);
   return null;
 end $$;
 
@@ -198,8 +199,10 @@ begin
     return new;
   end if;
   if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then
-    new.node_kind := item;
-    new.node_address := new.id::text;
+    if item = 'ask' then
+      new.node_kind := item;
+      new.node_address := new.id::text;
+    end if;
     return new;
   end if;
   if item = 'ask' then block := new.block_artifact_id; end if;

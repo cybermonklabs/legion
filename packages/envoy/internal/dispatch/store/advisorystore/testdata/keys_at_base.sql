@@ -741,16 +741,11 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 
--- f9f8509c5368, the locks of one comment and of one question, which that commit's code does not take
-\set item 80000000-0000-4000-8000-000000000001
-begin;
-select pg_advisory_xact_lock(hashtextextended('comment:' || :'item', 0)) \g /dev/null
-\echo '# captured at f9f8509c5368 (standalone SQL capture on an isolated database)'
-select 'comment-item', 'exclusive', 'transaction', 'kind=comment;item=' || :'item', * from fixture_advisory_locks;
-rollback;
+-- f9f8509c5368, the lock of one question, which that commit's code does not take
 \set item 90000000-0000-4000-8000-000000000001
 begin;
 select pg_advisory_xact_lock(hashtextextended('ask:' || :'item', 0)) \g /dev/null
+\echo '# captured at f9f8509c5368 (standalone SQL capture on an isolated database)'
 select 'ask-item', 'exclusive', 'transaction', 'kind=ask;item=' || :'item', * from fixture_advisory_locks;
 rollback;
 

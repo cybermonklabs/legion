@@ -43,7 +43,7 @@ func statedColumns() map[string]columnsOfTable {
 			columnLater:     "answer resolution",
 			columnRowAccess: "project_key",
 		}},
-		"comments": {derivation: "comment_copies", columns: map[string]string{
+		"comments": {columns: map[string]string{
 			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id search resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
 				"direct_session_id broadcast_id broadcast_position",
 			columnDerived: "author created_at artifact_id anchor",

@@ -1181,7 +1181,7 @@ var edgesFixtureEpoch = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 // edgesFixtureTables is every table the fixture copies rows into, with the columns its rows
 // carry, in the order the copies run: each after the tables its foreign keys name, graph_nodes
-// before asks, comments and block_refs, whose node_kind and node_address name a node of it.
+// before asks and block_refs, whose node_kind and node_address name a node of it.
 var edgesFixtureTables = []copyTable{
 	{name: "projects", columns: []string{"key", "name", "default_assignee", "created_at"}},
 	{name: "architecture_sources", columns: []string{"id", "project_key", "repo", "branch", "installation_id", "created_by", "created_at"}},
@@ -1195,7 +1195,7 @@ var edgesFixtureTables = []copyTable{
 	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
 	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at", "node_kind", "node_address"}},
-	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at", "node_kind", "node_address"}},
+	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at"}},
 	{name: "messages", columns: []string{"id", "issue_key", "author", "body", "in_reply_to", "replies_to_block", "created_at"}},
 	{name: "document_blocks", columns: []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at", "created_at"}},
 	{name: "ask_blocks", columns: []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
@@ -1309,8 +1309,8 @@ func (w *edgesFixtureWriter) documentBlock(document edgesDocument, blockID, bloc
 
 // edgesItem is what the fixture writes of an ask, a comment or a message beside its id and its
 // time: its owner, an issue or (an ask's, a comment's) a document; the document it is anchored
-// to; for a reply, what it answers; and whether an ask's or a comment's row names its node in the
-// store, without which graph_edges answers no fact of it.
+// to; for a reply, what it answers; and whether an ask is in the store, without which graph_edges
+// answers no fact of it.
 type edgesItem struct {
 	issue, artifact, anchor                          *string
 	replyTo, answers, ask, inReplyTo, repliesToBlock *string
@@ -1321,14 +1321,14 @@ func (w *edgesFixtureWriter) item(kind ItemKind, item edgesItem) (string, time.T
 	id, at := w.uuid(), w.at()
 	var nodeKind, nodeAddress *string
 	if item.stored {
-		w.storeNode(string(kind), id, string(kind), graphstore.StateLive)
-		nodeKind, nodeAddress = new(string(kind)), new(id)
+		w.storeNode(graphstore.KindAsk, id, graphstore.KindAsk, graphstore.StateLive)
+		nodeKind, nodeAddress = new(graphstore.KindAsk), new(id)
 	}
 	switch kind {
 	case ItemAsk:
 		w.add("asks", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "Which?", at, nodeKind, nodeAddress)
 	case ItemComment:
-		w.add("comments", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "A comment.", item.replyTo, item.answers, item.ask, item.repliesToBlock, at, nodeKind, nodeAddress)
+		w.add("comments", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "A comment.", item.replyTo, item.answers, item.ask, item.repliesToBlock, at)
 	case ItemMessage:
 		w.add("messages", id, item.issue, edgesFixtureActor, "A message.", item.inReplyTo, item.repliesToBlock, at)
 	}
@@ -1724,12 +1724,14 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 		row  edgesItem
 	}{
 		{kind: ItemAsk, edge: "anchored_to", row: edgesItem{issue: new("CORE-2"), anchor: anchor, stored: true}},
-		{kind: ItemComment, edge: "anchored_to", row: edgesItem{issue: new("CORE-2"), anchor: anchor, stored: true}},
+		{kind: ItemComment, edge: "anchored_to", row: edgesItem{issue: new("CORE-2"), anchor: anchor}},
 		{kind: ItemAsk, edge: "owned_by", row: edgesItem{artifact: new(document.id), stored: true}},
-		{kind: ItemComment, edge: "owned_by", row: edgesItem{artifact: new(document.id), stored: true}},
+		{kind: ItemComment, edge: "owned_by", row: edgesItem{artifact: new(document.id)}},
 	} {
 		id, at := w.item(item.kind, item.row)
-		w.storeTuple(string(item.kind), id, item.edge, subject.node, at, true)
+		if item.row.stored {
+			w.storeTuple(graphstore.KindAsk, id, item.edge, subject.node, at, true)
+		}
 		subject.listed = append(subject.listed, edgeAt(item.edge, string(item.kind), id, "", at))
 		whole.listed = append(whole.listed, edgeAt(item.edge, string(item.kind), id, "", at))
 	}

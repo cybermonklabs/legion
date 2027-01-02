@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type userThread struct {
@@ -41,7 +39,6 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -155,7 +152,6 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -244,7 +240,6 @@ func TestAReplyPassesOverARowWithoutAPart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		alter table user_threads alter column read_through drop not null;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');

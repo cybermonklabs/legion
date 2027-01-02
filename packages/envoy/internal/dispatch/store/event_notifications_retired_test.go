@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,7 +50,6 @@ func TestEventWritesKeepSearchQueuedWithoutNotificationTriggers(t *testing.T) {
 		t.Fatalf("event writes still have notification triggers %v or functions %v", triggers, functions)
 	}
 
-	facts.LoadHandWrittenRows(t, database.Pool)
 	fixture := seedSearchItems(t, database)
 	for _, item := range []SearchItemKey{
 		{"issue", fixture.issue},
