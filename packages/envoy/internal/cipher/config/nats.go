@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
@@ -54,6 +55,33 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
 }
 
+// NATSServerNamesVariable names every server of the hub, each as it reports its server_name. The cut of
+// a connection whose right has ended counts as done only once each of them has answered.
+const NATSServerNamesVariable = "BROKER_NATS_SERVER_NAMES"
+
+func parseNATSServerNames(raw string, services []NATSService) ([]string, error) {
+	cuts := slices.ContainsFunc(services, func(entry NATSService) bool { return entry.Kind == NATSConnectionCut })
+	switch set := strings.TrimSpace(raw) != ""; {
+	case !set && !cuts:
+		return nil, nil
+	case !set:
+		return nil, fmt.Errorf("%s lists a %s entry and %s is not set: the cut of a connection whose right has ended needs both, so name every server of the hub or drop the entry", NATSServicesVariable, NATSConnectionCut, NATSServerNamesVariable)
+	case !cuts:
+		return nil, fmt.Errorf("%s is set and %s lists no %s entry: the cut of a connection whose right has ended needs both, so list the broker's own account in one or unset the names", NATSServerNamesVariable, NATSServicesVariable, NATSConnectionCut)
+	}
+	names := strings.Split(raw, ",")
+	for index := range names {
+		names[index] = strings.TrimSpace(names[index])
+		if names[index] == "" || strings.ContainsFunc(names[index], unicode.IsSpace) {
+			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", NATSServerNamesVariable, index+1)
+		}
+		if slices.Contains(names[:index], names[index]) {
+			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", NATSServerNamesVariable, index+1)
+		}
+	}
+	return names, nil
+}
+
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
 	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
@@ -72,6 +100,14 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	tokenFile := strings.TrimSpace(getenv(natscred.ServiceTokenFileEnvVar))
+	if serverNames != nil && tokenFile == "" {
+		return NATSCallout{}, fmt.Errorf("%s and the %s entry of %s have connections cut, and %s is not set: name the file with the broker's own token for the hub, by which it signs in to cut them", NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable, natscred.ServiceTokenFileEnvVar)
+	}
 	settings := NATSCallout{
 		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
 		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
@@ -79,26 +115,21 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Services:         services,
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
+		ServerNames:      serverNames,
+		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
 	}
-	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if refusal := hubURLRefusal(entry); refusal != "" {
-			return NATSCallout{}, fmt.Errorf("BROKER_NATS_URLS entry %d %s", index+1, refusal)
-		}
-		settings.URLs = append(settings.URLs, entry)
+	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
+		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && !sessionPathsSet(getenv) {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
@@ -153,12 +184,12 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 }
 
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
-	switch value := strings.TrimSpace(getenv("BROKER_NATS_HOLD_READ")); value {
-	case "", "false":
-	case "true":
-		settings.HoldRead = true
-	default:
-		return fmt.Errorf("BROKER_NATS_HOLD_READ must be true or false, got %q", value)
+	var err error
+	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
+		return err
+	}
+	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
 	if err != nil {
@@ -208,6 +239,19 @@ func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Acco
 	return readers, nil
 }
 
+// natsSwitch reads setting as true, false or unset, which is false, and refuses any other value,
+// naming the setting: a misspelled value must refuse the start rather than leave the switch off.
+func natsSwitch(getenv func(string) string, setting string) (bool, error) {
+	switch value := strings.TrimSpace(getenv(setting)); value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", setting, value)
+	}
+}
+
 func (n NATSCallout) edgeEntries() []NATSService {
 	var edges []NATSService
 	for _, entry := range n.Services {
@@ -218,7 +262,22 @@ func (n NATSCallout) edgeEntries() []NATSService {
 	return edges
 }
 
-func hubURLRefusal(entry string) string {
+func parseHubURLs(setting, raw, credential string) ([]string, error) {
+	var urls []string
+	for index, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if refusal := hubURLRefusal(entry, credential); refusal != "" {
+			return nil, fmt.Errorf("%s entry %d %s", setting, index+1, refusal)
+		}
+		urls = append(urls, entry)
+	}
+	return urls, nil
+}
+
+func hubURLRefusal(entry, credential string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry
 	}
@@ -227,9 +286,9 @@ func hubURLRefusal(entry string) string {
 	case err != nil:
 		return "is not a URL nats.go can dial"
 	case parsed.User != nil || natsurl.UserinfoPastHost(parsed):
-		return "carries user info: the NATS auth service connects as the user BROKER_NATS_SEED_FILE names, so name the hub by its address alone"
+		return "carries user info: the broker connects with the credential in " + credential + ", so name the hub by its address alone"
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(entry, "#"):
-		return "carries a query or a fragment: the NATS auth service needs neither to dial the hub, so name the hub by its address alone"
+		return "carries a query or a fragment: the broker needs neither to dial the hub, so name the hub by its address alone"
 	}
 	return ""
 }

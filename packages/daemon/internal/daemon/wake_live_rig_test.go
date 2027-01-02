@@ -169,9 +169,11 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
+// stale is a claim on an older plugin that owes a task its process has not taken: an older plugin
+// alone moves no process, so only owed work gives the claim a plugin refresh.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
-	return r.idle(n, issue, podUpdateContract-1)
+	return r.owing(n, r.idle(n, issue, podUpdateContract-1))
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
@@ -682,17 +684,18 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 
 func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	r.t.Helper()
-	r.board.place(issue, "todo", parent, false)
-	r.mu.Lock()
-	apply := r.apply
-	r.mu.Unlock()
-	_, err := apply(context.Background(), "dispatch", "paced-child-todo-"+issue, intake.DispatchIssue{
-		Key: issue, ResolvedRepo: liveRepo, Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: issue, Parent: parent, Rank: "V",
-	})
-	if err != nil {
-		r.t.Fatalf("apply the person's todo of the running child: %v", err)
-	}
+	const seq = 2
+	r.board.feed(issue, seq-1)
+	r.board.place(issue, "todo", parent, true)
+	r.board.mu.Lock()
+	payload := r.board.issueBody(issue)
+	r.board.mu.Unlock()
+	payload["rank"] = "V"
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	stored, eventID := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, issue, seq,
+		priorityBody(payload, seq, at, "status", "labels"), at))
+	r.board.sequence(issue, "V", seq)
+	r.publishEnvelope(dispatchSubject(issue, "issue.updated"), "dispatch", eventID, string(stored))
 	key := r.architectKey(issue)
 	testwait.Eventually(r.t, "the running architect's new catch-up to join after the boot", func() bool {
 		_, waits := r.waitingNow()[key]

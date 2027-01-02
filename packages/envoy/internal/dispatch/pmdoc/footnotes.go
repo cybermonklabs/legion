@@ -315,13 +315,13 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
+	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
 	if closure < 0 {
 		return nil
 	}
 	label := line[start+1 : start+1+closure]
 	definitions := footnoteDefinitionsOf(pc)
-	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
+	written := lineSeeker{Reader: block, lines: parent.Lines()}.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
 	definition, exact := definitions.byLabel[string(written)], true
 	if definition == nil {
 		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false

@@ -21,7 +21,10 @@ import {
   executePhaseOp,
   phaseOpParameters,
   pluginBuildOf,
+  replayPendingTaskReports,
+  taskReportWaitPublisher,
 } from "@legion/pi-shared/legion-phase-ops"
+import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder"
 import { REGISTER_RETRY_BUDGET_MS } from "@legion/pi-shared/register-retry-budget"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -30,7 +33,7 @@ import { z } from "zod"
 import pkg from "../../package.json" with { type: "json" }
 import { writeAtomicStateFile } from "../session-state"
 import { markVersionedUpdateAnswered } from "../update-answered-marker"
-import { runCodexPhaseLifecycle } from "./codex-phase-lifecycle"
+import { codexEnvoyPublisher, runCodexPhaseLifecycle } from "./codex-phase-lifecycle"
 import {
   confirmCodexWait,
   JOURNAL_PAUSE_MS,
@@ -47,6 +50,7 @@ import {
 import { codexWorkspaceJj, prepareWorkingCopy, WORKING_COPY_PARAMETERS } from "./codex-working-copy"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
+const CLAIM_READY_POLL_MS = 1_000
 const ROLE = "implementer"
 const BoundClaim = z.strictObject({
   marker: CodexThreadMarker,
@@ -259,6 +263,44 @@ async function serveRole(config: RoleConfig): Promise<void> {
   server.onclose = () => stopping.abort()
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
   let waitDeclaration = Promise.resolve()
+  let replayed = false
+  const warn = (message: string): void => {
+    process.stderr.write(`legion: ${scrub(message)}\n`)
+  }
+  const env = process.env
+  const missing = ["ENVOY_URL", "LEGION_PROJECT"].filter((name) => !env[name])
+  let warned = false
+  const warnUnavailable = (reason: string): undefined => {
+    if (!warned) {
+      warned = true
+      warn(`Task report wait notice could not be sent: ${reason}`)
+    }
+    return undefined
+  }
+  const publishWaitFor = (claim: ClaimCapability) => {
+    let publish: EnvoyPublish | undefined
+    return taskReportWaitPublisher(
+      () => claim,
+      env["LEGION_PROJECT"],
+      async () => {
+        if (missing.length > 0) return warnUnavailable(`missing ${missing.join(", ")}`)
+        publish ??= await codexEnvoyPublisher(env, () => claim.sessionID, stopping.signal, warn)
+        return publish ?? warnUnavailable("Envoy is disabled")
+      },
+      (input, signal) => config.daemon.owed(input, { signal }),
+    )
+  }
+  const replayReports = (claim: ClaimCapability): void => {
+    if (replayed) return
+    replayed = true
+    void replayPendingTaskReports({
+      session: claim.sessionID,
+      dispatch: () => roleDispatch(claim.sessionID),
+      publishWait: publishWaitFor(claim),
+      signal: stopping.signal,
+      warn,
+    })
+  }
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     if (request.params.name !== tool.name) throw new Error("Unknown Legion tool")
     const operation = ToolOp.safeParse(request.params.arguments)
@@ -266,6 +308,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
       throw new Error("This operation is unavailable to the Codex implementer")
     }
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
+    replayReports(claim)
     const daemon = config.daemon
     const cancelled = AbortSignal.any([signal, stopping.signal])
     const untilCancelled = { home: config.home, ...claim, retryLockedUntil: cancelled }
@@ -307,6 +350,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
               handoffReport: paneHandoffReport(process.env, jj),
               branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
               dispatch: () => roleDispatch(claim.sessionID),
+              publishWait: publishWaitFor(claim),
               restart: { signal },
             },
             args,
@@ -332,6 +376,16 @@ async function serveRole(config: RoleConfig): Promise<void> {
   })
   await server.connect(new StdioServerTransport())
   process.stdin.once("end", () => stopping.abort())
+  while (!replayed && !stopping.signal.aborted) {
+    try {
+      const { threadId } = await readCodexThreadMarker(config.markerFile)
+      replayReports(await authorizedClaim(config, threadId))
+    } catch {
+      await delay(CLAIM_READY_POLL_MS, undefined, { signal: stopping.signal }).catch(
+        () => undefined,
+      )
+    }
+  }
 }
 
 if (import.meta.main) {

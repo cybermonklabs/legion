@@ -118,7 +118,7 @@ if [ "$mode" = seed ]; then
 else
   build dispatch-head "$root" ./cmd/dispatch -tags testhooks
 fi
-build freeze-test "$root" ./cmd/dispatch-freeze-test
+build freeze-test "$root" ./cmd/dispatch-freeze-test -tags testhooks
 
 case "$mode" in
   scenarios)

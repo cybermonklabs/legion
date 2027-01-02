@@ -4,6 +4,7 @@ import {
   type Coverage,
   replicaStatusUnavailable,
   sessionsBeingAddedSource,
+  spanMembershipSource,
   type Withheld,
   withheldReason,
 } from "../../../shared/contract";
@@ -1217,6 +1218,17 @@ export function readExperimentList(
   const sessionsUnknown =
     totalUnknown?.detail ??
     (adding === null ? null : (adding.detail ?? "New sessions are being added to this data set."));
+  // The span membership line is partial whenever a span read ran: the counts hold only the
+  // members whose spans reached the view by the observation.
+  const sessionsPartial =
+    db
+      .query<{ detail: string }, [string]>(
+        `SELECT detail FROM coverage
+         WHERE source = ?1 AND state <> 'complete' AND detail IS NOT NULL ORDER BY host`
+      )
+      .all(spanMembershipSource)
+      .map(({ detail }) => detail)
+      .join(" ") || null;
   const rowless = hasCutNotes
     ? `UNION ALL
        SELECT m.experiment_id, m.host, m.session_id, 1
@@ -1285,5 +1297,6 @@ export function readExperimentList(
     ...page,
     window: read.receipt.window,
     total_unknown: totalUnknown,
+    sessions_partial: sessionsPartial,
   };
 }

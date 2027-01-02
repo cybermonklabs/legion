@@ -54,11 +54,11 @@ export function DeletedDocument({
 }
 
 export function DeletedDocumentRoute({
-  missing,
+  children,
   owner,
   slug,
 }: {
-  readonly missing: ReactNode;
+  readonly children: ReactNode;
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
@@ -80,14 +80,14 @@ export function DeletedDocumentRoute({
       <QueryError
         error={documents.error}
         message="Could not load this document."
-        onRetry={() => void documents.refetch()}
+        onRetry={() => documents.refetch()}
         retrying={documents.isFetching}
       />
     );
   }
   const artifact = artifactAtAddress(documents.data, slug);
   if (artifact === undefined) {
-    return missing;
+    return children;
   }
   if (artifact.deleted_at === undefined) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;

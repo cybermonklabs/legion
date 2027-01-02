@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -104,12 +105,10 @@ type pair struct {
 	w          *writes
 }
 
-// qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
-func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the queue of #1") }
-
-// qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
-// already fails keeps its conclusion, so a new title alone is no new run.
-func (x *pair) qPatchedNotJudged() write { return retitle(x.q, "Not judged: the queue of #1") }
+// qNotJudgedOnP is the check Q gets while P's queue place is unread and their changes conflict.
+func (x *pair) qNotJudgedOnP() write {
+	return create(x.q, "action_required", "Not judged: #2 waits for whether #1 holds it; the queue of #1")
+}
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 
@@ -420,7 +419,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	rest := w.since()
 	holds := make([]string, 0, len(rest))
 	for _, p := range rest {
-		if p.Conclusion == "failure" {
+		if p.Conclusion != "success" {
 			holds = append(holds, p.Head)
 		}
 	}
@@ -472,7 +471,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 				got = append(got, label[post.Head])
 				conclusion := "success"
 				if post.Head == failure {
-					conclusion = "failure"
+					conclusion = "action_required"
 				}
 				if post.Method != http.MethodPost || post.Conclusion != conclusion {
 					t.Fatalf("posted %+v, want a create concluding %s", post, conclusion)
@@ -573,7 +572,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST failure o/q #1", "POST failure o/q #2"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST action_required o/q #1", "POST action_required o/q #2"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -681,7 +680,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		first, second = "POST failure o/r #1", "POST success o/q #1"
+		first, second = "POST action_required o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
 		name string
@@ -705,7 +704,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
 		{name: "the held repository's read fails", refused: true, fault: "load", later: []string{second}, after: []string{first}},
 		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
-			later: []string{second, "POST failure o/q #2"}, after: []string{"POST failure o/r #2"}},
+			later: []string{second, "POST action_required o/q #2"}, after: []string{"POST action_required o/r #2"}},
 		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, later: []string{second}, after: []string{}},
 		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true,
 			unminted: []string{second}, after: []string{first}},
@@ -1035,9 +1034,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 			h.Clock.Set(retryAt)
 			second.Pass(t.Context())
 			posted := w.since()
-			want := []string{held + " failure"}
+			want := []string{held + " action_required"}
 			if row.changedInput {
-				want = []string{held + " failure", changed + " failure"}
+				want = []string{held + " action_required", changed + " action_required"}
 			}
 			var got []string
 			for _, post := range posted {
@@ -1315,7 +1314,7 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 	h.Evaluator.FactWait = -1
 	g := &gapWindow{h: h, w: &writes{h: h}, start: time.Now().UTC().Truncate(time.Second), held: strings.Repeat("a", 40)}
 	g.read = g.start.Add(-readAge)
-	g.bound = g.read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+	g.bound = g.read.Add(15*time.Minute + time.Nanosecond)
 	h.Clock = clocktest.New(g.start)
 	h.Evaluator.Clock = h.Clock
 	base := h.Origin.SHA("main")
@@ -1325,6 +1324,22 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 			RequiredChecks: []string{"ci-ok"}, PullRequests: g.prs}, now), nil
 	}
 	return g
+}
+
+func (g *gapWindow) recordEarlierSuccess(t *testing.T) {
+	t.Helper()
+	run, ok := g.h.GitHub.LatestCheckRun(g.held)
+	if !ok || run.Conclusion != "action_required" {
+		t.Fatalf("the setup's run = %+v (present %t), want a completed unread settlement", run, ok)
+	}
+	run.Method, run.Conclusion, run.Title = http.MethodPatch, "success", freeTitle(1)
+	run.Summary = "Dispatch cleared this head during the previous read."
+	g.h.GitHub.LandLatePatch(run)
+	if tag := g.h.Exec(`update merge_window_verdicts set conclusion = 'success', title = $3, summary_sha256 = ''
+		where repo = $1 and head_sha = $2`, mergewindowtest.Repo, g.held, run.Title); tag.RowsAffected() != 1 {
+		t.Fatalf("recorded %d earlier successes, want one on the subject", tag.RowsAffected())
+	}
+	g.w.since()
 }
 
 func failedChecks(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
@@ -1350,7 +1365,7 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(changed), failedChecks)})
 	h.Clock.Advance(time.Second)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" failure", changed+" failure")
+	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" action_required", changed+" action_required")
 	if got := h.GitHub.CheckMints(mergewindowtest.Repo); got != 2 {
 		t.Fatalf("the two replicas made %d Checks write mints, want one each", got)
 	}
@@ -1374,7 +1389,7 @@ func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T
 	}
 	h.Clock.Set(g.bound)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
+	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" action_required")
 }
 
 // A refused mint holds the next fresh mint on every replica, and the bound lets one more through
@@ -1393,7 +1408,7 @@ func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	requireTime(t, "the refused mint's retry time", mintRetryAt, g.start.Add(5*time.Second))
 	h.Clock.Set(g.bound)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
+	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" action_required")
 	_, mintRetryAt, giveWaySince := mintState(t, h)
 	requireTime(t, "the gap whose give-way mint was tried", giveWaySince, g.read)
 	if mintRetryAt != nil {
@@ -1450,7 +1465,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g := newGapWindow(t, 0)
 	h := g.h
 	h.Pass()
-	requireHeads(t, "the first pass", g.w, g.held+" failure")
+	requireHeads(t, "the first pass", g.w, g.held+" action_required")
 	// A fresh replica's mint is refused, and a third replica holds no token either.
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
@@ -1464,7 +1479,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(3, mergewindow.DeliveryRank{}, atHead(strings.Repeat("d", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
 	h.Pass()
-	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" failure", strings.Repeat("d", 40)+" failure")
+	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" action_required", strings.Repeat("d", 40)+" action_required")
 	_, mintRetryAt, _ = mintState(t, h)
 	requireTime(t, "the mint retry time after another replica's publication", mintRetryAt, want)
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
@@ -1808,9 +1823,9 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h.Clock.Advance(5 * time.Minute)
 	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
-		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
+		return p.Conclusion == "action_required" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
-		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
+		t.Fatalf("worker deadline published no action_required: %+v", h.Posted())
 	}
 }
 
@@ -1882,5 +1897,109 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	second.Pass(t.Context())
 	if got := refusedMints(); got != 1 {
 		t.Fatalf("a fresh replica one second after a refused patch-renewal mint made %d refused Checks write mints, want 1 until the mint retry time", got)
+	}
+}
+
+// A pass reads its check tokens before it judges, and one repository's judgement can outlast the
+// rest of another's token. Here o/r's token enters its last minute while o/s loads, so the pass
+// mints a fresh one and creates o/r's check with it. The fake GitHub dates token expiry on the wall
+// clock, an hour after the mint.
+func TestTheFirstCreateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	recorder := &requestRecorder{}
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+	creates := func() []string {
+		var tokens []string
+		for _, r := range recorder.requests() {
+			if r.method == http.MethodPost && r.path == "/repos/"+mergewindowtest.Repo+"/check-runs" {
+				tokens = append(tokens, r.token)
+			}
+		}
+		return tokens
+	}
+	h.Pass()
+	old := creates()
+	if len(old) == 0 {
+		t.Fatal("the first pass created no check in o/r")
+	}
+	head := h.Commit(h.Origin.SHA("main"), "ACME-1 again", map[string]string{"ACME-1.txt": "again\n"})
+	h.Push(1, head)
+	h.Approve(1, head)
+	h.Settle(1, head)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Set(time.Now().UTC().Add(59*time.Minute + 30*time.Second))
+			x.loading = nil
+		}
+	}
+	h.Pass()
+	got := creates()[len(old):]
+	if len(got) == 0 {
+		t.Fatal("the second pass created no check at #1's new head")
+	}
+	if slices.Contains(got, old[0]) {
+		t.Fatalf("the second pass created %d checks in o/r with the token of the first pass, which ends within the minute", len(got))
+	}
+}
+
+type afterFirst struct {
+	next  http.RoundTripper
+	match func(*http.Request) bool
+	then  func()
+	once  sync.Once
+}
+
+func (a *afterFirst) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := a.next.RoundTrip(request)
+	if a.match(request) {
+		a.once.Do(a.then)
+	}
+	return response, err
+}
+
+// The writes of one pass can outlast a token too. Here o/r's token enters its last minute right
+// after the pass has updated the first of o/r's two checks, so the second carries a fresh one.
+func TestEveryUpdateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	isUpdate := func(method, path string) bool {
+		return method == http.MethodPatch && strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/check-runs/")
+	}
+	recorder := &requestRecorder{}
+	var minted time.Time
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: &afterFirst{
+		next:  recorder,
+		match: func(r *http.Request) bool { return isUpdate(r.Method, githubtest.Path(r.URL.EscapedPath())) },
+		then:  func() { h.Clock.Set(minted.Add(59*time.Minute + time.Second)) },
+	}}))
+	before := time.Now().UTC()
+	h.Pass()
+	minted = time.Now().UTC()
+	x.grow(mergewindowtest.Repo)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Set(before.Add(58*time.Minute + 55*time.Second))
+			x.loading = nil
+		}
+	}
+	h.Pass()
+	var tokens []string
+	for _, r := range recorder.requests() {
+		if isUpdate(r.method, r.path) {
+			tokens = append(tokens, r.token)
+		}
+	}
+	if len(tokens) != 2 {
+		t.Fatalf("the second pass updated %d checks in o/r, want 2", len(tokens))
+	}
+	if tokens[1] == tokens[0] {
+		t.Fatal("the second update carried the token of the first, which ends within the minute")
 	}
 }

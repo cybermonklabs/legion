@@ -42,6 +42,9 @@ const ecsExecPolicy = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow
 func minimalNatsArgs() *envoyaws.NatsServiceArgs {
 	full := exampleArgs()
 	return &envoyaws.NatsServiceArgs{
+		Authorization:          full.Authorization,
+		ConfigHeader:           full.ConfigHeader,
+		ConfigPath:             full.ConfigPath,
 		NatsImage:              full.NatsImage,
 		TailscaleImage:         full.TailscaleImage,
 		TailnetHostname:        full.TailnetHostname,

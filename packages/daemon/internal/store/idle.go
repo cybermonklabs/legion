@@ -30,7 +30,7 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
+const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended', 'agent_message') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))

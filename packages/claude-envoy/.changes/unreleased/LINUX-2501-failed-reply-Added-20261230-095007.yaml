@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  In the live view of a Claude Code session, a turn whose reply failed (the provider refused or
+  failed, or the login ended) now shows a notice, "Claude Code reply failed", with Claude Code's
+  own error words, once, live and after a reload. Before, the view showed nothing for it. A reply
+  that Claude Code tries again and that then succeeds shows no failure.
+time: 2026-12-30T09:50:07Z
+custom:
+  Issue: LINUX-2501

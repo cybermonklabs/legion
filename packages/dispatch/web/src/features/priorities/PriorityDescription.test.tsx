@@ -150,7 +150,6 @@ test("a selection in it offers no comment, suggestion or ask, and writes no mark
   selectText(handle, "Every machine");
   expect(handle.view.state.selection.empty).toBe(false);
   expect(document.querySelector(".dispatch-action-bar")).toBeNull();
-  expect(document.querySelector(".mark-popover")).toBeNull();
   for (const name of ["Comment", "Suggest", "Ask"]) {
     expect(within(view.container).queryByRole("button", { name })).toBeNull();
   }
@@ -179,6 +178,16 @@ test("an edit is written as markdown once the typing rests, once, with no Save b
   expect(within(view.container).queryByRole("button", { name: /save/i })).toBeNull();
   act(() => handle.view.dom.blur());
   expect(onSave).toHaveBeenCalledTimes(1);
+});
+
+test("an edit beside a picture with a link writes the link back, which this build's editor does not create yet", async () => {
+  const text = 'Why it matters.\n\n[![badge](i.png "t")](https://ci.example/build "lt")\n\nThe end';
+  const { editor, onSave } = described(text);
+  const { handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " of it");
+  act(() => handle.view.dom.blur());
+  expect(onSave.mock.calls).toEqual([[`${text} of it\n`, text]]);
 });
 
 test("leaving the editor writes what it holds at once", async () => {

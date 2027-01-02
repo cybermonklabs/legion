@@ -1,0 +1,11 @@
+# nats-mailrules-replaced-receipt-forgets-own-place: the first receipt of another reader forgets the replaced session's higher own place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstReplacedReceiptKeepsTheHighestOfThreePlaces
+--- a/packages/envoy/internal/catchup/mailrules/receipt.go
++++ b/packages/envoy/internal/catchup/mailrules/receipt.go
+@@ -104,4 +104,4 @@
+ 			place = &mailbox.OthersPlace
+-			if mailbox.Place.Seq > place.Seq {
++			if mailbox.Place.Seq > place.Seq && false {
+ 				*place = mailbox.Place
+ 			}

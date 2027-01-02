@@ -2,14 +2,20 @@ package outbox
 
 import (
 	"context"
+	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-type controllerClaimsWatcher interface {
-	WatchControllerClaims(context.Context, func(project string)) error
-}
+const (
+	controllerWatchRetry      = time.Second
+	controllerWatchRetryBound = 30 * time.Second
+)
+
+var controllerWatchBackoff = retry.Backoff{Base: controllerWatchRetry, Cap: controllerWatchRetryBound}
 
 type controllerWakes struct {
 	ready    chan struct{}
@@ -39,8 +45,11 @@ func (w *controllerWakes) take() []string {
 }
 
 func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, func()) {
-	watcher, ok := o.deps.RoleClaims.(controllerClaimsWatcher)
-	if !ok {
+	watch := o.deps.WatchControllerClaims
+	if watch == nil {
+		if o.deps.RoleClaims != nil {
+			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; pending controller feeds wait for their timed retries", "instance", o.instance)
+		}
 		return &controllerWakes{}, func() {}
 	}
 	wakes := &controllerWakes{ready: make(chan struct{}, 1), projects: make(map[string]struct{})}
@@ -48,8 +57,20 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := watcher.WatchControllerClaims(ctx, wakes.offer); err != nil && ctx.Err() == nil {
-			o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
+		wait, level := controllerWatchRetry, slog.LevelWarn
+		for {
+			err := watch(ctx, wakes.offer)
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				wait, level = controllerWatchRetry, slog.LevelWarn
+			}
+			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", wait, "error", err)
+			if o.clock.Sleep(ctx, wait) != nil {
+				return
+			}
+			wait, level = controllerWatchBackoff.Next(wait), slog.LevelDebug
 		}
 	}()
 	return wakes, func() {

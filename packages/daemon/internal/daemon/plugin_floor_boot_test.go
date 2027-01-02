@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -39,12 +38,10 @@ func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Cl
 	}); err != nil {
 		t.Fatalf("record the run of %s's %s: %v", issue, c.Role, err)
 	}
-	tag, err := r.pool.Exec(r.ctx, `update claims set given_entry = $2, work_revision = 1, work_revision_op = 'fixture',
-		completed_phase_session = session, completed_phase_generation = 1, completed_phase_name = $3,
-		completed_phase_task = $4, completed_phase_entry = $2, completed_phase_revision = 1 where token = $1`,
-		string(c.Token), olderPluginEntry, string(phase.Implementing), planwords.DefaultTask)
+	tag, err := r.pool.Exec(r.ctx, `update claims set given_entry = $2, work_revision = 1, work_revision_op = 'fixture' where token = $1`,
+		string(c.Token), olderPluginEntry)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record %s level with entry %d and its completion of that entry: %v", c.Token, olderPluginEntry, err)
+		t.Fatalf("record %s level with entry %d, which it has not finished: %v", c.Token, olderPluginEntry, err)
 	}
 }
 
@@ -119,6 +116,8 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	t.Parallel()
 	floor := api.TaskPluginFloor()
 	r := floorRig(t)
+	// The boot gives the task after the lane's boot pass, so the lane's next sweep moves the process.
+	r.o.orphanSweep = time.Second
 	issue := r.issue(1)
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
@@ -261,6 +260,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	boot := func(t *testing.T, keep bool) (*pauseDaemonRig, string, supervise.Claim, supervise.Delivery) {
 		t.Helper()
 		r := floorRig(t)
+		r.o.orphanSweep = time.Second
 		issue := r.issue(1)
 		old := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
 		old.PluginContract = floor - 1

@@ -15,24 +15,63 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
-	payload record.SuperviseRequest, work supervise.StartWork) error {
+func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, row record.OutboxRow, issue record.Issue,
+	payload record.SuperviseRequest, work supervise.StartWork) (finished bool, err error) {
 	held := machine.Claim()
-	if held.RunsNothing() {
-		return nil
-	}
 	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
-		return nil
+		return false, nil
+	}
+	if held.RunsNothing() && row.ID >= held.LastStartRow {
+		return false, nil
+	}
+	custody, err := r.claimHoldsTask(ctx, held)
+	if err != nil {
+		return false, err
+	}
+	fence := int64(0)
+	if custody {
+		fence = row.ID
+	}
+	if supersededStart(fence, held) {
+		return true, r.startSuperseded(ctx, row, issue, payload, work, held)
+	}
+	if held.RunsNothing() {
+		return false, nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason})
+	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason, StartRow: fence})
 	if err != nil {
-		return err
+		return false, err
+	}
+	if supersededStart(fence, ended) {
+		return true, r.startSuperseded(ctx, row, issue, payload, work, ended)
 	}
 	if !ended.RunsNothing() {
-		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
+		return false, wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
 	}
-	return nil
+	return false, nil
+}
+
+func supersededStart(fence int64, c supervise.Claim) bool {
+	return fence > 0 && fence < c.LastStartRow
+}
+
+func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.Pending != nil && c.Pending.TaskLaunch != nil {
+		return true, nil
+	}
+	if r.supervisor.store == nil {
+		return false, nil
+	}
+	return r.supervisor.store.HasTaskClaim(ctx, c.Token)
+}
+
+func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
+	work supervise.StartWork, c supervise.Claim) error {
+	r.log.Info("outbox start of another agent's work, queued before the start its claim stands at, reaches a claim that holds its task; finished without acting",
+		"row", row.ID, "start-row", c.LastStartRow, "issue", issue.Key, "claim", c.Token, "state", c.State,
+		"agent", work.Agent, "sessionAgent", c.SessionAgent)
+	return r.owedRowDropped(ctx, issue.Key, payload)
 }
 
 func endClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestEnd) (supervise.Claim, error) {

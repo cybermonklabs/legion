@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Inspect and score frozen Dispatch search-quality sets."""
 
-import argparse
 import json
 import math
 import os
@@ -17,8 +16,8 @@ from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import (ItemReads, SetArtifacts, read_seeded_items, read_versioned_set, reference_tree,
-                              require_issue, write_artifact)
+from quality_dispatch import (ItemReads, SetArtifacts, read_versioned_set, reference_tree, require_issue,
+                              write_artifact)
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
@@ -34,16 +33,18 @@ from quality_judge import (
 from quality_output import (
     OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
 )
-from quality_outcome import date_exclusions, later_label, report_outcome
+from quality_outcome import BASELINE_CUT, date_exclusions, later_label, report_outcome
 from quality_run import (
-    MODES, RunRefused, baseline_label, check_search_query, check_search_url, read_baseline_answers,
-    read_baseline_data, read_saved_run, read_search_token, run_set, write_comparison_run, write_saved_run,
+    MARK_STATES, MODES, PairedHeader, ProductionChecks, RunRefused, baseline_label, check_search_query,
+    check_search_url, mark_states, of_production, parse_mark, pipeline_versions, read_baseline_answers,
+    read_baseline_data, read_saved_run, refused, run_paired_set, run_set, run_start, search_token, searches,
+    write_comparison_run, write_saved_run,
 )
-from quality_score import (MEASURES, ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts,
+from quality_score import (MEASURES, TOP, ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts,
                            group_failure_counts, keep_items, merge_candidate, paired_differences, prepare_rankings,
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
-                         diagnostic_id, format_diagnostic, read_set, select_half, with_diagnostics, worker_error_record)
+                         diagnostic_id, format_diagnostic, item_key, read_set, select_half, with_diagnostics)
 
 
 def _answers_name(label):
@@ -237,11 +238,13 @@ class _Scoring:
     keep_item: Callable[[str], bool]
     unknown_owners: set[str]
     run_removals: dict[str, set[str]] | None
-    late_count: int
-    unknown_dates: set[str]
+    late: set[str]
+    undated: set[str]
+    gone: dict[str, str]
+    pool_gone: dict[str, str]
 
-    def print_judging(self, query_set, seed, *, production=False, structured_tuning=False):
-        self.judged.report(query_set, production=production, structured_tuning=structured_tuning)
+    def print_judging(self, query_set, seed, *, production=False):
+        self.judged.report(query_set, production=production)
         if not production:
             PublicOutput(print).line(message("{}, 95% intervals", bootstrap_summary(query_set.version, seed)))
 
@@ -275,20 +278,34 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
                 raise SetRefused(f"--cache: cannot write to {directory}")
             break
-    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    items = ItemReads(client, cache)
     return _ScoringInputs(items, reference_tree(client), judging)
 
 
-def _prepare_scoring(args, query_set, inputs, runs, groups, *, baseline_runs=(), later=None):
+def _prepare_scoring(args, query_set, inputs, runs, groups, *, baseline_runs=(), later=None, gate_cut=None,
+                     gate=False):
     items = inputs.items
     keep_item = keep_items(runs.values(), inputs.owners, items.owner)
-    late, unknown_dates, run_removals = set(), set(), None
+    late, undated, gone, pool_gone, run_removals = set(), set(), {}, {}, None
     if later is not None:
-        late, unknown_dates = date_exclusions(later, items, keep_item)
+        late, undated, _ = date_exclusions(later, items, keep_item, BASELINE_CUT)
         run_removals = {later_label(mode): late for mode in later}
+    elif gate:
+        pool = {key for query in query_set.queries for key in query.pool}
+        items.prefetch([*(item_key(hit["kind"], hit["id"]) for run in runs.values() for line in run.lines
+                          for hit in line["results"][:TOP]), *sorted(pool)])
+        late, undated, gone = date_exclusions(runs, items, keep_item, gate_cut, gone=items.gone)
+        for key in sorted(pool - gone.keys()):
+            if keep_item(key) and items.gone(key) is not None:
+                pool_gone[key] = items.gone(key)
+        removed = late | {key for key, reason in (gone | pool_gone).items() if reason == "deleted"}
+        owner_kept = keep_item
+
+        def keep_item(key):
+            return owner_kept(key) and key not in removed
     judged = _grade_runs(args, query_set, items, inputs.judging, groups=groups, keep_item=keep_item,
                          baseline_runs=baseline_runs, run_removals=run_removals)
-    return _Scoring(judged, keep_item, items.owner_unknown, run_removals, len(late), unknown_dates)
+    return _Scoring(judged, keep_item, items.owner_unknown, run_removals, late, undated, gone, pool_gone)
 
 
 def _print_measures(groups, failure_counts):
@@ -447,8 +464,23 @@ def _run(args):
         raise RunRefused("--settings: expected a JSON object") from error
     if args.settings is not None and not isinstance(settings, dict):
         raise RunRefused("--settings: expected a JSON object")
-    run_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out,
-            commit=args.commit, settings=settings, half=args.half, limit=args.limit, set_issue=args.set_issue)
+    paired = None
+    if args.paired_header is not None or args.paired_label is not None or args.paired_out is not None:
+        if args.paired_header is None or args.paired_label is None or args.paired_out is None:
+            raise refused("run", "the paired header needs --paired-label and --paired-out")
+        name, _, value = args.paired_header.partition("=")
+        paired = PairedHeader(name, value, args.paired_label, args.paired_out)
+    marks = [parse_mark(text, "run") for text in args.mark]
+    if (paired is not None or marks) and args.commit is None:
+        raise refused("run", "--paired-header and --mark need --commit")
+    checks = ProductionChecks(args.commit, marks=marks, paired=paired) if args.commit is not None else None
+    options = {"commit": args.commit, "settings": settings, "half": args.half, "limit": args.limit,
+               "set_issue": args.set_issue, "checks": checks}
+    if paired is None:
+        run_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out, **options)
+    else:
+        run_paired_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out, paired,
+                       **options)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -486,9 +518,9 @@ def _report_outcome(args, query_set, later, baseline, version_one, grading_set, 
                    keep_item=scoring.keep_item, run_removals=scoring.run_removals, seed=args.seed)
     scoring.print_judging(query_set, args.seed, production=True)
     writer = PublicOutput(print)
-    writer.line(message("Post-baseline items removed from later answers: {}", scoring.late_count))
-    if scoring.unknown_dates:
-        writer.line(message("Later items kept because Dispatch gave no creation time: {}", len(scoring.unknown_dates)))
+    writer.line(message("Post-baseline items removed from later answers: {}", len(scoring.late)))
+    if scoring.undated:
+        writer.line(message("Later items kept because Dispatch gave no creation time: {}", len(scoring.undated)))
     scoring.print_unknown_owners()
 
 
@@ -530,12 +562,12 @@ def _production(args):
     if not math.isfinite(args.pace) or args.pace < 1:
         reason = "production --pace must be at least 1 second and finite"
         raise with_diagnostics(RunRefused(reason), Diagnostic("production", reason))
-    url, bearer_file = os.environ.get("DISPATCH_URL"), os.environ.get("DISPATCH_TOKEN_FILE")
-    if not url or not bearer_file:
-        reason = "production requires DISPATCH_URL and DISPATCH_TOKEN_FILE"
+    url, bearer_file = os.environ.get("DISPATCH_URL"), os.environ.get("DISPATCH_TOKEN_FILE") or None
+    if not url:
+        reason = "production requires DISPATCH_URL"
         raise with_diagnostics(RunRefused(reason), Diagnostic("production", reason))
     check_search_url(url, "DISPATCH_URL")
-    token = read_search_token(bearer_file, "DISPATCH_TOKEN_FILE")
+    token = search_token(url, bearer_file, "DISPATCH_TOKEN_FILE", "production")
     baseline = read_baseline_answers(args.baseline) if args.baseline else None
     client = ReadOnlyDispatch(base=url, token=token, user_agent=SEARCH_USER_AGENT)
     artifacts = SetArtifacts(args.set_issue, client=client)
@@ -643,8 +675,111 @@ def _gate_options(args):
         raise
 
 
+_GATE_SIDES = ("main", "change")
+
+
+def _paired_sides_match(pair):
+    main, change = pair["main"].header.get("paired_header"), pair["change"].header.get("paired_header")
+    return (isinstance(main, dict) and isinstance(change, dict) and main.get("sent") is False
+            and change.get("sent") is True and main.get("name") == change.get("name")
+            and main.get("value") == change.get("value")
+            and pair["main"].header.get("started_at") == pair["change"].header.get("started_at"))
+
+
+def _run_problems(whole, every_run):
+    problems = []
+    if not all(of_production(run) for run in every_run):
+        problems.append(phrase("a run lacks the reads of run --commit"))
+    paired = {"paired_header" in run.header for pair in whole.values() for run in pair.values()}
+    if len(paired) > 1:
+        problems.append(phrase("the gate mixes paired and separate runs"))
+    if paired == {True} and not all(_paired_sides_match(pair) for pair in whole.values()):
+        problems.append(phrase("the two sides of a paired run do not match"))
+    if paired == {True} and len({json.dumps(pair["change"].header["paired_header"], sort_keys=True)
+                                 for pair in whole.values()}) > 1:
+        problems.append(phrase("the modes of a paired gate send different headers"))
+    return problems
+
+
+def _silent_lines(shown, silent, held, blind):
+    if not blind:
+        return [f"Mark {shown}, change, queries with no sign: {', '.join(silent) or 'none'}"]
+    out = PublicOutput()
+    tuning = [token(qid, "query id", "query_id") for qid in silent if qid not in held]
+    return [out.text(message("Mark {}, change, queries with no sign, tuning: {}", shown, tuning_ids_text(tuning))),
+            out.text(message("Mark {}, change, queries with no sign, held-out: {}", shown,
+                             sum(qid in held for qid in silent)))]
+
+
+def _side_findings(whole, every_run, marks, no_mark, query_set, *, dry_run, blind):
+    """Check that the runs are one gate's runs with the reads of --commit and that the change's side shows each
+    mark at work where the main side does not. Return the lines to print and the counts that the
+    gate record keeps. A gate run refuses at the first finding; a dry run prints each one."""
+    out, lines = PublicOutput(), []
+    problems = _run_problems(whole, every_run)
+    record = {"marks": [], "no_mark": no_mark, "records": {}}
+    held = {query.id for query in query_set.queries if query.held_out}
+    paired = all("paired_header" in run.header for pair in whole.values() for run in pair.values())
+    for mode, pair in whole.items():
+        answered = {side: [row for row in searches(pair[side]) if row["status"] == 200] for side in _GATE_SIDES}
+        found = {side: {"answered": len(rows), "found": sum(bool(row.get("record")) for row in rows)}
+                 for side, rows in answered.items()}
+        record["records"][mode] = found
+        lines.append(out.text(message("Answered searches with a search record, {}: main {} of {}, change {} of {}",
+                                      choice(mode, MODES), found["main"]["found"], found["main"]["answered"],
+                                      found["change"]["found"], found["change"]["answered"])))
+        mode_marks = [mark for mark in marks if mark.mode == mode]
+        if not mode_marks and no_mark is None:
+            problems.append(phrase("a mode has no --mark and the gate has no --no-mark"))
+        for mark in mode_marks:
+            states = {side: mark_states(pair[side], mark) for side in _GATE_SIDES}
+            tally = {side: {state: Counter(value.values())[state] for state in MARK_STATES}
+                     for side, value in states.items()}
+            record["marks"].append({"mark": mark.text, **tally})
+            shown = token(mark.text, "mark", "mark")
+            for side in _GATE_SIDES:
+                lines.append(out.text(message("Mark {}, {}: worked {}, fell back {}, no sign {}", shown,
+                                              choice(side, _GATE_SIDES), tally[side]["worked"],
+                                              tally[side]["fell_back"], tally[side]["no_sign"])))
+            silent = sorted(qid for qid, state in states["change"].items() if state == "no_sign")
+            lines.extend(_silent_lines(shown, silent, held, blind))
+            if not tally["change"]["worked"]:
+                problems.append(phrase("no search of the change's side shows the mark at work"))
+            if tally["main"]["worked"]:
+                problems.append(phrase("a search of the main side shows the mark at work"))
+        if not mode_marks and not (paired and any(mark.mode != mode for mark in marks)):
+            versions = [pipeline_versions([pair[side]]) for side in _GATE_SIDES]
+            if not all(versions) or versions[0] & versions[1]:
+                problems.append(phrase("a mode without a mark needs two sides with different pipeline versions"))
+        starts = run_start(pair["main"]), run_start(pair["change"])
+        if None not in starts:
+            lines.append(out.text(message("Time between the runs, {}: {:.0f} s", choice(mode, MODES),
+                                          abs((starts[1] - starts[0]).total_seconds()))))
+    if no_mark is not None:
+        lines.append(out.text(message("No mark: {}", token(no_mark, "--no-mark", "reason"))))
+    main, change = (pipeline_versions(pair[side] for pair in whole.values()) for side in _GATE_SIDES)
+    lines.append(out.text(message("Pipeline versions: main {}, change {}, shared {}",
+                                  len(main), len(change), len(main & change))))
+    for problem in dict.fromkeys(problems):
+        if not dry_run:
+            raise refused("gate", problem)
+        lines.append(out.text(message("Dry run finding: {}", problem)))
+    return lines, record
+
+
+def _no_mark_reason(text):
+    if text is None:
+        return None
+    try:
+        return str(token(text, "--no-mark", "reason"))
+    except OutputRefused:
+        raise refused("gate", "expected a --no-mark reason in plain words") from None
+
+
 def _gate(args):
     named = aimed_classes(args.aim, required=not args.dry_run)
+    marks = [parse_mark(text, "gate") for text in args.mark]
+    no_mark = _no_mark_reason(args.no_mark)
     if args.dry_run and not args.record_issue:
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
@@ -708,8 +843,11 @@ def _gate(args):
              for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
+    side_lines, sides = _side_findings(whole, runs.values(), marks, no_mark, query_set, dry_run=args.dry_run,
+                                       blind=blind_gate)
+    cut = min((start for start in map(run_start, runs.values()) if start is not None), default=None)
     inputs = _scoring_inputs(args, scoring_set, grading_artifacts, client, judging)
-    scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups)
+    scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups, gate=True, gate_cut=cut)
     judged = scoring.judged
 
     missing = set()
@@ -728,17 +866,43 @@ def _gate(args):
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
     if missing:
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
+    every_gone = scoring.gone | scoring.pool_gone
+    not_found = {key for key, why in scoring.gone.items() if why == "not found"}
+    sides["items"] = {"late": len(scoring.late), "deleted": sum(why == "deleted" for why in every_gone.values()),
+                      "not_found_ranked": len(not_found),
+                      "not_found_pool_only": sum(why == "not found" for why in scoring.pool_gone.values()),
+                      "not_found_first_ten": {side: len(not_found & {
+                          item_key(hit["kind"], hit["id"]) for pair in whole.values() for line in pair[side].lines
+                          for hit in line["results"][:TOP]}) for side in _GATE_SIDES},
+                      "undated": len(scoring.undated)}
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=scoring_set, judged=judged, seed=args.seed, modes=modes, steps=step_numbers,
-                          leave_out=leave_out_numbers)
+                          leave_out=leave_out_numbers, sides=sides)
     _upload_gate_runs(args, whole, steps, whole_paths, step_paths)
     save_record(target, record, protected=blind_gate)
-    scoring.print_judging(scoring_set, args.seed, structured_tuning=args.copy_tuning_judgments)
+    scoring.print_judging(scoring_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:
         names = join(choice(name, CLASSES) for name in named) if named else phrase("none")
         PublicOutput(print).line(message("Aimed classes for this submission: {}", names))
     print_leave_out(leave_out_numbers, query_set, left_out)
+    for line in side_lines:
+        print(line)
+    out = PublicOutput(print)
+    items = sides["items"]
+    out.line(message("Items removed: {} created after the first run began, {} deleted", items["late"], items["deleted"]))
+    out.line(message("Items kept that answer 404 to this reader: {} in a run's first ten, {} only in the pool",
+                     items["not_found_ranked"], items["not_found_pool_only"]))
+    out.line(message("Items that answer 404 in a query's first ten: main {}, change {}",
+                     items["not_found_first_ten"]["main"], items["not_found_first_ten"]["change"]))
+    if items["not_found_ranked"] or items["not_found_pool_only"]:
+        out.line(phrase("Warning: Dispatch answers 404 also to a reader who may not see the item's project, so check "
+                        "that this reader sees every project of the set."))
+    out.line(message("Items kept without a creation time: {}", items["undated"]))
+    if scoring.undated and blind_gate:
+        out.line(message("  {}", join(token(key, "undated item", "item") for key in sorted(scoring.undated))))
+    elif scoring.undated:
+        print("  " + ", ".join(sorted(scoring.undated)))
     for label, comparisons_by_mode in [("Whole change", modes), *step_numbers.items()]:
         for mode, numbers in comparisons_by_mode.items():
             if blind_gate:
@@ -763,7 +927,6 @@ def _outcome_arguments(parser, *, allow_local_set=False):
         source.add_argument("--set-file", type=Path)
         parser.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     parser.add_argument("--baseline", type=Path, help="use local baseline answers instead of the set issue's artifact")
-    parser.add_argument("--items", type=Path)
     parser.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     parser.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     parser.add_argument("--cache", type=Path)
@@ -788,7 +951,9 @@ def main(argv=None):
     run = commands.add_parser("run", private_errors=True, help="run searches and save ranked answers")
     run.add_argument("--set", required=True, type=Path)
     run.add_argument("--url", required=True)
-    run.add_argument("--bearer-file", required=True, type=Path)
+    run.add_argument("--bearer-file", type=Path,
+                     help="file holding a bearer for --url; without it the run goes through dispatch proxy, "
+                          "and --url must be DISPATCH_URL")
     run.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
                      help="issue owning a canonical set (used for its validation)")
     run.add_argument("--half", choices=HALF_CHOICES, default="all")
@@ -797,9 +962,19 @@ def main(argv=None):
     run.add_argument("--pace", required=True, type=float)
     run.add_argument("--label", required=True)
     run.add_argument("--out", required=True, type=Path)
-    run.add_argument("--commit")
+    run.add_argument("--commit",
+                     help="the commit that the server's /healthz names; with it the run reads /healthz before "
+                          "and after, then the search coverage and its searches' records, and refuses the run "
+                          "as a gate run requires")
     run.add_argument("--settings")
-    run.add_argument("--worker-diagnostics", action="store_true", help=argparse.SUPPRESS)
+    run.add_argument("--paired-header", metavar="NAME=VALUE",
+                     help="ask each query twice in a row, without and with this request header, the side asked "
+                          "first alternating from query to query; save the answers with the header to --paired-out")
+    run.add_argument("--paired-label", help="label of the run with the paired header")
+    run.add_argument("--paired-out", type=Path, help="file for the run with the paired header")
+    run.add_argument("--mark", action="append", default=[], metavar="MODE:shape-ends=VALUE|MODE:step=NAME",
+                     help="count on each side the queries whose search record shows this mark at work, shows it "
+                          "with a fallback, or shows no sign of it; repeatable, counted in runs of MODE")
 
     score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
@@ -810,7 +985,6 @@ def main(argv=None):
     score.add_argument("--run", metavar="LABEL=PATH", action="append", default=[])
     score.add_argument("--baseline", type=Path)
     score.add_argument("--compare", nargs=2, metavar=("A", "B"))
-    score.add_argument("--items", type=Path)
     score.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     add_judge_arguments(score)
@@ -848,9 +1022,13 @@ def main(argv=None):
     gate.add_argument("--change-keywords", type=Path)
     gate.add_argument("--step", action="append", metavar="NAME=FULL,KEYWORDS", default=[])
     gate.add_argument("--dry-run", action="store_true")
-    gate.add_argument("--copy-tuning-judgments", action="store_true", help=argparse.SUPPRESS)
+    gate.add_argument("--mark", action="append", default=[], metavar="MODE:shape-ends=VALUE|MODE:step=NAME",
+                      help="refuse unless a query of the change's side in MODE shows this mark at work in its search "
+                           "record, and none of the main side does; repeatable")
+    gate.add_argument("--no-mark", metavar="REASON",
+                      help="why a mode has no --mark; without a mark or this reason a gate run is refused, and the "
+                           "record keeps the reason")
     gate.add_argument("--record-issue")
-    gate.add_argument("--items", type=Path)
     gate.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
@@ -895,14 +1073,12 @@ def main(argv=None):
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
              "production": _production}[args.command](args)
     except Exception as error:
-        if getattr(args, "worker_diagnostics", False):
-            PublicOutput(lambda line: print(line, file=sys.stderr)).line(worker_error_record(error))
-        elif isinstance(error, OutputRefused):
+        if isinstance(error, OutputRefused):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
                 error, blind=True, source=args.command))
         elif getattr(args, "blind_gate", False) or getattr(error, "blind_diagnostic", False):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
-                error, blind=True, source=args.command, query_ids=getattr(args, "query_ids", None)))
+                error, blind=True, source=args.command, query_ids=getattr(args, "query_ids", ())))
         elif isinstance(error, (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
                                 json.JSONDecodeError)):
             print(str(error), file=sys.stderr)

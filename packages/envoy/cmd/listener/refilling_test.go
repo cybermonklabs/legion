@@ -22,8 +22,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -54,7 +56,7 @@ func assertListRefilling(t *testing.T, response *http.Response) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling"}
+	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": listenerwire.CodeRefilling}
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("body %s, want %v", body, want)
 	}
@@ -135,7 +137,7 @@ func watcherGuard(t *testing.T, owner any) sync.Locker {
 		lock = "openMu"
 	case *session.SessionRegistry:
 		lock = "mu"
-	case *store.Registry:
+	case *store.Registry, *cistore.Store:
 		return noLock{}
 	default:
 		t.Fatalf("replaceWatcher does not know which lock guards the watcher of a %T", owner)
@@ -187,7 +189,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
 	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -227,7 +229,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
 		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now), kvwatch.WithRequestWait(wait)}
 		if options.stallRelay {
-			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
+			watcherOptions = append(watcherOptions, kvwatchtest.WithoutStreamProbe())
 		}
 		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}

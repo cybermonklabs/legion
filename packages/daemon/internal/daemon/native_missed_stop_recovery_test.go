@@ -51,16 +51,22 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 }
 
 // TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent withholds the source's own stop at 2 (a
-// controller's backlog of a labelled running root, or a person's removal of a running root's legion
-// label) from the native issue worker, which then reads only the later title edit at 3. Dispatch's
-// event log proves the stop at 2. The worker must take that stop at its own event (R36): the root is
-// marked by itself with its receipt at 2, the open child the stop reaches is marked, and the child
-// that took the stop at 2 from its own notice and runs again since keeps its run, with no new end
-// row. A move to in_progress at 4, with no authorized todo between, leaves the root held. The same
-// holds where the worker first reads the issue after Dispatch already shows it back at work with its
-// label (a direct move to in_progress at 3, or a relabel at 3, then a title edit at 4): the stop is
-// judged at its own event, not against the later snapshot. The control: a park by a session that is
-// not the controller is no stop, and the root keeps running.
+// controller's backlog of a labelled running root, a session's backlog of it, or a person's removal
+// of a running root's legion label) from the native issue worker, which then reads only the later
+// title edit at 3. Dispatch's event log proves the stop at 2. The worker must take that stop at its
+// own event (R36): the root is marked by itself with its receipt at 2, the open child the stop
+// reaches is marked, and the child that took the stop at 2 from its own notice and runs again since
+// keeps its run, with no new end row. A move to in_progress at 4, with no authorized todo between,
+// leaves the root held. The same holds where the worker first reads the issue after Dispatch already
+// shows it back at work with its label (a direct move to in_progress at 3, or a relabel at 3, then a
+// title edit at 4): the stop is judged at its own event, not against the later snapshot. A session's
+// park is a stop as the controller's is: Dispatch decides who may park an issue, so each park it
+// accepted stops work (R36). The stop keeps the actor of its own event, which decides who may clear
+// it. The control: the root architect's move of the root to needs_review at 2, a status in the
+// Legion lifecycle that is no park, is no stop, and the root and its open child keep running. On
+// a labelled root that runs Dispatch tasks, as this native root does, Dispatch lets only the root
+// architect's proven session make that move (authorizeRootDisplayStatus), and the event names that
+// session.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
@@ -81,16 +87,20 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 		status  string
 		labels  []string
 		stopped bool
+		actor   string
 	}{
-		{name: "a controller's backlog of a labelled root", status: "backlog", labels: labelled, stopped: true,
+		{name: "a controller's backlog of a labelled root", status: "backlog", labels: labelled, stopped: true, actor: record.StopActorController,
 			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-controller"}, "backlog", labelled, []string{"status"},
 				map[string]any{"status_role": string(claim.RoleController)}),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
-		{name: "a person's removal of a running root's label", status: "in_progress", labels: []string{}, stopped: true,
+		{name: "a person's removal of a running root's label", status: "in_progress", labels: []string{}, stopped: true, actor: "user:smoke",
 			stop: event(2, person, "in_progress", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"}),
 			back: event(3, person, "in_progress", labelled, []string{"labels"}, map[string]any{"legion_label_change": "added"})},
-		{name: "control: a park by a session that is not the controller", status: "backlog", labels: labelled,
+		{name: "a session's backlog of a labelled root", status: "backlog", labels: labelled, stopped: true, actor: "session:ses-other",
 			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", labelled, []string{"status"}, nil),
+			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
+		{name: "control: the root architect's move of the root to needs_review, which is no park", status: "needs_review", labels: labelled,
+			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-root-architect"}, "needs_review", labelled, []string{"status"}, nil),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 	} {
 		for _, late := range []bool{false, true} {
@@ -180,8 +190,11 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 				}
 				if !tc.stopped {
 					if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
-						t.Fatalf("control: %s after a session's park and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
+						t.Fatalf("control: %s after its architect's move to needs_review and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
 							root, got.Phase, got.Status, got.StoppedBy)
+					}
+					if got := readIssue(t, pool, open).StoppedBy; got != "" {
+						t.Fatalf("control: the open child %s after %s's move to needs_review is stopped by %q, want no stop", open, root, got)
 					}
 					return
 				}
@@ -191,6 +204,9 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 				}
 				if got := receipt(root); got != 2 {
 					t.Fatalf("the receipt of %s's own stop holds sequence %d, want 2, the stop's own event", root, got)
+				}
+				if got := backlogStopActor(t, pool, root); got != tc.actor {
+					t.Fatalf("the stop of %s taken at its own event keeps the actor %q, want %q, who made that event", root, got, tc.actor)
 				}
 				if got := readIssue(t, pool, open).StoppedBy; got != root {
 					t.Fatalf("the open child %s is stopped by %q after the stop of %s, want %s", open, got, root, root)

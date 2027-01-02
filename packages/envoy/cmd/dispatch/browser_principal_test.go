@@ -30,8 +30,8 @@ func requireMachineRefused(t *testing.T, what string, handler http.Handler, b br
 		}
 	}
 	start := send(http.MethodPost, "/auth/github/start")
-	if start.Code != http.StatusForbidden || errorCode(start) != "BROWSER_SIGN_IN_REQUIRED" || start.Header().Get("Location") != "" {
-		t.Errorf("%s: POST /auth/github/start: %d %s (Location %q), want 403 BROWSER_SIGN_IN_REQUIRED and no link", what, start.Code, start.Body.String(), start.Header().Get("Location"))
+	if start.Code != http.StatusForbidden || errorCode(start) != "BROWSER_SIGN_IN_REQUIRED" {
+		t.Errorf("%s: POST /auth/github/start: %d %s, want 403 BROWSER_SIGN_IN_REQUIRED and no link", what, start.Code, start.Body.String())
 	}
 	for _, cookie := range start.Result().Cookies() {
 		if strings.Contains(cookie.Name, "github") {

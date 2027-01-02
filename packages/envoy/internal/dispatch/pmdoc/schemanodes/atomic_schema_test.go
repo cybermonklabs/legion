@@ -250,7 +250,7 @@ func requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t *testing.T, ctx con
 	if switches != 1 {
 		t.Errorf("the read that installed the claim type ran OnSwitch %d times, want once: what the process serves moved, and the server closes its document sockets there", switches)
 	}
-	if _, err := pmdoc.ParseForWrite(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
 		t.Errorf("a write of the typed block future was accepted by a build that installed a store above its own version without it")
 	}
 	away := switches

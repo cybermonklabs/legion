@@ -143,6 +143,10 @@ print(json.dumps(obj))
         self.stand_in("tailscale", """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 """)
+        self.stand_in("sleep", """#!/usr/bin/env bash
+if [[ $# == 1 && $1 == 2 ]]; then set -- 0.05; fi
+command -p sleep "$@"
+""")
 
     def stand_in(self, name, source):
         path = self.work / name

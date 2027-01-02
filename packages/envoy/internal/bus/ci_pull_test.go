@@ -132,7 +132,7 @@ func watchPulls(t *testing.T, client *Client) *pullWatch {
 	}); err != nil {
 		t.Fatalf("subscribe %s: %v", requests, err)
 	}
-	inboxes := client.replyInboxPrefix() + ">"
+	inboxes := replyInboxPrefix(client) + ">"
 	if _, err := conn.Subscribe(inboxes, func(msg *nats.Msg) {
 		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
 			watch.ends.Add(status)
@@ -364,6 +364,46 @@ func TestACIPullTakesNoStoredMessageForAnAnswerOfTheServer(t *testing.T) {
 	})
 }
 
+// While one message is in flight and another waits, more pulls can wait than messages. The server
+// refuses a no_wait pull then at once.
+func TestAPullForOneMessageWaitsBesideThePullsOfOthers(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	if _, err := client.JS().AddConsumer(Stream, &nats.ConsumerConfig{
+		Durable: ciPullTestDurable, AckPolicy: nats.AckExplicitPolicy, AckWait: ciPullTestAckWait,
+		FilterSubject: ciPullTestFilter, MaxAckPending: 1,
+	}); err != nil {
+		t.Fatalf("make %s: %v", ciPullTestDurable, err)
+	}
+	publishCIRuns(t, client, 2)
+	if held, err := client.FetchCI(rowWait(t), ciPullTestDurable, 1, testwait.UntilGiveUp(t)); err != nil || len(held) != 1 {
+		t.Fatalf("the pull of the message in flight = %+v, %v; want one message", held, err)
+	}
+	conn := client.Connection()
+	others := conn.NewInbox()
+	if _, err := conn.SubscribeSync(others); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+Stream+"."+ciPullTestDurable, others, []byte(`{"batch":1,"expires":3600000000000}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := fetchBeside(t, client, 1)
+	testwait.Until(t, "the pull to wait beside the two others", func() (int, bool) {
+		select {
+		case got := <-read:
+			t.Fatalf("the pull ended beside two waiting pulls: %+v, %v", got.messages, got.err)
+		default:
+		}
+		info, err := client.JS().ConsumerInfo(Stream, ciPullTestDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumWaiting, info.NumWaiting == 3
+	})
+}
+
 func TestTheServerEndsACIPullBeforeItsContextDoes(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)
@@ -441,4 +481,11 @@ func TestAnEndedContextSendsNoCIPull(t *testing.T) {
 	if sent, _, err := pulls.Pending(); err != nil || sent != 1 {
 		t.Fatalf("a pull under a cancelled context and one under a standing one sent %d requests, %v; want the second alone", sent, err)
 	}
+}
+
+func replyInboxPrefix(c *Client) string {
+	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
+		return prefix + "."
+	}
+	return nats.InboxPrefix
 }

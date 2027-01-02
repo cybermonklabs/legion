@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -1208,7 +1209,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		status, body := untilStateAnswers(l.d.t, func() (int, []byte) { return l.d.request(http.MethodGet, "/legion/v1/state", nil, true) })
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -2438,9 +2439,9 @@ func (d *roleProfileDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request
 	board, project := d.board, d.project
 	d.mu.Unlock()
 	daemon := strings.HasPrefix(req.UserAgent(), "legion-daemon/")
-	if daemon && req.Method == http.MethodGet && req.URL.Path == "/api/v1/projects" && project != "" {
+	if daemon && req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects" && project != "" {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"key": project, "name": project, "default_repo": d.repo, "proven_sessions": false}})
+		_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"key": project, "name": project, "default_repository": d.repo, "proven_sessions": false}}))
 		return
 	}
 	if daemon && board != nil {

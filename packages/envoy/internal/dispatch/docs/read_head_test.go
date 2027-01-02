@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -151,7 +153,7 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom(t *testing.T) {
+func TestAReadOfARoomBehindTheStoredHeadAddsTheNewerRowsAndOfACurrentOneReadsTheRoom(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
 	ctx := context.Background()
@@ -174,7 +176,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	if storedText, storedToken := storedMarkdown(t, pair.database, pair.artifactID), tokenOfStored(t, pair.database, pair.artifactID); text != storedText || token != storedToken {
 		t.Fatalf("the reader's read = %q (token %s), want the stored document %q (token %s)", text, token, storedText, storedToken)
 	}
-	if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, written); err != nil {
+	if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, written); err != nil {
 		t.Fatalf("docTree on the reader right after the writer's edit: %v; want the block holding the edit", err)
 	}
 	if err := pair.joinedRead(t, func(ctx context.Context) error {
@@ -185,13 +187,13 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 		if err != nil {
 			return err
 		}
-		_, err = pair.reader.BlockForQuote(ctx, pair.artifactID, written)
+		_, err = quoteBlock(ctx, pair.reader, pair.artifactID, written)
 		return err
 	}); err != nil {
 		t.Fatalf("the reader's joined reads right after the writer's edit: %v", err)
 	}
-	if decoded := pair.loads.loads.Load() - before; decoded != 4 {
-		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want 4: each reads the store", decoded)
+	if decoded := pair.loads.loads.Load() - before; decoded != 0 {
+		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want none: each adds the newer rows to a copy of the room", decoded)
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held: a read forced it")
@@ -211,7 +213,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	if text, err := pair.reader.Text(ctx, pair.artifactID); err != nil || !strings.Contains(text, written) {
 		t.Fatalf("the reader's read once caught up = %q, %v; want the edit", text, err)
 	}
-	if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, written); err != nil {
+	if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, written); err != nil {
 		t.Fatalf("docTree on the reader once caught up: %v", err)
 	}
 	if err := pair.joinedRead(t, func(ctx context.Context) error {
@@ -254,7 +256,7 @@ func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(
 		}
 	}
 	for _, quote := range []string{typed, written} {
-		if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, quote); err != nil {
+		if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, quote); err != nil {
 			t.Fatalf("docTree on the room holding an unstored keystroke, asked for %q: %v; want its block", quote, err)
 		}
 	}
@@ -297,8 +299,8 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	if missed {
 		t.Fatal("VerifyMark missed the stored mark on its first look: it waited rather than read the store")
 	}
-	if pair.loads.loads.Load() == before {
-		t.Fatal("VerifyMark on a room behind the head did not read the store")
+	if pair.loads.loads.Load() != before {
+		t.Fatal("VerifyMark on a room behind the head loaded the whole document: the rows that the room lacks hold the mark")
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held")
@@ -406,13 +408,4 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 	if outcome.Token != token {
 		t.Fatalf("the token of the document the conditional edit met = %s, want the token read while the room was behind the head %s", outcome.Token, token)
 	}
-}
-
-func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
-	t.Helper()
-	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
-	if err != nil {
-		t.Fatalf("render the stored document's token: %v", err)
-	}
-	return token
 }

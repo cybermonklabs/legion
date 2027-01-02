@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -48,11 +49,12 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 		if err != nil {
 			t.Fatal(err)
 		}
-		original, seq, ok := takenFrameOf(raw.Header.Get("Nats-Msg-Id"), role)
+		stored := bus.StoredMessage{Subject: subject, Sequence: copy.seq, MsgID: raw.Header.Get("Nats-Msg-Id"), Keep: bus.KeepOf(subject, raw.Header)}
+		original, seq, ok := bus.KeptFrameOriginal(stored, copy.item, role)
 		if !ok || seq != frame.seq {
 			continue
 		}
-		if got := isWithdrawnFrame(copy.item.DedupeKey, raw.Header.Get("Nats-Msg-Id"), role); got != mark {
+		if got := isWithdrawnFrame(copy.item, stored, role); got != mark {
 			t.Fatalf("copy of %s at %d (key %s): withdrawal = %v, want %v", frame.item.EventID, seq, original, got, mark)
 		}
 		requireKeepFrame(t, rig.harness.client, subject, copy.seq, key)
@@ -62,9 +64,27 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 	return storedEnvelope{}
 }
 
-func requireKeepFrameExpiry(t *testing.T, rig *crashRig, role, originalKey string, copy storedEnvelope) {
+func requireKeepFrameStart(t *testing.T, client *bus.Client, copy storedEnvelope, first time.Time) {
 	t.Helper()
-	rig.clock.advance(copy.at.Add(3*time.Hour + time.Minute).Sub(rig.clock.Now()))
+	raw, err := client.JS().GetMsg(bus.Stream, copy.seq)
+	if err != nil {
+		t.Fatalf("read the kept copy at %d: %v", copy.seq, err)
+	}
+	if since, want := raw.Header.Get("Envoy-Keep-Since"), strconv.FormatInt(first.UnixMilli(), 10); since != want {
+		t.Errorf("the kept copy of %s at %d counts from %q, want %q, when the message was first stored", copy.item.EventID, copy.seq, since, want)
+	}
+}
+
+func requireKeepFrameExpiry(t *testing.T, rig *crashRig, role, originalKey string, copy storedEnvelope, first time.Time) {
+	t.Helper()
+	end := first.Add(3 * time.Hour)
+	rig.clock.advance(end.Add(-time.Minute).Sub(rig.clock.Now()))
+	rig.sweep(rig.cfg(), role)
+	rig.idle(rig.cfg(), role)
+	if early := rig.stored(bus.KeptExpiredSubject(role)); len(early) != 0 {
+		t.Fatalf("a minute before three hours from the first storage of %s, %d expiry notices are stored, want none", copy.item.EventID, len(early))
+	}
+	rig.clock.advance(2 * time.Minute)
 	rig.sweep(rig.cfg(), role)
 	rig.idle(rig.cfg(), role)
 	notice, err := rig.harness.client.LastStoredMessage(t.Context(), bus.KeptExpiredSubject(role))
@@ -80,12 +100,14 @@ func requireKeepFrameExpiry(t *testing.T, rig *crashRig, role, originalKey strin
 func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, path  string
-		kept, again bool
+		name, path, project string
+		kept, again         bool
 	}{
 		{name: "kept before the first claim", path: "publish", kept: true},
 		{name: "live publish", path: "publish"},
-		{name: "live marked send", path: "send"},
+		{name: "live marked send on the agent subject", path: "send"},
+		{name: "live marked send on Dispatch's project form", path: "send", project: "INFRA"},
+		{name: "live marked send on Dispatch's form of no project", path: "send", project: contracts.NoProject},
 		{name: "two consecutive takeovers", path: "publish", again: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +124,9 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			if tc.path == "send" {
 				fields["target_session"], fields["role"] = a, role
 				wantKey = contracts.AgentSendDedupeKey(a, key)
+				if tc.project != "" {
+					fields["project"] = tc.project
+				}
 			} else {
 				fields["topic"] = contracts.RoleTopicPrefix + role
 			}
@@ -118,11 +143,19 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			}
 			rig.idle(rig.cfg(), role)
 			agent := contracts.LegacyAgentSubject(a)
+			if tc.project != "" {
+				agent = formSubject(t, tc.project, a)
+			}
 			previous, ok := copiesStoredEvent(rig.stored(agent), sent.EventID)
 			if !ok {
 				t.Fatalf("no frame of %s on %s", sent.EventID, agent)
 			}
 			requireKeepFrame(t, rig.harness.client, agent, previous.seq, wantKey)
+			first := previous
+			if tc.kept {
+				first = rig.awaitStored("notifications.envoy.kept.for.180.role."+role, sent.EventID, "the copy kept before the first claim")
+			}
+			rig.clock.advance(90 * time.Minute)
 			if !tc.again {
 				setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
 			}
@@ -150,7 +183,8 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			rig.sweep(rig.cfg(), role)
 			rig.idle(rig.cfg(), role)
 			copy := requireTakeoverKeepFrame(t, rig, role, wantKey, previous, false)
-			requireKeepFrameExpiry(t, rig, role, wantKey, copy)
+			requireKeepFrameStart(t, rig.harness.client, copy, first.at)
+			requireKeepFrameExpiry(t, rig, role, wantKey, copy, first.at)
 		})
 	}
 	t.Run("frames ninety minutes before the claim", func(t *testing.T) {

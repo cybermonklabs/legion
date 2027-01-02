@@ -49,7 +49,9 @@ func TestEachReadStandsAtZeroForEachWayItCanEnd(t *testing.T) {
 		"token ok": "0", "token no_answer": "0", "token bad_row": "0",
 		"stop_record ok": "0", "stop_record no_answer": "0", "stop_record no_row": "0", "stop_record bad_row": "0",
 		"path ok": "0", "path no_answer": "0", "path bad_row": "0",
+		"project_list ok": "0", "project_list no_answer": "0",
 		"label_key ok": "0", "label_key no_answer": "0", "label_key no_row": "0", "label_key bad_row": "0",
+		"end ok": "0", "end no_answer": "0",
 	}, readCounts(t, registry))
 }
 

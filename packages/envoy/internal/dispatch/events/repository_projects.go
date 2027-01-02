@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const repositoryProjectsQuery = `
@@ -16,8 +17,9 @@ const repositoryProjectsQuery = `
 	select project_key from issues where repo = $1 and project_key is not null
 	order by 1`
 
-func RepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
-	rows, err := tx.Query(ctx, repositoryProjectsQuery, strings.ToLower(repo))
+// RepositoryProjects are the projects that name repo, as their default repository or as an issue's own.
+func RepositoryProjects(ctx context.Context, q store.Queryer, repo string) ([]string, error) {
+	rows, err := q.Query(ctx, repositoryProjectsQuery, strings.ToLower(repo))
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of %s: %w", repo, err)
 	}

@@ -226,7 +226,7 @@ The release that runs the controller's pod in the project's sandbox is the one w
 Its daemon API contract is 217.
 A daemon below it builds the controller's pod in gVisor whatever `type` says, and one of contract 151 or later reads the same `sandbox` block.
 It re-adopts a running microVM controller pod at its boot, and its answer to that pod's launcher carries no `kernelKills`.
-The launcher then drops each report of a process the pod's kernel stopped, with a line, and the controller is told nothing; the `ended` line stays in the `controller` container's log.
+The launcher then drops each report of a process the pod's kernel stopped, with a line, and the daemon logs nothing of it; the `ended` line stays in the `controller` container's log.
 That daemon compares the controller's pod with its gVisor shape alone, so the controller returns to gVisor at the first launch that replaces its pod.
 That is the daemon's next launch that installs nothing.
 Under a daemon of the release that guards the controller's pod's memory, the launch that installs its plugin pair replaces the pod too where it runs another image, and a rollback that pins the earlier image has such a launch: the relaunch onto that daemon's plugins after its boot ([Contract discipline](contract-discipline.md#contract-discipline)).

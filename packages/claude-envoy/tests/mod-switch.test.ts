@@ -1,112 +1,63 @@
-import { expect, onTestFinished, test } from "bun:test"
-import { rm } from "node:fs/promises"
+import { expect, test } from "bun:test"
+import { join } from "node:path"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   EngineInterface,
-  HttpInit,
-  On,
-  PromptSubmitArgs,
   PromptSubmitResult,
-  SessionAppendArgs,
   SessionAppendHook,
   SessionAppendInput,
   SessionAppendResult,
 } from "claude-code"
-import type { register } from "../hooks/mod"
 import {
+  MOD_INSTANCE_HEADER,
   MOD_PLUGIN_NAME,
-  MOD_TURN_PROMPT_CLAUDE_VERSION,
+  MOD_ROUTE_EVENTS,
+  MOD_ROUTE_HEALTH,
+  MOD_STATUS_TAKEN,
+  MOD_URL_BASE,
   type ModEvent,
+  type ModRowAttributionAnswer,
+  RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
-import { startModLink } from "../src/mod-link"
-import { modSocketScratch } from "./mod-socket-scratch"
+import type { ModLink } from "../src/mod-link"
+import { writeSessionHandoff } from "../src/session-identity"
+import { sessionModSocket } from "./mod-socket-scratch"
+import {
+  A_MINUTE_MS,
+  A_SECOND_MS,
+  comesWithinAMinute,
+  heldClock,
+  holdsRequest,
+  losesOnePost,
+  STARTED_SESSION,
+  startMod,
+} from "./started-mod"
 
-const SESSION_ID = "mod-switch"
 const WORDS = "Not that file."
 
-const OWN_MOD = "../hooks/mod.ts?mod-switch"
-let mods = 0
+type Sleep = EngineInterface["clock"]["sleep"]
 
-type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
+const rejects: Sleep = () => Promise.reject(new Error("the turn was aborted"))
+const endsEarly: Sleep = () => Promise.resolve()
 
-async function fetchOverSocket(url: string, init: HttpInit = {}) {
-  const response = await fetch(url, {
-    unix: init.socketPath,
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-  } as RequestInit)
-  return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
+async function loopTurns(): Promise<void> {
+  for (let turns = 0; turns < 3; turns += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
 }
 
-interface ModRig {
-  readonly sessionId?: () => string
-  readonly version?: string
-  readonly append?: (
-    args: SessionAppendArgs,
-    hooks: ReadonlyMap<string, unknown>,
-  ) => Promise<SessionAppendResult>
-}
-
-async function startMod({
-  sessionId = () => SESSION_ID,
-  version = MOD_TURN_PROMPT_CLAUDE_VERSION,
-  append = () => Promise.reject(new Error("no call of this test")),
-}: ModRig = {}) {
-  const directory = await modSocketScratch("mod-switch-")
-  const server = await startModLink({ sessionId: SESSION_ID, env: { XDG_RUNTIME_DIR: directory } })
-  onTestFinished(async () => {
-    await server.close()
-    await rm(directory, { recursive: true, force: true })
-  })
-  const events: ModEvent[] = []
-  void (async () => {
-    for await (const event of server.events) events.push(event)
-  })()
-  const submits: PromptSubmitArgs[] = []
-  const aborted: string[] = []
-  const store = new Map<string, unknown>()
-  const hooks = new Map<string, unknown>()
-  const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
-  const engine: EngineInterface = {
-    session: {
-      id: async () => sessionId(),
-      version: async () => ({ version }),
-      model: async () => "claude-opus-5-5",
-      append: async (args) => await append(args, hooks),
-      messages: unused,
-    },
-    turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
-    prompt: {
-      read: unused,
-      fill: unused,
-      submit: (args) => {
-        submits.push(args)
-        return Promise.withResolvers<PromptSubmitResult>().promise
-      },
-    },
-    command: { list: unused, run: unused },
-    config: { list: unused, set: unused },
-    model: { fork: unused },
-    http: { fetch: fetchOverSocket },
-    env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: { sleep: () => new Promise((resolve) => setImmediate(resolve)) },
-    store: {
-      get: async (key) => store.get(key),
-      set: async (key, value) => void store.set(key, value),
-      delete: async (key) => void store.delete(key),
-      keys: async () => [...store.keys()],
-    },
+async function whileWaitsBreakOff<Result>(
+  { clock }: EngineInterface,
+  broken: Sleep,
+  work: () => Promise<Result>,
+): Promise<Result> {
+  const { sleep } = clock
+  clock.sleep = broken
+  try {
+    return await work()
+  } finally {
+    clock.sleep = sleep
   }
-  const collect: On = (pattern: string, ...rest: unknown[]) => {
-    hooks.set(pattern, rest.at(-1))
-    return { catch: () => undefined }
-  }
-  const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
-  mod.register(collect)
-  const run = async (pattern: string, e: unknown) =>
-    await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
-  return { aborted, directory, engine, events, hooks, run, server, submits }
 }
 
 test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
@@ -122,7 +73,7 @@ test("a message that waits when the session is switched never shows its words in
     expect(answer).toEqual({ as: "prompt", waits: true })
     expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
   }
-  const shown = async (door: SessionAppendInput["door"], deny?: string): Promise<string> => {
+  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
     const entered: SessionAppendInput[] = []
     const row: SessionAppendInput = {
       door,
@@ -132,7 +83,7 @@ test("a message that waits when the session is switched never shows its words in
     }
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
       entered.push(e)
-      return deny === undefined ? { message: e.message, uuid: e.uuid } : { deny }
+      return { message: e.message, uuid: e.uuid }
     })
     return JSON.stringify(entered)
   }
@@ -143,11 +94,9 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "go", turnId: "old" })
   await waits()
   await waits()
-  await waits()
   await ends("old")
   await run("session.end", { reason: "clear" })
 
-  await shown("prompt", "another plugin refused the row")
   await run("turn.start", { text: "typed at once", turnId: "typed" })
   await ends("typed")
   expect(aborted).toEqual([])
@@ -177,7 +126,11 @@ test("a row whose hook Claude Code runs before it answers the append is reported
         origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
         message: { ...message, role: "user" },
       }
-      const another = { ...row, uuid: "row-of-another", origin: { kind: "plugin", name: "another" } }
+      const another = {
+        ...row,
+        uuid: "row-of-another",
+        origin: { kind: "plugin", name: "another" },
+      }
       for (const e of deny === undefined ? [another, row] : [row]) {
         await (hooks.get("session.append") as (...hook: unknown[]) => Promise<unknown>)(
           undefined,
@@ -212,11 +165,1217 @@ test("a row whose hook Claude Code runs before it answers the append is reported
   ])
 })
 
+test.each([
+  ["ends at once without a piece", [], undefined],
+  ["brings a piece", ["row-1"], undefined],
+  ["stays open for a minute without a piece", ["row-1"], undefined],
+  ["stays open without a piece while its wait is rejected", [], rejects],
+  ["stays open without a piece while its wait ends early", [], endsEarly],
+] as const)("an aborted step that %s has read %p after a /clear", async (step, read, broken) => {
+  let appends = 0
+  let session = STARTED_SESSION
+  const { directory, engine, events, request, run, server } = await startMod({
+    sessionId: () => session,
+    async append({ message }) {
+      appends += 1
+      return { uuid: `row-${appends}`, message: { ...message, isMeta: true, role: "user" } }
+    },
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn")
+  const card = { kind: "card", text: WORDS } as const
+  const content = [{ type: "text", text: WORDS }]
+  const answer = await server.request("session.message", { content, message: card })
+  expect(answer).toEqual({ as: "row", uuid: "row-1", waits: true })
+  const next = () =>
+    request("turn", async function* () {
+      if (step === "brings a piece") yield { kind: "text", index: 0, text: "ready" }
+      if (step === "stays open for a minute without a piece") await engine.clock.sleep(A_MINUTE_MS)
+      if (broken !== undefined) await loopTurns()
+    })
+  await (broken === undefined ? next() : whileWaitsBreakOff(engine, broken, next))
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: true,
+    reason: "aborted",
+    turnId: "turn",
+  })
+  session = "after-the-clear"
+  await run("session.end", { reason: "clear" })
+  await until("the end of the session", () => events.some(({ kind }) => kind === "session-end"))
+  expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual([...read])
+})
+
+test.each([
+  ["was rejected", rejects],
+  ["ended early", endsEarly],
+] as const)("a row that comes after its wait %s still waits for a request", async (_, broken) => {
+  const { directory, engine, hooks, run, server, submits } = await startMod({
+    submit: async ({ text }) => ({ text }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  const answer = await whileWaitsBreakOff(engine, broken, async () => {
+    const answered = server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await until("the prompt", () => submits.length > 0)
+    await loopTurns()
+    const row: SessionAppendInput = {
+      door: "prompt",
+      uuid: "row-of-the-prompt",
+      origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+      message: { type: "user", role: "user", content: [{ type: "text", text: WORDS }] },
+    }
+    await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => e)
+    return await answered
+  })
+  expect(answer).toEqual({ as: "row", uuid: "row-of-the-prompt", waits: true })
+})
+
+test("a card that comes after a refused request is not read by the next one, however long the model is silent", async () => {
+  const { directory, engine, events, request, run, server } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await request("turn", async function* () {
+    await engine.clock.sleep(A_MINUTE_MS)
+  })
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: true,
+    reason: "aborted",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+})
+
+test("a quote that Claude Code enters only after the model has read its card goes in without the card's words", async () => {
+  const { aborted, directory, enters, events, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+    submit: async ({ text }) => ({ text }),
+  })
+  const quoted = (at: number) => enters({ text: submits[at]?.text ?? "", uuid: `quote-${at}` })
+  const ends = (turnId: string, reason: "answer" | "error") =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason, turnId })
+
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await ends("turn", "error")
+  await until("the second quote", () => submits.length > 1)
+
+  expect(await quoted(0)).toContain(WORDS)
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await ends("of the quote", "answer")
+  expect(await quoted(1)).not.toContain(WORDS)
+  await run("turn.start", { text: "", turnId: "of the second quote" })
+  expect(aborted).toEqual([])
+  const reported = () => events.filter((e) => e.kind === "append" && e.uuid === "quote-1")
+  await until("the report of the second quote", () => reported().length > 0)
+  expect(reported()).toMatchObject([{ wrote: "pointer" }])
+})
+
+test("a card that comes too late for its turn is read once where a typed prompt waits, and its quote starts one turn without its words", async () => {
+  const lines: string[] = []
+  const { directory, enters, events, request, run, server, submits } = await startMod({
+    clock: heldClock().clock,
+    append: async ({ message }) => {
+      lines.push(JSON.stringify(message.content))
+      return { uuid: "row-1", message: { ...message, isMeta: true, role: "user" } }
+    },
+    submit: async ({ text }) => ({ text }),
+  })
+  const ends = (turnId: string) =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await run("prompt.submit", { text: "typed", origin: { kind: "composer" }, turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await ends("turn")
+  expect(submits).toHaveLength(1)
+
+  lines.push(await enters({ text: "typed", uuid: "typed", origin: { kind: "composer" } }))
+  await run("turn.start", { text: "typed", turnId: "of the person" })
+  await request("of the person")
+  await ends("of the person")
+  lines.push(await enters({ text: submits[0]?.text ?? "", uuid: "quote" }))
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote")
+  await ends("of the quote")
+  await until(
+    "the end of the last turn",
+    () => events.filter(({ kind }) => kind === "turn-complete").length === 3,
+  )
+  expect(lines.filter((line) => line.includes(WORDS))).toHaveLength(1)
+  expect(submits).toHaveLength(1)
+})
+
+test("a card that comes too late for its turn starts the next one at once, though a background agent is still at work", async () => {
+  const { directory, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await run("turn.start", { text: "look", turnId: "of the agent", agentId: "agent" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  expect(submits).toEqual([{ text: expect.stringContaining(WORDS) }])
+})
+
+const PERSON = {
+  content: [{ type: "text", text: WORDS }],
+  message: { kind: "person", messageId: "m1", text: WORDS },
+  eventId: "e1",
+  attributionToken: "owned",
+} as const
+
+test.each(["starts the turn", "enters the running turn"] as const)(
+  "a Stop names a message as not run only where no line held its words, as its prompt %s and the save of its line fails",
+  async (how) => {
+    const stopping = Promise.withResolvers<void>()
+    const lines: string[] = []
+    let appends = 0
+    const { directory, events, request, run, server } = await startMod({
+      clock: heldClock().clock,
+      attribute: async ({ phase }) => ({ saved: phase !== "before-next" }),
+      append: async ({ message }) => {
+        appends += 1
+        return { uuid: `row-${appends}`, message: { ...message, isMeta: true, role: "user" } }
+      },
+      submit: async ({ text }, claude) => {
+        if (how === "enters the running turn") await stopping.promise
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        if (how === "starts the turn") await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    if (how === "enters the running turn") await run("turn.start", { text: "go", turnId: "turn" })
+    expect(await server.request("session.message", PERSON)).toEqual({ as: "prompt", waits: true })
+    if (how === "starts the turn") {
+      await request("turn")
+      await until("the row that follows the line", () => appends > 0)
+    }
+    expect(
+      await server.request("session.withdraw", {
+        turnId: "turn",
+        token: "stop",
+        deadline: Date.now() + A_MINUTE_MS,
+        waiting: [],
+      }),
+    ).toEqual({ armed: true })
+    stopping.resolve()
+    await until("the line of the prompt", () => lines.length > 0)
+    await run("turn.complete", {
+      answer: "",
+      durationMs: 1,
+      isAborted: true,
+      reason: "aborted",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const notRun = events.flatMap((e) =>
+      e.kind === "turn-complete" ? (e.stop?.withdrawn ?? []) : [],
+    )
+    expect({ hasWords: lines.some((line) => line.includes(WORDS)), notRun }).toEqual({
+      hasWords: false,
+      notRun: ["m1"],
+    })
+  },
+)
+
+test("the line of a message that a person took back says so, and one that only could not be saved does not", async () => {
+  const { clock } = heldClock()
+  const lineOf = async (answer: ModRowAttributionAnswer) => {
+    const lines: string[] = []
+    const { directory, request, run, server } = await startMod({
+      clock,
+      attribute: async () => answer,
+      submit: async ({ text }, claude) => {
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await server.request("session.message", PERSON)
+    await request("turn")
+    return lines.join()
+  }
+  const stopped = await lineOf({ saved: false, ended: true, stopped: true })
+  const unsaved = await lineOf({ saved: false, ended: true })
+  expect([stopped, unsaved].filter((line) => line.includes(WORDS))).toEqual([])
+  expect(stopped).not.toBe(unsaved)
+})
+
+test("the line of a message is the message's own where an Escape breaks the wait for it while the server does not answer", async () => {
+  const { clock, breaks } = heldClock()
+  const { directory, engine, enters, run, server, submits } = await startMod({
+    clock,
+    submit: async ({ text }) => ({ text }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  const written = server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "person", messageId: "m1", text: WORDS },
+  })
+  await until("the message's prompt", () => submits.length > 0)
+  await loopTurns()
+
+  const { fetch } = engine.http
+  engine.http.fetch = (url, init) =>
+    url.endsWith(MOD_ROUTE_HEALTH) ? Promise.reject(new Error("no server")) : fetch(url, init)
+  breaks(500)
+  await loopTurns()
+  engine.http.fetch = fetch
+  await enters({ text: WORDS, uuid: "line" })
+  expect(await written).toEqual({ as: "row", uuid: "line", waits: true })
+})
+
+async function postOfAnotherMod({ http }: EngineInterface, server: ModLink): Promise<number> {
+  const { status } = await http.fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
+    method: "POST",
+    headers: { [MOD_INSTANCE_HEADER]: "the other process" },
+    body: JSON.stringify({ events: [] }),
+    socketPath: server.socketPath,
+  })
+  return status
+}
+
+async function afterAnAbsence(isInteractive: boolean) {
+  const { clock, passes } = heldClock()
+  const entered = Promise.withResolvers<void>()
+  const mod = await startMod({
+    clock,
+    submit: async ({ text }) => {
+      await entered.promise
+      return { text }
+    },
+  })
+  const { directory, engine, enters, run, server, submits } = mod
+  const { fetch } = engine.http
+  let sights = 0
+  engine.http.fetch = async (url, init) => {
+    const response = await fetch(url, init)
+    if (url.endsWith(MOD_ROUTE_HEALTH)) sights += 1
+    return response
+  }
+  await run("session.start", { cwd: directory, isInteractive })
+  void server.request("session.message", PERSON).catch(() => undefined)
+  await until("the message's prompt", () => submits.length > 0)
+  await server.close()
+  sights = 0
+  let hasLine = false
+  void enters({ text: WORDS, uuid: "line" }).then(() => {
+    hasLine = true
+    entered.resolve()
+  })
+  await until("the mod to stop waiting for its server", () => {
+    passes(A_SECOND_MS)
+    return hasLine
+  })
+  passes(A_MINUTE_MS)
+  return { ...mod, passes, sights: () => sights }
+}
+
+test.each([
+  ["a terminal", true],
+  ["a headless session", false],
+] as const)(
+  "the mod of %s takes a server that comes back after over a minute: %p",
+  async (_, isInteractive) => {
+    const { passes, startServer } = await afterAnAbsence(isInteractive)
+    const server = await startServer()
+    expect(await comesWithinAMinute(passes, server.connected)).toBe(isInteractive)
+  },
+)
+
+test("a mod whose server was away leaves the server of another process on its session to the mod of that process", async () => {
+  const { engine, passes, sights, startServer } = await afterAnAbsence(true)
+  const server = await startServer()
+  await until("the mod to see the server", () => {
+    if (sights() === 0) passes(A_SECOND_MS)
+    return sights() > 0
+  })
+  await loopTurns()
+  expect(await postOfAnotherMod(engine, server)).toBe(200)
+})
+
+test("a message that the mod had not answered when its server went away enters the running turn from the next server", async () => {
+  const { passes, run, startServer, submits } = await afterAnAbsence(true)
+  await run("turn.start", { text: WORDS, turnId: "turn" })
+  const server = await startServer()
+  await until("the mod to take the server", () => {
+    passes(A_SECOND_MS)
+    return server.connected()
+  })
+  const again = { ...PERSON, attributionToken: "again" }
+  expect(await server.request("session.message", again)).toEqual({ as: "prompt", waits: true })
+  expect(submits.map(({ text }) => text)).toEqual([WORDS, WORDS])
+})
+
+const COMPOSER = { kind: "composer" } as const
+
+const LOOK_MS = 5_000
+const LOOKS_OF_A_MINUTE = 24
+const NEXT_SESSION = "after-the-switch"
+const ANSWERED = { answer: "", durationMs: 1, isAborted: false, reason: "answer" } as const
+
+async function startWatched() {
+  const { breaks, clock, passes, waiting } = heldClock()
+  const answer = Promise.withResolvers<PromptSubmitResult>()
+  let session = STARTED_SESSION
+  let read = ""
+  const mod = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+    clock,
+    sessionId: () => {
+      read = session
+      return session
+    },
+    submit: () => answer.promise,
+  })
+  const { directory, engine, events, handoffFile, run, server, startServer } = mod
+  const { sleep } = clock
+  const { fetch } = engine.http
+  const acts = { looks: 0, refusals: 0, waits: 0 }
+  clock.sleep = (ms, options) => {
+    acts.waits += 1
+    return sleep(ms, options)
+  }
+  engine.http.fetch = async (url, init) => {
+    const isFirst = init?.socketPath === server.socketPath
+    if (isFirst && url.endsWith(MOD_ROUTE_HEALTH)) acts.looks += 1
+    const response = await fetch(url, init)
+    if (response.status === MOD_STATUS_TAKEN) acts.refusals += 1
+    return response
+  }
+  const isBack = (event: ModEvent) => event.kind === "turn-start" && event.turnId === "back"
+  const starts = () => run("session.start", { cwd: directory, isInteractive: true })
+  const switches = async (reason: "clear" | "resume", next = NEXT_SESSION) => {
+    session = next
+    await writeSessionHandoff(handoffFile, next)
+    await run("session.end", { reason })
+    await until("the mod to read the id of its next session", () => read === next)
+  }
+  return {
+    ...mod,
+    acts,
+    breaks,
+    passes,
+    waiting,
+    drops: () => answer.resolve({ drop: "Another plugin dropped it." }),
+    starts,
+    switches,
+    async startsAndClears() {
+      await starts()
+      await switches("clear")
+      await until("the /clear at the first server", () => server.sessionId() === NEXT_SESSION)
+    },
+    async anotherServer(serves: string, isNamed = true) {
+      const file = join(directory, "session-id-of-another-terminal")
+      if (isNamed) await writeSessionHandoff(file, serves)
+      return await startServer(serves, file)
+    },
+    async serverCloses() {
+      const { looks } = acts
+      await server.close()
+      await until("a look for the server that closed", () => acts.looks > looks)
+    },
+    async timeWithoutServer(ms: number) {
+      const end = Date.now() + ms
+      await until("the time without a server", () => {
+        if (waiting() > 0) passes(A_SECOND_MS)
+        return Date.now() >= end
+      })
+      await until("the wait before the next look", () => waiting() > 0)
+    },
+    async minuteWithoutServer() {
+      await server.close()
+      const { looks } = acts
+      await until("a minute of looks for a server", () => {
+        passes(LOOK_MS)
+        return acts.looks - looks > LOOKS_OF_A_MINUTE
+      })
+      await until("the wait before the next look", () => waiting() > 0)
+    },
+    async nextServer() {
+      const first = events.length
+      const next = await startServer()
+      await until("the mod to take the server", () => {
+        passes(LOOK_MS)
+        return next.connected()
+      })
+      await run("turn.start", { text: "now", turnId: "back" })
+      await until("the first turn at the next server", () => events.some(isBack))
+      return events.slice(first, events.findIndex(isBack))
+    },
+  }
+}
+
+type WatchedMod = Awaited<ReturnType<typeof startWatched>>
+
+interface Meanwhile {
+  readonly before?: (mod: WatchedMod) => Promise<unknown>
+  readonly happens: (mod: WatchedMod) => Promise<unknown>
+  readonly heard: readonly { readonly kind: ModEvent["kind"]; readonly [field: string]: unknown }[]
+}
+
+const switched = (reason: "clear" | "resume"): Meanwhile => ({
+  happens: ({ switches }) => switches(reason),
+  heard: [
+    { kind: "session-id", sessionId: STARTED_SESSION },
+    { kind: "session-end", reason },
+    { kind: "session-id", sessionId: NEXT_SESSION },
+  ],
+})
+
+const MEANWHILE: readonly (readonly [string, Meanwhile])[] = [
+  ["a /clear", switched("clear")],
+  ["a resume", switched("resume")],
+  [
+    "a /clear and more turns than the mod keeps",
+    {
+      async happens({ run, switches }) {
+        await switches("clear")
+        await loopTurns()
+        for (let turn = 0; turn < 2_048; turn += 1) {
+          await run("turn.start", { text: "go", turnId: `turn-${turn}` })
+        }
+      },
+      heard: [{ kind: "session-id", sessionId: NEXT_SESSION }],
+    },
+  ],
+  [
+    "a whole turn",
+    {
+      async happens({ run }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+      },
+      heard: [
+        { kind: "turn-start", turnId: "turn" },
+        { kind: "turn-complete", turnId: "turn", stopReason: "answer" },
+      ],
+    },
+  ],
+  [
+    "a typed line",
+    {
+      happens: ({ enters }) => enters({ origin: COMPOSER, text: "Go on.", uuid: "typed" }),
+      heard: [{ kind: "append", uuid: "typed" }],
+    },
+  ],
+  [
+    "a request that carries a card",
+    {
+      async before({ request, run, server }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await request("turn")
+        await server.request("session.message", {
+          content: [{ type: "text", text: WORDS }],
+          message: { kind: "card", text: WORDS },
+        })
+      },
+      happens: ({ request }) => request("turn"),
+      heard: [{ kind: "rows-read", uuids: ["row-1"] }],
+    },
+  ],
+  [
+    "a message that another plugin drops",
+    {
+      async before({ run, server }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await server.request("session.message", PERSON)
+      },
+      async happens({ drops, run }) {
+        await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+        drops()
+      },
+      heard: [{ kind: "rows-given-back", messageIds: ["m1"], tokens: ["owned"] }],
+    },
+  ],
+]
+
+test.each(MEANWHILE)(
+  "the next server hears of %s that came after over a minute without a server",
+  async (_, { before, happens, heard }) => {
+    const mod = await startWatched()
+    await mod.starts()
+    await before?.(mod)
+    await mod.minuteWithoutServer()
+    await happens(mod)
+    await loopTurns()
+    const events = await mod.nextServer()
+    const isAwaited = ({ kind }: ModEvent) => heard.some((each) => each.kind === kind)
+    expect(events.filter(isAwaited)).toMatchObject(heard)
+  },
+)
+
+test("the next server hears of a /clear that only the server before it heard", async () => {
+  const { minuteWithoutServer, nextServer, startsAndClears } = await startWatched()
+  await startsAndClears()
+  await minuteWithoutServer()
+  const events = await nextServer()
+  expect(events.filter(({ kind }) => kind === "session-id")).toEqual([
+    { kind: "session-id", sessionId: NEXT_SESSION },
+  ])
+})
+
+test("a session that opens without a server and then writes for minutes tells the next server its start and its whole answer", async () => {
+  const { minuteWithoutServer, nextServer, passes, request, run, server, starts } =
+    await startWatched()
+  await server.close()
+  await starts()
+  await minuteWithoutServer()
+  const answer = "word ".repeat(600)
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    for (const letter of answer) {
+      passes(100)
+      yield { kind: "text", index: 0, text: letter }
+    }
+  })
+  await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+  const events = await nextServer()
+  const kinds = events.map(({ kind }) => kind)
+  expect(kinds.filter((kind) => kind !== "step" && kind !== "model")).toEqual([
+    "session-id",
+    "hello",
+    "turn-start",
+    "turn-complete",
+  ])
+  const steps = events.flatMap((event) => (event.kind === "step" ? [event.parts] : []))
+  expect(steps).toEqual([[{ type: "text", text: answer }]])
+})
+
+test.each([
+  ["prompt_input_exit", false],
+  ["logout", false],
+  ["other", false],
+  ["clear", true],
+  ["resume", true],
+] as const)(
+  "a session that ends (%s) while the mod looks for its server goes on with looks and waits: %p",
+  async (reason, goesOn) => {
+    const { acts, minuteWithoutServer, passes, run, starts, waiting } = await startWatched()
+    await starts()
+    await minuteWithoutServer()
+    const { looks, waits } = acts
+    await run("session.end", { reason })
+    const held = waiting()
+    passes(A_MINUTE_MS)
+    await loopTurns()
+    expect({
+      held: held > 0,
+      looks: acts.looks > looks,
+      waits: acts.waits > waits,
+    }).toEqual({ held: goesOn, looks: goesOn, waits: goesOn })
+  },
+)
+
+test.each([
+  ["one wait is cut off", 1],
+  ["every wait ends at once", 0],
+] as const)("the mod goes on looking for its server where %s", async (_, waits) => {
+  const { acts, breaks, engine, minuteWithoutServer, nextServer, run, starts, waiting } =
+    await startWatched()
+  await starts()
+  await minuteWithoutServer()
+  const { sleep } = engine.clock
+  const { fetch } = engine.http
+  engine.http.fetch = async () => {
+    acts.looks += 1
+    await new Promise((resolve) => setImmediate(resolve))
+    throw new Error("no server is there")
+  }
+  if (waits === 0) engine.clock.sleep = rejects
+  breaks(0)
+  for (let round = 0; round < 3; round += 1) await loopTurns()
+  const { looks } = acts
+  await loopTurns()
+  expect({ looks: acts.looks - looks, waits: waiting() }).toEqual({ looks: 0, waits })
+  engine.clock.sleep = sleep
+  engine.http.fetch = fetch
+  await run("turn.start", { text: "go", turnId: "turn" })
+  const events = await nextServer()
+  expect(events.filter(({ kind }) => kind === "turn-start")).toHaveLength(1)
+})
+
+test.each([
+  ["11 seconds", "before", 11_000],
+  ["11 seconds", "during", 11_000],
+  ["46 seconds", "before", 46_000],
+  ["46 seconds", "during", 46_000],
+] as const)(
+  "a server that comes back after %s, with a /clear %s that time, gets the mod of the new session, and a message shows once",
+  async (_, when, ms) => {
+    const mod = await startWatched()
+    const { passes, run, server, startServer, submits, switches, timeWithoutServer } = mod
+    await (when === "before" ? mod.startsAndClears() : mod.starts())
+    await server.close()
+    await timeWithoutServer(ms / 2)
+    if (when === "during") await switches("clear")
+    await timeWithoutServer(ms / 2)
+    const next = await startServer()
+    expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+    await run("turn.start", { text: "go", turnId: "turn" })
+    expect(await next.request("session.message", PERSON)).toEqual({ as: "prompt", waits: true })
+    expect(submits.map(({ text }) => text)).toEqual([WORDS])
+  },
+)
+
+test("a mod that loses one post after a /clear goes on with the server that it had", async () => {
+  const { engine, events, passes, run, startsAndClears } = await startWatched()
+  await startsAndClears()
+  const isLost = losesOnePost(engine)
+  await run("turn.start", { text: "go", turnId: "lost" })
+  await until("the lost post", isLost)
+  await run("turn.start", { text: "go", turnId: "heard" })
+  const isHeard = () => events.some((e) => e.kind === "turn-start" && e.turnId === "heard")
+  expect(await comesWithinAMinute(passes, isHeard)).toBe(true)
+})
+
+test.each([
+  ["names that session", true],
+  ["names no session", false],
+] as const)(
+  "a mod that left its first session leaves a server of another terminal there, which %s, to the mod of that terminal",
+  async (_, isNamed) => {
+    const { anotherServer, engine, passes, serverCloses, startsAndClears } = await startWatched()
+    await startsAndClears()
+    await serverCloses()
+    const another = await anotherServer(STARTED_SESSION, isNamed)
+    const isTaken = await comesWithinAMinute(passes, another.connected)
+    const status = await postOfAnotherMod(engine, another)
+    expect({ isTaken, status }).toEqual({ isTaken: false, status: 200 })
+  },
+)
+
+const POSTS: readonly (readonly [string, (mod: WatchedMod) => Promise<unknown>])[] = [
+  ["a line that waits to enter", ({ enters }) => enters({ text: WORDS, uuid: "line" })],
+  ["the answer to a message", async ({ drops }) => drops()],
+]
+
+test.each(POSTS)(
+  "a mod that looks for its server tells a server of another terminal nothing of %s",
+  async (_, happens) => {
+    const mod = await startWatched()
+    const { anotherServer, engine, passes, server, startsAndClears, submits } = mod
+    await startsAndClears()
+    void server.request("session.message", PERSON).catch(() => undefined)
+    await until("the message's prompt", () => submits.length > 0)
+    await mod.serverCloses()
+    const another = await anotherServer(STARTED_SESSION)
+    void happens(mod).catch(() => undefined)
+    const isTaken = await comesWithinAMinute(passes, another.connected)
+    const status = await postOfAnotherMod(engine, another)
+    expect({ isTaken, status }).toEqual({ isTaken: false, status: 200 })
+  },
+)
+
+test("a mod takes a server at the socket of its present session that names no session", async () => {
+  const { anotherServer, minuteWithoutServer, passes, starts, switches } = await startWatched()
+  await starts()
+  await minuteWithoutServer()
+  await switches("clear")
+  const unnamed = await anotherServer(NEXT_SESSION, false)
+  expect(await comesWithinAMinute(passes, unnamed.connected)).toBe(true)
+})
+
+test("a mod finds each server that was started again after another /clear", async () => {
+  const { passes, server, starts, startServer, switches } = await startWatched()
+  await starts()
+  let last = server
+  const found: boolean[] = []
+  for (const session of ["the-second", "the-third"]) {
+    await switches("clear", session)
+    await until("the /clear at the server", () => last.sessionId() === session)
+    await last.close()
+    last = await startServer()
+    const isFound = await comesWithinAMinute(passes, last.connected)
+    found.push(isFound)
+    if (!isFound) break
+  }
+  expect(found).toEqual([true, true])
+})
+
+test("a mod finds the server that was started before the /clear in which it is now", async () => {
+  const { minuteWithoutServer, passes, starts, startServer, switches } = await startWatched()
+  await starts()
+  await minuteWithoutServer()
+  await switches("clear", "between")
+  const next = await startServer()
+  await switches("clear")
+  expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+})
+
+const ELSEWHERE = "the-session-of-another-terminal"
+
+test("a mod that resumed a session of another terminal and left it again finds its own server, though the other one answers first", async () => {
+  const mod = await startWatched()
+  const { anotherServer, minuteWithoutServer, passes, starts, startServer, switches } = mod
+  await starts()
+  await minuteWithoutServer()
+  const another = await anotherServer(ELSEWHERE)
+  await switches("resume", ELSEWHERE)
+  await switches("clear")
+  const own = await startServer()
+  const isFound = await comesWithinAMinute(passes, own.connected)
+  expect({ isFound, other: another.sessionId() }).toEqual({ isFound: true, other: undefined })
+})
+
+const ABSENCES = [
+  ["a second", A_SECOND_MS],
+  ["a minute", A_MINUTE_MS],
+] as const
+
+test.each(ABSENCES)(
+  "a mod whose session changes while a server of another terminal answers it, after %s without a server, goes on to its own server",
+  async (_, ms) => {
+    const mod = await startWatched()
+    const { anotherServer, engine, passes, server, starts, startServer, switches } = mod
+    await starts()
+    await server.close()
+    await mod.timeWithoutServer(ms)
+    const another = await anotherServer(ELSEWHERE)
+    const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, another.socketPath)
+    await switches("resume", ELSEWHERE)
+    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await switches("clear")
+    goesOn()
+    const own = await startServer()
+    const isFound = await comesWithinAMinute(passes, own.connected)
+    expect({ isFound, told: another.sessionId() }).toEqual({ isFound: true, told: STARTED_SESSION })
+  },
+)
+
+test("a mod whose session changes between two sockets of one look posts nothing to the server that it saw for the session before", async () => {
+  const mod = await startWatched()
+  const { anotherServer, directory, engine, passes, server, startServer, switches, waiting } = mod
+  await mod.startsAndClears()
+  await server.close()
+  await mod.timeWithoutServer(A_SECOND_MS)
+  const another = await anotherServer(STARTED_SESSION, false)
+  const second = sessionModSocket(NEXT_SESSION, { XDG_RUNTIME_DIR: directory })
+  const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_HEALTH, second)
+  await switches("resume", STARTED_SESSION)
+  expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+  await switches("clear", "the-third")
+  goesOn()
+  await until("the end of the look", () => waiting() > 0)
+  const own = await startServer()
+  const isFound = await comesWithinAMinute(passes, own.connected)
+  const status = await postOfAnotherMod(engine, another)
+  expect({ isFound, status }).toEqual({ isFound: true, status: 200 })
+})
+
+test.each(ABSENCES)(
+  "a mod whose session changes while its own server answers it, after %s without a server, takes that server at the next look",
+  async (_, ms) => {
+    const mod = await startWatched()
+    const { acts, engine, passes, server, starts, startServer, switches } = mod
+    await starts()
+    await server.close()
+    await mod.timeWithoutServer(ms)
+    const own = await startServer()
+    const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, own.socketPath)
+    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await switches("clear")
+    const { looks } = acts
+    goesOn()
+    const isTaken = await comesWithinAMinute(passes, () => own.sessionId() === NEXT_SESSION)
+    expect({ isTaken, looks: acts.looks - looks }).toEqual({ isTaken: true, looks: 1 })
+  },
+)
+
+test.each([
+  ["opened", STARTED_SESSION, false],
+  ["resumed", ELSEWHERE, true],
+] as const)(
+  "a mod that another terminal's server refuses in the session that it %s asks there once, and finds its own server after a /clear",
+  async (_, session, looksElsewhere) => {
+    const mod = await startWatched()
+    const { acts, anotherServer, engine, minuteWithoutServer, passes } = mod
+    const { starts, startServer, switches, waiting } = mod
+    await starts()
+    await minuteWithoutServer()
+    const another = await anotherServer(session)
+    expect(await postOfAnotherMod(engine, another)).toBe(200)
+    if (session !== STARTED_SESSION) await switches("resume", session)
+    expect(await comesWithinAMinute(passes, () => acts.refusals > 0)).toBe(true)
+    await loopTurns()
+    expect(waiting() > 0).toBe(looksElsewhere)
+    await switches("clear")
+    const own = await startServer()
+    const isFound = await comesWithinAMinute(passes, own.connected)
+    expect({ isFound, refusals: acts.refusals }).toEqual({ isFound: true, refusals: 1 })
+  },
+)
+
+test("a headless session whose server has another mod looks once and waits for nothing", async () => {
+  const { acts, directory, engine, run, server } = await startWatched()
+  expect(await postOfAnotherMod(engine, server)).toBe(200)
+  await run("session.start", { cwd: directory, isInteractive: false })
+  await until("the refusal", () => acts.refusals > 0)
+  await loopTurns()
+  expect(acts).toEqual({ looks: 1, refusals: 1, waits: 0 })
+})
+
+test("a server that does not answer one post hears of its session once", async () => {
+  const { directory, engine, events, run } = await startMod()
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+  const isLost = losesOnePost(engine)
+  await run("turn.start", { text: "go", turnId: "lost" })
+  await until("the lost post", isLost)
+  await run("turn.start", { text: "go", turnId: "heard" })
+  await until("the turn after it", () =>
+    events.some((event) => event.kind === "turn-start" && event.turnId === "heard"),
+  )
+  expect(events.filter(({ kind }) => kind === "session-id")).toHaveLength(1)
+})
+
+interface SendOptions {
+  readonly hasRecord?: boolean
+  readonly text?: string
+  readonly before?: (run: Awaited<ReturnType<typeof startMod>>["run"]) => Promise<void>
+}
+
+const startSend = async (
+  rig: Parameters<typeof startMod>[0],
+  { hasRecord = true, text = WORDS, before = async () => undefined }: SendOptions = {},
+) => {
+  const mod = await startMod(rig)
+  const { directory, run, server } = mod
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await before(run)
+  const token = "guarded"
+  const marker = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`
+  const { attributionToken, eventId, message } = PERSON
+  const prepared = await server.request("composer.prepare", {
+    token,
+    deadline: Date.now() + A_MINUTE_MS,
+    recovery: {
+      ...message,
+      text,
+      kind: "prompt",
+      marker,
+      ...(hasRecord ? { attributionToken, eventId } : {}),
+    },
+  })
+  expect(prepared).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  const end = server.request("composer.finish", { token, sent: true }).then(
+    ({ kind }): string => kind,
+    () => "not known",
+  )
+  await run("prompt.submit", { text: marker, origin: COMPOSER })
+  return { ...mod, end }
+}
+
+test.each([
+  ["in time", "prompt"],
+  ["beside another plugin's words", "prompt"],
+  ["while the deadline passes", "prompt"],
+  ["with a save that fails", "refused"],
+  ["with a save that outlasts the deadline", "refused"],
+  ["after the deadline", "refused"],
+  ["after the deadline without a record", "refused"],
+  ["after the deadline in a running turn", "refused"],
+] as const)(
+  "a guarded Send whose line enters %s answers %p, and its line holds the words only where the Send was taken",
+  async (when, expected) => {
+    const { clock, passes } = heldClock()
+    const held = Promise.withResolvers<void>()
+    let isHeld = false
+    const holds = async () => {
+      isHeld = true
+      await held.promise
+    }
+    const attribute = async () => {
+      if (when === "with a save that outlasts the deadline") await holds()
+      return { saved: when !== "with a save that fails" }
+    }
+    const hasRecord = when !== "after the deadline without a record"
+    const { end, enters, run } = await startSend({ clock, attribute }, { hasRecord })
+    const minutePasses = async () => {
+      passes(A_MINUTE_MS)
+      await loopTurns()
+    }
+    if (when.startsWith("after the deadline")) await minutePasses()
+    const isInTurn = when === "after the deadline in a running turn"
+    if (isInTurn) await run("turn.start", { text: "mine", turnId: "of the person" })
+    const entered = enters({
+      door: isInTurn ? "delivery" : "prompt",
+      origin: COMPOSER,
+      text: when === "beside another plugin's words" ? `${WORDS}\n\nToday is Monday.` : WORDS,
+      uuid: "line",
+      ...(when === "while the deadline passes" ? { stores: holds } : {}),
+    })
+    if (when === "with a save that outlasts the deadline" || when === "while the deadline passes") {
+      await until("the line's way into the conversation", () => isHeld)
+      await minutePasses()
+      held.resolve()
+    }
+    const line = await entered
+    await minutePasses()
+    expect({ end: await end, hasWords: line.includes(WORDS) }).toEqual({
+      end: expected,
+      hasWords: expected === "prompt",
+    })
+  },
+)
+
+const TYPED_LINES = [
+  ["look at this", "look at this", "prompt"],
+  ["look at this", "look at this\n\nToday is Monday.", "prompt"],
+  ["ok", "ok", "not known"],
+  ["[Pasted text #1 +2 lines]", "The log\nlooks fine.", "not known"],
+] as const
+
+const TYPED_BESIDE_A_SEND = TYPED_LINES.flatMap(([typed, line, inTime]) =>
+  (["before", "after"] as const).flatMap((order) => [
+    [typed, order, "in time", line, inTime] as const,
+    [typed, order, "too late", line, "refused"] as const,
+  ]),
+)
+
+test.each(TYPED_BESIDE_A_SEND)(
+  'a prompt %j that was typed %s a guarded Send of "ok", which enters %s, keeps the words of its line %j and is not that Send, which answers %p',
+  async (typed, order, when, line, expected) => {
+    const { clock, passes } = heldClock()
+    const prompt = { text: typed, origin: COMPOSER }
+    const { end, enters, events, run } = await startSend(
+      { clock, attribute: async () => ({ saved: true }) },
+      {
+        text: "ok",
+        before: async (runs) => {
+          if (order === "after") return
+          await runs("turn.start", { text: "go", turnId: "turn" })
+          await runs("prompt.submit", { ...prompt, turnId: "turn" })
+          await runs("turn.complete", {
+            answer: "",
+            durationMs: 1,
+            isAborted: false,
+            reason: "answer",
+            turnId: "turn",
+          })
+        },
+      },
+    )
+    if (when === "too late") {
+      passes(A_MINUTE_MS)
+      expect(await end).toBe("refused")
+    }
+    if (order === "after") await run("prompt.submit", prompt)
+    const typedLine = await enters({ origin: COMPOSER, text: line, uuid: "typed" })
+    const sentLine = await enters({ origin: COMPOSER, text: "ok", uuid: "sent" })
+    const reported = () => events.flatMap((event) => (event.kind === "append" ? [event] : []))
+    await until("the report of both lines", () => reported().length === 2)
+    const messages = reported().filter(({ dispatchMessageId }) => dispatchMessageId !== undefined)
+    expect({
+      end: await end,
+      typedLine,
+      isSentLineWhole: sentLine === "ok",
+      messages: messages.map(({ uuid }) => uuid),
+    }).toEqual({
+      end: expected,
+      typedLine: line,
+      isSentLineWhole: expected !== "refused",
+      messages: expected === "prompt" ? ["sent"] : [],
+    })
+  },
+)
+
+const LINES: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+  ["above", ["row-1", "answer"], ["row-1"]],
+  ["below", ["answer", "row-1"], []],
+]
+
+test.each(LINES)(
+  "a card whose line Claude Code names %s the answer of its turn, in the order %p, has read %p at that turn's end",
+  async (_, named, read) => {
+    const { directory, events, request, run, server } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) =>
+        named.slice(named.indexOf(after) + 1).map((uuid) => ({ uuid })),
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await run("session.append", {
+      door: "response",
+      uuid: "answer",
+      origin: { kind: "model" },
+      message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+    })
+    await run("turn.complete", {
+      answer: "ready",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const ended = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+    expect(ended).toEqual([...read])
+  },
+)
+
+const COMPACTED = { deny: "the row is behind the last compaction" }
+
+const PLACES: readonly (readonly [string, readonly string[], number])[] = [
+  ["above that turn's last answer", ["row-1", "answer"], 0],
+  ["below that turn's last answer", ["answer", "row-1"], 1],
+  ["nowhere, since a compaction left it behind", ["answer"], 0],
+]
+
+test.each(PLACES)(
+  "a card that a later step counted, and whose row stands %s, in %p, starts %p more turns",
+  async (_, rows, turns) => {
+    const { directory, events, request, run, server, submits } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) =>
+        rows.includes(after)
+          ? rows.slice(rows.indexOf(after) + 1).map((uuid) => ({ uuid }))
+          : COMPACTED,
+    })
+    const answers = async (uuid: string) =>
+      await run("session.append", {
+        door: "response",
+        uuid,
+        origin: { kind: "model" },
+        message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "so" }] },
+      })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await request("turn")
+    await answers("first answer")
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await answers("answer")
+    await run("turn.complete", {
+      answer: "so",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual(["row-1"])
+    expect(submits).toHaveLength(turns)
+  },
+)
+
+test("two cards that wait at a turn's end are in its one quote, though the second one's copy stands below the first one's", async () => {
+  const rows: string[] = []
+  const waiting: string[] = []
+  const cards = ["the first card", "the second card"]
+  const { directory, events, request, run, server, submits } = await startMod({
+    append: async ({ message }) => {
+      const uuid = `row-${waiting.length + 1}`
+      waiting.push(uuid)
+      return { uuid, message: { ...message, isMeta: true, role: "user" } }
+    },
+    messages: async ({ after }) =>
+      (rows.includes(after) ? rows.slice(rows.indexOf(after) + 1) : []).map((uuid) => ({ uuid })),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  for (const text of cards) {
+    await server.request("session.message", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+    })
+  }
+  await request("turn")
+  await run("session.append", {
+    door: "response",
+    uuid: "answer",
+    origin: { kind: "model" },
+    message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+  })
+  rows.push("answer", ...waiting)
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+  expect(submits.map(({ text }) => cards.filter((card) => text.includes(card)))).toEqual([cards])
+})
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
-  let session = SESSION_ID
+  let session = STARTED_SESSION
   let reads = 0
   let arrives: { readonly id: string; readonly atRead: number } | undefined
-  const { directory, run, server, submits } = await startMod({
+  const { directory, events, run, server, submits } = await startMod({
     sessionId: () => {
       reads += 1
       if (arrives !== undefined && reads >= arrives.atRead) session = arrives.id
@@ -239,12 +1398,13 @@ test("a message is handed back only while its session is the one that Claude Cod
       until("a prompt", () => submits.length > 0).then(() => "written"),
     ])
   await run("session.start", { cwd: directory, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
 
   await leaveFor("another")
-  expect(await send(SESSION_ID)).toBe("answered")
+  expect(await send(STARTED_SESSION)).toBe("answered")
   await leaveFor("a third")
-  expect(await send(SESSION_ID)).toBe("answered")
+  expect(await send(STARTED_SESSION)).toBe("answered")
   expect(submits).toEqual([])
-  await leaveFor(SESSION_ID)
-  expect(await send(SESSION_ID)).toBe("written")
+  await leaveFor(STARTED_SESSION)
+  expect(await send(STARTED_SESSION)).toBe("written")
 })

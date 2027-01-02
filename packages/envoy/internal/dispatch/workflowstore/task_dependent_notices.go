@@ -56,6 +56,7 @@ type TaskNoticeBasis struct {
 	attested map[taskNoticeRevision]bool
 	failing  map[string]bool
 	ci       map[taskNoticeCIFailure]bool
+	defects  map[TaskDefect]bool
 }
 
 func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
@@ -64,6 +65,10 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		attested: make(map[taskNoticeRevision]bool),
 		failing:  make(map[string]bool),
 		ci:       make(map[taskNoticeCIFailure]bool, len(w.CIFailures)),
+		defects:  make(map[TaskDefect]bool, len(w.Defects)),
+	}
+	for _, defect := range w.Defects {
+		basis.defects[defect] = true
 	}
 	for _, a := range w.Attempts {
 		basis.attempts[a.ID] = taskNoticeAttempt{
@@ -82,6 +87,17 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
 	}
 	return basis
+}
+
+// NewDefects returns the defects recorded after before was read, in the workflow's order.
+func (w *TaskWorkflow) NewDefects(before TaskNoticeBasis) []TaskDefect {
+	var added []TaskDefect
+	for _, defect := range w.Defects {
+		if !before.defects[defect] {
+			added = append(added, defect)
+		}
+	}
+	return added
 }
 
 func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentNotice {

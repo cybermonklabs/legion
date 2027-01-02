@@ -191,8 +191,9 @@ func requireServingJudgeWarnings(t *testing.T, broker *brokerProcess, timedOut b
 		t.Fatalf("the ended serving judge check warned %d times; want only its issue read's failure", len(warnings))
 	case timedOut:
 		text, _ := warnings[0]["error"].(string)
-		if !strings.HasPrefix(text, "the issue or spec read failed: ") || !strings.Contains(text, "Client.Timeout") {
-			t.Fatalf("the serving judge's issue warning carries no Client.Timeout diagnostic of its HTTP client: %q", text)
+		ranOut := strings.Contains(text, "Client.Timeout") || strings.HasSuffix(text, "context deadline exceeded")
+		if !strings.HasPrefix(text, "the issue or spec read failed: ") || !ranOut {
+			t.Fatalf("the serving judge's issue warning does not say that its HTTP client's time ran out: %q; want Client.Timeout, or the context's deadline, which net/http sets to the same moment", text)
 		}
 	}
 }

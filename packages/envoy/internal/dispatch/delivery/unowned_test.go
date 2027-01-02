@@ -81,11 +81,6 @@ func TestListUnownedP0(t *testing.T) {
 	if want := want[:2]; !slices.Equal(acme, want) {
 		t.Fatalf("ListUnownedP0 of ACME = %+v, want %+v (its open P0 issues neither claimed nor routed, by number)", acme, want)
 	}
-	for project, want := range map[string]int{"ACME": 2, "ACMEB": 1} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
-			t.Errorf("CountUnownedP0 of %s = %d, %v; want %d, the length of its list", project, count, err, want)
-		}
-	}
 
 	seedUnownedIssueProject(t, ctx, pool, "ACME", []unownedSeed{
 		{key: "ACME-110", number: 110, title: "under another project's P0", status: "todo", parent: "ACMEB-1"},
@@ -148,11 +143,6 @@ func TestListUnownedP0(t *testing.T) {
 	if want := wantKeys[:7]; !slices.Equal(got, want) {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues = %v, want %v (by number)", got, want)
 	}
-	for project, want := range map[string]int{"ACME": 7, "ACMEB": 1, "ACMEC": 2} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
-			t.Errorf("CountUnownedP0 of %s with the inheriting issues = %d, %v; want %d", project, count, err, want)
-		}
-	}
 	open, err := OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
@@ -183,7 +173,6 @@ func TestTheUnownedP0ReadsReadTheirPartialIndex(t *testing.T) {
 	}{
 		{"every project's", unownedP0Query, nil},
 		{"one project's", projectUnownedP0Query, []any{"PINDEX"}},
-		{"one project's count", projectUnownedP0CountQuery, []any{"PINDEX"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, read.statement, read.arguments...)

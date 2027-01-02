@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes again the go test -json reports of this directory that come from the packages in cases/,
-# each a real run of Go 1.27.3, the Go that packages/envoy/go.mod names, in a scratch module
+# each a real run of Go 1.27.5, the Go that packages/envoy/go.mod names, in a scratch module
 # example.com/acme/gotest:
 #   - <name>.jsonl, for each package cases/<name>: `go test -json -trimpath` of the package. The
 #     packages whose names start with kill run under -timeout 1s, count2 runs under -count=2, and
@@ -19,7 +19,7 @@
 # gotest_test.go that read it. -trimpath keeps each path of a stack relative to its module, and the
 # script refuses a report that names one of its scratch directories.
 set -euo pipefail
-version=go1.27.3
+version=go1.27.5
 t2j=(exitkill killfirst killprinted killprintedfail killsame killsibling killsiblingpass killstack ownlines subprint)
 piped=(killprinted)
 here=$(cd "$(dirname "$0")" && pwd)

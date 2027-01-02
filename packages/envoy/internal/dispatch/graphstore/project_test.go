@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -51,7 +52,7 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			AttributeVisibility + "=" + VisibilityProject, AttributeState + "=" + StateLive, AttributeProject + "=CORE",
 		}},
 		"a node between parties": {node: func(suffix string) Node {
-			return MessageNode("m-9"+suffix, "", []string{PartySession("s-9"), PartyPerson("Bob")}, who, at)
+			return MessageNode("m-9"+suffix, "", []string{PartySession("s-9"), party(KindPerson, "bob")}, who, at)
 		}, want: []string{
 			AttributeVisibility + "=" + VisibilityProject, AttributeState + "=" + StateLive, AttributeParties + "=person:bob session:s-9",
 		}},
@@ -157,7 +158,7 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 
 	t.Run("a node no project owns states its parties, sorted", func(t *testing.T) {
 		node := MessageNode("22222222-2222-4222-8222-222222222222", "",
-			[]string{PartySession("s-1"), PartyPerson("Alice"), PartySession("s-1")}, who, at)
+			[]string{PartySession("s-1"), party(KindPerson, "alice"), PartySession("s-1")}, who, at)
 		writeNode(t, ctx, database, node)
 		writeNode(t, ctx, database, node)
 		want := []string{"person:alice", "session:s-1"}
@@ -297,7 +298,7 @@ func requireStatedOnce(t *testing.T, ctx context.Context, database *store.Store,
 	if len(history) != 1 || history[0].ToID != value || history[0].ToKind != KindValue {
 		t.Errorf("node %s/%s states %s %d time(s) (%+v), want once, as %q", kind, id, attribute, len(history), history, value)
 	}
-	current, held, err := CurrentValue(ctx, database.Pool, kind, id, attribute)
+	current, held, err := graphstoretest.CurrentValue(ctx, database.Pool, kind, id, attribute)
 	if err != nil || !held || current != value {
 		t.Errorf("the log's %s of %s/%s is %q (held %t, %v), want %q", attribute, kind, id, current, held, err, value)
 	}

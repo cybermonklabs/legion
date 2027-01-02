@@ -1,0 +1,9 @@
+# nats-mailrules-handover-forgets-base-write: a handover names its physical write rather than the list it repeats.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAListWriteKeepsItsFirstWriteAcrossServiceCopies
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -58,2 +58,2 @@
+-		entry.OfWrite = listWriteName(f.Finished)
++		entry.OfWrite = f.WriteID
+ 		entry.OfList = listName(f.Finished)

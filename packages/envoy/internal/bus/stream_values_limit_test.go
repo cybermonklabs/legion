@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -68,18 +69,73 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {
+		subject string
 		answers answers
 		want    bus.StreamValue
 		err     error
 	}{
-		"a value that has come since":  {answers{missing, listed, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
-		"a value that goes on missing": {answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
+		"a value that has come since":  {"s.a", answers{missing, listed, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
+		"a value that goes on missing": {"s.a", answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
+		"one under a wildcard":         {"s.>", answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", "s.a", "test")
+			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", row.subject, "test")
 			require.ErrorIs(t, err, row.err)
 			require.Equal(t, row.want, got)
 			require.Empty(t, row.answers)
+		})
+	}
+}
+
+func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
+	const (
+		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
+		index   = `{"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
+	)
+	last := func(subject string) func(bus.JetStreamAPI) (any, error) {
+		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject, "test") }
+	}
+	next := func(filter string, seq uint64) func(bus.JetStreamAPI) (any, error) {
+		return func(api bus.JetStreamAPI) (any, error) { return bus.NextValue(t.Context(), api, "S", filter, seq) }
+	}
+	list := func(api bus.JetStreamAPI) (any, error) { return bus.ListSubjects(t.Context(), api, "S", "s.>") }
+	count := func(api bus.JetStreamAPI) (any, error) { return bus.CountOnSubject(t.Context(), api, "S", "s.a") }
+	stored := bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}
+	for name, row := range map[string]struct {
+		read    func(bus.JetStreamAPI) (any, error)
+		answers answers
+		want    any
+	}{
+		"the last value":                               {last("s.a"), answers{value}, stored},
+		"the last value under a wildcard":              {last("s.*"), answers{value}, stored},
+		"the last value, of another subject":           {last("s.a"), answers{other}, nil},
+		"the last value under a wildcard, of another":  {last("s.>"), answers{other}, nil},
+		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other}, nil},
+		"the last value, with the index of another":    {last("s.a"), answers{missing, index}, nil},
+		"the next value":                               {next("s.>", 7), answers{value}, stored},
+		"the next value, of another subject":           {next("s.>", 7), answers{other}, nil},
+		"the next value, from before the asked number": {next("s.>", 8), answers{value}, nil},
+		"the subjects":                                 {list, answers{listed}, []string{"s.a"}},
+		"the subjects, of another filter":              {list, answers{index}, nil},
+		"the count":                                    {count, answers{listed}, uint64(1)},
+		"the count, of another subject":                {count, answers{index}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := row.read(bus.JetStreamAPI{Requests: &row.answers})
+			require.Empty(t, row.answers)
+			if row.want != nil {
+				require.NoError(t, err)
+				require.Equal(t, row.want, got)
+				return
+			}
+			require.Error(t, err)
+			require.NotErrorIs(t, err, bus.ErrUnreadableSubject)
+			require.NotErrorIs(t, err, bus.ErrNoMessage)
+			require.NotErrorIs(t, err, jetstream.ErrMsgNotFound)
+			require.NotContains(t, err.Error(), "\n")
 		})
 	}
 }

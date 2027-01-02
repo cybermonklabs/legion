@@ -58,6 +58,8 @@ func (b *lossyBucket) Get(key string) ([]byte, uint64, error) {
 	return b.memBucket.Get(key)
 }
 
+func (b *lossyBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *lossyBucket) Update(key string, value []byte, last uint64) (uint64, error) {
 	_ = loadWait(context.Background(), b.slow)
 	if b.left > 0 {

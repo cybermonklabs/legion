@@ -432,7 +432,7 @@ async function startDispatchController(
       environment: async (base) => {
         stack = await startCaseDispatch(fixture, directories, base);
         cleanup.push(() => running().stop());
-        await live.asPerson("POST", "/api/v1/projects", {
+        await live.asPerson("POST", "/api/v2/projects", {
           key: DISPATCH_PROJECT,
           name: "Legion controller messaging",
         });

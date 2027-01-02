@@ -50,7 +50,8 @@ const server = Bun.serve({
         status: 201,
       });
     }
-    if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
+    if (pathname === "/api/v2/projects/DSP/architecture-sources")
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
 });

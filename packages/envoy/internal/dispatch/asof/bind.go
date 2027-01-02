@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -18,7 +19,7 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("asof: a read at a cut does not run %q: %s", e.Statement, e.Reason)
 }
 
-// Bind puts the shadows at cut (Shadows) of the tables that sql names in front of sql, so that
+// Bind puts the shadows at cut of the tables that sql names in front of sql, so that
 // each of those tables reads as it stood at the cut.
 //
 //   - A table is named by a word of sql in any case, or by a quoted identifier in the table's own
@@ -26,7 +27,8 @@ func (e *RefusedError) Error() string {
 //     the table too: the statement then does not read that shadow, which costs only its parse. A
 //     table that sql reads only inside a function or a view is not named, and reads as it is now.
 //   - The shadows keep the order of the shadows list, whatever order sql names them in.
-//   - A statement that names no shadowed table gets no WITH list: Bind returns it unchanged.
+//   - A statement that names no shadowed table gets no WITH list: Bind returns it with the cut in
+//     place of each store.CutArgument, and otherwise unchanged.
 //   - Leading whitespace and comments stay where they are, in front of the WITH list.
 //   - A statement with its own leading WITH or WITH RECURSIVE list gets the shadows as the first
 //     members of that list, and RECURSIVE stays. Its own members can then read the shadows.
@@ -62,6 +64,7 @@ func (e *RefusedError) Error() string {
 // that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
 // rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
 func Bind(sql string, cut Cut) (string, error) {
+	sql = strings.ReplaceAll(sql, store.CutArgument, cut.Literal())
 	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
 	first := r.next()
 	head := r.head(first)
@@ -77,7 +80,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if r.tokens.UnicodeIdentifier() {
 		return "", refuse(sql, first, `it holds a U&"..." identifier, whose escapes can spell the name of any table`)
 	}
-	if !head.with && head.main.Kind == pgmigrate.TokenWord && passes(sql[head.main.Start:head.main.End]) {
+	if !head.with && head.main.IsWord(sql, "set", "show", "savepoint", "release", "rollback") {
 		if reason := pgmigrate.LeavesReadOnly(sql[head.main.Start:]); reason != "" {
 			return "", refuse(sql, first, reason)
 		}
@@ -97,15 +100,6 @@ func Bind(sql string, cut Cut) (string, error) {
 		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
 	}
 	return sql[:first.Start] + "with " + list + "\n" + sql[first.Start:], nil
-}
-
-func passes(word string) bool {
-	for _, keyword := range [...]string{"set", "show", "savepoint", "release", "rollback"} {
-		if strings.EqualFold(word, keyword) {
-			return true
-		}
-	}
-	return false
 }
 
 func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
@@ -129,14 +123,7 @@ type statementHead struct {
 }
 
 func (h statementHead) reads(sql string) bool {
-	switch h.main.Kind {
-	case pgmigrate.TokenOpen:
-		return true
-	case pgmigrate.TokenWord:
-		word := sql[h.main.Start:h.main.End]
-		return strings.EqualFold(word, "select") || strings.EqualFold(word, "values") || strings.EqualFold(word, "table")
-	}
-	return false
+	return h.main.Kind == pgmigrate.TokenOpen || h.main.IsWord(sql, "select", "values", "table")
 }
 
 func (h statementHead) notARead(sql string) string {
@@ -172,12 +159,12 @@ func (r *reader) next() pgmigrate.Token {
 }
 
 func (r *reader) head(first pgmigrate.Token) statementHead {
-	if !r.isWord(first, "with") {
+	if !first.IsWord(r.sql, "with") {
 		return statementHead{main: first}
 	}
 	head := statementHead{with: true, headerEnd: first.End}
 	t := r.next()
-	if r.isWord(t, "recursive") {
+	if t.IsWord(r.sql, "recursive") {
 		head.headerEnd = t.End
 		t = r.next()
 	}
@@ -191,15 +178,15 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 			r.skipTo(t.Depth)
 			t = r.next()
 		}
-		if !r.isWord(t, "as") {
+		if !t.IsWord(r.sql, "as") {
 			head.main = t
 			return head
 		}
 		t = r.next()
-		if r.isWord(t, "not") {
+		if t.IsWord(r.sql, "not") {
 			t = r.next()
 		}
-		if r.isWord(t, "materialized") {
+		if t.IsWord(r.sql, "materialized") {
 			t = r.next()
 		}
 		if t.Kind != pgmigrate.TokenOpen {
@@ -210,19 +197,14 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 		if head.write == "" {
 			head.write = member.write
 		}
-		if member.main.Kind == pgmigrate.TokenWord && head.write == "" {
-			word := r.sql[member.main.Start:member.main.End]
-			for _, keyword := range [...]string{"insert", "update", "delete", "merge"} {
-				if strings.EqualFold(word, keyword) {
-					head.write = keyword
-				}
-			}
+		if head.write == "" && member.main.IsWord(r.sql, "insert", "update", "delete", "merge") {
+			head.write = strings.ToLower(r.sql[member.main.Start:member.main.End])
 		}
 		if member.main.Kind != pgmigrate.TokenClose || member.main.Depth != t.Depth {
 			r.skipTo(t.Depth)
 		}
 		t = r.next()
-		if r.isWord(t, "search") {
+		if t.IsWord(r.sql, "search") {
 			r.next()
 			r.next()
 			r.next()
@@ -230,12 +212,12 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 			r.next()
 			t = r.next()
 		}
-		if r.isWord(t, "cycle") {
+		if t.IsWord(r.sql, "cycle") {
 			r.columns()
 			r.next()
 			t = r.next()
-			if r.isWord(t, "to") {
-				for t.Kind != pgmigrate.TokenEnd && !r.isWord(t, "using") {
+			if t.IsWord(r.sql, "to") {
+				for t.Kind != pgmigrate.TokenEnd && !t.IsWord(r.sql, "using") {
 					t = r.next()
 				}
 			}
@@ -281,10 +263,6 @@ func (r *reader) single() string {
 		return ""
 	}
 	return ""
-}
-
-func (r *reader) isWord(t pgmigrate.Token, keyword string) bool {
-	return t.Kind == pgmigrate.TokenWord && strings.EqualFold(r.sql[t.Start:t.End], keyword)
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }

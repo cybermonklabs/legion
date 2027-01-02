@@ -90,17 +90,14 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 			default:
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
-			"open": true, "status": "todo", "labeled": true,
-			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
-		}); err != nil {
-			t.Errorf("write workflow snapshot for %s: %v", issue, err)
-		}
+		writeBoardAdmissionSnapshot(t, r, w, issue)
 		return true
 	})
-	r.boot()
+	r.boot(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
+		}
+	})
 	if taskAdmissionSlot(t.Context(), t, r, issue) {
 		t.Fatalf("%s already held a slot before becoming eligible", issue)
 	}
@@ -142,19 +139,7 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 		default:
 			return false
 		}
-		r.board.mu.Lock()
-		status, revision := r.board.issues[key].status, max(2, r.board.lastSeq(key))
-		r.board.mu.Unlock()
-		if status == "" {
-			status = "todo"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
-			Issue: key, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
-			Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
-		}); err != nil {
-			t.Errorf("write workflow snapshot for %s: %v", key, err)
-		}
+		writeBoardAdmissionSnapshot(t, r, w, key)
 		return true
 	})
 	r.boot()
@@ -232,6 +217,23 @@ func taskAdmissionSlot(ctx context.Context, t *testing.T, r *busRig, issue strin
 	return slotted
 }
 
+func writeBoardAdmissionSnapshot(t *testing.T, r *busRig, w http.ResponseWriter, key string) {
+	t.Helper()
+	r.board.mu.Lock()
+	status, revision := r.board.issues[key].status, max(2, r.board.lastSeq(key))
+	r.board.mu.Unlock()
+	if status == "" {
+		status = "todo"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+		Issue: key, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
+		Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+	}); err != nil {
+		t.Errorf("write workflow snapshot for %s: %v", key, err)
+	}
+}
+
 func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T) {
 	t.Parallel()
 	const (
@@ -283,7 +285,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	var observedChildSlot bool
 	childPath := "/api/v2/issues/" + child
 	unrelatedPath := "/api/v2/issues/" + unrelated
-	childHistoryPath := "/api/v1/issues/" + child + "/events"
+	childHistoryPath := "/api/v2/issues/" + child + "/events"
 	childLaunchPath := childPath + "/runs/" + run + "/launches/1"
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
