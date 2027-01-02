@@ -9,4 +9,3 @@
 - Fault 15 uses TestTaskPlanEarlierRunWorkNeedsDisposition / archive-alone, which the v-fix map did not name: a treatment row is added for v-fix. The hinted no-work case has no work to dispose of, so it accepts the removal with or without the fault.
 - Fault 12: the hinted case a_fix_reported_a_new_head stays green with the patch, since a failure at the old head is not at the head of the fix's pull request; work_already_implementing catches it.
 - Daemon runs need JetStream NATS servers (testnats); the helper now starts a pool of its own.
-- Fault 13 is split by V2-E into 13.1 (Dispatch: the failed CI fix's own failure goes to the checker, so I is not returned; patches/v-fix/13.1.patch, caught by the return helper of TestAFailedCIFixRetriesTheImplementationWithItsOwnReport) and 13.2 (daemon: decideReturn returns the checker instead of I; stays-green/v-fix/13.2.patch, no test on main runs that path).
