@@ -21,10 +21,6 @@ create trigger verification_owe_pull_request_merges_update after update on pull_
       old.head_ref, old.read_via)
     is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.merge_commit_sha, new.issue_key,
       new.head_ref, new.read_via)
-    or (old.event_at, old.checked_at, old.verified_head_repository, old.verified_repository_head_sha,
-      old.verified_repository_event_at)
-    is distinct from (new.event_at, new.checked_at, new.verified_head_repository, new.verified_repository_head_sha,
-      new.verified_repository_event_at)
     or (old.merged_at, old.attribution_rule, old.attribution_complete, old.pull_repository_id, old.pull_request_id)
     is distinct from (new.merged_at, new.attribution_rule, new.attribution_complete, new.pull_repository_id, new.pull_request_id))
   execute function verification_owe_on_pull_request_merges();
