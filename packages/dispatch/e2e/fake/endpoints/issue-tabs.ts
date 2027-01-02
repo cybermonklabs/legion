@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Actor, ArtifactWithTrees } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
@@ -32,6 +33,28 @@ export type SpecArtifact = Omit<ArtifactWithTrees, "version_count" | "versions">
   readonly version_count: number;
   readonly versions: readonly SpecVersion[];
 };
+
+export function listedRow(artifact: SpecArtifact): ArtifactV2 {
+  const latest = artifact.versions.at(-1);
+  return {
+    created_at: artifact.created_at,
+    created_by: artifact.created_by,
+    id: artifact.id,
+    issue_key: artifact.issue_key,
+    kind: artifact.kind,
+    latest_version: latest?.number ?? null,
+    latest_version_at: latest?.created_at ?? null,
+    latest_version_size: latest?.size ?? null,
+    name: artifact.name,
+    primary: artifact.primary,
+    project: artifact.project,
+    ref_key: artifact.ref_key,
+    session_id: artifact.session_id,
+    slug: artifact.slug,
+    unsettled: null,
+    version_count: artifact.version_count,
+  };
+}
 
 interface HeldSpec {
   readonly issue: Issue;
@@ -190,26 +213,7 @@ export function issueTabReads(
         throw new UnmodelledQuery("expected include=blocks");
       }
       const spec = document(world, named(blocks, ask).id);
-      const { artifact, latest } = spec;
-      return {
-        blocks: [...spec.blocks],
-        created_at: artifact.created_at,
-        created_by: artifact.created_by,
-        id: artifact.id,
-        issue_key: artifact.issue_key,
-        kind: artifact.kind,
-        latest_version: latest.number,
-        latest_version_at: latest.created_at,
-        latest_version_size: latest.size,
-        name: artifact.name,
-        primary: artifact.primary,
-        project: artifact.project,
-        ref_key: artifact.ref_key,
-        session_id: artifact.session_id,
-        slug: artifact.slug,
-        unsettled: null,
-        version_count: artifact.version_count,
-      };
+      return { ...listedRow(spec.artifact), blocks: [...spec.blocks] };
     },
     ["include"]
   );

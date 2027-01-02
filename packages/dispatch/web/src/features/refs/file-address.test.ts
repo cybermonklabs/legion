@@ -70,6 +70,15 @@ for (const host of ["", HERE, ALSO_HERE]) {
   );
 }
 
+test.each([`/api/v1/artifacts/${ID}/versions/2`, ...BY_SLUG.map(([, path]) => path)])(
+  "%s with zeros before its version's number is the same file",
+  (path) => {
+    const padded = path.replace(/\/(\d+)$/u, "/00$1");
+    expect(padded).not.toBe(path);
+    expect(fileAtVersion(padded)).toEqual(fileAtVersion(path));
+  }
+);
+
 test.each(BY_SLUG)(
   "%s by its slug with download=true names the file that a click downloads",
   (_, path, link, picture) => {

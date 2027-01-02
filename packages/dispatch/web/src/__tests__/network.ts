@@ -8,6 +8,7 @@ import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { pageOfRows } from "./document-rows";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -83,11 +84,8 @@ const shellHandlers: RequestHandler[] = [
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
-  http.get("/api/v1/issues/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
-  ),
-  http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
+  http.get("/api/v2/:owners/:key/artifacts", () =>
+    Response.json({ items: [], limit: 50, offset: 0, total: 0 })
   ),
   http.get("/api/v2/priorities", () =>
     Response.json(
@@ -97,7 +95,7 @@ const shellHandlers: RequestHandler[] = [
       })
     )
   ),
-  http.get("/api/v1/reference-reads", async ({ request }) => {
+  http.get("/api/v2/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
@@ -106,15 +104,15 @@ const shellHandlers: RequestHandler[] = [
 ];
 
 const SINGLE_READS = [
-  "asks/*",
-  "comments/*",
-  "issues/*/summary",
-  "projects/*/artifacts/*/summary",
-  "reference-targets",
-  "references",
-  "references/questions",
-  "agents/*/artifacts/*",
-  "projects/*/architecture",
+  "v1/asks/*",
+  "v1/comments/*",
+  "v1/issues/*/summary",
+  "v1/projects/*/architecture",
+  "v1/reference-targets",
+  "v1/references",
+  "v1/references/questions",
+  "v2/agents/*/artifacts",
+  "v2/projects/*/artifacts",
 ] as const;
 
 interface SingleRead {
@@ -124,7 +122,7 @@ interface SingleRead {
 }
 
 function singleReadOf(read: string): SingleRead | undefined {
-  const prefix = "/api/v1/";
+  const prefix = "/api/";
   if (!read.startsWith(prefix) || read.includes("#")) return undefined;
   const url = new URL(read, TEST_ORIGIN);
   if (url.pathname !== read.split("?", 1)[0]) return undefined;
@@ -147,29 +145,30 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   }
   const { path, route, url } = named;
   const query = url.searchParams;
-  const [, second = "", , fourth = ""] = path;
-  const single = (): Promise<unknown> => {
+  const [, , second = ""] = path;
+  const slug = query.get("slug") ?? "";
+  const single = async (): Promise<unknown> => {
     switch (route) {
-      case "asks/*":
+      case "v1/asks/*":
         return api.getAsk(second);
-      case "comments/*":
+      case "v1/comments/*":
         return api.getComment(second);
-      case "issues/*/summary":
+      case "v1/issues/*/summary":
         return api.getIssueSummary(second);
-      case "projects/*/artifacts/*/summary":
-        return api.getProjectDocumentSummary(second, fourth);
-      case "reference-targets":
+      case "v1/reference-targets":
         return api.getReferenceTargets(query.getAll("ref"));
-      case "references":
+      case "v1/references":
         return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
-      case "references/questions": {
+      case "v1/references/questions": {
         const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
         return api.getReferenceQuestions(kind, query.get("id") ?? "");
       }
-      case "agents/*/artifacts/*":
-        return api.getAgentArtifact(second, fourth);
-      case "projects/*/architecture":
+      case "v1/projects/*/architecture":
         return api.getArchitecture(second);
+      case "v2/agents/*/artifacts":
+        return pageOfRows(await api.getAgentArtifact(second, slug));
+      case "v2/projects/*/artifacts":
+        return pageOfRows(await api.getProjectArtifact(second, slug));
     }
   };
   try {
