@@ -290,9 +290,12 @@ export class RemovalAgent {
         for (const topic of ended) this.followed.delete(topic);
       },
       log: () => undefined,
-      handOn: (changes) => this.handed.push(...changes),
     };
   }
+
+  readonly handOn = (changes: readonly TopicChange[]): void => {
+    this.handed.push(...changes);
+  };
 
   get asks(): readonly string[] {
     return this.handed.map(({ kind, topic }) => `${kind} ${topic}`);
@@ -375,6 +378,7 @@ export class World {
   readonly asked: string[] = [];
   readonly posts: { readonly id: string; readonly result: DeliveryReplyArgs }[] = [];
   readonly claims: RoleName[] = [];
+  readonly handed: TopicChange[] = [];
   readonly keys = new Set<string | undefined>();
   readonly taken = new Set<string>();
   readonly logged: string[] = [];
@@ -610,6 +614,7 @@ export class Process {
       outage: this.outage,
       claimRole: (role) => this.#world.claims.push(role),
       roleAnswered: () => undefined,
+      handOn: (changes) => this.#world.handed.push(...changes),
       note: this.#note,
       opening: new AbortController().signal,
       mailTimes: () => ({ nothingMissingAt: new Map(), ...this.#world.mailTimes }),

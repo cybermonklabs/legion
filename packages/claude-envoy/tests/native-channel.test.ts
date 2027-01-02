@@ -284,6 +284,36 @@ test("a follow that comes while a registration saves its follows outlives the st
   await runtime.close()
 })
 
+const LIST_AT = { logId: "log-a", listSeq: "1", write: "a" } as const
+
+test.each([
+  { waits: "follow", saved: "follow", given: [{ id: "theirs", kind: "follow" }] },
+  { waits: "follow", saved: "unfollow", given: [{ id: expect.any(String), kind: "follow" }] },
+  { waits: "unfollow", saved: "follow", given: [{ id: expect.any(String), kind: "unfollow" }] },
+] as const)(
+  "a waiting $waits goes to Envoy once where another process saved its own $saved of the topic and ended before it was sent",
+  async ({ waits, saved, given }) => {
+    const runtime = await followingRuntime()
+    const envoy = new StandInEnvoy()
+    const channel = channelFor(envoy, { knownTopics: () => [TOPIC] })
+    channel.changed([TOPIC], waits)
+    channel.waiting().savedIn([TOPIC])
+    channel.open(runtime)
+    await until("the native path to open", () => channel.stands())
+    await runtime.append([
+      runtime.record("native-session", {
+        list: { topics: [OTHER_TOPIC], leavesOut: [], at: LIST_AT },
+        changes: [{ id: "theirs", topic: TOPIC, kind: saved }],
+      }),
+    ])
+    await channel.register(() => [])
+    await channel.register(() => [])
+    expect(envoy.library.changes.map(({ id, kind }) => ({ id, kind }))).toEqual([...given])
+    await channel.close()
+    await runtime.close()
+  },
+)
+
 test("a person's message counts as held while the session's records do not answer, and not while the conversation does not", async () => {
   const machine = await new Machine().create()
   const records = createClaudeHostRecords({
