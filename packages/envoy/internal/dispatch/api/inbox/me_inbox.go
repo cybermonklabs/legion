@@ -50,13 +50,13 @@ type MeInbox struct {
 }
 
 type meInboxEntry struct {
-	Kind         string                   `json:"kind" enum:"ask,thread"`
-	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
-	At           string                   `json:"at"`
-	Ask          *meInboxAsk              `json:"ask,omitempty"`
-	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
-	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
-	Labels       []string                 `json:"labels" nullable:"false"`
+	Kind         string                     `json:"kind" enum:"ask,thread"`
+	Type         string                     `json:"type" enum:"question,decision,approval,thread"`
+	At           string                     `json:"at"`
+	Ask          *meInboxAsk                `json:"ask,omitempty"`
+	Thread       *displaymodel.MyReplyRowV2 `json:"thread,omitempty"`
+	PriorityRank *meInboxPriorityRank       `json:"priority_rank,omitempty"`
+	Labels       []string                   `json:"labels" nullable:"false"`
 }
 
 type meInboxAsk struct {
@@ -253,8 +253,8 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	var asks []InboxAsk
 	var askRanks []*meInboxPriorityRank
-	var agents []displaymodel.MyReplyRow
-	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
+	var agents []displaymodel.MyReplyRowV2
+	threads := make([]displaymodel.MyReplyRowV2, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
 	checkInNow := s.CheckInClock().Now()
 	group, groupCtx := duty.NewGroup(ctx, 0)
@@ -281,10 +281,10 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
-		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
+		shaped := make([]displaymodel.MyReplyRowV2, len(page.Agents))
 		for index, row := range page.Agents {
 			var err error
-			if shaped[index], err = scanMyAgentRow(row.Row, s.Deps.Origins); err != nil {
+			if shaped[index], err = scanMyAgentRow(ctx, row.Row, s.Deps.Origins); err != nil {
 				return err
 			}
 		}
@@ -496,8 +496,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	return parts, nil
 }
 
-func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
-	threads := make([]displaymodel.MyReplyRow, len(rows))
+func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRowV2, []*meInboxPriorityRank, error) {
+	threads := make([]displaymodel.MyReplyRowV2, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
 		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins)
