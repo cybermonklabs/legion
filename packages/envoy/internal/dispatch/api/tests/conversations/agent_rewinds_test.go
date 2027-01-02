@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,17 +129,34 @@ func TestDispatchMarksTheMessagesThatWereTakenBack(t *testing.T) {
 	}
 }
 
-func TestAMarkThatDispatchCannotStoreIsSaid(t *testing.T) {
+func TestAMarkThatDispatchCannotStoreComesWithARetryUnderTheSameKey(t *testing.T) {
 	t.Parallel()
 	var gone []string
-	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
+	var asked atomic.Int32
+	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) {
+		asked.Add(1)
+		return gone, nil
+	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
-	gone = []string{testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID}
+	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	gone = []string{message.ID}
 	apitest.SeedExec(t, database, "refuse every mark", `alter table comment_deliveries add constraint test_withdrawal_refused check (withdrawn_at is null) not valid`)
-	response := takeBack(t, handler, backFrom("before:1", 1))
-	got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response)
-	if response.Code != http.StatusOK || got.Outcome != "taken_back" || !strings.Contains(got.Reason, "could not mark") {
-		t.Errorf("the request answered %d %s, want that the message was taken back and has no mark", response.Code, response.Body)
+	if response := apitest.KeyedRequest(t, handler, http.MethodPost, rewindsPath, backFrom("before:1", 1), "alice", "take-back-1"); response.Code != http.StatusInternalServerError {
+		t.Fatalf("a take back whose marks were not stored answered %d %s, want 500", response.Code, response.Body)
+	}
+	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt; got != nil {
+		t.Fatalf("the message is withdrawn at %v while its mark was refused", got)
+	}
+	apitest.SeedExec(t, database, "take marks again", `alter table comment_deliveries drop constraint test_withdrawal_refused`)
+	response := apitest.KeyedRequest(t, handler, http.MethodPost, rewindsPath, backFrom("before:1", 1), "alice", "take-back-1")
+	if got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response); response.Code != http.StatusOK || got != (conversations.AgentRewindResponseForTest{Outcome: "taken_back"}) {
+		t.Fatalf("the retry answered %d %s, want taken_back", response.Code, response.Body)
+	}
+	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt; got == nil {
+		t.Error("the retry did not mark the message that left the conversation")
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the agent was asked %d times, want once: the retry marks what the first answer named", n)
 	}
 }
 

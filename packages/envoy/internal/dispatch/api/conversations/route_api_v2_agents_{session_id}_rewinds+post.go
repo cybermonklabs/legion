@@ -25,9 +25,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 CAP_EXCEEDED; nothing is sent. A session that nobody serves this way, or that the caller may not see, " +
 			"answers 409 AGENT_NO_ANSWER with cause no_responder. With no answer in time it is 409 AGENT_NO_ANSWER with " +
 			"cause timeout, and the message may still be taken back. An unconfigured or failed relay is 503 " +
-			"STREAM_UNAVAILABLE. Dispatch marks the messages that left the conversation as withdrawn, and with taken_back " +
-			"a reason says that it could not.",
-		Handler:     (&Server{Server: s}).createAgentRewind,
+			"STREAM_UNAVAILABLE. Dispatch marks the messages that left the conversation as withdrawn before it answers " +
+			"taken_back. When it cannot store the marks, it answers 500, and a retry under the same Idempotency-Key marks " +
+			"them without asking the agent again.",
+		Recovery:    core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentRewind, Replay: (&Server{Server: s}).replayAgentRewind, KeepsAnswer: true}.On(s),
 		GoingExempt: "the take back belongs to the live view, not the command bar's graph operations",
 		Resource:    "rewinds", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentRewindInput{}},

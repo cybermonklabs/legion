@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +60,7 @@ type agentRewindResponse struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.InterruptRecovery]) {
 	clock := s.Clock()
 	started := clock.Now()
 	actor, ok := s.ActingPerson(w, r)
@@ -102,13 +103,15 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil, errors.As(err, &refused):
 		core.OutsideWriteMayStand(ctx)
+		conversationkit.PartialWriteRecipients(r.Context())
 		if refused != nil {
 			answer.Outcome, answer.Reason = "refused", refused.Reason
-		} else if recorded, recordErr = s.recordTakenBack(ctx, actor, sessionID, gone, press); recordErr != nil {
-			answer.Reason = "Dispatch could not mark the messages that left the conversation as withdrawn."
+		} else if recorded, recordErr = s.recordTakenBack(ctx, recovery, actor, sessionID, gone, press); recordErr != nil {
+			outcome = "taken_back"
+			s.answerIfSeen(ctx, w, r, sessionID, noTakeBackResponder, func() { s.WriteHandlerError(w, r, recordErr) })
+			break
 		}
 		outcome = answer.Outcome
-		conversationkit.PartialWriteRecipients(r.Context())
 		s.answerIfSeen(ctx, w, r, sessionID, noTakeBackResponder, func() { core.WriteJSON(w, http.StatusOK, answer) })
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
@@ -134,9 +137,33 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) recordTakenBack(ctx context.Context, actor model.Actor, sessionID string, gone []string, press *PressTime) (int, error) {
+func (s *Server) recordTakenBack(ctx context.Context, recovery core.RecoveryHandle[core.InterruptRecovery], actor model.Actor, sessionID string, gone []string, press *PressTime) (int, error) {
 	write, cancel := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 	defer cancel()
-	_, counts, err := s.recordWithdrawals(write, actor, sessionID, "", validWithdrawalIDs(gone), press, false)
+	ids := validWithdrawalIDs(gone)
+	if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, Withdrawn: ids}, press); err != nil {
+		s.Log().Warn("dispatch: a take back's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
+	}
+	_, counts, err := s.recordWithdrawals(write, actor, sessionID, "", ids, press, false)
 	return counts.recorded, err
+}
+
+func (s *Server) replayAgentRewind(w http.ResponseWriter, r *http.Request, point core.InterruptRecovery, _ []byte) {
+	if _, ok := s.ActingPerson(w, r); !ok {
+		return
+	}
+	conversationkit.PartialWriteRecipients(r.Context())
+	press := &PressTime{done: make(chan struct{}), at: point.PressedAt}
+	close(press.done)
+	ctx := core.OutlivingTheClient(r)
+	write, cancelWrite := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+	defer cancelWrite()
+	_, _, err := s.recordWithdrawals(write, point.Actor, point.SessionID, "", point.Withdrawn, press, true)
+	s.answerIfSeen(ctx, w, r, point.SessionID, noTakeBackResponder, func() {
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, agentRewindResponse{Outcome: "taken_back"})
+	})
 }

@@ -47,7 +47,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"POST /api/v2/agents/{session_id}/rewinds": {
-		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.InvalidInput},
 		{Name: "an empty cursor", Change: refusalBody("cursor", ""), Code: apicode.InvalidInput},
 		{Name: "a cursor longer than its bound", Change: refusalBody("cursor", strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes+1)), Code: apicode.CapExceeded},
 		{Name: "a seq that no view has", Change: refusalBody("seq", 0), Code: apicode.InvalidInput},
