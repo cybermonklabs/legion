@@ -994,11 +994,12 @@ function programsIn(processes: Process[]) {
       role: known.role,
       agent,
       // A command of an agent that was killed can run on, and it has the settings of the agent.
-      program: program.some((each) => each.claude && each.name === "claude")
-        ? "claude-code"
-        : omp.length > 0
-          ? "omp"
-          : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+      program:
+        withClaude.length > 0
+          ? "claude-code"
+          : omp.length > 0
+            ? "omp"
+            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -3373,17 +3374,17 @@ async function selfTest() {
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
-  const ofClaude = (pid: number, name: string): Process => ({
-    ...{ pid, parent: 1, name, word: "", hidden: false },
+  const ofClaude = (pid: number, name: string, parent = 1): Process => ({
+    ...{ pid, parent, name, word: "", hidden: false },
     ...{ role: "implementer", generation: 1, agent: "a", claude: true },
   });
   same(
     "the program of an agent of Claude Code, and what is left when it was killed",
     [
-      [ofClaude(7, "bash"), ofClaude(8, "claude")],
+      [ofClaude(7, "legion"), ofClaude(8, "node", 7), ofClaude(9, "claude", 8)],
       [ofClaude(7, "agent-secrets"), ofClaude(8, "dispatch")],
-    ].map((processes) => programsIn(processes).map(({ program }) => program)),
-    [["claude-code"], ["agent-secrets, dispatch"]]
+    ].map((processes) => programsIn(processes).map(({ program, pids }) => [program, pids])),
+    [[["claude-code", [7]]], [["agent-secrets, dispatch", [7, 8]]]]
   );
   const opened = { agent_key: "a", session: "s1" };
   const over = { agent_key: "b", session: "s2", ended_at: "x" };
