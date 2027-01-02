@@ -1152,7 +1152,8 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}, timing, testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
-	standby := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	standby := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
+	requireOneLeaseTerm(t, standby)
 
 	published := []string{"in hand", "handed back"}
 	for _, data := range published {
