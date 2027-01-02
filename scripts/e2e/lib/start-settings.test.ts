@@ -2917,8 +2917,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // script file there to name that path by.
   // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
   // daemon_go_io.
-  // rig.sh's start_process runs "$bun_bin" for single-node-acceptance.sh's start_fixture_dispatch.
-  // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.
   // daemon-dispatch-skew-build.sh, fetch-daemon-dispatch-skew-pack.sh and
@@ -2932,7 +2930,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         withoutLines([
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
-          'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/lib/docker-call.sh:158: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',

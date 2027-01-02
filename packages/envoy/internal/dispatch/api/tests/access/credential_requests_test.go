@@ -297,10 +297,10 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 		status int
 		sent   string
 	}{
-		`{"code":"ABCD-1234"}`:                         {http.StatusOK, `{"code":"ABCD-1234"}`},
-		``:                                             {http.StatusBadRequest, ""},
-		`{"code":`:                                     {http.StatusBadRequest, ""},
-		`{"machine_code":"ABCD-1234"}`:                 {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
+		``:                             {http.StatusBadRequest, ""},
+		`{"code":`:                     {http.StatusBadRequest, ""},
+		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
 		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
 		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
 	} {
