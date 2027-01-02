@@ -1,7 +1,7 @@
+import type { DispatchTokenScope } from "@legion/contracts";
+import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
-
-import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
@@ -241,7 +241,7 @@ export function NewTokenDialog({
             error={projectError ? "Could not load projects." : null}
             label={limited ? "Projects for new token" : "Projects for private access"}
             onChange={setProjects}
-            onOpenChange={setChoosingProjects}
+            onOpenChange={(next) => setChoosingProjects(next && !minting)}
             open={choosingProjects}
             options={projectKeys ?? []}
             searchLabel="Search projects"

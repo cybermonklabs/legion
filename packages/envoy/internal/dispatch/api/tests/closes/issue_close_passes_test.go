@@ -655,24 +655,26 @@ func copyArtifacts(t *testing.T, database *store.Store, sources, names []string)
 			return err
 		}
 		listed, err := tx.Query(ctx, `
-			select attrelid::regclass::text from pg_attribute join pg_class on pg_class.oid = attrelid
+			select attrelid::regclass::text as name, coalesce((select 'nextval(' || quote_literal(pg_get_serial_sequence(attrelid::regclass::text, 'id')) || ')'
+				from pg_attribute id where id.attrelid = pg_attribute.attrelid and id.attname = 'id' and id.attidentity <> ''), 'gen_random_uuid()') as id
+			from pg_attribute join pg_class on pg_class.oid = attrelid
 			where relkind in ('r', 'p') and not relispartition and relnamespace = 'public'::regnamespace
 				and attname = 'artifact_id' and atttypid = 'uuid'::regtype
 				and relname <> all ('{events,search_term_queue,user_threads}')`)
 		if err != nil {
 			return err
 		}
-		tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
+		tables, err := pgx.CollectRows(listed, pgx.RowToStructByName[struct{ Name, ID string }])
 		if err != nil {
 			return err
 		}
 		for _, table := range tables {
-			copied = append(copied, rows{table, `held.artifact_id = source.id`, `'id', gen_random_uuid(), 'doc_update_row',
+			copied = append(copied, rows{table.Name, `held.artifact_id = source.id`, `'id', ` + table.ID + `, 'doc_update_row',
 				case when to_jsonb(held)->>'doc_update_row' is not null then pg_current_xact_id()::xid::text end`})
 		}
 		for _, of := range copied {
 			if _, err := tx.Exec(ctx, `
-				insert into `+of.table+`
+				insert into `+of.table+` overriding system value
 				select written.*
 				from unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) made(source, id, slug, name)
 				join artifacts source on source.id = made.source

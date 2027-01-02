@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch api` sends `PUT /api/internal/session-moves/<session_id>`, the new address at which a session's box reserves its move.
+  It sends no other request under `/api/internal`, and `POST /api/v2/session-moves` as before.
+  Where the server has no route for the reservation, the command's answer says `HTTP 404 NO_ROUTE`.
+time: 2027-01-02T04:50:00Z
+custom:
+  Issue: INFRA-10569

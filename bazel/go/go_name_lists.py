@@ -66,15 +66,15 @@ refuses a test that two targets run:
    enumeration cannot pass.
 
 The targets are every go_test, sh_test, service_test and timed_service_test, standalone
-go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_rules), read from
-the one answer every graph check reads (bazel_patterns.RuleGraph.load): bazel/test-inventory.sh,
-which the ci job runs on each pull request and merge-bot staging push, names through --rules FILE
-the answer its own graph checks read. Without --rules, or where FILE does not exist yet, it asks
-Bazel for it. A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
-packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs.
-A by-hand sh_binary owns the untagged binary its data holds too. Each public entry point is read
-as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
-service test holds no inner Go test, so it is no target here either.
+go_test_binary and by-hand sh_binary of //dispatch/..., //packages/... and //tools/...
+(go_test_rules), read from the one answer every graph check reads (bazel_patterns.RuleGraph.load):
+bazel/test-inventory.sh, which the ci job runs on each pull request and merge-bot staging push,
+names through --rules FILE the answer its own graph checks read. Without --rules, or where FILE does
+not exist yet, it asks Bazel for it. A go_test tagged ci-inner is the inner test of a wrapper
+(bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build scenarios), which only the
+wrapper's public test runs. A by-hand sh_binary owns the untagged binary its data holds too. Each
+public entry point is read as its binary's package, race, gotags and sources with the effective
+arguments it passes. A shell service test holds no inner Go test, so it is no target here either.
 
 The graph prints a select() in a list as the values of all its branches, one after another, so the
 args it shows give every word some build passes, but a flag of one branch can be hidden by a later
@@ -124,7 +124,7 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
-TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
+TELEMETRY_PACKAGES = ("packages/envoy/internal/dispatch/telemetry", "dispatch/internal/telemetry")
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
@@ -853,7 +853,7 @@ def read_statement(statement, docstrings: set, literal: set, unread: list) -> se
 
 
 GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary) rule")
-GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
+GO_TEST_ROOTS = ("//dispatch/", "//packages/", "//packages:", "//tools/", "//tools:")
 
 
 def load_graph(saved=None):
@@ -869,7 +869,7 @@ def go_test_rules(graph) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND) of `graph`, the
     graph the other graph checks read (bazel_patterns.RuleGraph.load), not a query of its own:
     kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
-    //packages/... + //tools/...)."""
+    //dispatch/... + //packages/... + //tools/...)."""
     return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
             for name, rule in graph.rules.items()
             if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule")}
@@ -1019,7 +1019,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
 
         srcs = strings(attributes, "srcs")
         tags = strings(attributes, "tags")
-        if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
+        if (label.startswith(tuple(f"//{place}:telemetry_containers_" for place in TELEMETRY_PACKAGES))
                 and label.endswith("_test") and "ci-inner" not in tags):
             telemetry_parts += 1
             reserved = [int(tag[len(RESERVATION_TAG):]) for tag in tags
@@ -1167,8 +1167,9 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
                  (service_label, "test"), (service_label, "env"),
                  (runner_label, "srcs"), (runner_label, "data"), (runner_label, "env"))
         tests[label] = inner._replace(args=args, tag=tag, route=tuple(dict.fromkeys(route)))
-    if whole and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
-        problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
+    telemetry = [place for place in TELEMETRY_PACKAGES if Path(place).is_dir()]
+    if whole and telemetry and not telemetry_parts:
+        problems.append(f"//{telemetry[0]}: no container parts were found in the test graph")
     return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
 
 
@@ -1994,7 +1995,7 @@ def main() -> str | None:
 
     race = {label for label, test in rules.items() if test.race}
     if not any_race:
-        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
+        problems.append('no go_test of //dispatch/..., //packages/... or //tools/... sets race = "on", so the rule of the tests '
                         "only a plain run covers reads no race target")
     plain_only: dict = {}
     for package in sorted({rules[label].package for label in race}):
