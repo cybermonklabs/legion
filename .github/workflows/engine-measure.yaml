@@ -1,0 +1,23 @@
+name: Engine measure
+on:
+  push:
+    branches: ['infra-8402/engine-measure']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    name: cost of a call, ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 1}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: packages/envoy/go.mod, cache: false, token: ''}
+      - uses: ./.github/actions/setup-bun
+      - run: bash .github/engine-measure.sh
+        env: {PART: sizes, TEST: TestCost, ROUNDS: '1 2 3', SIDES: 'before any'}
