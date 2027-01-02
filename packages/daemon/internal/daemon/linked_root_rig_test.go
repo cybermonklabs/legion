@@ -677,6 +677,11 @@ func (h *historyRig) readListing(boot bool) {
 	if boot {
 		owe = nil
 	}
+	if boot {
+		if _, err := h.w.catchUpListedOwnWrites(h.t.Context(), rows); err != nil {
+			h.broken = append(h.broken, fmt.Sprintf("own writes: %v", err))
+		}
+	}
 	if err := h.w.reconcileReadTaskAdmission(h.t.Context(), rows, nil, boot, owe); err != nil {
 		h.broken = append(h.broken, fmt.Sprintf("listing: %v", err))
 	}
