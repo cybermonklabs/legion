@@ -323,13 +323,15 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 	}
 }
 
-// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
-// its settings lies in dir, the private directory of the generation, which the next start clears.
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The files of
+// its settings lie in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(
 		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
-	if route.File != "" {
-		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+	for _, file := range []*string{&route.File, &route.QuietFile} {
+		if *file != "" {
+			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
+		}
 	}
 	return route, env, err
 }
