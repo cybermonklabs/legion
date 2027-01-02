@@ -52,7 +52,7 @@ const WORDS = "Audit first; the mirror is stale.";
 
 const NAMING = `Over to [@${PARTY.title}](dispatch://agent/${PARTY.session_id}) for the audit.`;
 
-async function takeBackCopies(askId: string, session?: string) {
+async function takeBacks(askId: string, session: string) {
   return (await getBusEvents(session))
     .filter((event) => event.type === "ask.opened" && event.payload?.id === askId)
     .flatMap((event) => {
@@ -61,12 +61,14 @@ async function takeBackCopies(askId: string, session?: string) {
         | undefined;
       return withdrawn === undefined
         ? []
-        : [{ selected: withdrawn.selected, session: event.session, text: withdrawn.text }];
+        : [{ selected: withdrawn.selected, text: withdrawn.text }];
     });
 }
 
-async function takeBacks(askId: string, session: string) {
-  return (await takeBackCopies(askId, session)).map(({ selected, text }) => ({ selected, text }));
+async function openings(askId: string) {
+  return (await getBusEvents()).filter(
+    (event) => event.type === "ask.opened" && event.payload?.id === askId
+  );
 }
 
 async function answerCopies(askId: string, session: string): Promise<number> {
@@ -165,11 +167,11 @@ test("an answer taken back reaches the session that asked as the ask opened agai
       message: `the reply the bus carried to ${ASKER.title} after the take-back, which the listener reads only after every earlier frame`,
     })
     .toEqual([after.id]);
-  expectNoneOf(await takeBackCopies(ask.id), {
+  expectNoneOf(await openings(ask.id), {
     amongAtLeast: 1,
-    are: (copy) => copy.session === BYSTANDER.session_id,
-    matched: `copies for ${BYSTANDER.title}, who does not follow the ask`,
-    measured: "copies of the take-back the bus carried",
+    are: (opening) => opening.session === BYSTANDER.session_id,
+    matched: `frames for ${BYSTANDER.title}, who does not follow the ask`,
+    measured: "ask.opened frames of the ask the bus carried, with withdrawn_answer or without",
   });
 });
 
@@ -213,10 +215,10 @@ test("an answer taken back reaches the session that asked and left the ask after
       message: "the outbox's record that it published every copy of the take-back",
     })
     .toBe(true);
-  expectNoneOf(await takeBackCopies(ask.id), {
+  expectNoneOf(await openings(ask.id), {
     amongAtLeast: 2,
-    are: (copy) => copy.session === BYSTANDER.session_id,
-    matched: `copies for ${BYSTANDER.title}, whom the answer never reached and who does not follow the ask`,
-    measured: "copies of the take-back the bus carried",
+    are: (opening) => opening.session === BYSTANDER.session_id,
+    matched: `frames for ${BYSTANDER.title}, whom the answer never reached and who does not follow the ask`,
+    measured: "ask.opened frames of the ask the bus carried, with withdrawn_answer or without",
   });
 });
