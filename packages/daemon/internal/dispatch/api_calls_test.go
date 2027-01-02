@@ -547,7 +547,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
 		dropsAnswer: true,
-		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
+		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound}),
 		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
@@ -1068,7 +1068,6 @@ var ownStructs = map[string][]string{
 		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
 		"unnamed RunReportReturnInput",
 		"unnamed WorkflowWaitAcknowledgement",
-		"unnamed WorkflowWaitRequest",
 	},
 	joinsAnswers: {
 		"unnamed DeliveryRankDecision|DeliveryRankUnread",
