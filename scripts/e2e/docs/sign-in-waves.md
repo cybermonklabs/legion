@@ -257,7 +257,9 @@ It writes the verdict into the second file, prints the table and each missed lim
   A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token (`tokens`, a refused one by its status and the last sentence of its answer), and when the last token came.
   `longest_without_beat_ms` is the longest time in the wave that one of the processes went without a beat, and `longest_without_look_ms` the longest time in which none of them was done with a look for ended rights.
   A process beats every 5 seconds and looks every 2, and both times are read from the databases five times a second.
-  `longest_without_own_look_ms` is for each process the longest time in which it began no look itself, to about a second, as its own counters tell it.
+  `longest_without_own_look_ms` is for each process the longest time in which its counter of the last look stood still, to about a second.
+  A process reads that counter at the start of each look, and it says when any process last finished one.
+  So it stands still where this process begins no look, and also where none finishes one.
   `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   `service` tells of the service beside the wave: how often it signed in and was refused, what it was told then, and how long the slowest of its other sign-ins took.
   `service_reasons` has the auth service's own reasons for these refusals.

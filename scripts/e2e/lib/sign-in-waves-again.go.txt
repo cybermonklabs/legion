@@ -228,11 +228,11 @@ func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) 
 }
 
 // wavesLastLook is when any process was last done with a look, in whole seconds, as a process reads it at the start
-// of each look of its own. So it stays as it is in a process that begins none.
+// of each look of its own. So it stays as it is in a process that begins none, and also while none is finished.
 var wavesLastLook = regexp.MustCompile(`(?m)^broker_nats_cut_last_look_timestamp_seconds\{part="hub"\} (\S+)$`)
 
-// longestOwn is the longest time in ms in which each process began no look of its own, until in is closed. A process
-// whose counters do not answer counts as one that began none.
+// longestOwn is the longest time in ms in which that time stayed as it was in each process, until in is closed. A
+// process whose counters do not answer counts as one in which it stayed.
 func (s *wavesSide) longestOwn(t *testing.T, in <-chan struct{}) []int64 {
 	t.Helper()
 	most, last, began, client := make([]int64, len(s.brokers)), make([]string, len(s.brokers)), make([]time.Time, len(s.brokers)), &http.Client{Timeout: time.Second}
