@@ -4103,8 +4103,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Otherwise the row and the answer hold the folder that the registration names, or none (`store.InterestPlan.DropsDir`).
   A role claim keeps the row's folder.
 
-- Where an answer lists the topics of a session, a caller without a token gets none that names a private project, the session's own inbox of that project included: in the answer to a registration or a role claim, and in each read of a session or of its interests (`privateHold.hidesTopic`, `cmd/listener/private_projects.go`).
-  The session goes on following such a topic.
+- Where an answer lists the topics of a session, a caller that may not read a private project gets none that names it, the session's own inbox of that project included.
+  That caller has no token, or its token does not name the project, or Dispatch refused the project to it.
+  The rule holds in the answer to a registration, a role claim or an unsubscribe, and in each read of a session or of its interests (`privateHold.hidesTopic`, `cmd/listener/private_projects.go`).
+  It changes neither what the session follows nor what an unsubscribe removes.
 
 - The listener tells a caller without a token that it removed private topics or released private roles in one warning each, without their names, and a release that failed is answered without the role's name too.
   The listener's log holds the names.

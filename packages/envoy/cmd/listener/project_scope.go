@@ -488,7 +488,7 @@ type edgeTopicHold struct {
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
-	caller, _ := brokerCaller(r)
+	caller, bound := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
 		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
@@ -497,7 +497,7 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds, tokenless: hold.tokenless}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds, tokenless: !bound}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -623,10 +623,10 @@ func (h *edgeTopicHold) forgetsDir(standing session.SessionEntry, admission sess
 }
 
 func (h *edgeTopicHold) hides(topic string) bool {
-	if h == nil || !h.tokenless {
+	if h == nil {
 		return false
 	}
-	hidden, err := h.private.hidesTopic(h.sessionID, topic)
+	hidden, err := h.private.hidesTopic(topic)
 	return err != nil || hidden
 }
 

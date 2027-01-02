@@ -1532,7 +1532,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			info := listedSessionInfo(registry, entry, roles)
-			if info.Topics, err = hold.topics(entry.SessionID, scope.topics(entry.SessionID, info.Topics)); err != nil {
+			if info.Topics, err = hold.topics(scope.topics(entry.SessionID, info.Topics)); err != nil {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
@@ -1873,7 +1873,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			info, err := sessionInfoFor(ctx, d.clk(), d.heldRoles().at(r), session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			roles, rolesErr := hold.roles(scope.roles(info.Roles))
-			topics, topicsErr := hold.topics(sessionID, scope.topics(sessionID, info.Topics))
+			topics, topicsErr := hold.topics(scope.topics(sessionID, info.Topics))
 			if holdErr := errors.Join(rolesErr, topicsErr); holdErr != nil {
 				writePrivateHoldError(w, holdErr)
 				return
@@ -1922,7 +1922,7 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 			continue
 		}
 		if err == nil && !hidden {
-			item.Topics, err = hold.topics(item.SessionID, item.Topics)
+			item.Topics, err = hold.topics(item.Topics)
 		}
 		if err != nil {
 			return nil, interestsUnshown{err: err}
@@ -2002,7 +2002,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeBusUnavailable(w, err)
 				return
 			}
-			if item.Topics, err = hold.topics(sessionID, edgeScopeOf(r, repositories).topics(sessionID, item.Topics)); err != nil {
+			if item.Topics, err = hold.topics(edgeScopeOf(r, repositories).topics(sessionID, item.Topics)); err != nil {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
@@ -2600,15 +2600,8 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverRefusalText(handoverErr, claim.role), Code: listenerwire.CodeHandoverUnrecorded})
 		return
 	}
-	hold := d.privateProjects.holdOf(r)
-	shownTopics := make([]string, 0, len(claim.item.Topics))
-	for _, topic := range edgeScopeOf(r, d.repositories).topics(claim.session, claim.item.Topics) {
-		if hidden, err := hold.hidesTopic(claim.session, topic); err == nil && !hidden {
-			shownTopics = append(shownTopics, topic)
-		}
-	}
-	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
+	claim.item.Topics = d.shownTopics(r, claim.session, claim.item.Topics)
+	answer := roleSetResponse{Interest: d.privateProjects.holdOf(r).shownRow(claim.item), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}
@@ -4257,6 +4250,17 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed
 }
 
+func (d *listenerDeps) shownTopics(r *http.Request, sessionID string, topics []string) []string {
+	hold := d.privateProjects.holdOf(r)
+	shown := make([]string, 0, len(topics))
+	for _, topic := range edgeScopeOf(r, d.repositories).topics(sessionID, topics) {
+		if hidden, err := hold.hidesTopic(topic); err == nil && !hidden {
+			shown = append(shown, topic)
+		}
+	}
+	return shown
+}
+
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
 	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, topics); err != nil {
@@ -4343,7 +4347,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writeStoreError(ctx, w, release.FailedAtRow(body.Topics, err), http.StatusServiceUnavailable)
 			return
 		}
-		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removal.Removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})
+		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: d.shownTopics(r, body.SessionID, removal.Removed), RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})
 	})
 	v1.HandleFunc("/v1/roles/set", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/set-if-holder", roleSetHandler(d, machineID, logger))

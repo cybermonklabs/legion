@@ -736,11 +736,10 @@ var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion m
 var errPrivateProjectsMarker = fmt.Errorf("the bucket's %q entry is no completion marker that Dispatch wrote", bus.PrivateProjectsSyncedKey)
 
 type privateHold struct {
-	allowed   []string
-	issued    []string
-	session   string
-	tokenless bool
-	source    *privateProjects
+	allowed []string
+	issued  []string
+	session string
+	source  *privateProjects
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
@@ -753,15 +752,15 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if dispatchPrivateRequest(r) {
 		return nil
 	}
-	caller, bound := brokerCaller(r)
-	return &privateHold{allowed: caller.Projects, issued: caller.NamedProjects(), session: caller.Session, tokenless: !bound, source: p}
+	caller, _ := brokerCaller(r)
+	return &privateHold{allowed: caller.Projects, issued: caller.NamedProjects(), session: caller.Session, source: p}
 }
 
 func (h *privateHold) asIssued() *privateHold {
 	if h == nil {
 		return nil
 	}
-	return &privateHold{allowed: h.issued, issued: h.issued, session: h.session, tokenless: h.tokenless, source: h.source}
+	return &privateHold{allowed: h.issued, issued: h.issued, session: h.session, source: h.source}
 }
 
 func (h *privateHold) over(sessionID string) *privateHold {
@@ -873,11 +872,8 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
-func (h *privateHold) hidesTopic(sessionID, topic string) (bool, error) {
-	if h != nil && h.tokenless {
-		return h.refusesAny(contracts.SubjectProjects(topic))
-	}
-	return h.topicRefused(sessionID, topic)
+func (h *privateHold) hidesTopic(topic string) (bool, error) {
+	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
@@ -1161,13 +1157,13 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 	return shown, nil
 }
 
-func (h *privateHold) topics(sessionID string, topics []string) ([]string, error) {
+func (h *privateHold) topics(topics []string) ([]string, error) {
 	if h == nil {
 		return topics, nil
 	}
 	shown := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		hidden, err := h.hidesTopic(sessionID, topic)
+		hidden, err := h.hidesTopic(topic)
 		if err != nil {
 			return nil, err
 		}
