@@ -41,7 +41,7 @@ var undoWalkInnerLeftOut = map[string][]string{
 	"artifacts": {"latest_version", "latest_version_at", "version_count"},
 }
 
-var undoWalkApprovalLeftOut = []string{"latest_version", "version", "at", "seq", "carries_version", "reason"}
+var undoWalkApprovalLeftOut = []string{"latest_version", "review_version", "version", "at", "seq", "carries_version", "reason"}
 
 func walkRead(t *testing.T, w testserver.CommandWitness, path string) json.RawMessage {
 	t.Helper()
