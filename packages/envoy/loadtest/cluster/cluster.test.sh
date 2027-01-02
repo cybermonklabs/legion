@@ -697,6 +697,14 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   } >/dev/null 2>&1 &
   exit 0
 fi
+# FAKE_EXEC_FAIL=N|TEXT: the first N execs whose command holds TEXT end as a psql without a server.
+if [ -n "${FAKE_EXEC_FAIL:-}" ] && [[ $* == *" exec "*"${FAKE_EXEC_FAIL#*|}"* ]]; then
+  printf . >>"$FAKE_DIR/exec-fails"
+  if (($(wc -c <"$FAKE_DIR/exec-fails") <= ${FAKE_EXEC_FAIL%%|*})); then
+    echo 'psql: error: connection to server failed: Connection timed out' >&2
+    exit 2
+  fi
+fi
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
@@ -4420,7 +4428,7 @@ export LOADTEST_IMAGE=ghcr.io/example/loadtest@sha256:$(printf '%064d' 5) LOADTE
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
+  FAKE_EXEC_FAIL FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_HOLD FAKE_SCRATCH_DELETES_HELD FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \
@@ -12726,6 +12734,22 @@ FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit
 pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and deletes the instance"
 }
 
+part_prepare_call_fails() {
+
+prepare_stop_setup "$tmp/root-prepare-graph-unread"
+FAKE_EXEC_FAIL='99|cat /work/copy/hnsw-m10.json' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) && jq -e '.largest_graph == null and (.largest_graph_note | test("reading /work/copy/hnsw-m10.json in the runner failed"))' "$fake/runner/work/copy/prepare.json" >/dev/null &&
+  ! grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "prepare that could not read the largest graph, which it only records, exited $RC, kept no note of it or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+pass "a reading that prepare only records fails, and prepare notes it in prepare.json and ships the copy"
+
+prepare_stop_setup "$tmp/root-prepare-psql-once"
+FAKE_EXEC_FAIL='1|VACUUM (FREEZE, ANALYZE)' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) && grep -qF 'a call ended with 2 at try 1 of 11 (psql: error: connection to server failed' "$tmp/out" &&
+  jq -e '.frozen_at != null' "$fake/runner/work/copy/prepare.json" >/dev/null && ! grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "prepare whose freeze lost its server once exited $RC, did not run it again or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+pass "a freeze that fails once runs again, and prepare ships the copy"
+}
 part_prepare_mark_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-mark-refused"
