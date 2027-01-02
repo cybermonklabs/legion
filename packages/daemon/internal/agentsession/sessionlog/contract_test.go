@@ -621,9 +621,30 @@ func eventKinds(t *testing.T, l *PG) []string {
 	return slices.Compact(got)
 }
 
+// eventKindAllowed evaluates events_kind_check's own predicate for one kind.
+func eventKindAllowed(t *testing.T, l *PG, kind string) bool {
+	t.Helper()
+	var allowed *bool
+	if err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var def string
+		if err := tx.QueryRow(ctx, pg.Read(`select pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint
+			where conrelid = 'events'::regclass and conname = 'events_kind_check'`)).Scan(&def); err != nil {
+			return err
+		}
+		predicate, ok := strings.CutPrefix(strings.TrimSuffix(def, " NOT VALID"), "CHECK ")
+		if !ok {
+			return fmt.Errorf("events_kind_check is %q", def)
+		}
+		return tx.QueryRow(ctx, pg.Read("select "+predicate+" from (select $1::text as kind) as events", kind)).Scan(&allowed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return allowed != nil && *allowed
+}
+
 // The branch slice's fork migration (INFRA-9156) adds rewind_requested by wrapping the kind check
-// it finds, and hook_ran rewrites the list it reads. Either may reach a database first, and each
-// keeps the kind the other added.
+// it finds, and hook_ran rewrites the list it reads. Either may reach a database first, also after
+// a change that wrote the list as one array literal, and each keeps the kind the other added.
 func TestHookRanAndAWrappedKindApplyInEitherOrder(t *testing.T) {
 	t.Parallel()
 	// The kind-check statement of the branch slice's 20270102045706_fork_lineage migration, as it
@@ -648,9 +669,13 @@ $$`
 		t.Fatalf("hook_ran at %d of %d migrations", hookRan, len(all))
 	}
 	for _, tc := range []struct {
-		name      string
-		wrapFirst bool
-	}{{"rewind_requested_first", true}, {"hook_ran_first", false}} {
+		name                    string
+		arrayLiteral, wrapFirst bool
+	}{
+		{"rewind_requested_first", false, true},
+		{"hook_ran_first", false, false},
+		{"wrapped_array_literal", true, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
@@ -666,30 +691,82 @@ $$`
 			if !slices.Contains(core, "tool_result") || slices.Contains(core, "hook_ran") || slices.Contains(core, "rewind_requested") {
 				t.Fatalf("event kinds before either migration: %v", core)
 			}
-			applyWrap := func() {
+			exec := func(query string) {
 				t.Helper()
 				if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-					_, err := tx.Exec(ctx, pg.Write(wrap))
+					_, err := tx.Exec(ctx, pg.Write(query))
 					return err
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
+			if tc.arrayLiteral {
+				exec(fmt.Sprintf(`alter table events drop constraint events_kind_check,
+					add constraint events_kind_check check (kind = any ('{%s}'::text[]))`, strings.Join(core, ",")))
+			}
 			if tc.wrapFirst {
-				applyWrap()
+				exec(wrap)
 			}
 			if n, err := l.migrate(ctx, all); err != nil || n != len(all)-hookRan {
 				t.Fatalf("applied %d migrations from hook_ran on: %v; want %d", n, err, len(all)-hookRan)
 			}
 			if !tc.wrapFirst {
-				applyWrap()
+				exec(wrap)
 			}
-			want := append(slices.Clone(core), "hook_ran", "rewind_requested")
-			slices.Sort(want)
-			if got := eventKinds(t, l); !slices.Equal(got, want) {
-				t.Fatalf("a kind-check migration dropped a kind the other added: event kinds %v, want %v", got, want)
+			for _, kind := range append(slices.Clone(core), "hook_ran", "rewind_requested") {
+				if !eventKindAllowed(t, l, kind) {
+					t.Fatalf("a kind-check migration dropped a kind the other added: events_kind_check refuses %s", kind)
+				}
+			}
+			if eventKindAllowed(t, l, "not_a_kind") {
+				t.Fatal("events_kind_check allows an unknown kind")
 			}
 		})
+	}
+}
+
+// The branch slice's fork migration (INFRA-9156) makes sessions.agent_models and its check itself
+// when it reaches a database first. The agent_models migration then applies and keeps one check.
+func TestAgentModelsAppliesAfterTheForkMadeTheColumn(t *testing.T) {
+	t.Parallel()
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(all, func(m migration) bool { return strings.HasSuffix(m.name, "_agent_models.up.sql") })
+	if at <= 0 {
+		t.Fatalf("agent_models at %d of %d migrations", at, len(all))
+	}
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	if _, err := l.migrate(ctx, all[:at]); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`alter table sessions add column agent_models text[],
+			add constraint sessions_agent_models_follow_pinned_definition check (
+				agent_models is null or (cardinality(agent_models) > 0 and agent_digest <> ''
+					and definition_digest = agent_digest and definition_origin like '/%'))`))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(all)-at {
+		t.Fatalf("applied %d migrations from agent_models on: %v; want %d", n, err, len(all)-at)
+	}
+	var checks int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from pg_catalog.pg_constraint
+			where conrelid = 'sessions'::regclass and conname = 'sessions_agent_models_follow_pinned_definition'`)).Scan(&checks)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("sessions has %d agent_models checks, want 1", checks)
 	}
 }
 

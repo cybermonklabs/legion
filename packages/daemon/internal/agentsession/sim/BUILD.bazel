@@ -103,7 +103,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([name for _, _, _, name in SIM_PART_TESTS] + ["TestSimulationExtensions"]),
+        anchored([name for _, _, _, name in SIM_PART_TESTS]) + "|" + anchored(["TestSimulationExtensions"]) + "/" + anchored(EXTENSION_CASES),
     ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],

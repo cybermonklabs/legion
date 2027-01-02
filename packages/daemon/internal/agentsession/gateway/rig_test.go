@@ -157,6 +157,11 @@ func (l *outsideBubbleLog) PutAgentDefinition(_ context.Context, name string, bo
 	return
 }
 
+func (l *outsideBubbleLog) ExecutorWorkdir(_ context.Context, id string) (dir string, err error) {
+	l.call(func() { dir, err = l.inner.ExecutorWorkdir(l.ctx, id) })
+	return
+}
+
 func (l *outsideBubbleLog) InputAgent(_ context.Context, sid uuid.UUID) (spec sessionlog.SessionSpec, body []byte, head *event.WindowHead, err error) {
 	l.call(func() { spec, body, head, err = l.inner.InputAgent(l.ctx, sid) })
 	return

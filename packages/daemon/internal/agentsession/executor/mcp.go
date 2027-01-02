@@ -192,7 +192,10 @@ func MCPResult(author event.Author, call string, out mcpclient.Outcome, callErr 
 	var chunks [][]byte
 	switch {
 	case out.Result == nil:
-		text := callErr.Error()
+		text := "the MCP server returned no result"
+		if callErr != nil {
+			text = callErr.Error()
+		}
 		if len(text) > 2*HeadTail || len(out.Raw) > 2*HeadTail {
 			output := out.Raw
 			if len(output) == 0 {

@@ -247,7 +247,10 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             _HARNESS + "sessionlog",
             "sessionlog",
             "TestHookRanAndAWrappedKindApplyInEitherOrder",
-            ["TestHookRanAndAWrappedKindApplyInEitherOrder/rewind_requested_first\ta kind-check migration dropped a kind the other added"],
+            [
+                "TestHookRanAndAWrappedKindApplyInEitherOrder/rewind_requested_first\ta kind-check migration dropped a kind the other added: events_kind_check refuses rewind_requested",
+                "TestHookRanAndAWrappedKindApplyInEitherOrder/wrapped_array_literal\ta kind-check migration dropped a kind the other added: events_kind_check refuses rewind_requested",
+            ],
         ),
         (
             "drop-definition-origin",

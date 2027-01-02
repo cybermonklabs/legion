@@ -316,7 +316,7 @@ func (s *session) hookTurnTimes(turn int) (started, ended time.Time, err error) 
 		return false
 	}
 	for i := len(s.since) - 1; i >= 0; i-- {
-		if read(s.since[i]) {
+		if read(s.since[i].Event) {
 			return started, ended, nil
 		}
 	}

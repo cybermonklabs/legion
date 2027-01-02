@@ -2,8 +2,10 @@ load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_con
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
-# Run this live proof only through prove-devbox-guards.sh.
+# Run this live proof only through prove-devbox-guards.sh. Its tag is declared so the module's vets
+# build it.
 # gazelle:exclude devbox_guards_test.go
+# gazelle:build_tags devboxguards
 # gazelle:build_tags harnesslive
 
 # keep
@@ -194,8 +196,13 @@ EXTENSION_PARTS = [
     ("compaction_retry_recovery", ["TestRecoveryRetriesCompactionWithUnansweredInput"], ""),
 ]
 
+# The whole tests the extension parts run, and the subtests of each test that parts split. The
+# suite skips only what a part runs, so a subtest no part names still runs in the suite.
 # keep
-EXTENSION_TESTS = sorted({test: True for _, tests, _ in EXTENSION_PARTS for test in tests}.keys())
+EXTENSION_TESTS = sorted({test: True for _, tests, suffix in EXTENSION_PARTS if not suffix for test in tests}.keys())
+
+# keep
+EXTENSION_SUBTESTS = [anchored(tests) + suffix for _, tests, suffix in EXTENSION_PARTS if suffix]
 
 # keep
 E2E_WITNESSES = {
@@ -535,7 +542,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + EXTENSION_TESTS),
+        "|".join([anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + EXTENSION_TESTS)] + EXTENSION_SUBTESTS),
     ],  # keep
     control_sources = True,  # keep
     data = E2E_DATA,  # keep
@@ -1312,7 +1319,7 @@ _EXTENSION_CONTROLS = [
     ("bash-interceptor-checks-piped-stdin", "hooks/bashintercept", "bash_interceptor", "TestBashInterceptorInSession", ""),
     ("child-mcp-ignores-subset", "tools", "mcp_children", "TestChildMCPNarrowing", ""),
     ("child-mcp-offers-unnarrowed-tools", "driver", "mcp_children", "TestChildMCPNarrowing", ""),
-    ("driver-drops-bundle-hooks", "driver", "hook_fresh_child", "TestFreshChildKeepsBundleHooks", "/^no_bundle$"),
+    ("driver-drops-bundle-hooks", "driver", "hook_fresh_child", "TestFreshChildKeepsBundleHooks", "/^(run|split)$/^no_bundle$"),
     ("driver-drops-inherited-hooks", "driver", "hook_recovery", "TestChildKeepsParentHooks", ""),
     ("driver-ignores-hook-deny", "driver", "hook_refusal", "TestHookBlocks", "/^(run|split)$/^deny-path$"),
     ("driver-ignores-mcp-ends-turn-wildcard", "driver", "mcp_request", "TestMCPDefinitionEndsTurn", "/^mcp-stdio$"),

@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/migrations/20270102044223_hook_ran.up.sql
 +++ b/packages/daemon/internal/agentsession/sessionlog/migrations/20270102044223_hook_ran.up.sql
-@@ -14,7 +14,7 @@ begin
-         raise exception 'events_kind_check not found';
+@@ -16,7 +16,7 @@ begin
      end if;
-     select array_agg(distinct m[1] order by m[1]) into kinds
--    from regexp_matches(def, '''([a-z_]+)''::text', 'g') as m;
-+    from regexp_matches(substring(def from 'ARRAY\[[^]]*\]'), '''([a-z_]+)''::text', 'g') as m;
-     if kinds is null then
-         select array_agg(distinct k order by k) into kinds
-         from regexp_matches(def, '''\{([a-z_,]+)\}''::text\[\]') as m,
+     select array_agg(distinct found.k order by found.k) into kinds
+     from (
+-        select m[1] as k from regexp_matches(def, '''([a-z_]+)''::text', 'g') as m
++        select m[1] as k from regexp_matches(substring(def from 'ARRAY\[[^]]*\]'), '''([a-z_]+)''::text', 'g') as m
+         union
+         select k from regexp_matches(def, '''\{([a-z_,]+)\}''::text\[\]', 'g') as m,
+              unnest(string_to_array(m[1], ',')) as k

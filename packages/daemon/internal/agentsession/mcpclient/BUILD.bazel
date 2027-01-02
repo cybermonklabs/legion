@@ -47,9 +47,10 @@ go_test(
     name = "mcpclient_test",
     size = "small",  # keep
     srcs = ["mcpclient_test.go"],
+    # TestStdioAmbientHost skips itself unless TestStdioCredential starts it.
     args = [
         "-test.skip",
-        anchored(["TestStdioAmbientHost", "TestStdioCredential"]),
+        STDIO_CREDENTIAL_TEST,
     ],  # keep
     # The MCP test server the tests start, named to them by its runfile path (mcpclient_test.go's
     # serverBinary).
@@ -92,6 +93,7 @@ filegroup(
 # keep
 go_test(
     name = "mcpclient_credential_test",
+    size = "small",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:mcp_stdio_test.go"],
     args = [
         "-test.run",
