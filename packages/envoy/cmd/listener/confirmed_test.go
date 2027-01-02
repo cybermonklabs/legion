@@ -327,6 +327,9 @@ func TestPublishRouteStoresTheForwardForAHolderThatIsNotConnected(t *testing.T) 
 	noException(t, probe)
 }
 
+// TestPublishRouteStoresOneCopyOfARoleForwardSentTwice: two listeners that share the delivery ledger each take the
+// same send. The first forwards it to the holder and the ledger records the holder's copy; the second finds that copy
+// through the ledger, answers the send as a repeat of it and forwards nothing. The stream holds the one copy.
 func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -336,20 +339,31 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	probe := exceptionProbe(t, harness.client)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"twice over","idempotency_key":"stored-once-1"}`
 
+	answers := make([]listenerwire.PublishResponse, 2)
 	for send, deps := range []*listenerDeps{harness.publishDeps(t), harness.publishDeps(t)} {
 		recorder, elapsed := publishThrough(deps, body)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("send %d: status %d after %s, want 200; body %s", send+1, recorder.Code, elapsed, recorder.Body.String())
 		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answers[send]); err != nil {
+			t.Fatalf("send %d: decode the answer %s: %v", send+1, recorder.Body.String(), err)
+		}
 	}
-	for i, frame := range expectFrames(t, frames, 2) {
+	if first := answers[0]; first.Holder != "ses_one_copy" || first.Duplicate {
+		t.Fatalf("UNKNOWN: the first send answered holder %q duplicate %t, want a forward to ses_one_copy", first.Holder, first.Duplicate)
+	}
+	if again := answers[1]; again.Holder != "ses_one_copy" || !again.Duplicate || again.EventID != answers[0].EventID {
+		t.Fatalf("the second listener answered holder %q duplicate %t event %s, want a repeat of the copy %s that ses_one_copy holds",
+			again.Holder, again.Duplicate, again.EventID, answers[0].EventID)
+	}
+	for i, frame := range expectFrames(t, frames, 1) {
 		if frame.DedupeKey != roleForwardDedupePrefix+"publish.stored-once-1" {
 			t.Fatalf("forward %d: dedupe key %s, want %s", i+1, frame.DedupeKey, roleForwardDedupePrefix+"publish.stored-once-1")
 		}
 	}
 	subject := contracts.LegacyAgentSubject("ses_one_copy")
 	if count := storedForwards(t, harness.client, subject); count != 1 {
-		t.Fatalf("the stream holds %d messages on %s after two forwards of publish.stored-once-1, want the one copy their Nats-Msg-Id keeps", count, subject)
+		t.Fatalf("the stream holds %d messages on %s after two sends of publish.stored-once-1, want the one copy", count, subject)
 	}
 	noFurtherFrame(t, harness.client.Conn, "ses_one_copy", frames)
 	noException(t, probe)
