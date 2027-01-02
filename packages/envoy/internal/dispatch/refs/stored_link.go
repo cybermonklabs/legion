@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	countedLink = regexp.MustCompile("(?is)" + GitHubItemLinkPattern)
+	countedLink = regexp.MustCompile("(?is)" + strings.Replace(GitHubItemLinkPattern, "(?:issues|pull)", "(issues|pull)", 1))
 
 	gitHubPagePath  = gitHubItemPath("", "pull", `(?:\.diff|\.patch)?`)
 	gitHubItemPaths = map[string]*regexp.Regexp{
@@ -59,7 +59,7 @@ func StoredLink(typed string) string {
 		return typed
 	}
 	if counted := countedLink.FindStringSubmatch(typed); counted != nil && strings.EqualFold(counted[1], owner) &&
-		strings.EqualFold(gitSuffix.ReplaceAllString(counted[2], ""), name) && counted[3] == number {
+		strings.EqualFold(gitSuffix.ReplaceAllString(counted[2], ""), name) && strings.EqualFold(counted[3], kind) && counted[4] == number {
 		return typed
 	}
 	return "https://github.com/" + strings.Join([]string{owner, name, kind, number}, "/") + "#" + (&url.URL{Fragment: typed}).EscapedFragment()

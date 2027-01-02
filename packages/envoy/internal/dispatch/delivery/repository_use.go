@@ -27,7 +27,7 @@ const hiddenRepositoryQuery = `with names as materialized (
 // can have had it.
 func HidesRepository(ctx context.Context, q store.Queryer, repository string, sees []string) (bool, error) {
 	var hidden bool
-	if err := q.QueryRow(ctx, hiddenRepositoryQuery, strings.TrimSuffix(strings.ToLower(repository), ".git"), sees).Scan(&hidden); err != nil {
+	if err := q.QueryRow(ctx, hiddenRepositoryQuery, strings.TrimSuffix(strings.ToLower(repository), ".git"), nonNil(sees)).Scan(&hidden); err != nil {
 		return false, fmt.Errorf("read which projects use %s: %w", repository, err)
 	}
 	return hidden, nil
