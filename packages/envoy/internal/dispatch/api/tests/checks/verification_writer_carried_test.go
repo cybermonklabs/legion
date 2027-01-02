@@ -123,10 +123,10 @@ func TestTheWritersDecisionNamesTheSourceCommitOfACarriedResult(t *testing.T) {
 	}
 }
 
-// TestTheWritersPostedRunCountsACarriedPass passes k1 at FormerA, moves #70's head to FormerB,
-// records k1's carry to FormerB with the carry route and a new pass of k2 there. The run the
-// writer posts at FormerB counts both check results and names no missing check: the carried
-// pass stands at FormerB as a result recorded there (spec R41).
+// TestTheWritersPostedRunCountsACarriedPass passes k1, the one before-merge check, at FormerA,
+// moves #70's head to FormerB and records k1's carry to FormerB with the carry route. The run the
+// writer posts at FormerB counts that check result and names no missing check: the carried pass
+// stands at FormerB as a result recorded there (spec R41).
 func TestTheWritersPostedRunCountsACarriedPass(t *testing.T) {
 	t.Parallel()
 	r := newWriterCarryRig(t)
@@ -135,15 +135,12 @@ func TestTheWritersPostedRunCountsACarriedPass(t *testing.T) {
 	if res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB)); res.Code != http.StatusCreated {
 		t.Fatalf("carry = HTTP %d %s, want 201", res.Code, res.Body)
 	}
-	apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k2", "pass", apitest.FormerB, map[string]any{
-		"run": "bun test k2.test.ts", "surface": "api",
-	}))
 	if k1 := r.storedK1(t, apitest.FormerB); len(k1) != 1 || k1[0].Carried == nil {
 		t.Fatalf("the writer's decision at %s counts k1 as %+v; want the carried result", apitest.FormerB, k1)
 	}
 	posted := r.publisher.postedAt(t, apitest.FormerB)
-	if !strings.Contains(posted.Summary, "counted 2 check results") || strings.Contains(posted.Summary, "missing check") {
-		t.Fatalf("the run posted at %s reads %q; want it to count k1's carried pass and k2's pass, and name no missing check", apitest.FormerB, posted.Summary)
+	if !strings.Contains(posted.Summary, "counted 1 check results") || strings.Contains(posted.Summary, "missing check") {
+		t.Fatalf("the run posted at %s reads %q; want it to count k1's carried pass and name no missing check", apitest.FormerB, posted.Summary)
 	}
 }
 

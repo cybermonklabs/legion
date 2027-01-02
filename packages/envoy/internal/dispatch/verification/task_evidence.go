@@ -54,15 +54,25 @@ func (d *decider) taskEvidence() error {
 		case elsewhere != nil:
 			refused = fmt.Sprintf("task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
 				elsewhere.Repository, elsewhere.Number, d.pr.Number)
-		case acceptance && (named != nil || d.took(a, decided.Producer)):
+		case acceptance && (named != nil || record.Carried == nil && d.took(a, decided.Producer)):
 			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 			acceptances = append(acceptances, record)
+		case acceptance && d.took(a, decided.Producer):
+			// The attempt's inputs stand in for a pull request only at the commit it accepted: an
+			// acceptance carries to a later head only where it names the pull request (spec R24 (3)).
+			refused = fmt.Sprintf("task %s (acceptance): report %s names no pull request, so it counts at %s alone and does not carry to %s",
+				task.ID, deciding.Receipt, short(deciding.Commit), d.head10())
 		case acceptance:
 			refused = fmt.Sprintf("task %s (acceptance): report %s names no pull request, and its attempt took no attempt of the work that binds #%d",
 				task.ID, deciding.Receipt, d.pr.Number)
 		case attester(*task):
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
+		case record.Carried != nil:
+			// The merge gate carries every task report across a merge of the base; a check's pass
+			// counts only through a result recorded at the head (spec R41, R25 (1)).
+			d.miss(KindCheck, "task %s (%s): report %s passed at %s, and a check's pass counts at %s only through a result recorded there",
+				task.ID, role, deciding.Receipt, short(deciding.Commit), d.head10())
 		default:
 			record.Kind, record.Detail = KindCheck, "task "+task.ID+" ("+role+"): pass"
 			d.count(record)
@@ -76,6 +86,11 @@ func (d *decider) taskEvidence() error {
 		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
+		if item.Kind == workflowstore.MissingJoinedMergeContent {
+			// The merge candidate's tree is the merge gate's GitHub read, which this decision does
+			// not make (spec R32); taskReads answers none, so the item names nothing missing here.
+			continue
+		}
 		detail := evidenceDetail(w, item)
 		if answer, asked := d.answers[d.carryPair(item.Found)]; asked && !answer.Carries() && item.Found != "" {
 			detail += ": " + d.noCarry("the report", item.Found)
@@ -214,8 +229,11 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 	}
 }
 
+// reportSource names who made the report and from what: its session, the plan and the version of
+// it that its attempt was made from, its launch, attempt and receipt (spec R31, R41).
 func reportSource(a *workflowstore.TaskAttempt, deciding workflowstore.DecidingReport) string {
-	source := "attempt " + deciding.Attempt + ", report " + deciding.Receipt
+	source := fmt.Sprintf("plan %s version %d, launch %d, attempt %s, report %s", orNone(a.PlanID), a.PlanVersion,
+		deciding.Launch, deciding.Attempt, deciding.Receipt)
 	if a.Report != nil && a.Report.Session != "" {
 		return "session " + a.Report.Session + " (" + source + ")"
 	}

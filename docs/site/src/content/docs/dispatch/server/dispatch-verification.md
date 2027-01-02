@@ -69,7 +69,12 @@ The decision asks the worker once for every such range, through the forward-merg
 The base is the repository's default branch at the commit that Dispatch holds for it (the merge window's `base_sha`, unless a newer pushed tip of that branch is kept), or, for a pull request whose base is another branch, the stored head of the one open pull request of the same repository whose head branch is that branch and whose head repository Dispatch has proven, where no newer push of that branch is kept.
 A carried record names the earlier commit in `carried.from` and the answer in `carried.answer`: `forward_merge_only` for clean merges of the base, or `base_merges_only` where a merge of the base resolved a conflict.
 A task's report on a joined input counts only where the worker's answer carries it to the head.
-The decision reads no joined head or merge candidate from GitHub, so a joined delivery whose evidence needs its merge candidate's tree reads that content missing.
+The decision reads no joined head or merge candidate from GitHub, and it does not ask for the merge candidate's tree that the merge gate compares with a joined delivery's inputs: the worker's answer alone decides whether a joined input's report counts.
+Only attestations and acceptances carry.
+A passing report of a checking task that attests nothing counts as a check only at the commit it reports: at a later head it is missing, as no check's pass carries.
+An acceptance carries only where its report or its launch names the pull request.
+An acceptance that names no pull request counts only at the head it reports, where its attempt took the work that binds the pull request.
+Where the delivery task's report does not reach the head, the decision still judges every other report, so each missing item is named.
 An ordinary commit carries nothing.
 A carry that the worker refuses, leaves unanswered or cannot read, an answer that lacks `conflict_merges`, an older worker's answer that is not a clean merge, no worker, and a base that Dispatch cannot read all carry nothing, and the missing item names why, such as `the carry of the attestation from 1111111111 to 2222222222 is unread: the base main is unread: Dispatch holds no commit of main`.
 Dispatch asks the worker nothing when it cannot read the base.
@@ -82,12 +87,19 @@ The writer posts as the merge window's primary GitHub App, the one that `DISPATC
 Where that App's private key or id is missing, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
 Otherwise it logs `dispatch: verification writer on` with the repositories, the check and the App's id.
 
-The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or whose confirmed run of `Dispatch verification` is another App's.
+The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or has no confirmed run of `Dispatch verification` of this App that carries the newest stored decision of the open pull requests there.
+So a restart after an App switch owes each head a run of the new App, a decision whose post never went out is posted, and a head whose run is current gets no mark.
 A catch-up that fails is logged as `dispatch: verification writer catch-up failed` and runs again after 1 second, then after twice the wait before, up to 1 minute, until one succeeds; only then does the writer run.
 It runs under the lease `verification-writer`, so one process of a deployment writes at a time, on a lease-pool connection of its own.
 It makes a pass at its start, on each notification of the channel `dispatch_verification_owed`, and when its earliest kept mark falls due.
 Each pass decides each owed issue's open pull requests of its repositories again, stores each changed decision in `verification_decisions` with a new `revision`, and posts one finished run of `Dispatch verification` at each head through the merge window's named check publisher.
-Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which names the repository, pull request and head; the publisher logs its own lines under `dispatch: check publisher:`.
+A head passes only where every pull request that decides there passes.
+Where a pull request whose head branch is in the repository itself is open at a head (`pull_request_head_in_repo`, the rule the merge gate reads), the forks there decide nothing; where none is, every pull request there decides.
+Each deciding pull request is decided twice: where the two reads differ, the writer stores and posts nothing for that head and keeps its marks for a later pass.
+A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
+A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
+An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head.
+Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check
 

@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -198,7 +199,7 @@ func TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads(t *testing.T) {
 	reviewed := r.ReportReview(t, review, binding, reviewer, "pass")
 	gated, decided = r.gated(t), r.decided(t)
 	wantAttestation := []verificationCounted{{Kind: "attestation", ID: reviewed.ID, Commit: taskVerificationHead,
-		Source: "session " + reviewer.Token + " (attempt " + review + ", report " + reviewed.ID + ")", Detail: "task review (reviewer) attests join: pass"}}
+		Source: r.sourceOf(t, review, reviewed.ID, reviewer.Token), Detail: "task review (reviewer) attests join: pass"}}
 	if !gatePasses(gated) || decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, []verificationMissing{noTaskAcceptance}) ||
 		!slices.Equal(countedKinds(decided, "attestation"), wantAttestation) || len(countedKinds(decided, "acceptance")) != 0 {
 		t.Fatalf("after review passes: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting %+v, no acceptance, and missing %+v",
@@ -224,7 +225,7 @@ func TestTheVerificationDecisionCountsTheAcceptanceTasksReport(t *testing.T) {
 	accept, accepted, owner := r.accept(t)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationCounted{{Kind: "acceptance", ID: accepted.ID, Commit: taskVerificationHead,
-		Source: "session " + owner.Token + " (attempt " + accept + ", report " + accepted.ID + ")", Detail: "task accept (acceptance): pass"}}
+		Source: r.sourceOf(t, accept, accepted.ID, owner.Token), Detail: "task accept (acceptance): pass"}}
 	if !gatePasses(gated) || !decided.Pass || !decided.LegionPR || len(decided.Missing) != 0 || !slices.Equal(countedKinds(decided, "acceptance"), want) {
 		t.Fatalf("after accept passes: the gate answers %+v and the decision %+v; want both passing, with %+v counted", gated, decided, want)
 	}
@@ -496,6 +497,18 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 		t.Fatalf("with accept made to need review: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting no acceptance and missing %+v",
 			gated, decided, want)
 	}
+}
+
+// sourceOf is the source the decision names for the report receipt of attempt, made in session: the
+// plan and the version of it that the attempt was made from, its first launch, the attempt and the
+// receipt (spec R31).
+func (r taskVerificationRig) sourceOf(t *testing.T, attempt, receipt, session string) string {
+	t.Helper()
+	a := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if a.PlanID == "" {
+		t.Fatalf("attempt %s names no plan", attempt)
+	}
+	return fmt.Sprintf("session %s (plan %s version %d, launch 1, attempt %s, report %s)", session, a.PlanID, a.PlanVersion, attempt, receipt)
 }
 
 // atTheHeadAlone answers each revision question of the task evidence no, so a report counts only at

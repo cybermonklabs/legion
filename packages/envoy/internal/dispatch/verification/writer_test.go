@@ -239,11 +239,13 @@ func (r *writerRig) pull(number int, head, issue string) {
 		values ($1, $2, $3, $4, 'main', 'open', $5)`, wRepo, number, head, fmt.Sprintf("feature/%d", number), key)
 }
 
-// headRepo records number's head repository, as the delivery read records it.
-func (r *writerRig) headRepo(number int, repo string) {
+// claim records the merge bot's claim of number at its head, which says whether its head branch is
+// in the repository itself: the fact pull_request_head_in_repo reads first.
+func (r *writerRig) claim(number int, inRepo bool) {
 	r.t.Helper()
-	r.exec(`insert into delivery_pull_requests (repo, number, title, url, author, attribution_head_repo)
-		values ($1, $2, 'pull', $3, 'alice', $4)`, wRepo, number, fmt.Sprintf("https://github.com/%s/pull/%d", wRepo, number), repo)
+	r.exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo)
+		select repo, number, head_sha, '', $3 from pull_request_heads where repo = $1 and number = $2
+		on conflict (repo, number) do update set head_in_repo = excluded.head_in_repo`, wRepo, number, inRepo)
 }
 
 func (r *writerRig) clearMarks() { r.t.Helper(); r.exec(`delete from verification_owed`) }
@@ -398,8 +400,8 @@ func TestAForkPullRequestAtABaseBranchsHeadDecidesNothing(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
-	r.headRepo(1, wRepo)
-	r.headRepo(2, "fork/r")
+	r.claim(1, true)
+	r.claim(2, false)
 	r.reader.pass(issue1, 1, head1)
 	r.reader.failCheck(issue2, 2, head1)
 	r.clearMarks()
@@ -415,8 +417,8 @@ func TestOnlyForksAtAHeadAllDecide(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
-	r.headRepo(1, "fork/r")
-	r.headRepo(2, "other/r")
+	r.claim(1, false)
+	r.claim(2, false)
 	r.reader.pass(issue1, 1, head1)
 	r.reader.failCheck(issue2, 2, head1)
 	r.clearMarks()
@@ -711,9 +713,11 @@ func TestTheCatchUpMarksOnlyUndecidedHeadsAndDropsStaleMarks(t *testing.T) {
 		t.Fatalf("marks after the catch-up %q, want %q: the undecided head alone, and no mark of an issue with no open pull request", marks, want)
 	}
 	r.clearMarks()
+	handed := len(r.publisher.handed())
 	r.round()
-	if n := r.count(`select count(*) from verification_owed`); n != 0 {
-		t.Fatalf("a round after the catch-up marked %d issues of its own while #2's head has no decision, want none", n)
+	if n := r.count(`select count(*) from verification_owed`); n != 0 || len(r.publisher.handed()) != handed {
+		t.Fatalf("a round after the catch-up left %d marks and handed %d posts while no mark was owed, want none: only the boot catches up",
+			n, len(r.publisher.handed())-handed)
 	}
 }
 
@@ -741,7 +745,7 @@ func TestARevertedAppSwitchLeavesNoMarkThatHoldsAMerge(t *testing.T) {
 	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
 		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
 	r.exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed, decision_revision, app_id)
-		values ($1, $2, 'Dispatch verification', 77, 'success', 't', '', now(), true, 1, 5341305)`, wRepo, head1)
+		values ($1, $2, 'Dispatch verification', 77, 'success', 't', '', now(), true, (select max(revision) from verification_decisions), 5341305)`, wRepo, head1)
 	r.exec(`insert into verification_owed (issue_key) values ($1)`, issue2)
 	r.exec(`insert into verification_owed (issue_key, app_id) values ($1, 5341240)`, issue1)
 	w := *r.writer
@@ -816,5 +820,114 @@ func TestTheWriterServesMarksInRoundsOfTwoHundred(t *testing.T) {
 	}
 	if n := r.marks(issue1); n != 0 {
 		t.Fatalf("%d marks left, want none", n)
+	}
+}
+
+// TestClosingTheBasePullRequestAtAHeadRedecidesTheForksThere holds a pull request of the repository
+// and two forks at one head: the forks decide nothing while #1 is open there, so the run is #1's
+// success. When #1 closes, the forks decide, and #3 fails. The close alone marks them: no test mark.
+func TestClosingTheBasePullRequestAtAHeadRedecidesTheForksThere(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, issue2)
+	r.pull(3, head1, issue3)
+	r.claim(1, true)
+	r.claim(2, false)
+	r.claim(3, false)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head1)
+	r.reader.failCheck(issue3, 3, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.round()
+	if got := r.conclusion(head1); got != "success" {
+		t.Fatalf("run while #1 of the repository is open at the head = %q, want success: the forks decide nothing", got)
+	}
+	r.clearMarks()
+	r.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#3") {
+		t.Fatalf("run after #1 closed = %q with summary %q, want failure naming the fork #3", run.Conclusion, run.Summary)
+	}
+}
+
+// TestAPullRequestOfNoIssueOpeningAtAPassingHeadTurnsItToFailure opens #2, which no issue owns, at
+// the head of a passing #1. No issue's own mark reaches the head; the row alone marks #1's issue.
+func TestAPullRequestOfNoIssueOpeningAtAPassingHeadTurnsItToFailure(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.round()
+	if got := r.conclusion(head1); got != "success" {
+		t.Fatalf("run at #1's head = %q, want success", got)
+	}
+	r.clearMarks()
+	r.pull(2, head1, "")
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#2 has no issue") {
+		t.Fatalf("run after #2 of no issue opened at the head = %q with summary %q, want failure naming #2", run.Conclusion, run.Summary)
+	}
+}
+
+// TestACatchUpOfANewAppPostsADecisionTheOldAppNeverPosted stores a decision whose post never went
+// out under App 5341305, whose mark stands. A boot under App 5341240 deletes that App's mark, so it
+// must mark the head again for itself: no run of 5341240 carries the decision.
+func TestACatchUpOfANewAppPostsADecisionTheOldAppNeverPosted(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.clearMarks()
+	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
+	r.exec(`insert into verification_owed (issue_key, app_id) values ($1, 5341305)`, issue1)
+	w := *r.writer
+	w.AppID = 5341240
+	r.catchUp(&w)
+	if n := r.count(`select count(*) from verification_owed where issue_key = $1 and app_id = 5341240`, issue1); n != 1 {
+		t.Fatalf("the catch-up of App 5341240 left %d marks naming it for a head whose decision no run carries, want 1", n)
+	}
+}
+
+// TestACatchUpMarksAHeadWhoseRunCarriesAnOlderDecision stores two decisions at a head whose
+// confirmed run of this App carries the first: the second's post never went out.
+func TestACatchUpMarksAHeadWhoseRunCarriesAnOlderDecision(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.clearMarks()
+	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ($1, 1, $2, $3, false, false, '[]', '[{"kind":"check","detail":"k1 reads no"}]')`, wRepo, head1, issue1)
+	r.exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed, decision_revision, app_id)
+		values ($1, $2, 'Dispatch verification', 77, 'failure', 't', '', now(), true, (select max(revision) from verification_decisions), $3)`, wRepo, head1, wApp)
+	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
+	r.catchUp(r.writer)
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("the catch-up left %d marks for a head whose run carries an older decision than the newest, want 1", n)
+	}
+}
+
+// TestAHeadAPullRequestLeftDuringTheRoundGetsNoSuccess moves #1's head after the round decided it
+// and before the publisher posts: the displaced commit is no longer #1's head, so its success is
+// not posted, and the issue is owed again for the new head.
+func TestAHeadAPullRequestLeftDuringTheRoundGetsNoSuccess(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head2); err != nil {
+			t.Error(err)
+		}
+	}
+	r.round()
+	if got := r.conclusion(head1); got == "success" {
+		t.Fatalf("the writer posted a success at %s after #1 moved off it", head1)
+	}
+	if n := r.marks(issue1); n == 0 {
+		t.Fatalf("no mark of %s is left after its head moved, want it owed for the new head", issue1)
 	}
 }

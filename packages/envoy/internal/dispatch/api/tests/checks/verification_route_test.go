@@ -632,8 +632,8 @@ func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedTher
 			continue
 		}
 		carries++
-		if keys := slices.Sorted(maps.Keys(record.Carried)); !slices.Equal(keys, []string{"from"}) {
-			t.Errorf("a carried record answers %v; want from alone, as nothing fills a conflict worker's answer", record.Carried)
+		if keys := slices.Sorted(maps.Keys(record.Carried)); !slices.Equal(keys, []string{"answer", "from"}) || record.Carried["answer"] != "agent" {
+			t.Errorf("a carried record answers %v; want from and the answer agent, as an agent's carry names no conflict worker's answer", record.Carried)
 		}
 	}
 	if carries == 0 {

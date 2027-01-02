@@ -195,9 +195,9 @@ func TestDecidePassesALegionPRWithEveryRecordAtItsHead(t *testing.T) {
 	want := []Record{
 		{Kind: KindDesignGate, ID: issue, Commit: headA, Source: "the design gate the daemon published", Detail: "open"},
 		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
-		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2)", Detail: "task base, step 2 of task base, pass"},
-		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2)", Detail: "task impl, step 2 of task impl, pass"},
-		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept", Detail: "role acceptance, passed"},
+		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2, plan generation 1)", Detail: "task base, step 2 of task base, pass"},
+		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2, plan generation 1)", Detail: "task impl, step 2 of task impl, pass"},
+		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept (task none, plan generation 1)", Detail: "role acceptance, passed"},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
 		t.Fatalf("Decide counted %+v\nwant %+v", d.Counted, want)
@@ -397,7 +397,7 @@ func TestDecidePassesAnOffLegionPRWithItsChecksAndTheAssigneesAcceptance(t *test
 	wantMissing(t, d)
 	want := []Record{
 		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
-		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "user owner@example.com, acting through session-accept", Detail: "role acceptance, passed"},
+		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "user owner@example.com, acting through session-accept (task none, plan generation 1)", Detail: "role acceptance, passed"},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
 		t.Fatalf("Decide counted %+v\nwant %+v", d.Counted, want)
