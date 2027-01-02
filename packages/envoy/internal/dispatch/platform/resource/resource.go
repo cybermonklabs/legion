@@ -13,12 +13,14 @@ import (
 )
 
 // Kind is one kind of thing. Policy is what its operations share, and Missing the refusal where no thing
-// has the id.
+// has the id. An operation states Policy's refusals before its own, and the key {id} where Policy names no
+// other. It leaves out of Policy what does not concern it:
+//   - a list: Scope, which is what a write belongs to, and IDs
+//   - a create: Read, CrossProject, OnRequestPool and IDs
+//   - a write of one thing: Read, CrossProject and OnRequestPool
 //
-// An operation states Policy's refusals before its own, and the key {id} where Policy names no other. A
-// list takes no Scope of Policy, which is what a write belongs to, a write no Read and no CrossProject,
-// and a list and a create no IDs. A write leaves out OnRequestPool too, because a route that takes an
-// Idempotency-Key runs as the tables' owner until the tables of the kept answers are closed to requests.
+// A write stays off the request pool because a route that takes an Idempotency-Key runs as the tables'
+// owner until the tables of the kept answers are closed to requests.
 type Kind struct {
 	Policy  routing.Policy
 	Missing apicode.Refusal
