@@ -32,22 +32,10 @@ func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {
 	return agentReads
 }
 
-func RegisterGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && GoingAgentReadRoute(route.Pattern) {
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
-}
-
 func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {
 	// Only command-write routes are mounted here, never the document socket or
 	// any other HTTP handler that would resolve the caller again.
 	goingWrites := http.NewServeMux()
 	s.GoingWrites = goingWrites
 	return goingWrites
-}
-
-func RegisterGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if GoingWriteRoute(route.Method, route.Pattern) {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
 }
