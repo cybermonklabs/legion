@@ -850,7 +850,7 @@ You give these inputs:
 | The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
 | The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
-| In place of that clone: the standing instance that `--instance` was cloned from, which nothing has written to since. The run starts it, reads it with the login that the clone took from it, and never deletes it | `--earlier-instance` |
+| In place of that clone: the standing instance that `--instance` was cloned from. Nothing may have written to it since, and `--instance` must have served no load before this run: the match takes each event that the control lacks for one of this run. The run starts it, reads it with the login that the clone took from it, and never deletes it | `--earlier-instance` |
 | The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
 | The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
@@ -915,6 +915,9 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    Set `--delete-after` later than that too: the sweeper deletes the clone at that time, and the match needs it.
 3. Read the exit status: 0 passed, 3 failed, 4 not judged, and 1 no verdict, or a pass of which a file did not reach the Job's log.
    Post *failover.md*.
+   Its last table gives, for each minute of the load, the requests, those that failed, and the p50 and p95 of the reads that got an answer.
+   It judges nothing: compare the minutes after the failover with those before it to see when the reads are as fast as before.
+   PostgreSQL alone knows how long it replayed its log: in the instance's log in Cloud Logging, read the lines `redo starts at` and `redo done at` after the failover's start, before you delete the instance, and post the two positions and the time that `elapsed` gives.
    Compare its sent requests/s, and not only the offered ones, with the rate that the run had to prove: a request that the load could not send counts as offered all the same.
    The verdict holds the run to no rate.
    With `--schedule`, both rates are those of the whole window, and the verdict holds the load to what it offered, as below.
@@ -933,7 +936,8 @@ The end of the failover is the earlier of two moments: the `endTime` that Google
 The connection came after the last attempt that found no new server, so the result gives the most and the least time that a server can have taken.
 A limit that lies between the two makes the run not judged, as does an operation of another instance or type, or one with no `endTime` between the failover's start and the reading of its end.
 The database is also asked through the Auth Proxy; that time is in the result, and the proxy's own delay stays in the servers' time.
-On both paths the run reads `pg_postmaster_start_time()`, `pg_is_in_recovery()`, `current_database()`, `synchronous_commit`, the system identifier and the server's address: before the failover, at the first good answer after it, and once the load has ended.
+On both paths the run reads `pg_postmaster_start_time()`, `pg_is_in_recovery()`, `current_database()`, `synchronous_commit`, the system identifier, the server's address, and the bytes of WAL since the last checkpoint's redo point: before the failover, at the first good answer after it, and once the load has ended.
+The bytes before the failover are about what PostgreSQL then replays; they judge nothing.
 *failover.json* holds them under `before`, `first_good` and `window_end` of each path, and *failover.md* gives all but the address.
 The run is not judged where the last start is the one from before the failover, where the database is not `dispatch`, or where `synchronous_commit` is `off`.
 Cloud SQL can start PostgreSQL twice in one operation.

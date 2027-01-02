@@ -1856,8 +1856,8 @@
 #       under the replay of a saved mix; the README's "Failover run" gives the steps. It starts NAME, which
 #       must be regional, or makes it so with --make-regional, for at most 3600 s; clones it as PART,
 #       the control that holds none of the run's writes, or takes as that control the standing instance of
-#       --earlier-instance, which NAME was cloned from: it starts that one and never deletes it. It
-#       runs up on NAME; and starts the replay with
+#       --earlier-instance, which NAME was cloned from and has served no load since: it starts that one
+#       and never deletes it. It runs up on NAME; and starts the replay with
 #       loadgen failover, which writes down each write it sends, asks for the tool's failover
 #       --failover-lead after the replay's warm-up, waits at most --failover-wait for the
 #       operation's end and each web server's return, drives on for --failover-tail, ends the replay's
