@@ -605,14 +605,14 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 	}
 	restore()
 
-	const figures = "SELECT stage, visits, repeat_visits, minutes FROM events.issue_stage_figures WHERE project = 'PUB' AND issue_key = 'PUB-5' ORDER BY stage"
-	const ownVisit = "tester\t1\t0\t60"
-	if got := timelineRows(t, store, figures); got != ownVisit {
-		t.Errorf("PUB-5's stage figures, with results for checks of PRIV-1 and PUC-1: got %q, want %q", got, ownVisit)
+	const figures = "SELECT issue_key, stage, visits, repeat_visits, minutes FROM events.issue_stage_figures WHERE project = 'PUB' AND issue_key IN ('PUB-3', 'PUB-5') ORDER BY issue_key, stage"
+	const ownVisits = "PUB-3\ttester\t2\t0\t60\nPUB-5\ttester\t1\t0\t60"
+	if got := timelineRows(t, store, figures); got != ownVisits {
+		t.Errorf("the stage figures of PUB-3, with a result for a check of its own project, and of PUB-5, with results for checks of PRIV-1 and PUC-1: got %q, want %q", got, ownVisits)
 	}
 	restore = changedView(t, store, "issue_stage_figures", "WHERE NOT startsWith(v.vid, 'check/') OR splitByChar('-', v.checks[1].check_issue)[1] = project\n", "")
-	if got := timelineRows(t, store, figures); got == ownVisit {
-		t.Errorf("control: events.issue_stage_figures of every check run still gives PUB-5's figures %q", got)
+	if got := timelineRows(t, store, figures); got == ownVisits {
+		t.Errorf("control: events.issue_stage_figures of every check run still gives %q", got)
 	}
 	restore()
 }

@@ -276,8 +276,9 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 // TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon: the board's readers need not see every project whose daemon
 // recorded a step on an issue. So each of the four figures leaves out a step that another project's daemon recorded first,
 // for every reader alike, and keeps the steps of the issue's own daemon and of a person. TL-81 has both kinds: HID's tester
-// from 10:50 to 11:20 and HID's planner from 12:10 to 12:40 count nowhere, and a later write by the other daemon changes
-// neither side. TL-82 has HID's tester alone, so it has the phase that its own daemon ran, as an issue without steps has.
+// from 10:50 to 11:20, HID's planner from 12:10 to 12:40 and the step of an agent that is no daemon count nowhere, and a
+// later write by the other daemon changes neither side. TL-82 has HID's tester alone, so it has the phase that its own
+// daemon ran, as an issue without steps has.
 func TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -300,6 +301,7 @@ func TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon(t *testing.T) {
 	step(other, "TL-81", "12:00", "own-implementer", "step", "implementer", "11:30", "12:00")
 	step(other, "TL-81", "12:10", "other-planner", "step", "planner", "12:10", "")
 	step(daemon, "TL-81", "12:40", "other-planner", "step", "planner", "12:10", "12:40")
+	step(session("ses_an-agent"), "TL-81", "12:44", "agent-architect", "step", "architect", "12:41", "12:44")
 	step(person, "TL-81", "12:55", "person-merger", "merge", "merger", "12:45", "12:55")
 	f.issue("TL-81", "issue.closed", d("13:00"), d("10:00"), "done", proof, []string{}, "")
 	f.issue("TL-82", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
