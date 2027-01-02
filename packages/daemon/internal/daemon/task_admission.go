@@ -802,12 +802,12 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 }
 
 func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
-	paused, err := store.ReadOnly(ctx, w.pool, "read whether a pause holds the admission grant", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	paused, pauseErr := store.ReadOnly(ctx, w.pool, "read whether a pause holds the admission grant", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, w.dispatchProject)
 		return found && !pause.Ended(), err
 	})
-	if err != nil {
-		return 0, err
+	if pauseErr != nil {
+		return 0, pauseErr
 	}
 	if paused {
 		return 0, admit.ErrPauseHoldsAdmission
