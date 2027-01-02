@@ -66,10 +66,11 @@ func TestAReviewReachesTheRoleOfItsBranchsLaunchNotTheRoleItsNameSuggests(t *tes
 
 // TestAManagedChildsReviewWithNoBranchHolderFollowsTheCurrentArchitectAssignment gives a managed
 // child a local architect other than the tree's and sends three reviews of the child's pull request
-// with no branch holder. Each reaches the architect the current assignment makes responsible: the
-// tree's while the daemon runs no architect of the child, even though a session holds the child's
-// architect role in Envoy; the child's own while the daemon runs it; and the tree's new holder after
-// the child's architect stops and the tree's architect role moves.
+// with no branch holder. Each reaches the current holder of the role of the architect of the tree the
+// child is in: while the daemon runs no architect of the child, even though a session holds the
+// child's architect role in Envoy; while the daemon runs the child's own architect on a live session;
+// and at the tree's new holder after the child's architect stops and the tree's architect role moves.
+// The daemon never asks Envoy who holds the child's architect role.
 func TestAManagedChildsReviewWithNoBranchHolderFollowsTheCurrentArchitectAssignment(t *testing.T) {
 	t.Parallel()
 	r := newReviewCaseRig(t)
@@ -95,8 +96,8 @@ func TestAManagedChildsReviewWithNoBranchHolderFollowsTheCurrentArchitectAssignm
 	assigned := reviewCaseReview(8, 901, 802, "managed-child-branch")
 	r.submit(child, 5102, assigned)
 	r.deliver(child, 5102)
-	toChild := reviewCaseSend{target: "ses-child-architect", role: string(childArchitect), text: assigned.Body, fallback: true}
-	r.wantSends("while the daemon runs the child's own architect", toTree, toChild)
+	toTreeAgain := reviewCaseSend{target: "ses-tree-architect", role: string(rootArchitect), text: assigned.Body, fallback: true}
+	r.wantSends("while the daemon runs the child's own architect", toTree, toTreeAgain)
 
 	r.endSession(childArchitect, machine, "ses-child-architect")
 	r.hold(childArchitect, "ses-local-architect")
@@ -105,14 +106,17 @@ func TestAManagedChildsReviewWithNoBranchHolderFollowsTheCurrentArchitectAssignm
 	r.submit(child, 5103, moved)
 	r.deliver(child, 5103)
 	toMoved := reviewCaseSend{target: "ses-moved-tree-architect", role: string(rootArchitect), text: moved.Body, fallback: true}
-	r.wantSends("after the child's architect stopped and the tree's role moved", toTree, toChild, toMoved)
+	r.wantSends("after the child's architect stopped and the tree's role moved", toTree, toTreeAgain, toMoved)
 
 	for _, event := range []int64{5101, 5102, 5103} {
 		r.deliver(child, event)
 	}
-	r.wantSends("after each review's replay", toTree, toChild, toMoved)
+	r.wantSends("after each review's replay", toTree, toTreeAgain, toMoved)
 	if pending := r.pending(); pending != 0 {
 		t.Fatalf("%d review notices stay queued after delivery, want none", pending)
+	}
+	if looked := r.lookedUp(childArchitect); looked != 0 {
+		t.Fatalf("the daemon asked Envoy %d times for the holder of %s, the child's local architect", looked, childArchitect)
 	}
 }
 

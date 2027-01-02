@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -113,6 +114,10 @@ func TestAReviewOfAFinishedTreeDoesNotReviveItsStoppedArchitect(t *testing.T) {
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "finished-tree")
 }
 
+// TestAnOutsideReviewReachesTheTreeOfItsCurrentAssignment sends the review of an outside task that no
+// branch holder can take. The notice reaches the architect of the tree that the task's team issue is
+// in now: where the team issue is the tree's root, and where it is a managed child whose own local
+// architect runs in the daemon and holds its role in Envoy. A send to that local architect fails.
 func TestAnOutsideReviewReachesTheTreeOfItsCurrentAssignment(t *testing.T) {
 	t.Parallel()
 	for _, schedule := range []string{"prepared", "session-missing", "retired", "ended", "scope-ended", "legacy-branch"} {
@@ -121,7 +126,18 @@ func TestAnOutsideReviewReachesTheTreeOfItsCurrentAssignment(t *testing.T) {
 			testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, true, schedule)
 		})
 	}
+	for _, schedule := range []string{"prepared", "session-missing", "retired", "ended", "scope-ended"} {
+		t.Run(managedChildSchedule+"/"+schedule, func(t *testing.T) {
+			t.Parallel()
+			testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, true, schedule, managedChildSchedule)
+		})
+	}
 }
+
+const (
+	managedChildSchedule = "managed-child"
+	managedChildIssue    = "LEGION-210"
+)
 
 func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, outside bool, schedules ...string) {
 	t.Helper()
@@ -151,6 +167,15 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		placement = &report.Placement{Workspace: "worktree", PlaceKey: branch, Repository: repo}
 	case legacyBranch:
 		branch = claim.IssueBranch(custodyTestIssue)
+	}
+	managedChild := slices.Contains(schedules, managedChildSchedule)
+	teamIssue := custodyTestIssue
+	if managedChild {
+		teamIssue = managedChildIssue
+		root := custodyTestIssue
+		putOutboxIssue(t, st.Pool(), record.NewStore(), record.Issue{Key: teamIssue, Repo: repo, DefaultBranch: "main",
+			GitHubRepo: repo, Project: "LEGION", Tree: root, Parent: &root, Title: "Managed child",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	}
 	submitted, err := time.Parse(time.RFC3339, at)
 	if err != nil {
@@ -183,13 +208,18 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 				t.Fatal(err)
 			}
+			if managedChild {
+				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 1, now())`, teamIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "review-branch-worker")
 		token, session, producer = worker, machine.Claim().Session, machine
-		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+		take, err := st.ReserveTaskTake(ctx, teamIssue, "build", 1)
 		if outside && err == nil {
-			take, err = st.ReserveOutsideTaskTake(ctx, custodyTestIssue, take.TeamRun, source, "build", 1,
-				`{"team_issue":"LEGION-209","capability":{"repository":"acme/widgets","role":"implementer"}}`)
+			take, err = st.ReserveOutsideTaskTake(ctx, teamIssue, take.TeamRun, source, "build", 1,
+				`{"team_issue":"`+teamIssue+`","capability":{"repository":"acme/widgets","role":"implementer"}}`)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -199,7 +229,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		}
 		definition := dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation"}
 		attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: "build", TaskKey: "build", Current: true,
-			TeamProject: "LEGION", TeamIssue: custodyTestIssue, TeamRun: take.TeamRun, Definition: definition}
+			TeamProject: "LEGION", TeamIssue: teamIssue, TeamRun: take.TeamRun, Definition: definition}
 		if prepared {
 			attempt.PreparedPlacement = placement
 		} else {
@@ -248,7 +278,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		}
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: "build", Key: "build", Role: "implementer", TeamRun: take.TeamRun, Attempt: custodyTestAttempt}}
 		snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
-		team = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		team = dispatch.WorkflowSnapshot{Issue: teamIssue, Project: "LEGION", Open: true,
 			PlanTask: &dispatch.WorkflowTaskSlot{Key: "@plan", Attempt: "team-plan", TeamRun: take.TeamRun},
 			Attempts: []dispatch.WorkflowAttempt{{ID: "team-plan", TaskKey: "@plan", TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true}}}
 		if !outside {
@@ -257,6 +287,35 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		}
 	} else {
 		token = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
+	}
+	var local claim.Token
+	localPath := ""
+	if managedChild {
+		local = mustClaimToken(t, teamIssue, claim.RoleArchitect)
+		localPath = "/v1/roles/" + string(local)
+		m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: local, Project: rig.project,
+			Issue: teamIssue, Tree: custodyTestIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.conns.Register(local, fake.NewConn())
+		if err := m.Handle(ctx, supervise.RequestSpawn{Claim: local}); err != nil {
+			t.Fatal(err)
+		}
+		generation := m.Claim().Generation
+		for _, ev := range []supervise.Event{
+			supervise.RequestRegister{Claim: local, Generation: generation, Session: "ses-local-architect",
+				SessionFile: "/sessions/ses-local-architect.jsonl", PluginContract: api.DaemonAPIVersion()},
+			supervise.RequestReady{Claim: local, Generation: generation, Session: "ses-local-architect"},
+		} {
+			if err := m.Handle(ctx, ev); err != nil {
+				t.Fatalf("handle %T for %s: %v", ev, local, err)
+			}
+		}
+		m.Wait()
+		if held := m.View(); held.Session != "ses-local-architect" || !holdsRole(held) || record.SessionEnded(held.State, held.Session) {
+			t.Fatalf("premise: the managed child's local architect %s is %s on session %q, want it running", local, held.State, held.Session)
+		}
 	}
 	var stoppedArchitect *supervise.Machine
 	var architectCalls []string
@@ -325,7 +384,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		switch r.URL.Path {
 		case "/api/v2/issues/" + source + "/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "/api/v2/issues/" + custodyTestIssue + "/workflow":
+		case "/api/v2/issues/" + teamIssue + "/workflow":
 			_ = json.NewEncoder(w).Encode(team)
 		case "/api/v2/issues/" + source + "/events":
 			if r.URL.Query().Get("ids") != "4321" {
@@ -339,6 +398,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": 4321, "seq": 1, "issue_key": source, "type": wireevents.GitHubReviewSubmittedEvent,
 				"actor": map[string]string{"kind": "system", "id": "delivery-github-review"}, "payload": readback}}})
+		case localPath:
+			_ = json.NewEncoder(w).Encode(map[string]string{"holder": "ses-local-architect", "holder_state": "live"})
 		case "/v1/roles/" + string(architect):
 			holder := "ses-architect"
 			if fallbackLostAnswer && architectKey.Load() != nil || architectMoved.Load() {
@@ -364,6 +425,9 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			err := json.NewDecoder(r.Body).Decode(&got)
 			if err == nil && got.Payload != nil {
 				fallbackAttempt.Add(1)
+				if managedChild && got.Role == string(local) {
+					t.Errorf("the review fallback went to %s, the managed child's local architect, not to %s, the architect of its tree", local, architect)
+				}
 				architectSession := "ses-architect"
 				if architectMoved.Load() {
 					architectSession = "ses-replacement-architect"
@@ -495,11 +559,11 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		if err := q.reconcile(ctx, hint); err != nil {
 			t.Fatal(err)
 		}
-		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
+		drained, _ := runtime.outbox.drain(ctx, teamIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
 		if pass == 1 && predecessorListener {
 			var key string
 			err := st.Pool().QueryRow(ctx, `select first_publish->>'dedupe_key' from outbox where issue=$1 and kind=$2`,
-				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&key)
+				teamIssue, record.OutboxKindGitHubReviewNotice).Scan(&key)
 			if err != nil || key != directKey.Load() || directAttempt.Load() != 0 || fallbackAttempt.Load() != 0 || len(sent) != 0 {
 				t.Fatalf("the predecessor did not keep the original review unsent under its pinned key: %v", err)
 			}
@@ -509,10 +573,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			pass == 1 && predecessorListener {
 			var pending, pinned int
 			if err := st.Pool().QueryRow(ctx, `select count(*), count(first_publish) from outbox where issue=$1 and kind=$2`,
-				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
+				teamIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
 				t.Fatalf("the first run retained %d pending rows and %d first publications: %v", pending, pinned, err)
 			}
-			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, custodyTestIssue, record.OutboxKindGitHubReviewNotice); err != nil {
+			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, teamIssue, record.OutboxKindGitHubReviewNotice); err != nil {
 				t.Fatal(err)
 			}
 		} else if !drained && !unknownHistory {
@@ -522,7 +586,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var pending int
 	var lastError string
 	if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
-		custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil {
+		teamIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil {
 		t.Fatal(err)
 	}
 	if unknownHistory {

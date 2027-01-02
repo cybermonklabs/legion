@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When no session holds the role of a reviewed branch, the daemon now sends the review to the architect of
+  the tree that the issue is in now, also where the issue is a managed child whose own architect runs.
+time: 2027-01-02T11:10:48Z
+custom:
+  Issue: INFRA-3570
