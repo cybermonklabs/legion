@@ -29,12 +29,15 @@ const (
 	MigrationRunKey                int64 = 0x4d49475241544553
 	KeyFillBatchTurnKey            int64 = 8150071
 	SessionFirstUseNamespace       int32 = 0x53455353
-	FenceGateNamespace             int32 = 0x46454E43
-	FenceActivationNamespace       int32 = 0x46454E41
-	FenceActivationKey             int32 = 0
-	SessionOwnerName                     = "dispatch-session-owner"
-	SessionTieName                       = "dispatch-session-tie"
-	DashboardAssetsName                  = "dispatch-dashboard-assets"
+	// SourceValueNamespace, "SEST" in ASCII, is the first key of the lock on a value by which rows find
+	// a parent (SourceValue).
+	SourceValueNamespace     int32 = 0x53455354
+	FenceGateNamespace       int32 = 0x46454E43
+	FenceActivationNamespace int32 = 0x46454E41
+	FenceActivationKey       int32 = 0
+	SessionOwnerName               = "dispatch-session-owner"
+	SessionTieName                 = "dispatch-session-tie"
+	DashboardAssetsName            = "dispatch-dashboard-assets"
 )
 
 const (
@@ -236,4 +239,5 @@ const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 	chance8  = "Distinct entity values share one of 256 keys, so two of them meet once in 256; a transaction takes its keys in ascending order, so a meeting is a wait and never a deadlock."
+	chance10 = "Distinct values of one table share one of 1024 keys, so two of them meet once in 1024; each statement takes its keys in ascending order, and two writes that meet wait for each other as writes of one value do."
 )

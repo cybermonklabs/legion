@@ -34,6 +34,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	// arch: sends id=dispatch-storage-files in="Dispatch server" to="Cloud Storage" via="Google Cloud Storage or Amazon S3 API" crosses="Attachment and image bytes keyed by content hash" direction="two-way" when="DISPATCH_FILE_STORE_BUCKET"
 	if err := s.Deps.Files.Put(r.Context(), sha, input.ContentType, input.Content); err != nil {
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: store an uploaded file", append([]any{"sha256", sha, "size", len(input.Content)}, apirefusal.LogFields(err)...)...)

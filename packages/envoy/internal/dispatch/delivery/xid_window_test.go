@@ -61,8 +61,8 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
-		"the row's locked read of the issue it held, the row's upsert, the try of both issues' owner locks, "+
-			"the write phase's two parts: the write of the row's read inputs and the lock of both issues' owners, "+
+		"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
+			"the write phase's two parts: the write of the row's read inputs, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))
@@ -100,10 +100,12 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(14,
-		"the delivery's claim, the repository's shared lock, the row's advisory lock, the read of the commit's holds, their delete, "+
-			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
-			"the try of both issues' owner locks, the write phase's two parts: the write of the row's read inputs, the attribution's claim and the lock of both issues' owners, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(16,
+		"the delivery's claim, the repository's shared lock, the row's advisory lock, the lock on GitHub's ids of it, the mark of the row's writer, "+
+			"the read of the commit's holds, their delete, "+
+			"the read of the row's stored spelling, the try of both issues' owner locks, "+
+			"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
+			"the write phase's two parts: the write of the row's read inputs and the attribution's claim, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))

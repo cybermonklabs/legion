@@ -939,4 +939,17 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 27891442ab42, the lock of one issue's key by which a pull request finds the issue
+-- (internal/dispatch/store/migrations/20261229080704_pull_request_item_claims.up.sql), which that
+-- commit's code does not take
+begin;
+select pg_advisory_xact_lock(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+\echo '# captured at 27891442ab42 (standalone SQL capture on an isolated database)'
+select 'source-value', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
 \endif

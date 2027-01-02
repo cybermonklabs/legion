@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An architect closes its issue in Dispatch with its own login. `POST /api/v2/issues/{key}/close` without a `reason` now also takes the current proven architect session of the issue, or of an issue above it in its Legion tree. Before, only a person and the project's daemon could ask for a verified close. Dispatch judges the close by the same rules, whoever asks.
+
+  The route takes an optional `comment`. Dispatch posts it as the closer's comment in the transaction that closes the issue. A refused close, an already closed issue and a repeated request post nothing.
+time: 2027-01-02T04:26:46Z
+custom:
+  Issue: INFRA-8609

@@ -280,7 +280,7 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 		case "review", "merge_group":
 		case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
 			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
-			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
+			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope))
 			return false, failures
 		default:
 			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
@@ -679,6 +679,7 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 // carries it (baseEvent) files no keys at all.
 type commitHead struct {
 	sha, base string
+	commits   int
 	merged    bool
 	baseRead  bool
 	baseEvent bool
@@ -706,6 +707,16 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
+}
+
+func (at commitHead) whole(list githubapp.CommitList, compared bool) bool {
+	if at.sha == "" || list.Last != at.sha || !compared && !at.proves(list) {
+		return false
+	}
+	if at.commits == 0 {
+		return !compared && len(list.Messages) < pullRequestCommitsLimit
+	}
+	return len(list.Messages) == at.commits
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
@@ -787,22 +798,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (messages []string, whole bool, err error) {
 	list, err := m.read(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if at.proves(list) {
-		return list.Messages, nil
+		return list.Messages, at.whole(list, false), nil
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return nil, false, errCommitsOfNoHead
 	}
 	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, compared.Messages...), at.whole(compared, true), nil
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {

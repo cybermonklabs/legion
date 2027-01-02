@@ -133,6 +133,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 			reserved += count
 			go func() {
 				began := r.config.Clock.Now()
+				// arch: sends id=cloud-queue-listener-webhooks in="Envoy listener" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Requests to collect webhooks and the queued GitHub and Slack deliveries returned" direction="two-way" when="ENVOY_INTAKE_READ_OTHER"
 				batch, err := config.Queue.Take(call, count)
 				cancel()
 				if earliest := r.config.Clock.Now().Add(-takeTimeout); began.Before(earliest) {
@@ -323,6 +324,7 @@ func (r *Reader) putFailed(ctx context.Context, lane delivery.Lane, message deli
 	message.Attributes = attrs
 	call, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	// arch: sends id=listener-queue-deadletters in="Envoy listener" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Webhook deliveries marked failed by the listener" when="ENVOY_INTAKE_FAILED"
 	if r.config.Failed.Put(call, message) != nil {
 		if ctx.Err() == nil {
 			r.config.Logger.Warn("intake failed queue write failed", "lane", lane, "id", id, "reason", reason)

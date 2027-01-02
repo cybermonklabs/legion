@@ -547,6 +547,16 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &PersonNodesSession || row == &PersonNodesPerson:
 		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
 		must(t, err)
+	case row == &SourceValue && statement.Mode == Shared:
+		_, err = q.Exec(ctx, `select public.lock_unfound_item_sources('{}', '{}', array[$1], '{}')`, want.input["issue"])
+		must(t, err)
+	case row == &SourceValue:
+		_, err = q.Exec(ctx, `create temporary table fixture_issues (key text)`)
+		must(t, err)
+		_, err = q.Exec(ctx, `create trigger fixture_value_lock before insert on fixture_issues for each row execute function public.issues_value_lock()`)
+		must(t, err)
+		_, err = q.Exec(ctx, `insert into fixture_issues values ($1)`, want.input["issue"])
+		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
@@ -720,4 +730,23 @@ func LockRepositoryHeadWrites(repos []string) Take {
 	}
 	t.keys = distinctKeys(t.keys)
 	return t
+}
+
+// The graph names each class by its row, so the order places each row of the registry once and
+// no other class.
+func TestTheOrderPlacesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	placed := map[string]int{}
+	for _, class := range Order {
+		placed[class]++
+	}
+	for _, row := range Rows {
+		if placed[row.Name] != 1 {
+			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
+		}
+		delete(placed, row.Name)
+	}
+	for class := range placed {
+		t.Errorf("Order places %s, which is no row of the registry", class)
+	}
 }

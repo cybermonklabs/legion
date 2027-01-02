@@ -113,6 +113,7 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 
 func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
+		// arch: receives id=dispatch-listener-ci-repairs at="Envoy listener"
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		for _, together := range foldedTogether(messages) {
 			var folding sync.WaitGroup

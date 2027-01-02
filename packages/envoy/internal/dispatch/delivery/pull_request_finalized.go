@@ -2,7 +2,10 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,10 +20,12 @@ var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalize
 
 const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
 
-var finalizedRowsQuery = `
+const finalizedColumns = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
-	from pull_request_heads h
+`
+
+var finalizedConditions = `
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
@@ -34,6 +39,109 @@ var finalizedRowsQuery = `
 	where ` + creditedFinishedPullRequest + `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
+
+var finalizedRowsQuery = finalizedColumns + ` from pull_request_heads h ` + finalizedConditions
+
+var predictedFinalizedHead = finalizedColumns + `
+	from (values ($1::text, $2::integer, $3::text, $4::text, $5::text, $6::text, $7::text, $8::boolean, $9::bigint))
+		h(repo, number, issue_key, head_sha, merge_commit_sha, state, base_ref, attribution_complete, pull_repository_id)
+	` + finalizedConditions
+
+type finalizationOwnersChanged struct{ owners []store.Owner }
+
+func (e *finalizationOwnersChanged) Error() string {
+	return "the finalized pull request's event owners changed while its write waited"
+}
+
+const finalizationOwnerAttempts = 3
+
+func retryFinalizationOwners(ctx context.Context, write func([]store.Owner) error) error {
+	var ahead []store.Owner
+	for range finalizationOwnerAttempts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := write(ahead)
+		var changed *finalizationOwnersChanged
+		if !errors.As(err, &changed) {
+			return err
+		}
+		for _, owner := range changed.owners {
+			if !slices.Contains(ahead, owner) {
+				ahead = append(ahead, owner)
+			}
+		}
+	}
+	return fmt.Errorf("finalized event owners changed at each of %d attempts", finalizationOwnerAttempts)
+}
+
+func finalizedEventOwners(changes []model.Event) []store.Owner {
+	var owners []store.Owner
+	for _, event := range changes {
+		if event.IssueKey != nil {
+			owner := store.IssueOwner(*event.IssueKey)
+			if !slices.Contains(owners, owner) {
+				owners = append(owners, owner)
+			}
+		}
+	}
+	return owners
+}
+
+func requireFinalizationOwners(held []store.Owner, changes []model.Event) error {
+	return requirePreparedOwners(held, finalizedEventOwners(changes))
+}
+
+func requirePreparedOwners(held, needed []store.Owner) error {
+	var missing []store.Owner
+	for _, owner := range needed {
+		if !slices.Contains(held, owner) {
+			missing = append(missing, owner)
+		}
+	}
+	if len(missing) != 0 {
+		return &finalizationOwnersChanged{owners: missing}
+	}
+	return nil
+}
+
+func predictedFinalizationOwners(ctx context.Context, tx pgx.Tx, head PullRequestHead, credit storedCredit) ([]store.Owner, error) {
+	if head.State == "open" || credit.complete && credit.state == head.State && sameText(credit.issue, head.IssueKey) {
+		return nil, nil
+	}
+	finalized, err := readFinalizedEvents(ctx, tx, predictedFinalizedHead,
+		head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, head.AttributionComplete, head.PullRepositoryID)
+	if err != nil || len(finalized) == 0 {
+		return nil, err
+	}
+	finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
+	return finalizedEventOwners(finalized), err
+}
+
+func predictedStoredFinalizationOwners(ctx context.Context, tx pgx.Tx, judged []storedJudgement) ([]store.Owner, error) {
+	var repos []string
+	var numbers []int
+	var issues []*string
+	for _, j := range judged {
+		if j.write == writeMoveHead {
+			issue, _ := j.verdict()
+			repos, numbers, issues = append(repos, j.head.repo), append(numbers, j.number), append(issues, issue)
+		}
+	}
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	finalized, err := readFinalizedEvents(ctx, tx, finalizedColumns+`
+		from (select stored.repo, stored.number, given.issue_key, stored.head_sha, stored.merge_commit_sha,
+				stored.state, stored.base_ref, stored.attribution_complete, stored.pull_repository_id
+			from unnest($1::text[], $2::int[], $3::text[]) given(repo, number, issue_key)
+			join pull_request_heads stored using (repo, number)) h `+finalizedConditions, repos, numbers, issues)
+	if err != nil || len(finalized) == 0 {
+		return nil, err
+	}
+	finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
+	return finalizedEventOwners(finalized), err
+}
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
@@ -64,7 +172,21 @@ func readFinalizedEvents(ctx context.Context, tx pgx.Tx, query string, args ...a
 	})
 }
 
-func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]string, error) {
+const finalizedChanges = `with changed as (select * from jsonb_to_recordset($1::jsonb)
+			as c(issue text, repository text, number int, head text, merge text, base text, state text))`
+
+const predictedHeads = `, heads as not materialized (
+			select h.repo, h.number,
+				case when not exists (select from changed c where c.repository = h.repo and c.number = h.number) then h.base_ref end as base_ref,
+				h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
+				h.attribution_rule, h.pull_repository_id, h.pull_request_id, h.attribution_complete
+			from pull_request_heads h
+			union all
+			select h.repo, h.number, c.base, c.head, c.state, c.merge, c.issue, h.merged_at,
+				h.attribution_rule, h.pull_repository_id, h.pull_request_id, true
+			from changed c join pull_request_heads h on h.repo = c.repository and h.number = c.number)`
+
+func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []model.Event, predicted bool) ([]string, error) {
 	type finalizedOccurrence struct {
 		Issue string `json:"issue"`
 		model.PullRequestFinalizedEventPayload
@@ -82,11 +204,16 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	if len(merges) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `
+	headRows := "pull_request_heads"
+	overlay := ""
+	if predicted {
+		headRows, overlay = "heads", predictedHeads
+	}
+	rows, err := tx.Query(ctx, finalizedChanges+overlay+`
 		select distinct h.issue_key
-		from jsonb_to_recordset($1::jsonb) as changed(issue text, repository text, number int, head text, merge text, base text)
-		`+store.AttributedPullRequestMergeSourcesJoin("changed.repository", "changed.number")+`
-		`+store.AttributedPullRequestMergeTargetJoin+`
+		from changed
+		`+strings.ReplaceAll(store.AttributedPullRequestMergeSourcesJoin("changed.repository", "changed.number")+`
+		`+store.AttributedPullRequestMergeTargetJoin, "pull_request_heads", headRows)+`
 		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
 		  and h.base_ref = changed.base and h.issue_key <> landed.issue_key
 		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
@@ -99,7 +226,15 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 }
 
 func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, []string, error) {
-	joined, err := joinedFinalizationBlockers(ctx, tx, finalized)
+	return finalizationNotices(ctx, tx, finalized, false)
+}
+
+func predictedEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, []string, error) {
+	return finalizationNotices(ctx, tx, finalized, true)
+}
+
+func finalizationNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event, predicted bool) ([]model.Event, []string, error) {
+	joined, err := joinedFinalizationBlockers(ctx, tx, finalized, predicted)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read blockers delivered by the finalized pull requests: %w", err)
 	}
@@ -129,7 +264,7 @@ func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 	}
 }
 
-func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) ([]model.Event, error) {
+func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, heldOwners []store.Owner) ([]model.Event, error) {
 	if broker == nil {
 		return nil, nil
 	}
@@ -143,10 +278,10 @@ func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if len(repos) == 0 {
 		return nil, nil
 	}
-	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, repos, numbers)
+	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []any{repos, numbers}, heldOwners)
 }
 
-func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args ...any) ([]model.Event, error) {
+func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args []any, heldOwners ...[]store.Owner) ([]model.Event, error) {
 	finalized, err := readFinalizedEvents(ctx, tx, query, args...)
 	if err != nil || len(finalized) == 0 {
 		return nil, err
@@ -155,8 +290,12 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil {
 		return nil, err
 	}
-	if err := broker.LockOwners(ctx, tx, finalized...); err != nil {
-		return nil, fmt.Errorf("lock the owners of finalized pull requests: %w", err)
+	if len(heldOwners) == 0 {
+		if err := broker.LockOwners(ctx, tx, finalized...); err != nil {
+			return nil, fmt.Errorf("lock the owners of finalized pull requests: %w", err)
+		}
+	} else if err := requireFinalizationOwners(heldOwners[0], finalized); err != nil {
+		return nil, err
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range finalized {

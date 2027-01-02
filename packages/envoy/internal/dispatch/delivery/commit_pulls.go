@@ -167,6 +167,9 @@ type CommitPulls struct {
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage), the real clock NewAttributor gives it.
 //
+// A request's rows are attributed as the tables' owner too: with its caller's rights the link of a
+// hidden issue is not found, so an issue that the title only mentions would get the pull request.
+//
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
 // commits once (CommitMessageReads); the record-time read-through passes nil.
@@ -285,7 +288,12 @@ func (a *Attributor) readCommitPulls(
 		if ownRepo != "" {
 			commitsRepo, commitsToken = ownRepo, ownToken
 		}
-		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, commitsToken, repoFull, key, commitsRepo, payload)
+		var attributed headAttributionResult
+		err = store.AsOwnerIn(ctx, pool, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
+			var err error
+			attributed, err = a.attributePayload(ctx, a.waits, q, client, messages, commitsToken, repoFull, key, commitsRepo, payload)
+			return err
+		})
 		if err != nil {
 			return pulls, err
 		}
@@ -293,6 +301,9 @@ func (a *Attributor) readCommitPulls(
 		head.commitRead = true
 		head.HeldRepositoryID = heldIdentity(repoFull, key, payload).storedHeldID()
 		head.unreadMarks = marks
+		itemFacts := heldFacts(repoFull, key, payload)
+		itemFacts.CommitMessages, itemFacts.commits = attributed.messages, attributed.commits
+		head.itemEvidence = itemEvidenceOf(itemFacts, payloadFacts(key, payload), heldHeadRepository(payload, repoFull, key), a, attributed.whole)
 		if attributed.complete {
 			facts := heldFacts(repoFull, key, payload)
 			facts.CommitMessages = attributed.messages

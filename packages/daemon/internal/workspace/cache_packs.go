@@ -409,6 +409,7 @@ func downloadObject(ctx context.Context, client *http.Client, object PackObject,
 	if err != nil {
 		return failed(reasonDownload, errors.New("its address cannot be asked"))
 	}
+	// arch: sends id=agent-storage-packs in="Agents (their plugins and worker shim)" to="Cloud Storage" via="HTTP or HTTPS signed object GET" crosses="Git packs and indexes from a repository cache manifest" direction="two-way" when="runtime.kubernetes.repository_cache.bucket"
 	response, err := client.Do(ask)
 	if err != nil {
 		return failed(reasonDownload, downloadCause(err, object.URL, stream))

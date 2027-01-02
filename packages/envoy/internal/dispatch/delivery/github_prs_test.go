@@ -588,8 +588,9 @@ func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 		{number: 8, refused: true},
 	} {
 		read := func() ([]string, error) {
-			return memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
+			messages, _, err := memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
 				commitHead{sha: "head", base: "main", baseRead: true})
+			return messages, err
 		}
 		first, firstErr := read()
 		if !slices.Equal(first, row.want) || (firstErr != nil) != row.refused {

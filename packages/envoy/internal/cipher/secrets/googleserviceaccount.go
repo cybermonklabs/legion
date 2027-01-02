@@ -159,6 +159,7 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 	}
 	own.SetAuthHeader(request)
 	request.Header.Set("Content-Type", "application/json")
+	// arch: sends id=broker-google-identity in="Secrets broker" to="Other outside services" via="HTTP or HTTPS" crosses="Google access and identity tokens, token information, and security token exchange" direction="two-way" when="a google-login secret or BROKER_SERVICE_ACCOUNT_SECRETS"
 	payload, err := mintCall(mint, client, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return Minted{}, err

@@ -30,6 +30,7 @@
 20261229080510_projects_not_public.up.sql
 20261229080512_historical_session_restrictions.up.sql
 20261229080524_other_policies.up.sql
+20261229080705_pull_request_item_claim_triggers.up.sql
 20261229101900_drop_issues_open_notify.up.sql
 20261230110130_merge_bot_staging_departure_issues.up.sql
 20261230145409_merge_bot_recovery_reason_and_timeouts.up.sql

@@ -17,6 +17,7 @@ internal/dispatch/api/legion.(*Server).writeWorkflowWait
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
+internal/dispatch/delivery.(*Reconcile).storeObservedItemClaims
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
 internal/dispatch/delivery.RecordDeploy

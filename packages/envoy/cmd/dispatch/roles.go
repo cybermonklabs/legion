@@ -54,6 +54,7 @@ const (
 	jobEmbeddingQueue
 	jobKeyFill
 	jobSessionTuples
+	jobItemClaimMarks
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobMeaningVectorPrewarm
@@ -137,7 +138,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", apiRole | workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobCommitStamps:                   {"commit stamps", roles.All, nil, nil},
@@ -160,6 +161,7 @@ var jobs = [...]struct {
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
 	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
+	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},

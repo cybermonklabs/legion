@@ -2,6 +2,11 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
+// OwnerAttributesPullRequests only reads: it attributes a pull request over every link and issue, and finds the issues
+// that a save locks and tells of its merge, those hidden from the caller too. An answer built on it discloses none of
+// the hidden ones.
+const OwnerAttributesPullRequests ownerrule.Rule = "attribute pull requests independently of the caller"
+
 // OwnerRefreshesLinkedPullRequests preserves merge-window refreshes for hidden repositories changed by an issue write.
 const OwnerRefreshesLinkedPullRequests ownerrule.Rule = "refresh the pull requests an issue link changes"
 
@@ -16,8 +21,3 @@ const OwnerStoresPullRequestHeads ownerrule.Rule = "store pull request heads ind
 // that session too, and its sender still waits for the answer. The route admits only a credential that proves
 // that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
 const OwnerAnswersReceivedMessage ownerrule.Rule = "answer a message that the caller's session received"
-
-// OwnerAttributesTaskPulls credits the pull request that a selected plan binds to the plan's issue, and announces the
-// issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
-// those issues.
-const OwnerAttributesTaskPulls ownerrule.Rule = "credit a selected plan's pull request and announce its merge"

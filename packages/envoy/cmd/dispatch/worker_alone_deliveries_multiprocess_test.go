@@ -42,6 +42,11 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+func (r *workerAloneRig) seedItemClaimMarks() {
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ('acme/alone', 41, repeat('4', 40), 'open', 'ACME-1', now())`)
+}
+
 func (r *workerAloneRig) serveAccessLosses() map[string]string {
 	r.t.Helper()
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

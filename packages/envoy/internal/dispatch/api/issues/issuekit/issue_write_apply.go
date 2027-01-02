@@ -107,7 +107,7 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return nil, err
 		}
 		w.changing.changed = true

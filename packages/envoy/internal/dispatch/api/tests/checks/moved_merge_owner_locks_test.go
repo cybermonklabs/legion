@@ -81,11 +81,11 @@ func (rig movedMergeRig) holdMove(t *testing.T) (pid uint32, moved <-chan error,
 	t.Helper()
 	held, proceed := make(chan uint32, 1), make(chan struct{})
 	release = sync.OnceFunc(func() { close(proceed) })
-	readsFinalized := func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, delivery.FinalizedEventType)
+	readsFinalizedUnderItsLocks := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, delivery.FinalizedEventType) && !strings.Contains(data.SQL, "given(repo, number, issue_key)")
 	}
 	gate := storetest.NewStatementGate()
-	gate.Arm(readsFinalized, func(_ context.Context, conn *pgx.Conn) {
+	gate.Arm(readsFinalizedUnderItsLocks, func(_ context.Context, conn *pgx.Conn) {
 		held <- conn.PgConn().PID()
 		<-proceed
 	})
@@ -109,13 +109,13 @@ func (rig movedMergeRig) holdMove(t *testing.T) (pid uint32, moved <-chan error,
 
 func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 	for _, tc := range []struct {
-		name, blockerStatus, what string
-		request                   func(*testing.T, movedMergeRig) *http.Request
+		name, blockerStatus, what, refused string
+		request                            func(*testing.T, movedMergeRig) *http.Request
 	}{
 		{name: "a close of the issue that the merge moves to", what: "the close", request: func(t *testing.T, rig movedMergeRig) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+rig.blocker, map[string]any{"status": "done"}, "alice")
 		}},
-		{name: "a checked admission of the issue that waits for it", blockerStatus: "done", what: "the admission", request: func(t *testing.T, rig movedMergeRig) *http.Request {
+		{name: "a checked admission of the issue that waits for it", blockerStatus: "done", what: "the admission", refused: "ISSUE_CHANGED", request: func(t *testing.T, rig movedMergeRig) *http.Request {
 			return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.waiter}}),
 				testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": apitest.IssueLastSeq(t, rig.Database, rig.waiter), "check_admission": true}}, "")
 		}},
@@ -141,7 +141,11 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 			} else if err != nil {
 				t.Errorf("the move: %v", err)
 			}
-			apitest.WantStatus(t, tc.what, testwait.Receive(t, "the answer of "+tc.what, answered), http.StatusOK)
+			if answer := testwait.Receive(t, "the answer of "+tc.what, answered); tc.refused != "" {
+				apitest.RequireRefused(t, answer, http.StatusConflict, tc.refused)
+			} else {
+				apitest.WantStatus(t, tc.what, answer, http.StatusOK)
+			}
 			if t.Failed() {
 				return
 			}
