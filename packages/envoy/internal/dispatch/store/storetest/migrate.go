@@ -39,6 +39,29 @@ func MigrateOlderEvents(ctx context.Context, database *store.Store) error {
 	return database.Migrate(ctx)
 }
 
+// MigrateWithTheCopyOpen applies every embedded migration to a database of the schema before release one, and leaves the
+// copy of its old messages (store.CopyMovedPosts) to the test. In a deployment the release before ends that copy while it
+// serves, and attemptInOneRowReady refuses a database where it has not, so for that one migration the record of the copy
+// says done.
+func MigrateWithTheCopyOpen(ctx context.Context, database *store.Store) error {
+	if _, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigrate.Through(attemptInOneRowReady-1)); err != nil {
+		return err
+	}
+	opened, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = true where not done`)
+	if err != nil {
+		return fmt.Errorf("record the copy of the old messages as done: %w", err)
+	}
+	if _, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigrate.Through(attemptInOneRowReady)); err != nil {
+		return err
+	}
+	if opened.RowsAffected() > 0 {
+		if _, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = false`); err != nil {
+			return fmt.Errorf("record the copy of the old messages as open again: %w", err)
+		}
+	}
+	return database.Migrate(ctx)
+}
+
 // MigrateWithout applies every embedded migration but the one of version, as a database stands where
 // that one comes late.
 func MigrateWithout(ctx context.Context, database *store.Store, version int) error {

@@ -577,7 +577,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 				insert into messages (id, issue_key, author, body) values ($1, 'REL-1', '{"kind":"user","id":"alice"}', $2)`, id, body)
 			indexBasePost(t, db, id)
 		}
-		if err := db.Migrate(testwait.Context(t)); err != nil {
+		if err := storetest.MigrateWithTheCopyOpen(testwait.Context(t), db); err != nil {
 			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
 		}
 		if done, err := store.CopyMovedPosts(testwait.Context(t), db.Pool, store.MovedPostsCopy{}); err != nil || done {
@@ -677,7 +677,7 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
 	migrateSQL(t, db, `delete from search_items_queue`)
-	if err := db.Migrate(ctx); err != nil {
+	if err := storetest.MigrateWithTheCopyOpen(ctx, db); err != nil {
 		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
 	}
 	migrateSQL(t, db, `
