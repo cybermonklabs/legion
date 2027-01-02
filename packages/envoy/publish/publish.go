@@ -1,8 +1,8 @@
 // Package publish stores the Legion daemon's own messages in Envoy's notification stream,
 // ENVOY_NOTIFICATIONS, over the daemon's own NATS connection and under the daemon's own grant: its
-// state lane (contracts.LegionStateSubject) and its agent-input family (native.AgentInputSubject).
-// It is public, so the daemon's module, which Go's internal rule keeps out of this module's internal
-// packages, can call it.
+// state lane (contracts.LegionStateSubject), its worker lane (contracts.LegionWorkerSubject) and its
+// agent-input family (native.AgentInputSubject). It is public, so the daemon's module, which Go's
+// internal rule keeps out of this module's internal packages, can call it.
 //
 // # One publication, one id
 //
@@ -21,7 +21,7 @@
 // stream names for the copy it already holds. Every failure is a *Refused, which asking again
 // cannot clear, or an *Outage, which it can, each with a Reason:
 //
-//   - a subject neither builder made or one past native.SubjectMaxBytes, a malformed id, an id for
+//   - a subject that none of those builders made or one past native.SubjectMaxBytes, a malformed id, an id for
 //     another subject, and an envelope that its readers refuse (listenerwire.DecodeEnvelope) or that
 //     names another topic are refused before anything is published;
 //   - a message past the server's max payload (nats.go's own check, nats.ErrMaxPayload) or past the
@@ -174,8 +174,8 @@ type Reason string
 
 // The reasons of a *Refused: the same publish is refused again however often it is sent.
 const (
-	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
-	// built, or one past native.SubjectMaxBytes.
+	// ReasonSubject is a subject that contracts.LegionStateSubject, contracts.LegionWorkerSubject and
+	// native.AgentInputSubject do not build, or one past native.SubjectMaxBytes.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
 	// destination, a malformed nonce or no dedupe key.
@@ -247,9 +247,9 @@ func (e *Outage) Unwrap() error { return e.Err }
 
 // Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
 // ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
-// names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
-// built, id one NewPublicationID made for it, and env an envelope that its readers take with subject
-// as its topic; anything else is a *Refused before anything is published.
+// names every answer). subject must be one contracts.LegionStateSubject, contracts.LegionWorkerSubject
+// or native.AgentInputSubject built, id one NewPublicationID made for it, and env an envelope that its
+// readers take with subject as its topic; anything else is a *Refused before anything is published.
 //
 // A call ends when ctx or the Publisher's acknowledgement wait does, also while nats.go is stuck in
 // a write or a dial, which hold the connection's lock and read no context. The send then ends on its
@@ -405,12 +405,13 @@ func checkSubject(subject string) error {
 	tokens := strings.Split(subject, ".")
 	if len(tokens) == 4 {
 		token := tokens[2]
-		if projectToken, err := listenerwire.LegionProjectToken(token); err == nil && projectToken == token && contracts.LegionStateSubject(token) == subject {
+		lanes := []string{contracts.LegionStateSubject(token), contracts.LegionWorkerSubject(token)}
+		if projectToken, err := listenerwire.LegionProjectToken(token); err == nil && projectToken == token && slices.Contains(lanes, subject) {
 			return nil
 		}
 	}
 	if native.ParseAgentInputSubject(subject).Class == native.AgentInputInFamily {
 		return nil
 	}
-	return fmt.Errorf("%q is neither a Legion project's state lane nor a subject of its agent-input family", subject)
+	return fmt.Errorf("%q is no Legion project's state or worker lane, and no subject of its agent-input family", subject)
 }

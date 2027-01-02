@@ -93,6 +93,7 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			topic := notify.StateTopic(token)
+			onLane := laneReader(t, workflowJetStream(t, cfg.NatsURLs[0]))
 
 			issue := cfg.Project + "-1"
 			earlierSeq := seedBootStore(t, cfg, issue, tc.earlier, earlierRun)
@@ -106,9 +107,9 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 				messages = 2
 			}
 			testwait.Eventually(t, "the boot event published on the state topic", func() bool {
-				return len(listener.acceptedOn(topic)) >= messages
+				return len(onLane(topic)) >= messages
 			})
-			accepted := listener.acceptedOn(topic)
+			accepted := onLane(topic)
 			var states []publishedState
 			for _, published := range accepted[:messages] {
 				states = append(states, decodeState(t, published.Topic, published.Message, published.DedupeKey, []byte(published.Payload)))

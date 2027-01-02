@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 	"github.com/nats-io/nuid"
@@ -118,15 +117,11 @@ func (c *RoleServiceClient) PublishKept(ctx context.Context, topic, message stri
 func (c *RoleServiceClient) WaitsForAnswer() bool { return true }
 
 func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKey string) ([]byte, error) {
-	encoded, err := json.Marshal(payload)
+	stated, err := daemonEnvelope(topic, message, payload, dedupeKey)
 	if err != nil {
 		return nil, err
 	}
-	envelope, err := json.Marshal(listenerwire.Envelope{
-		EventID: uuid.NewString(), Source: "agent", SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
-		Topic: topic, DedupeKey: dedupeKey, IssuedAt: time.Now().UnixMilli(),
-		PayloadSummary: rolecaller.OneLineSummary(message), Payload: string(encoded),
-	})
+	envelope, err := json.Marshal(stated)
 	if err != nil {
 		return nil, err
 	}

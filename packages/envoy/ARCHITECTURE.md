@@ -5036,9 +5036,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test argument `-every` plays all of these runs, with each fault at each call, save, item of the host and live copy where it changes something, but for the heartbeats after a script's first hour.
   A run that misses its fault fails, and one whose fault changes nothing of what happens is skipped.
 
-- `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
-  The login that the auth service gives a daemon holds the state lane and not the agent-input family.
-  It also holds the worker lane, whose subject `publish` refuses.
+- `publish` stores the daemon's state lane, worker lane and agent-input family in the notification stream, over the daemon's own connection and grant.
+  The login that the auth service gives a daemon holds the two lanes and not the agent-input family.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
   A row that is sent again is stored once within the stream's duplicate window, which is as long as the stream keeps a message.
   A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.

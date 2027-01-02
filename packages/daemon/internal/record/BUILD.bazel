@@ -285,6 +285,7 @@ go_test(
         "outbox_production_profile_test.go",
         "outbox_project_index_test.go",
         "outbox_project_measure_test.go",
+        "outbox_publish_nonce_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
         "outbox_step_record_test.go",
