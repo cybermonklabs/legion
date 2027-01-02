@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { hostRecord } from "@legion/envoy-client/host/records"
+import { PATH_LOSS } from "@legion/envoy-client/host/records-native"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { SESSION, withPathsServer } from "./channel-paths-server"
@@ -66,9 +67,11 @@ test("without one, a session whose token says to try again takes one more trade,
 
 test("without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing", async () => {
   const binding = { sessionId: SESSION, journalId: SESSION }
-  const placeIn = async (configDir: string): Promise<number | undefined> => {
+  const savedIn = async (configDir: string) => {
     const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
-    return read.kind === "found" ? read.value.native.pathAnswer?.place : undefined
+    if (read.kind !== "found") return undefined
+    const { notices, pathAnswer } = read.value.native
+    return { place: pathAnswer?.place, owed: notices.size }
   }
   let config = ""
   const before = async (configDir: string): Promise<void> => {
@@ -80,8 +83,29 @@ test("without one, a session that was on the native path and whose token says th
   const answer = { ...RELAY, envoy_path_place: 0 }
   await withPathsServer({ entry, answer, before }, async (session) => {
     await session.untilOnRelay()
-    await session.untilServed("the number to be saved", async () => (await placeIn(config)) === 0)
+    await session.untilServed("the number to be saved", async () => (await savedIn(config))?.place === 0)
+    await session.untilServed("Claude to hear it", () =>
+      session.told().some((text) => text.includes("may be missing")),
+    )
+    expect(await savedIn(config)).toEqual({ place: 0, owed: 1 })
     const told = session.told().filter((text) => text.includes("may be missing"))
     expect(told).toHaveLength(1)
+  })
+})
+
+test("without one, a session hears what a program with such a server saved about missing messages and did not show", async () => {
+  const binding = { sessionId: SESSION, journalId: SESSION }
+  const before = async (configDir: string): Promise<void> => {
+    const notices = [{ id: `${PATH_LOSS}saved`, text: "Messages from before may be missing." }]
+    const saved = { pathAnswer: { path: "relay", place: 0 }, notices } as const
+    const row = hostRecord(binding, "native-session", saved, Date.now())
+    const records = createClaudeHostRecords({ binding, configDir })
+    expect((await records.append(binding, [row])).kind).toBe("committed")
+  }
+  const answer = { ...RELAY, envoy_path_place: 0 }
+  await withPathsServer({ entry, answer, before }, async (session) => {
+    const told = () => session.told().filter((text) => text.includes("may be missing"))
+    await session.untilServed("Claude to hear it", () => told().length > 0)
+    expect(told()).toHaveLength(1)
   })
 })

@@ -304,6 +304,31 @@ describe("the servers of each path", () => {
     })
   );
 
+  test.each(["a start", "a switch"])(
+    "without one, a fork that opens by %s keeps its parent's topics where the sign-in's answer carries a number",
+    async (by) =>
+      inRow(async () => {
+        const numbered = { envoy_path: "legacy", envoy_path_place: 3 };
+        const parent = await released("fork-parent", [numbered, numbered]);
+        await parent.host.follow(TOPIC);
+        await settle();
+        const rows = structuredClone(parent.host.journal().reopened().rows);
+        const fork = new ConfirmedJournal(rows, NEXT_SESSION);
+        let { host } = parent;
+        if (by === "a switch") await host.switchTo(fork, "resume");
+        else {
+          await host.kill();
+          ({ host } = await released("fork", [numbered], { journal: fork }));
+        }
+        await settle();
+        await host.beat();
+        expect(host.listed(TOPIC)).toBe(true);
+        const saved = host.journal().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
+        const places = saved.filter(({ sessionId }) => sessionId === NEXT_SESSION);
+        expect(JSON.stringify(places)).toContain('"pathAnswer":{"path":"relay","place":3}');
+      })()
+  );
+
   test.each(["the next start", "a /resume"])(
     "messages that the agent had no time to read wake it once at %s",
     async (back) =>

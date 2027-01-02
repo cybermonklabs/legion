@@ -644,9 +644,19 @@ Each host supplies the session identity, working directory and shell environment
 - The record keeps the last answer of the sign-in that carried a number, with the path that it named (`pathAnswer`).
   The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
   Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`), also for each replaced session whose mail Envoy has not answered for.
-  The notice is saved in one write with the answer and shows on either path: a restart does not repeat it, and a second loss after a new stay on the native path is told again.
+  The notice is saved in one write with the answer and shows on either path, also in a program without the native path's servers (`createRelayLosses`).
+  It stays owed until it stands in the agent's conversation, and after that no start repeats it.
+  A second loss after a new stay on the native path is told again.
+  Each answer names its session, and one that comes before that session's own records are open waits in memory until they are.
+  A store that wrote first would make the record look like one that had begun already, and a fork would then not take over the topics of its parent.
   An answer without a number tells nothing.
   An answer without one that opens the native path begins a new stay there.
+
+- Four cases of that notice stay open.
+  An answer without a number that names the native path counts as a stay there from the moment it comes, also while the session still waits for its delivery modes and has not opened the path: a later loss can then be told although no mail was lost.
+  Two processes of one session save their answers in the order of their writes, which need not be the order in which the sign-in gave them: a loss can then be told once too often or not at all.
+  Codex cuts a long line, so with very many replaced sessions the last ones are not named.
+  A replaced session whose record could not be read counts as one that can still have mail, so the line can name it although it had none.
 
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.

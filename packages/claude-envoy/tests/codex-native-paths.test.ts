@@ -12,6 +12,7 @@ import {
 } from "./codex-native-session"
 import {
   codexConversations,
+  hookContextRow,
   type Rollout,
   type TokenRequest,
   turnStarted,
@@ -106,18 +107,26 @@ test("without a server for the native path, the plugin's own program names only 
   expect(run.timesLogged("native module ")).toBe(1)
 })
 
-test("without one, a thread that was on the native path and whose answer names the relay with the number 0 hears once that messages may be missing", async () => {
+test("without one, a thread that was on the native path and whose answer names the relay with the number 0 hears that messages may be missing, at each start until a hook took the line", async () => {
   const run = open(THREAD, { signsIn: true, brokerSays: "legacy", brokerPlace: 0 })
   const journal = run.rollout({ made: 1 })
   await run.start(journal, { native: NATIVE })
   await run.until("the native path to open", () => run.native.hasOpened(THREAD))
   await run.kill()
   await run.start(journal, { env: NO_NATIVE_SERVER })
-  await run.until("the relay to serve the session", () => run.subscribed())
+  await run.until("the line to wait for a hook", () => run.waiting() === 1)
+  await run.kill()
+  await run.start(journal, { env: NO_NATIVE_SERVER })
+  await run.until("the line to wait for a hook again", () => run.waiting() === 1)
   journal.append(turnStarted)
-  expect(await run.postToolUse()).toContain("may be missing")
+  const words = await run.postToolUse()
+  expect(words).toContain("may be missing")
+  journal.append(hookContextRow(words))
   await run.until("the number to be saved", () =>
     run.recordRows().some(({ payload }) => payload.pathAnswer?.place === 0),
+  )
+  await run.until("the line to count as shown", () =>
+    run.recordRows().some(({ kind }) => kind === "notice-shown"),
   )
   await run.kill()
   await run.start(journal, { env: NO_NATIVE_SERVER })

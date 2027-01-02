@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test"
-import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -33,6 +33,7 @@ import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import { noteLeftSession } from "../src/session-identity"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -2202,6 +2203,32 @@ test.each([
       async () => (await missingWords(machine)).length >= lines,
     )
     expect(await missingWords(machine)).toHaveLength(lines)
+  },
+)
+
+test.each([
+  { record: "cannot be read", isThere: true },
+  { record: "is not there", isThere: false },
+])(
+  "where the record of the session before this one $record, the line on missing messages names that session: $isThere",
+  async ({ isThere }) => {
+    const machine = await new Machine().create()
+    const { configDir, stateDirectory } = machine
+    await noteLeftSession(stateDirectory, SESSION, ELSEWHERE)
+    if (isThere) await mkdir(claudeHostRecordsFile(configDir, ELSEWHERE), { recursive: true })
+    const { process } = await startNative({ machine })
+    const binding = { sessionId: SESSION, journalId: SESSION }
+    await until("the session before this one to be saved", async () => {
+      const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
+      return read.kind === "found" && read.value.native.replaced.length > 0
+    })
+    await process.kill()
+
+    const envoy = new StandInEnvoy("legacy")
+    envoy.place = 0
+    await startSession({ envoy, machine })
+    await until("the word about the lost mail", async () => (await missingWords(machine)).length > 0)
+    expect((await missingWords(machine)).join().includes(ELSEWHERE)).toBe(isThere)
   },
 )
 
