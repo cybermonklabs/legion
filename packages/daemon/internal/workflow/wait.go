@@ -210,9 +210,9 @@ type blockedWait struct {
 	run   record.Run
 }
 
-func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits []blockedWait) error {
+func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits []blockedWait) (ended bool, err error) {
 	if len(waits) == 0 {
-		return nil
+		return false, nil
 	}
 	keys := make([]string, len(waits))
 	for i, wait := range waits {
@@ -220,7 +220,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 	}
 	rows, err := blockers.Load(ctx, tx, e.store, e.cfg.Project, keys)
 	if err != nil {
-		return err
+		return false, err
 	}
 	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
 		return slices.ContainsFunc(blockers.Unfinished(rows, wait.issue.Key), func(blocker string) bool {
@@ -228,35 +228,36 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		})
 	})
 	if len(finished) == 0 {
-		return nil
+		return false, nil
 	}
 	if pause, found, err := store.OpenOrLastPauseTx(ctx, tx, e.cfg.Project); err != nil || found && !pause.Ended() {
-		return err
+		return false, err
 	}
 	for _, wait := range finished {
 		stopped, err := store.ClaimStopKeepsWait(ctx, tx, wait.run.Claim)
 		if err != nil {
-			return err
+			return ended, err
 		}
 		if stopped {
 			// The wait stands. The fact that queues a start after the stop comes here again (SettleFact).
 			continue
 		}
-		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
+		now, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
 		if err != nil {
-			return err
+			return ended, err
 		}
-		if !ended {
+		if !now {
 			continue
 		}
+		ended = true
 		text := fmt.Sprintf("Every issue that blocked yours when you declared your wait %s is done or no longer blocks it: %s.\n"+
 			"You waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
 			wait.run.Wait.ID, strings.Join(wait.run.Wait.Blockers, ", "), wait.run.Wait.WaitingOn)
 		if err := e.wakeFromWait(ctx, tx, wait.issue, wait.run, text); err != nil {
-			return err
+			return ended, err
 		}
 	}
-	return nil
+	return ended, nil
 }
 
 type WaitReconciler struct{ Engine *Engine }
@@ -268,27 +269,36 @@ func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resu
 func (r WaitReconciler) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	_, err := r.EndWaits(ctx, tx)
+	return err
+}
+
+// EndWaits ends each declared wait of the project that no longer stands, and says whether it ended one.
+func (r WaitReconciler) EndWaits(ctx context.Context, tx pgx.Tx) (bool, error) {
 	runs, err := r.Engine.store.WaitingRuns(ctx, tx, r.Engine.cfg.Project)
 	if err != nil {
-		return err
+		return false, err
 	}
 	causes, issues, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
 	if err != nil {
-		return err
+		return false, err
 	}
+	endedOne := false
 	var blocked []blockedWait
 	for _, run := range runs {
+		var ended bool
 		if cause := causes[run.Ref]; cause != "" {
-			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
-				return err
-			}
-		} else if ended, err := r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err != nil {
-			return err
-		} else if !ended && len(run.Wait.Blockers) > 0 {
+			ended, err = endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now())
+		} else if ended, err = r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err == nil && !ended && len(run.Wait.Blockers) > 0 {
 			blocked = append(blocked, blockedWait{issue: issues[run.Ref.Issue()], run: run})
 		}
+		if err != nil {
+			return endedOne, err
+		}
+		endedOne = endedOne || ended
 	}
-	return r.Engine.endFinishedBlockerWaits(ctx, tx, blocked)
+	ended, err := r.Engine.endFinishedBlockerWaits(ctx, tx, blocked)
+	return endedOne || ended, err
 }
 
 func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) bool {

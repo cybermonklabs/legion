@@ -18,7 +18,22 @@ import (
 // for that row.
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
 	return []intake.Handler{admissionFirst{}, blockers.NewMirror(records, project), engine, admission,
-		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}}
+		endedWaits{workflow.WaitReconciler{Engine: engine}, admission}, workflow.GoalReconciler{Engine: engine}}
+}
+
+type endedWaits struct {
+	workflow.WaitReconciler
+	admission *Admission
+}
+
+func (w endedWaits) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	ended, err := w.EndWaits(ctx, tx)
+	if err != nil || !ended {
+		return err
+	}
+	w.admission.oweOnce(ctx, true, false)
+	w.admission.settleDebt(ctx, tx)
+	return nil
 }
 
 type admissionFirst struct{}
