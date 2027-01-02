@@ -31,10 +31,11 @@ import (
 // written and not with this limit: 88 to 139 s for 10 GB.
 //
 // The limit is measured for a step that writes one segment, of at most 4,095 MB, which takes 2 to 9
-// minutes. A step writes several where 8 segments of a level do not fit into one, so where an index
-// has 8 of more than 512 MB (the fourth of its level counts). Beside the clean-up of such a step a
-// write of search_items took up to 27 s of its 30 (RoleStatementTimeout). The search items worker
-// makes that write, and takes fewer rows after one that was cut off.
+// minutes. A step writes several where 8 segments of a level do not fit into one, as those of more than
+// 512 MB do not (CompactLargeSegments). One over 8 of 1.05 GB each took 234 s beside many writes. Beside
+// the clean-up after a cancel with 10 GB written, a write of search_items took up to 27 s of its 30
+// (RoleStatementTimeout). The search items worker makes that write, and takes fewer rows after one that
+// was cut off.
 //
 // Nothing that died after a step began can be vacuumed while it runs, so each read and update of the
 // small busy tables (issue_facts_cursor and backlink_pending among them) passes over more dead rows
@@ -301,10 +302,14 @@ const (
 	searchIndexStepLevels   = 3
 )
 
+// SearchIndexLargeJoinNew is how many new segments of more than 512 MB make CompactLargeSegments worth its time.
+// Eight of up to 512 MB become one of about 0.9 GB, so four fill one segment of at most 4,095 MB, and each of them
+// is written once more and not at each new one.
+const SearchIndexLargeJoinNew = 4
+
 // SearchIndexLevelFull is whether CompactFullSearchIndex joins segments of an index with these at its levels:
 // whether one of the first searchIndexStepLevels levels has enough for a step. The segments above them have
-// more than 512 MB each, so a step there would read up to 32 GB, and some of them no step can join. So they stay
-// until the index is built anew, and each makes a search up to about 1.5 ms slower.
+// more than 512 MB each, and CompactLargeSegments joins those.
 func SearchIndexLevelFull(levels []int32) bool {
 	return slices.ContainsFunc(levels[:min(len(levels), searchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
 }
@@ -317,6 +322,28 @@ func SearchIndexLevelFull(levels []int32) bool {
 // (searchIndexStepLimitQuery).
 func (s *Store) CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (step SearchIndexStep, err error) {
 	return s.compactSearchIndex(ctx, index, SearchIndexLevelFull, limit)
+}
+
+// SearchIndexLargeSegments is how many segments of more than 512 MB an index with these at its levels has.
+func SearchIndexLargeSegments(levels []int32) int32 {
+	if len(levels) <= searchIndexStepLevels {
+		return 0
+	}
+	return levels[searchIndexStepLevels]
+}
+
+// SearchIndexLargeJoinDue is whether CompactLargeSegments joins segments of an index with these at its levels,
+// where stood segments of more than 512 MB stood after its last such join.
+func SearchIndexLargeJoinDue(levels []int32, stood int32) bool {
+	return !SearchIndexLevelFull(levels) && SearchIndexLargeSegments(levels) >= max(searchIndexStepSegments, stood+SearchIndexLargeJoinNew)
+}
+
+// CompactLargeSegments is CompactSearchIndex for the segments of more than 512 MB of an index that leaves its joins
+// to the steps. pg_textsearch takes the eight newest of them and joins neighbours while the new segment has at
+// most 4,095 MB; older ones that fit to none stay as they are. It looks under the lease, as
+// CompactFullSearchIndex does: where a level below is full by now, a step would join that one.
+func (s *Store) CompactLargeSegments(ctx context.Context, index string, stood int32) (step SearchIndexStep, err error) {
+	return s.compactSearchIndex(ctx, index, func(levels []int32) bool { return SearchIndexLargeJoinDue(levels, stood) }, 0)
 }
 
 func (s *Store) compactSearchIndex(ctx context.Context, index string, due func(levels []int32) bool, shortLimit time.Duration) (step SearchIndexStep, err error) {

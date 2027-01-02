@@ -245,6 +245,11 @@ func (c *scriptedCompactor) CompactFullSearchIndex(ctx context.Context, index st
 	return c.CompactSearchIndex(ctx, index)
 }
 
+func (c *scriptedCompactor) CompactLargeSegments(context.Context, string, int32) (store.SearchIndexStep, error) {
+	c.t.Fatal("the pass joins large segments, which the script has none of")
+	return store.SearchIndexStep{}, nil
+}
+
 func (c *scriptedCompactor) expect(owing []string, steps ...scriptedStep) {
 	c.owing, c.steps = owing, steps
 	for _, index := range owing {
@@ -652,6 +657,120 @@ func TestWhereOnlyTheStepsJoinAPassWaitsForAFullLevel(t *testing.T) {
 	if want := []int32{7, 0, 1, 0, 0}; !slices.Equal(compactor.levels, want) {
 		t.Errorf("the pass leaves the segments %v, want %v", compactor.levels, want)
 	}
+}
+
+// largeCompactor is a levelCompactor whose steps also join segments of more than 512 MB, as pg_textsearch does: the
+// four newest become one.
+type largeCompactor struct {
+	levelCompactor
+	beside   int32
+	joins    int
+	largeErr error
+}
+
+func (c *largeCompactor) SearchIndexNames(context.Context) ([]string, error) {
+	return []string{"first", "second"}, nil
+}
+
+func (c *largeCompactor) SearchIndexLevels(ctx context.Context, index string) (store.SearchIndexLevels, error) {
+	if index == "second" {
+		return store.SearchIndexLevels{Index: index, Levels: []int32{c.beside, 0, 0, 0, 0}}, nil
+	}
+	return c.levelCompactor.SearchIndexLevels(ctx, index)
+}
+
+func (c *largeCompactor) CompactLargeSegments(_ context.Context, _ string, stood int32) (store.SearchIndexStep, error) {
+	c.t.Helper()
+	before := slices.Clone(c.levels)
+	if !store.SearchIndexLargeJoinDue(before, stood) {
+		c.t.Errorf("the pass asks for a join of large segments at %v with %d after the last one", before, stood)
+	}
+	if c.joins++; c.joins > 20 {
+		c.t.Fatal("the pass joins large segments one time after the other and does not end")
+	}
+	if c.largeErr != nil {
+		return store.SearchIndexStep{LevelsBefore: before, Levels: before}, c.largeErr
+	}
+	c.levels[3] -= 3
+	return store.SearchIndexStep{Ran: true, LevelsBefore: before, Levels: slices.Clone(c.levels)}, nil
+}
+
+// Where only the steps join, segments of more than 512 MB are joined once eight stand, four of them are new since the
+// last such join, and no step has joined small segments of any index for five minutes, whichever process made it, or
+// 32 stand. No lower level is full then, and no old pages wait. A join that is cut off is tried again only with four
+// more, one that could not run or gave way is tried at the next pass, and a join that another process made counts as
+// the last one. A worker that starts takes eight for due. Each run here joins eight small segments first where it has
+// them, because only those end the wait for old pages, also in a worker that starts.
+//
+// Negative controls: a pass that goes by the number alone joins beside the joins of small segments; one that waits
+// for quiet alone never joins under a load that does not rest; one that looks at its own index alone joins right
+// after a step on another; one that joins at eight alone joins again at each new one; one that forgets a cut tries
+// it again in the same pass; one that goes by its own joins alone waits for too many after another process's; one
+// that passes over the old pages gives those of a large join back in one go.
+func TestWhereOnlyTheStepsJoinLargeSegmentsWaitForQuiet(t *testing.T) {
+	t.Parallel()
+	const quiet = search.SearchIndexLargeJoinQuietForTest
+	worker := func(large int32) (*largeCompactor, func(when string, small, large int32, rest time.Duration, joins int)) {
+		c := &largeCompactor{levelCompactor: levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{0, 0, 0, large, 0}}}
+		fake := clocktest.New(time.Unix(0, 0))
+		pass := search.NewSearchIndexCompactionInStepsForTest(fake, c)
+		return c, func(when string, small, large int32, rest time.Duration, joins int) {
+			t.Helper()
+			c.levels[0], c.levels[3], c.limits, c.joins = small, large, nil, 0
+			for _, wait := range []time.Duration{0, rest} {
+				fake.Advance(wait)
+				if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
+					t.Errorf("%s a pass fails", when)
+				}
+			}
+			if c.joins != joins {
+				t.Errorf("%s the passes make %d joins of large segments, want %d; they took steps with the limits %v", when, c.joins, joins, c.limits)
+			}
+			c.levels[1] = 0
+		}
+	}
+	c, run := worker(8)
+	c.beside = 7
+	run("less than five minutes after a join of small ones", 8, 8, quiet-time.Second, 0)
+	c.beside = 0
+	run("less than five minutes after another process's step on another index", 0, 8, quiet-time.Second, 0)
+	run("five minutes after that step", 0, 8, time.Second, 1)
+
+	c, run = worker(7)
+	run("with seven", 8, 7, quiet, 0)
+	run("with eight in a worker that began with seven", 8, 8, quiet, 1)
+	run("with three new ones after a join that left five", 8, 8, quiet, 0)
+	run("with four new ones, less than five minutes after a join of small ones", 8, 9, quiet-time.Second, 0)
+	run("with four new ones and quiet", 8, 9, quiet, 1)
+	c.owed = 2
+	run("while old pages wait", 8, 10, quiet, 0)
+	run("as the last old pages are given back", 8, 10, quiet, 0)
+	run("once the old pages are given back", 8, 10, quiet, 1)
+
+	_, run = worker(31)
+	run("with 31 and no quiet", 8, 31, 0, 0)
+	run("with 32 and no quiet", 8, 32, 0, 1)
+
+	c, run = worker(8)
+	c.levels[1] = 7
+	run("with eight, where a join below leaves old pages", 8, 8, quiet, 0)
+	run("with those given back", 8, 8, quiet, 1)
+
+	c, run = worker(12)
+	c.largeErr = fmt.Errorf("%w: the limit", store.ErrSearchIndexStepCut)
+	run("with a join that is cut off", 8, 12, quiet, 1)
+	c.largeErr = nil
+	run("with three more after the cut", 8, 15, quiet, 0)
+	run("after another process's join left nine", 8, 9, quiet, 0)
+	run("with four new ones after that", 8, 13, quiet, 1)
+
+	c, run = worker(8)
+	for _, err := range []error{store.ErrSearchIndexStepBusy, store.ErrSearchIndexStepGaveWay} {
+		c.largeErr = err
+		run(fmt.Sprintf("with a step that ends with %q", err), 8, 8, quiet, 1)
+	}
+	c.largeErr = nil
+	run("once a step can end", 8, 8, quiet, 1)
 }
 
 // shortStep is the limit that a pass gives the nth short step of calls after a large join: a second, and five
