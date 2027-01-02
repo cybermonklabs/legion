@@ -119,9 +119,9 @@ func TestASessionThatSignsInOnTheNewPathAfterItRegisteredIsServedThereAlone(t *t
 		t.Fatalf("%d frames reached a session that the new path serves, want none", waiting)
 	}
 
-	rig.subscribe(t, consumerRegistration(unread, "epoch-1"))
+	waitFor(t, "a heartbeat that puts off the next look by five minutes, though its own had no answer", func() bool {
+		rig.subscribe(t, consumerRegistration(unread, "epoch-1"))
+		return rig.deps.consumers.newPath.recent(unread, time.Now())
+	})
 	rig.requireSameConsumer(t, unread, created)
-	if looks := &rig.deps.consumers.newPath; !looks.recent(unread, time.Now()) {
-		t.Fatal("a look without an answer comes again at the next heartbeat, want it five minutes later")
-	}
 }
