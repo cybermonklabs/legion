@@ -201,6 +201,9 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		}
 		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{issue})
 		if err == nil && len(seen) == 0 {
+			if names == routing.KeptIssueKey {
+				return core.IssueNotFoundV2(issue)
+			}
 			err = pgx.ErrNoRows
 		}
 		return err
