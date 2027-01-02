@@ -134,6 +134,9 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, child.Key); err != nil {
+		return err
+	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}

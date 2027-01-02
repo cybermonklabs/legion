@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -95,13 +97,6 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 		}
 	}
 	return problems
-}
-
-func captureMode(s Statement) Mode {
-	if s.triesShared() {
-		return Tried | Shared
-	}
-	return s.Mode
 }
 
 func TestEveryRowStatesWhatItGuards(t *testing.T) {

@@ -121,9 +121,9 @@ func TestLargeCopiesLeaveRoomForFewer(t *testing.T) {
 	})
 }
 
-func TestTwoQuestionsInARowEndWithinACallThatIsHandedOn(t *testing.T) {
+func TestTheSecondQuestionOfACallThatIsHandedOnEndsWithItsReading(t *testing.T) {
 	t.Parallel()
-	const handedOnFor = 5 * time.Second
+	const readingFor = 4 * time.Second
 	for phase := range 10 {
 		testwait.Bubble(t, func(t testing.TB) {
 			f := newFake(t, 100)
@@ -132,13 +132,16 @@ func TestTwoQuestionsInARowEndWithinACallThatIsHandedOn(t *testing.T) {
 			f.mute = all
 			r := f.runs()
 			time.Sleep(time.Duration(phase) * tick / 10)
-			ctx, cancel := context.WithTimeout(t.Context(), handedOnFor-saysFor)
+			ctx, cancel := context.WithTimeout(t.Context(), readingFor)
 			defer cancel()
-			for session, number := range map[string]uint64{reader: 3, other: 5} {
-				run, err := r.Run(ctx, chains.Question{Session: session, Mailbox: mailNow, Listed: []uint64{number}, Whole: true, Old: 50, Last: 100, RowAt: 77})
-				require.NoError(t, err, "%s, %d tenths after a tick", session, phase)
-				require.True(t, run.Waits)
+			asks := func(session string, number uint64) (chains.OldRun, error) {
+				return r.Run(ctx, chains.Question{Session: session, Mailbox: mailNow, Listed: []uint64{number}, Whole: true, Old: 50, Last: 100, RowAt: 77})
 			}
+			run, err := asks(reader, 3)
+			require.NoError(t, err, "%d tenths after a tick", phase)
+			require.True(t, run.Waits)
+			_, err = asks(other, 5)
+			require.ErrorIs(t, err, errNoAnswer, "%d tenths after a tick", phase)
 		})
 	}
 }

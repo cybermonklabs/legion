@@ -36,7 +36,7 @@ func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
 }
 
 func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
-	earlier := cloneRowSecurityClasses(classes)
+	earlier := beforeClosedRows(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
@@ -260,7 +260,7 @@ const directPostStampsHead = `-- 20270101140020_direct_post_stamps.up.sql: a dir
 
 // RowSecurityDirectPostStampsSQL renders the stamps and the propagations that direct posts change.
 func RowSecurityDirectPostStampsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeDirectPosts(), contentNewestRegistry())
+	changed, err := changedStatements(contentBeforeDirectPosts(), contentBeforeClosedRows())
 	if err != nil {
 		return "", err
 	}
@@ -285,7 +285,7 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		now, err := render(RowSecurityClasses)
+		now, err := render(beforeClosedRows(RowSecurityClasses))
 		if err != nil {
 			return "", err
 		}
@@ -336,7 +336,7 @@ var defaultsOfAWholeRow = map[string]string{
 // RowSecurityDirectPostMigrations renders one file a table, as far as the table is busy, for the columns and for the
 // policies that direct posts change.
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
-	earlier, later := contentBeforeDirectPosts(), contentNewestRegistry()
+	earlier, later := contentBeforeDirectPosts(), contentBeforeClosedRows()
 	columns, policies := map[string]string{}, map[string]string{}
 	for _, name := range standingContentTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()

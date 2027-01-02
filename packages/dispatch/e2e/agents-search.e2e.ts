@@ -214,7 +214,7 @@ test("a ?machine= no live session reports hides every row honestly, and the Mach
     const machine = agentFilter(page, "machine");
     const titles = shownAgentRows(page).locator("h2");
 
-    await expect(machine).toContainText("1");
+    await expect(machine).toHaveText("Machineended-host");
     await expect(titles).toHaveText([]);
     await expect(page.getByText("No agent matches these filters.")).toBeVisible();
 

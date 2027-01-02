@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -74,7 +73,7 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 }
 
 const (
-	registryTestTarget   = "//tools/moves/registry:registry_test"
+	registryTestTarget   = "//tools/moves/registry:registry_test_shard_1"
 	registryFoldTarget   = "//tools/moves/registry:registry_fold_test"
 	registryFormatTarget = "//tools/moves/registry:registry_format_test"
 )
@@ -150,20 +149,6 @@ func withDeclaredTypeScript(t *testing.T) context.Context {
 	return ctx
 }
 
-func withGoPrograms(t *testing.T, ctx context.Context) context.Context {
-	t.Helper()
-	ctx, remove, err := transform.WithGoPrograms(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := remove(); err != nil {
-			t.Error(err)
-		}
-	})
-	return ctx
-}
-
 func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest.Loaded, error) {
 	added := manifest.AddedIDs(splitPaths(entry.BaseIDs), splitPaths(entry.HeadIDs))
 	if len(added) == 0 {
@@ -196,12 +181,14 @@ func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest
 	return moves, nil
 }
 
-// mapsAtOnce is how many maps compareDeclared checks beside each other, and the cpu tag of the target.
 const mapsAtOnce = 4
 
 func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (report check.Report, err error) {
 	var checks sync.WaitGroup
 	slots := make(chan struct{}, mapsAtOnce)
+	if target == registryFormatTarget {
+		slots = make(chan struct{}, 1)
+	}
 	var found []*error
 	defer func() {
 		checks.Wait()
@@ -217,12 +204,13 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 			return report, err
 		}
 		for _, move := range moves {
-			if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
+			tested := registryTargetOf(move.Manifest)
+			if !slices.Contains(registryTargets, tested) {
 				problem := fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", "))
 				found = append(found, &problem)
 				continue
 			}
-			if target != "" && registryTargetOf(move.Manifest) != target {
+			if target != "" && tested != target {
 				continue
 			}
 			report.Moves = append(report.Moves, move.ID)

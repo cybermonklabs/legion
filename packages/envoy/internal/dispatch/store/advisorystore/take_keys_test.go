@@ -95,7 +95,7 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 					statements["a shared try"] = TryKeys(Shared, keys...)
 				case statement.Mode == Tried:
 					statements["an exclusive try"] = TryKeys(Exclusive, keys...)
-				case row.takesKeysByText:
+				case keyRules[row].takesKeysByText:
 				case statement.Mode == Exclusive:
 					statements["an exclusive wait"] = WaitKeys(keys, []Mode{Exclusive})
 				case statement.Mode == Shared:

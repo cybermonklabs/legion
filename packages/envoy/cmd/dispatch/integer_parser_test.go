@@ -27,6 +27,7 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"DISPATCH_LISTEN_FD", "2147483647", math.MaxInt32},
 		{"ENVOY_NATS_REPLICAS", "5", 5},
 		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "9223372036854775807", math.MaxInt64},
+		{"DISPATCH_SEARCH_PAGES_WARM_BYTES", "9223372036854775807", math.MaxInt64},
 	}
 	for _, row := range read {
 		got, set, err := integerSetting(envGetter(map[string]string{row.name: row.value}), row.name)
@@ -64,6 +65,7 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"ENVOY_NATS_REPLICAS", "6", `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`},
 		{"ENVOY_NATS_REPLICAS", "0", `ENVOY_NATS_REPLICAS="0" (expected a whole number of copies from 1 to 5)`},
 		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "0", `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="0" (expected a positive whole number of bytes, such as 2097152)`},
+		{"DISPATCH_SEARCH_PAGES_WARM_BYTES", "0", `DISPATCH_SEARCH_PAGES_WARM_BYTES="0" (expected a positive whole number of bytes, such as 107374182400)`},
 		{"DISPATCH_LISTEN_FD", "", "DISPATCH_LISTEN_FD is set but empty"},
 		{"DISPATCH_LISTEN_FD", " ", "DISPATCH_LISTEN_FD is set but empty"},
 		{"DISPATCH_LISTEN_FD", "\t\n", "DISPATCH_LISTEN_FD is set but empty"},

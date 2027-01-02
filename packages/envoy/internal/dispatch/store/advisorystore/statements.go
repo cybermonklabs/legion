@@ -230,4 +230,5 @@ const (
 const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
+	chance8  = "Distinct entity values share one of 256 keys, so two of them meet once in 256; a transaction takes its keys in ascending order, so a meeting is a wait and never a deadlock."
 )

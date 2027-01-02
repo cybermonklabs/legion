@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -388,26 +390,89 @@ func TestRowSecurityGoesOnAndOffBesideAPrivateProject(t *testing.T) {
 	}
 }
 
+func connectAsNewLogin(t *testing.T, database *Store, prefix string) (login string, conn *pgx.Conn) {
+	t.Helper()
+	login, password := prefix+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
+	changeRow(t, database, `create role `+login+` login nosuperuser password '`+password+`'`)
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, login) })
+	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.User, config.Password = login, password
+	if conn, err = pgx.ConnectConfig(t.Context(), config); err != nil {
+		t.Fatalf("connect as %s: %v", login, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return login, conn
+}
+
+// TestALoginIsToldWhichRolesOfRequestsItMayNotTake: with the right to take both of them it is told of none.
+func TestALoginIsToldWhichRolesOfRequestsItMayNotTake(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	login, conn := connectAsNewLogin(t, database, "no_request_role_")
+	for _, row := range []struct {
+		given   string
+		refused []string
+	}{
+		{"", []string{RequestRole, OpenRole}},
+		{RequestRole, []string{OpenRole}},
+		{OpenRole, nil},
+	} {
+		if row.given != "" {
+			changeRow(t, database, `grant `+row.given+` to `+login+` with set true, inherit false`)
+		}
+		unusable, err := requestRolesUnusable(t.Context(), conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(unusable) != len(row.refused) {
+			t.Errorf("once given %q, %s is told %q, want one sentence for each of %q", row.given, login, unusable, row.refused)
+			continue
+		}
+		for index, role := range row.refused {
+			if want := "may not work as the role " + role + ","; !strings.Contains(unusable[index], want) {
+				t.Errorf("once given %q, %s is told %q, want %q in it", row.given, login, unusable[index], want)
+			}
+		}
+	}
+}
+
+// TestRowSecurityStaysOffWhileARoleOfRequestsCannotHoldThem: while the switch is off, a server that gets this refusal of its
+// request store works as the tables' owner, so the switch waits for the repair. The control is the same call once the role
+// owns nothing.
+func TestRowSecurityStaysOffWhileARoleOfRequestsCannotHoldThem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	conditions := []rowSecurityCondition{requestRolesUnusable}
+	const want = "owns 1 relations of schema public"
+	changeRow(t, database, `create table public.owned_by_requests (id int)`)
+	changeRow(t, database, `alter table public.owned_by_requests owner to `+RequestRole)
+	if _, err := OpenRequestStore(t.Context(), database); !errors.Is(err, ErrRequestRolesUnusable) || !strings.Contains(err.Error(), want) {
+		t.Errorf("open the request store where %s owns a table: %v, want ErrRequestRolesUnusable that says %q", RequestRole, err, want)
+	}
+	since, missing, err := database.turnRowSecurityOn(t.Context(), conditions)
+	if err != nil || !since.IsZero() || len(missing) != 1 || !strings.Contains(missing[0], want) {
+		t.Errorf("turning row security on where %s owns a table = since %v, lacking %q (%v); want no time, and one sentence that says %q", RequestRole, since, missing, err, want)
+	}
+	requireSwitch(t, database, "while the role of requests owns a table", "off")
+
+	changeRow(t, database, `drop table public.owned_by_requests`)
+	if since, missing, err := database.turnRowSecurityOn(t.Context(), conditions); err != nil || since.IsZero() || len(missing) > 0 {
+		t.Errorf("turning row security on where %s owns nothing = since %v, lacking %q (%v); want a time and nothing missing", RequestRole, since, missing, err)
+	}
+	requireSwitch(t, database, "once the role of requests owns nothing", "on")
+}
+
 // TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch: the login may take OpenRole and nothing else.
 // The write takes OpenRole out of RequestRole in its own transaction, so the login counts by OpenRole alone and no other
 // test on the server sees the change. The control is the same write once the request has ended.
 func TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	login, password := "open_role_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
-	changeRow(t, database, `create role `+login+` login nosuperuser password '`+password+`'`)
-	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, login) })
+	login, conn := connectAsNewLogin(t, database, "open_role_")
 	changeRow(t, database, `grant `+OpenRole+` to `+login+` with set true, inherit false`)
-	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.User, config.Password = login, password
-	conn, err := pgx.ConnectConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("connect as %s: %v", login, err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	request, err := conn.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

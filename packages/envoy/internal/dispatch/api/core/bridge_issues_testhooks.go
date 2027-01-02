@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -113,8 +112,6 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 
 var LegionIssueStateOfForTest = legionIssueStateOf
 
-type LogPageForTest[T any] = LogPage[T]
-
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
@@ -149,8 +146,6 @@ func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamO
 	return &StreamOrigins{viewer: viewer, seen: seen}
 }
 
-func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
-
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
@@ -171,10 +166,6 @@ func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sen
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
-
-type RecoverableWriteFieldsForTest struct {
-	Replay func(http.ResponseWriter, *http.Request, StatusChangeRecovery, []byte)
-}
 
 var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
 
@@ -289,17 +280,11 @@ type ServiceSubjectListFieldsForTest struct {
 
 type ServiceSubjectListsForTest = serviceSubjectLists
 
-var SettingsScopeForTest = SettingsScope
-
-type StatusChangeMoveForTest = StatusChangeMove
-
 var StatusGroupForTest = StatusGroup
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 type UpdateIssueInputForTest = UpdateIssueInput
-
-var V2PersonScopeForTest = V2PersonScope
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

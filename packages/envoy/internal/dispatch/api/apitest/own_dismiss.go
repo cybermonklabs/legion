@@ -42,7 +42,7 @@ const (
 	CommentSite        = "api/core/conversationkit/comment_create.go#WriteComment QueueCommentRow"
 	QueueCommentSite   = "api/core/conversationkit/comment_row.go#QueueCommentRow insert comments"
 	SystemCommentSite  = "api/core/conversationkit/issue_comment.go#QueuePreparedIssueComment QueueCommentRow"
-	SessionCommentSite = "api/conversations/comment_delivery.go#answerCommentDelivery insert comments"
+	SessionCommentSite = "api/conversations/comment_delivery_reply.go#answerCommentDelivery insert comments"
 	MessageSite        = "api/core/conversationkit/messages.go#PrepareStoredMessage insert messages"
 	IssueMessageSite   = "api/conversations/messages.go#postIssueMessage CreateStoredMessage"
 	AgentMessageSite   = "api/conversations/messages.go#sendAgentMessage CreateStoredMessage"

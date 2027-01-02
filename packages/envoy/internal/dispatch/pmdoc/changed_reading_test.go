@@ -66,7 +66,7 @@ func TestTheChangedBlocksReadAsTheWholeDocumentDoes(t *testing.T) {
 				break
 			}
 			edits++
-			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree)), after.Layout.reading
+			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree), nil), after.Layout.reading
 			if want.Known() {
 				whole++
 			}
@@ -101,7 +101,16 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 	}
 	empty := func(at int) func(*Node) {
 		return func(doc *Node) {
-			doc.Children = slices.Insert(doc.Children, at, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(fmt.Sprintf("empty-%d", at))}})
+			doc.Children = slices.Insert(doc.Children, at, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(fmt.Sprintf("empty-%d", len(doc.Children)))}})
+		}
+	}
+	add := func(at int, markdown string) func(*Node) {
+		return func(doc *Node) {
+			added := parsedDoc(t, markdown).Children
+			for index, block := range added {
+				block.Attrs.BlockID = Some(fmt.Sprintf("added-%d-%d", len(doc.Children), index))
+			}
+			doc.Children = slices.Insert(doc.Children, at, added...)
 		}
 	}
 	all := func(edits ...func(*Node)) func(*Node) {
@@ -114,6 +123,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 	remove := func(at int) func(*Node) {
 		return func(doc *Node) { doc.Children = slices.Delete(doc.Children, at, at+1) }
 	}
+	const lists = "- a\n\n* b\n\n- c\n\n"
 	for _, test := range []struct {
 		name, before  string
 		prepare, edit func(*Node)
@@ -122,14 +132,27 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 		{"a changed paragraph", paragraphs(20), nil, word(7), []blockSpan{{6, 9}}},
 		{"the first paragraph", paragraphs(20), nil, word(0), []blockSpan{{0, 2}}},
 		{"the last paragraph", paragraphs(20), nil, word(19), []blockSpan{{18, 20}}},
+		{"an added paragraph", paragraphs(20), nil, add(7, "Added.\n"), []blockSpan{{6, 9}}},
+		{"a paragraph added first", paragraphs(20), nil, add(0, "Added.\n"), []blockSpan{{0, 2}}},
+		{"a paragraph added last", paragraphs(20), nil, add(20, "Added.\n"), []blockSpan{{19, 21}}},
+		{"more added blocks than the search for a kept one reaches over", paragraphs(20), nil, add(7, paragraphs(100)), []blockSpan{{6, 108}}},
 		{"two paragraphs apart", paragraphs(20), nil, all(word(3), word(9)), []blockSpan{{2, 5}, {8, 11}}},
 		{"two paragraphs with one between them", paragraphs(20), nil, all(word(3), word(5)), []blockSpan{{2, 7}}},
 		{"two paragraphs with two between them", paragraphs(20), nil, all(word(3), word(6)), []blockSpan{{2, 5}, {5, 8}}},
 		{"a deleted paragraph", paragraphs(20), nil, remove(7), []blockSpan{{6, 8}}},
+		{"a paragraph added beside an empty one", paragraphs(20), empty(7), add(8, "Added.\n"), []blockSpan{{6, 10}}},
 		{"a paragraph between empty ones", paragraphs(20), all(empty(7), empty(9)), word(8), []blockSpan{{6, 11}}},
 		{"two paragraphs with only empty ones between them", paragraphs(20), all(empty(7), empty(7)), all(word(6), word(9)), []blockSpan{{5, 11}}},
 		{"front matter", "---\ntitle: a\n---\n\n" + paragraphs(20), nil, word(8), []blockSpan{{7, 10}}},
-		{"a list whose marker changes with the list before it", "- a\n\n* b\n\n" + paragraphs(20), nil, remove(0), nil},
+		{"a paragraph added before a first one that opens with a byte order mark", "&#xFEFF;First.\n\n" + paragraphs(20), nil, add(0, "Added.\n"), nil},
+		{"a list added after a list, before a paragraph", "- a\n\n" + paragraphs(20), nil, add(1, "- z\n"), []blockSpan{{0, 3}}},
+		{"a list whose marker turns with the list before it", "- a\n\n* b\n\n" + paragraphs(20), nil, remove(0), nil},
+		{"a list added before three lists of its kind", paragraphs(1) + lists + paragraphs(20), nil, add(1, "- z\n"), nil},
+		{"a list of another kind added before three lists", paragraphs(1) + lists + paragraphs(20), nil, add(1, "1. z\n"), []blockSpan{{0, 3}}},
+		{"a list deleted and another added in its place before two lists of their kind", paragraphs(1) + lists + paragraphs(20), nil, all(remove(1), add(1, "- z\n")), []blockSpan{{0, 3}}},
+		{"a paragraph added between two lists of one kind", "- a\n\n* b\n\n" + paragraphs(20), nil, add(1, "Added.\n"), nil},
+		{"a paragraph deleted between two lists of one kind", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, remove(1), nil},
+		{"a numbered list added between lists of both kinds", lists + "1. d\n\n- e\n\n" + paragraphs(20), nil, add(3, "1. z\n"), nil},
 		{"a rule first", "***\n\n" + paragraphs(20), nil, word(8), nil},
 		{"a footnote definition", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(7), nil},
 		{"most of the document", paragraphs(5), nil, word(2), nil},
@@ -154,23 +177,31 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 				t.Fatalf("the edited document does not read back as written")
 			}
 			runs := before.RunsTo(edited)
-			from, to := laidOut{before.Tree, before.Markdown, before.Layout}, laidOut{after.Tree, after.Markdown, after.Layout}
+			operated := sharingUnchangedBlocks(doc, edited)
 
-			reading := before.ReadChanges(edited, after.Markdown, after.Layout, runs)
+			reading := before.ReadChanges(edited, after.Markdown, after.Layout, runs, nil)
+			byOperation := ReadBacksOf(doc, before).proven.prove(operated)
 
-			if reading.Known() != (test.want != nil) {
-				t.Fatalf("the changed blocks decide: %v, want %v", reading.Known(), test.want != nil)
+			if reading.Known() != (test.want != nil) || byOperation != (test.want != nil) {
+				t.Fatalf("the changed blocks decide for the edit: %v, and for its operation: %v; want %v", reading.Known(), byOperation, test.want != nil)
 			}
 			if test.want == nil {
 				return
 			}
-			windows, _ := changedWindows(runs, from, to)
-			var got []blockSpan
-			for _, window := range windows {
-				got = append(got, window.next)
+			nextOf := func(windows []changedWindow) []blockSpan {
+				spans := make([]blockSpan, 0, len(windows))
+				for _, window := range windows {
+					spans = append(spans, window.next)
+				}
+				return spans
 			}
-			if !slices.Equal(got, test.want) {
+			windows, _ := changedWindows(runs, laidOutOf(before), laidOutOf(after))
+			if got := nextOf(windows); !slices.Equal(got, test.want) {
 				t.Errorf("the edit reads back the blocks %v, want %v", got, test.want)
+			}
+			windows, _ = changedFrom(doc.Children, operated.Children)
+			if got := nextOf(windows); !slices.Equal(got, test.want) {
+				t.Errorf("its operation reads back the blocks %v, want %v", got, test.want)
 			}
 			if reading != after.Layout.reading {
 				t.Errorf("the changed blocks count %+v, the whole document %+v", reading.counts, after.Layout.reading.counts)

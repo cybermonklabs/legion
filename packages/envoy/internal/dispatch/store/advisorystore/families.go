@@ -20,8 +20,7 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements:      []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
-		takesKeysByText: true,
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
 	}
 	SessionTie = Row{
 		Name: "session-tie", Key: pair(hashName(SessionTieName), hashInput("")),
@@ -105,7 +104,8 @@ var (
 		KeyCapturedAt: "e54d6530",
 		Statements:    []Statement{{Tried, Transaction, recipientsCatchUpTry}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// An ordinary move takes one project's IssueRank key, waiting. A create only tries that key, after
+	// its last owner lock (boardrank.LockLast). A move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
 	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
 	// were captured.
@@ -165,11 +165,10 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:         "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
-		ChanceMeeting:  chance64,
-		KeyCapturedAt:  "993265ea",
-		Statements:     []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
-		waitsForOneKey: true,
+		Guards:        "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -178,7 +177,6 @@ var (
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
-		severalOnlyShared: true,
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -368,7 +366,6 @@ var (
 		KeyCapturedAt:     "993265ea",
 		Statements:        []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}, {Tried, Transaction, repositoryDefaultBranchTry}, {Tried, Transaction, repositoryDefaultBranchSharedTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}, {Tried | Shared, Transaction, "a2ce8e9a"}},
-		oneExclusiveKey:   true,
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -589,5 +586,19 @@ var (
 		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
+	}
+	PersonNodesSession = Row{
+		Name: "person-nodes-session", Key: pair(hashName("person-nodes-session"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "What reached one session, and the people it is tied to, as a commit reads them for person_nodes: a delivery to the session and a change of its ties to a person each read what the other committed, so neither leaves an entry out of that person's list.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit of a write that ties a node or a person to a session, for every session of the write at once.",
+		KeyCapturedAt: "c67bbc91ab6a",
+	}
+	PersonNodesPerson = Row{
+		Name: "person-nodes-person", Key: pair(hashName("person-nodes-person"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One person's rows of person_nodes and person_node_hours: each writer takes it before it reads the graph, so the last to commit leaves what the graph says.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
+		KeyCapturedAt: "c67bbc91ab6a",
 	}
 )

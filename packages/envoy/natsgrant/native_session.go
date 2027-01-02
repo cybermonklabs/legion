@@ -4,7 +4,7 @@ import "github.com/sjawhar/envoy/listenerwire/native"
 
 var sessionServiceVerbs = []string{
 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
-	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, "read",
+	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, native.SessionCallVerbRead,
 }
 
 // NativeSession is the whole grant of a session on the path native whose program can run that path, under

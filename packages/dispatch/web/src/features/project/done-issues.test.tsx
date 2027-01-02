@@ -18,7 +18,7 @@ import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -258,7 +258,7 @@ test("a project that went out of reach is never said to have no done issues", as
   const asked = server.projectReads.length;
   server.access = "hidden";
   server.hold = { projects: projects.promise };
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   noWordOfTheProject();
   await waitFor(() => expect(server.projectReads.length).toBeGreaterThan(asked));
   noWordOfTheProject();
@@ -283,7 +283,7 @@ test("after a lost connection Done names its project by the key until the list o
     server.hold = { projects: list.promise };
 
     pastTheRefetchInterval();
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(heading.textContent).toBe("CORE"));
     expect(heading).toHaveAttribute("title", "CORE");
     expect(document.title).toBe("CORE · Dispatch");
@@ -316,7 +316,7 @@ test("only a read of the projects begun after the lost connection gives Done the
 
     const after = Promise.withResolvers<void>();
     server.hold = { projects: after.promise };
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(heading.textContent).toBe("CORE"));
     pastTheRefetchInterval();
     await act(async () => before.resolve());
@@ -520,11 +520,68 @@ test("a project that went out of reach shows no 0 on the tab that is not open", 
   const projects = Promise.withResolvers<void>();
   server.access = "hidden";
   server.hold = { projects: projects.promise };
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await openCountAnswered(client);
   expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
   projects.resolve();
   await screen.findByRole("heading", { name: "Page not found" });
+});
+
+test.each([
+  { read: "waits", says: "Loading closed issues…" },
+  { read: "fails", says: /Could not load closed issues/ },
+])(
+  "the open tab shows no number from before its table's own when a filter's read $read",
+  async ({ read, says }) => {
+    const server = answerDoneReads();
+    const client = openProject();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Open 0" }));
+    server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+    act(() => void client.invalidateQueries());
+    expect(await screen.findByRole("tab", { name: "Open 1" })).toBeVisible();
+
+    const whole = Promise.withResolvers<void>();
+    if (read === "fails") server.failing = true;
+    else server.hold = { wholes: whole.promise };
+    await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
+    await user.click(screen.getByRole("option", { name: /^Done/ }));
+    expect(await screen.findByText(says)).toBeVisible();
+    expect(keysShown()).toEqual(["CORE-1"]);
+    expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+    whole.resolve();
+  }
+);
+
+test("a later read of the projects that fails leaves the page and its list", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  const client = openProject();
+  await screen.findByRole("tab", { name: "Open 1" });
+  await rowShown("CORE-1");
+
+  server.failingProjects = true;
+  server.issues = [doneIssue(1)];
+  act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
+  await waitFor(() => expect(client.getQueryState(projectsQuery().queryKey)?.status).toBe("error"));
+  expect(screen.getByRole("heading", { level: 1, name: "Core" })).toBeVisible();
+  expect(keysShown()).toEqual(["CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+});
+
+test("a list of projects without the project, whose next read fails, says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject("/projects/CORE/issues?view=done", (client) =>
+    client.setQueryData(projectsQuery().queryKey, [])
+  );
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
+});
+
+test("a project page whose projects were never read says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
 });
 
 test("the Board picked in Done opens the Board of the open issues", async () => {
@@ -652,14 +709,14 @@ test("the focus stays in the page when a lost connection clears the rows under i
   server.hold = { pages: held.promise };
   act(() => screen.getByRole("button", { name: /Next/ }).focus());
 
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await waitFor(() => expect(keysShown()).toEqual([]));
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
 
   act(() => screen.getByRole("tab", { name: /^Done/ }).focus());
   held.resolve();
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await waitFor(() => expect(keysShown()).toEqual([]));
   expect(screen.getByRole("tab", { name: /^Done/ })).toHaveFocus();
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
@@ -674,7 +731,7 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   server.failing = false;
   server.hold = { pages: held.promise };
 
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await waitFor(() => expect(retry).not.toBeInTheDocument());
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
 

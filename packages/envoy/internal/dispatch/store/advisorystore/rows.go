@@ -51,6 +51,8 @@ const (
 	ExtendedHashLiteral
 	// InputNumber is a bigint the caller supplies whole, as a storetest run's 64 random bits are.
 	InputNumber
+	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
+	HashInputSlot
 )
 
 type InputTransform uint8
@@ -62,13 +64,10 @@ type Key struct {
 	First, Second KeyPart
 }
 
-func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
-}
-
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
+func hashInputSlot() KeyPart               { return KeyPart{Form: HashInputSlot} }
 func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
 func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
 func single(part KeyPart) Key              { return Key{First: part} }
@@ -122,15 +121,7 @@ type StatementCapture struct {
 // meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
-// row's Tried statement is its try, shared where its SQL takes the key shared (a shared try, as the
-// owner rows list for store's turn queue), and a statement over its keys (TryKeys) tries them in
-// each mode in which the row lists a try. A row says in a field of its own that its own statement
-// takes several keys in the order of their text rather than their numbers, which a wait over its
-// keys (WaitKeys) would not keep; so does a row of which a wait over its keys takes at most one key
-// exclusive, as its transactions take at most one of its keys exclusive; a row of which a wait
-// takes one key at most, and one of which a wait over two or more keys takes them all shared, as
-// the transactions that take its keys could meet any other wait over two of them in 40P01, which
-// the row's Guards explain.
+// row's Tried statement is its try: exclusive, or shared where its SQL takes the key shared.
 type Row struct {
 	Name              string
 	Key               Key
@@ -147,10 +138,6 @@ type Row struct {
 	SQLModes          []SQLMode
 	unlockSQL         string
 	sharedUnlock      bool
-	takesKeysByText   bool
-	oneExclusiveKey   bool
-	waitsForOneKey    bool
-	severalOnlyShared bool
 }
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -164,6 +151,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -191,6 +179,7 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_set_repeats":              {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                     {&MeaningVectorsOwner},
 	"owner_lock":                               {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"person_nodes_lock":                        {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                    {&PriorityMembers},
 	"priority_members_lock_shared":             {&PriorityMembers},
 	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},

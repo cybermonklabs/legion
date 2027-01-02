@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -18,18 +17,23 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// Migrations is store's embedded migrations (store.Migrations), which store_migrations_test.go, an
-// external test file, sets: a test of this package cannot import store once store takes its locks
-// through this package.
-var Migrations fs.FS
+// OpenMigrated answers the URL of a database of the test's own that holds every migration.
+// store_migrations_test.go, an external test file, sets it: a test of this package cannot import
+// store once store takes its locks through this package.
+var OpenMigrated func(t *testing.T) string
 
-func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
+func testPool(t *testing.T, migrated bool) *pgxpool.Pool {
 	t.Helper()
 	base := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("DISPATCH_TEST_DATABASE_URL is not set")
 	}
-	database := testdb.DatabaseOn(t, base, "", "dispatch_advisory")
+	var database string
+	if migrated {
+		database = OpenMigrated(t)
+	} else {
+		database = testdb.DatabaseOn(t, base, "", "dispatch_advisory")
+	}
 	config, err := testpool.ParseConfig(database)
 	if err != nil {
 		t.Fatal("invalid advisory test database configuration")
@@ -38,42 +42,6 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
 	t.Cleanup(pool.Close)
-	if migrate {
-		_, err := pool.Exec(t.Context(), `create table public.schema_migrations (version bigint primary key)`)
-		must(t, err)
-		for _, name := range []string{
-			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
-			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
-			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
-			"20261130115613_dashboard_builds_last_live", "20261221082654_owner_lock_gate_retired",
-			"20261229070052_owner_lock_gate_contract",
-		} {
-			p, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
-			must(t, err)
-			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
-				t.Fatalf("apply %s: %v", name, err)
-			}
-			if name == "20261221082654_owner_lock_gate_retired" {
-				_, err := pool.Exec(t.Context(), `insert into public.schema_migrations (version) values (20261221082654)`)
-				must(t, err)
-			}
-		}
-		for _, lock := range []struct{ migration, function string }{
-			{"20261203101732_priority_members", "priority_members_lock"},
-			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
-			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
-		} {
-			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
-			must(t, err)
-			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend\s\$\$;`).Find(p)
-			if function == nil {
-				t.Fatalf("%s defines no %s", lock.migration, lock.function)
-			}
-			if _, err := pool.Exec(t.Context(), string(function)); err != nil {
-				t.Fatalf("install %s's %s: %v", lock.migration, lock.function, err)
-			}
-		}
-	}
 	return pool
 }
 
@@ -260,7 +228,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &WorkflowTaskAttemptKeysFill:
 		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 	case &DeliveryChangeLog:
-		return LockDeliveryChangeLog()
+		return TakeOf(&DeliveryChangeLog, Exclusive, Transaction)
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
@@ -469,51 +437,49 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	}
 }
 
+func captureMode(s Statement) Mode {
+	if s.triesShared() {
+		return Tried | Shared
+	}
+	return s.Mode
+}
+
 type fixtureRunner interface {
 	Execer
 	RowQuerier
 	Querier
 }
 
-func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
+func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, mode Mode) string {
 	t.Helper()
-	file, function, take, kind, id := "20261212052520_meaning_vectors", "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
 	switch mode {
 	case Tried:
 		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
 	case Exclusive:
-		file, function, take, kind, id = "20261222230001_meaning_vectors_readable_copies", "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
+		function, take, kind, id = "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
 	}
-	migration, err := fs.ReadFile(Migrations, "migrations/"+file+".up.sql")
-	must(t, err)
-	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
-	found := regexp.MustCompile(take).FindSubmatch(body)
+	var body string
+	must(t, pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = to_regproc($1)`, "public."+function).Scan(&body))
+	found := regexp.MustCompile(take).FindStringSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration %s's %s takes no owner key in mode %s", file, function, modeName(mode))
+		t.Fatalf("%s takes no owner key in mode %s", function, modeName(mode))
 	}
-	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
+	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(found[1])
 }
 
-func triggerFunctionTake(t *testing.T, file, function, take, input string) string {
+func triggerFunctionTake(t *testing.T, pool *pgxpool.Pool, function, take, input string) string {
 	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/"+file+".up.sql")
-	must(t, err)
-	body := regexp.MustCompile(`(?s)create (?:or replace )?function public\.` + function + `\(.*?\$\$;`).Find(migration)
-	found := regexp.MustCompile(take).FindSubmatch(body)
+	var body string
+	must(t, pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = to_regproc($1)`, "public."+function).Scan(&body))
+	found := regexp.MustCompile(take).FindStringSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration %s's %s takes no advisory key", file, function)
+		t.Fatalf("%s takes no advisory key", function)
 	}
 	if input == "" {
-		return "select " + string(found[1])
+		return "select " + found[1]
 	}
-	return "select " + strings.ReplaceAll(string(found[1]), input, "$1::text")
-}
-
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
-	must(t, err)
-	return string(migration)
+	return "select " + strings.ReplaceAll(found[1], input, "$1::text")
 }
 
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
@@ -533,17 +499,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	var take Take
 	switch {
 	case function == "legion_fence_activation":
-		for _, statement := range []string{
-			`create table if not exists public.projects (key text primary key)`,
-			migrationText(t, "20261202165325_legion_fences"),
-			migrationText(t, "20261208055908_server_processes_legion_fence_trigger"),
-			`insert into public.server_processes (instance, owner_lock_protocol) values (gen_random_uuid(), 1)`,
-		} {
-			_, err = q.Exec(ctx, statement)
-			must(t, err)
-		}
+		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
+		must(t, err)
 	case function == "events_row_security_stamp":
-		statement := triggerFunctionTake(t, "20261230165500_node_changed_event_keys", function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
+		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])
 		must(t, err)
 	case function != "":
@@ -552,14 +511,17 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
+	case row == &PersonNodesSession || row == &PersonNodesPerson:
+		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
+		must(t, err)
 	case row == &MeaningVectorsOwner:
-		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
+		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
 		must(t, err)
 	case row == &SearchCoverageIssue:
-		sql := triggerFunctionTake(t, "20261229080224_retained_search_maintenance", "search_coverage_issue_refresh", `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, "p_key")
+		sql := triggerFunctionTake(t, pool, "search_coverage_issue_refresh", `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, "p_key")
 		_, err = q.Exec(ctx, sql, want.input["issue"])
 		must(t, err)
 	default:
