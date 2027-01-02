@@ -28,6 +28,7 @@ import { loadConfig } from "./lib/config.mjs";
 import { engineRoot, loadEngine } from "./lib/engine.mjs";
 import { ClassifyError, classify } from "./lib/origin.mjs";
 import { EXIT, localSources, prepare } from "./lib/prepare.mjs";
+import { errorReason } from "./lib/reason.mjs";
 
 function print(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -55,7 +56,7 @@ const COMMANDS = {
       return found.state === "listed" ? 0 : 10;
     } catch (error) {
       if (!(error instanceof ClassifyError)) throw error;
-      print({ state: "error", reason: error.message });
+      print({ state: "error", reason: errorReason(error) });
       return 2;
     }
   },
@@ -69,7 +70,7 @@ const COMMANDS = {
     try {
       found = where(args[0], env);
     } catch (error) {
-      print({ state: "error", reason: error.message });
+      print({ state: "error", reason: errorReason(error) });
       return 2;
     }
     const engine = loadEngine(engineRoot(env), env);
@@ -129,7 +130,7 @@ async function main() {
 main().then(
   (code) => process.exit(code),
   (error) => {
-    process.stderr.write(`codegraph-base: ${error?.message ?? error}\n`);
+    process.stderr.write(`codegraph-base: ${errorReason(error)}\n`);
     process.exit(2);
   }
 );

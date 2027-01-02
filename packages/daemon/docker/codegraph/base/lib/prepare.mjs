@@ -32,6 +32,7 @@ import {
   storeRoot,
   withLock,
 } from "./podstore.mjs";
+import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -755,7 +756,7 @@ export async function prepare(dir, env = process.env) {
     return {
       ...receipt,
       state: "error",
-      reason: error instanceof Outcome ? error.fields.reason : String(error.message || error),
+      reason: error instanceof Outcome ? error.fields.reason : errorReason(error),
       timesMs: t.total(),
     };
   }

@@ -14,7 +14,9 @@ export function loadConfig(env = process.env) {
   const config = JSON.parse(fs.readFileSync(file, "utf8"));
   if (env.CODEGRAPH_BASES_BUCKETS) config.buckets = parseBuckets(env.CODEGRAPH_BASES_BUCKETS);
   if (!config.buckets || !config.sources || !Array.isArray(config.sources.sources))
-    throw new Error(`${file} needs buckets and sources`);
+    throw Object.assign(new Error("the configuration needs buckets and sources"), {
+      code: "config-incomplete",
+    });
   return config;
 }
 

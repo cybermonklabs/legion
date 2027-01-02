@@ -21,6 +21,7 @@ import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
 import { EXIT, GITIGNORE, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
+import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
 // The longest that each bucket's read of the list may take when a full build or a read without an index refreshes it.
@@ -176,7 +177,7 @@ function localOnly(indexDir) {
 function passthrough(args, env) {
   const result = spawnSync(codegraphCli(env), args, { stdio: "inherit", env });
   if (result.error) {
-    process.stderr.write(`codegraph: cannot run ${codegraphCli(env)}: ${result.error.message}\n`);
+    process.stderr.write(`codegraph: cannot run CodeGraph's CLI: ${errorReason(result.error)}\n`);
     return 127;
   }
   return result.status ?? 128 + (os.constants.signals[result.signal] || 0);
@@ -190,7 +191,7 @@ function execStock(args, env) {
   try {
     fs.accessSync(cli, fs.constants.X_OK);
   } catch (error) {
-    process.stderr.write(`codegraph: cannot run ${cli}: ${error.message}\n`);
+    process.stderr.write(`codegraph: cannot run CodeGraph's CLI: ${errorReason(error)}\n`);
     return 127;
   }
   // process.execve (Node 22.15 and later) aborts this process when exec(2) fails, hence the check above.

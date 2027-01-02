@@ -298,6 +298,10 @@ test("prepare waits for the store's lock at most the lock bound", async () => {
     const result = await prepareWithin(checkout, e, 40_000);
     assert.equal(result.json.state, "error", JSON.stringify(result.json));
     assert.match(result.json.reason, /lock/);
+    assert.ok(
+      !result.json.reason.includes(lock),
+      `the reason names the lock's path: ${result.json.reason}`
+    );
     assert.ok(result.ms < 20_000, `prepare took ${result.ms} ms`);
     assert.equal(fs.existsSync(path.join(checkout, ".codegraph", "codegraph.db")), false);
   } finally {

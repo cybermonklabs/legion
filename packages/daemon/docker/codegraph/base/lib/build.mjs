@@ -36,6 +36,7 @@ import {
 } from "./model.mjs";
 import { indexDirName } from "./origin.mjs";
 import { removeTree } from "./podstore.mjs";
+import { errorReason } from "./reason.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -46,6 +47,17 @@ class Refusal extends Error {}
 function lineCount(text) {
   if (!text) return 0;
   return text.split("\n").filter(Boolean).length;
+}
+
+// What the build prints of an error. An error the tool threw itself, with no code (an Error, a Cloud Storage status
+// error, PreconditionFailed), keeps its text: fixed words with bucket and object names, generations, HTTP statuses, exit
+// codes and counts, such as "git fetch exited 128 (3 lines on stderr, not shown)". Any other error, whose message can
+// name a path (a system error names its file), gives errorReason: its code or name.
+function buildReason(error) {
+  return error?.code === undefined &&
+    (error?.name === "Error" || error instanceof PreconditionFailed)
+    ? error.message
+    : errorReason(error);
 }
 
 function fileBackend(opts) {
@@ -108,7 +120,9 @@ export function parseBuildArgs(args) {
         i++;
         break;
       default:
-        throw new Refusal(`unknown build argument ${flag}`);
+        throw new Refusal(
+          `unknown build argument ${/^--[a-z][a-z0-9-]*$/.test(flag) ? flag : "(not a flag name)"}`
+        );
     }
   }
   if (!validRepo(opts.repo))
@@ -338,7 +352,7 @@ function tipReader({ dir, url, branch, broker, repo, env }) {
       return { commit: /^[0-9a-f]{40}$/.test(named ?? "") ? named : null, readAt };
     } catch (error) {
       process.stderr.write(
-        `codegraph-base build: the branch could not be read again: ${error.message}\n`
+        `codegraph-base build: the branch could not be read again: ${buildReason(error)}\n`
       );
       return null;
     }
@@ -595,7 +609,7 @@ export async function build(args, env = process.env) {
       } catch (error) {
         result.buckets[region] = { result: "failed" };
         process.stderr.write(
-          `codegraph-base build: cannot read the index in ${bucket}: ${error.message}\n`
+          `codegraph-base build: cannot read the index in ${bucket}: ${buildReason(error)}\n`
         );
       }
     }
@@ -678,7 +692,7 @@ export async function build(args, env = process.env) {
             } catch (error) {
               result.buckets[region] = { result: "failed" };
               process.stderr.write(
-                `codegraph-base build: publishing to ${bucket} failed: ${error.message}\n`
+                `codegraph-base build: publishing to ${bucket} failed: ${buildReason(error)}\n`
               );
             }
           })
@@ -699,7 +713,7 @@ export async function build(args, env = process.env) {
             if (error instanceof PreconditionFailed) return;
             result.buckets[region] = { result: "failed" };
             process.stderr.write(
-              `codegraph-base build: writing the list to ${bucket} failed: ${error.message}\n`
+              `codegraph-base build: writing the list to ${bucket} failed: ${buildReason(error)}\n`
             );
           }
         })
@@ -716,7 +730,7 @@ export async function build(args, env = process.env) {
     code = results.includes("failed") ? 1 : 0;
   } catch (error) {
     result.state = "failed";
-    result.reason = String(error.message || error);
+    result.reason = buildReason(error);
     for (const region of Object.keys(opts.buckets))
       if (result.buckets[region]?.result !== "published")
         result.buckets[region] = { result: "failed" };
@@ -914,7 +928,7 @@ export async function publish({
     });
   } catch (error) {
     process.stderr.write(
-      `codegraph-base build: the retention step in ${bucket} failed: ${error.message}\n`
+      `codegraph-base build: the retention step in ${bucket} failed: ${buildReason(error)}\n`
     );
   }
   return { result: "published", entry: generation };
@@ -1020,7 +1034,7 @@ async function writeReceipts({ backend, opts, hash, job, podUID, result, env, ac
   try {
     name = runReceiptName(opts.repo, opts.repositoryId, hash, job, podUID);
   } catch (error) {
-    process.stderr.write(`codegraph-base build: no receipt: ${error.message}\n`);
+    process.stderr.write(`codegraph-base build: no receipt: ${buildReason(error)}\n`);
     return;
   }
   const receipt = {
