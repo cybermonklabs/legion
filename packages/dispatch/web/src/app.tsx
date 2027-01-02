@@ -549,7 +549,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
-  const detailsDrawer = issueFrame ? drawerState : undefined;
+  const detailsDrawer = useMemo(
+    () => (issueFrame ? { ...drawerState, dockWidth: marginWidth } : undefined),
+    [drawerState, issueFrame, marginWidth]
+  );
   const conversationHere = useConversationHere(location.pathname, location.search);
   const hasMargin = routeHasMargin(
     location.pathname,

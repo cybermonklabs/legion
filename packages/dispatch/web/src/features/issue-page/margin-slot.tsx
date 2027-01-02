@@ -20,6 +20,8 @@ export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-iden
 
 export interface MarginDrawer {
   readonly closedByReader: () => boolean;
+  readonly docks?: boolean;
+  readonly dockWidth?: number;
   readonly open: boolean;
   readonly openedByCall?: boolean;
   readonly page?: MarginDrawerPage;

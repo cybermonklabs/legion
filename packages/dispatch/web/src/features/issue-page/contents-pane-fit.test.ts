@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { computeContentsPaneFit } from "./contents-frame";
+import { computeContentsPaneFit } from "./contents-pane-fit";
 
 test("Contents keeps the reading body at 600 pixels after the rail and both insets", () => {
   const fit = (frameWidth: number) =>
