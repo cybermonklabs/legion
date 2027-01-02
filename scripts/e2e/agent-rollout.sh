@@ -7,6 +7,7 @@ agent-rollout.sh: on staging, a project moves to the launcher's agents, back, an
 
   agent-rollout.sh --roles all|ROLE[,ROLE] --busy-spec FILE --report-spec FILE --run-dir DIR
                    [--control open-task|every-role]
+  agent-rollout.sh --roles ROLE --old-pod FILE --run-dir DIR [--control conversation]
   agent-rollout.sh --self-test
 
 The script sets acp_roles to the roles, to none, and to the roles again. At each of these moves one
@@ -18,8 +19,14 @@ agent is in a turn, one task is ready and not started, and one report waits for 
 With --roles all every role moves. With fewer, one of the two issues must also merge, and agents of both
 ways must have worked on it.
 
+--old-pod makes one move, with the steps of a project that has old pods: the project is paused, acp_roles is
+set and the daemon starts again, the pod of the issue ends, and the project goes on. FILE asks for a plan with
+the tasks code and length of the agent first, the task wait of the agent second, and the task tell of first
+after those three. Before the move code and length are done, and second has declared a wait in its task.
+
 --control makes the run fail on purpose:
   open-task       the daemon loses the open tasks of the busy issue when it goes back
+  conversation    for --old-pod: the stored conversations of the issue are deleted when its pod has ended
   every-role      the setting gets every role, whatever --roles says. It is UNKNOWN before anything is
                   made while the launcher cannot run the program of a role of the project
 
@@ -42,8 +49,14 @@ beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR
   SITE records AGENT DIR     writes two files into DIR. older has the saved conversation of the agent
                              and the record file of the older Envoy plugin, as JSON lines. launcher has
                              the journal of the agent's launcher, its state.json
-  SITE lose ISSUE            for --control open-task: as SITE roles without a role, but the daemon that
-                             then starts knows no open task of ISSUE
+  SITE lose ISSUE [ROLE...]  for --control open-task: as SITE roles, but the daemon that then starts knows no
+                             open task of ISSUE
+  SITE pause on|off ISSUE    pauses the project of ISSUE, or lets it go on
+  SITE end-pod ISSUE         ends the pod of ISSUE and its disk, so that the next start makes a new one, and
+                             returns when the pod is gone
+  SITE forget ISSUE          for --control conversation: deletes the stored conversations of the agents of ISSUE
+  SITE conversation ISSUE AGENT  prints what the agent with this name in the plan got, called and said, a JSON
+                             list of {"kind": "message"|"call"|"result"|"answer", "text": TEXT...}
   SITE work ISSUE            prints the answer of the staging Dispatch to
                              GET /api/v2/issues/ISSUE/workflow
   SITE agents ISSUE...       prints what the daemon and the pods say now:
@@ -80,7 +93,8 @@ work_of() {
     attempts: [.attempts[] | {issue: $issue, id, task, agent: ([.launches[].agent_key // empty] | last),
       launches: (.launches | length), open: ([.launches[] | select(.ended_at == null and (.retired | not))] | length),
       report: (.report.id // null), from: (.report.launch // null), counts: (.report.status // "" | IN("accepted", "applied")),
-      inputs: ([.inputs[]?.attempt] | sort), decision: (.decision // null)}]}'
+      inputs: ([.inputs[]?.attempt] | sort), decision: (.decision // null)}],
+    waits: [.people.waits[]? | .task_wait | objects | {issue: $issue, attempt, wake: .wake_at, ended: (.ended_at // null)}]}'
 }
 
 shown_twice() {
@@ -200,6 +214,57 @@ judge() {
   '
 }
 
+one_move='
+  def tries($key): first(.tasks[] | select((.key // .id) | test("(^|#)\($key)(@[0-9]+)?$")) | .id) as $id | .attempts[] | select(.task == $id);
+  def counts($key): any(tries($key); .counts);
+  def named($who): [{first: ["code", "length", "tell"], second: ["wait"]}[$who][] as $key | tries($key) | .agent] as $names
+    | .agents[] | select(.agent | IN($names[]));
+  def between: . as $look | [busy] == [] and all("first", "second"; . as $who | any($look | named($who); .living and .way == "v1"))
+    and counts("code") and counts("length") and [tries("tell")] == [] and ([tries("wait") | [.launches > 0, .report]] == [[true, null]])
+    and any(tries("wait") as $try | .waits[]? | select(.attempt == $try.id); .ended == null);
+  def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+  def told: . as $look | all("tell", "wait"; . as $key | $look | counts($key));
+'
+judge_old_pod() {
+  jq -r --arg roles "$1" "$defs$one_move"'
+    .before as $b | .during as $d | .end as $e | .talks as $talks | .answer as $answer |
+    def since($who): $talks[$who] | .end[(.before | length):][];
+    (if $b.daemon.start == $d.daemon.start then "UNKNOWN the daemon did not start again" else empty end),
+    (if $b.daemon.roles == [] and ($d.daemon.roles | sort) == ($roles | split(",") | sort) then empty
+      else "UNKNOWN acp_roles was \($b.daemon.roles | tojson), then \($d.daemon.roles | tojson)" end),
+    (if $b | between then empty
+      else "UNKNOWN when the pod ended, first was not done with its two tasks, or second did not wait in its task, both the old way" end),
+
+    ("first", "second" | . as $who
+      | ([$b | named($who)] | max_by(.generation)) as $was
+      | [$e.agents[] | select([.agent, .generation, .way] | IN($b.agents[] | [.agent, .generation, .way]) | not)] as $new
+      | [$e | named($who) | select(IN($new[]))] as $starts
+      | ($starts | last | .conversation) as $is
+      | if $was.conversation == null then "UNKNOWN the conversation of \($who) before the move was not read"
+        elif $starts == [] and any($new[]; .conversation == null) then "UNKNOWN the conversation of \($who) after the move was not read"
+        elif $starts == [] then "\($who) did not start again"
+        elif any($starts[]; .way != "v2") then "\($who) started as v1, want v2"
+        elif $is == null then "UNKNOWN the conversation of \($who) after the move was not read"
+        elif $is.id != $was.conversation.id or $is.first != $was.conversation.first or $is.entries <= $was.conversation.entries
+          then "\($who) does not go on in its conversation"
+        elif any(since($who); .kind == "call" and (.text | contains("dispatch task start"))) then empty
+        else "\($who) did not get its task with dispatch task start" end),
+
+    ([$talks.first.before[] | select(.kind == "result") | .text | scan("code-[0-9a-f]{8}")] | unique) as $words
+      | if ($words | length) != 1 then "UNKNOWN the conversation of first before the move has \($words | length) words, want 1"
+        elif $answer | tostring | contains($words[0]) then "UNKNOWN the word stands in Dispatch, so first can read it there"
+        elif any(since("first"); (.kind | IN("call", "answer")) and (.text | contains($words[0]))) then empty
+        else "first does not name the word from before the move" end,
+
+    (if $e | counts("tell") then empty else "the task tell has no report that counts" end),
+    ([$e | tries("wait")] | if any(.counts) | not then "the task wait has no report that counts"
+      elif length > 1 then "the task wait was tried \(length) times, want 1"
+      elif .[0].launches > 2 then "the task wait was started \(.[0].launches) times, want 2 at most" else empty end),
+    ($e | tries("wait") as $try | .waits[]? | select(.attempt == $try.id and .ended != null and (.ended | secs) < (.wake | secs))
+      | "the task wait came again \((.wake | secs) - (.ended | secs)) seconds before its wait ended")
+  '
+}
+
 stands() { jq -e "$defs"'[busy] != [] and [waiting] != [] and [unanswered] != []' "$1" >/dev/null; }
 
 due() {
@@ -236,18 +301,29 @@ issue_of() { jq -er .issue "$dir/$1/manifest.json"; }
 
 look() {
   local issue
-  site agents "$busy_issue" "$report_issue" >"$dir/look-agents.json" || return 1
-  for issue in "$busy_issue" "$report_issue"; do
+  site agents "$busy_issue" ${report_issue:+"$report_issue"} >"$dir/look-agents.json" || return 1
+  for issue in "$busy_issue" ${report_issue:+"$report_issue"}; do
     site work "$issue" >"$dir/look-answer.json" && work_of "$issue" <"$dir/look-answer.json" || return 1
-  done | jq -s '{merged: map(.merged) | add, tasks: map(.tasks) | add, attempts: map(.attempts) | add}' >"$dir/look-work.json" || return 1
+  done | jq -s '{merged: map(.merged) | add, tasks: map(.tasks) | add, attempts: map(.attempts) | add, waits: map(.waits) | add}' >"$dir/look-work.json" || return 1
   jq -s '.[0] + .[1]' "$dir/look-agents.json" "$dir/look-work.json" >"$1.new" && mv "$1.new" "$1"
 }
 
+last_look() {
+  jq -rs '(.[0] + .[1]) as $look | [
+      ($look.agents[] | "\(.agent) \(.generation) \(.way) \(if .living | not then "ended" elif .turn then "in a turn" else "idle" end)"),
+      ($look.tasks[] | . as $task | "task \(.key // .id): " +
+        ([$look.attempts[] | select(.task == $task.id) | "\(.launches) starts of \(.agent), \(if .counts then "done" elif .report then "reported" else "open" end)"] | join("; ")))
+    ] | join(" | ")' "$dir/look-agents.json" "$dir/look-work.json" 2>/dev/null || echo "nothing was read"
+}
 within() {
-  local until=$((SECONDS + $1)) what=$2
+  local until=$((SECONDS + $1)) what=$2 tell=$((SECONDS + 120))
   shift 2
   until "$@"; do
     [ "$SECONDS" -lt "$until" ] || return 1
+    if [ -n "$what" ] && [ "$SECONDS" -ge "$tell" ]; then
+      printf '   %s not yet: %s. Last seen: %s\n' "$(date -u +%FT%TZ)" "$what" "$(last_look)"
+      tell=$((SECONDS + 120))
+    fi
     sleep 10
   done
   [ -z "$what" ] || printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
@@ -286,6 +362,40 @@ compare_records() {
     (if . == [] or any(.[]; .ids == null) then "UNKNOWN" else (map(.ids | length) | add | tostring) end)' "$dir/shown.json"
 }
 
+between_now() { look "$dir/before.json" && jq -e "$defs$one_move between" "$dir/before.json" >/dev/null; }
+told_now() { look "$dir/end.json" && jq -e "$defs$one_move told" "$dir/end.json" >/dev/null; }
+talks_now() {
+  local who
+  for who in first second; do site conversation "$busy_issue" "$who" >"$dir/$1-$who.json" || return 1; done
+}
+
+move_old_pod() {
+  local said who
+  runner create busy --case "agent-rollout-old-pod" --spec-file "$old_pod" && busy_issue=$(issue_of busy) && runner start busy || unknown "the issue was not made"
+  within "$scene_limit" "first is done with two tasks, and second waits in its task" between_now || unknown "the run never stood ready for the move"
+  paused=yes
+  site pause on "$busy_issue" || unknown "the project was not paused"
+  within "$retry_limit" "the project is paused, and no agent is in a turn" between_now && within "$retry_limit" '' talks_now before ||
+    unknown "the agents did not stand between two turns in the pause"
+  cp "$dir/look-answer.json" "$dir/answer.json"
+  site roles "${forward[@]}" || unknown "the daemon did not start again"
+  within "$retry_limit" "the daemon runs with acp_roles $roles" look "$dir/during.json" || unknown "nobody can read what the daemon says"
+  site end-pod "$busy_issue" || unknown "the pod did not end"
+  printf '   %s the old pod and its disk are gone\n' "$(date -u +%FT%TZ)"
+  [ -z "$control" ] || site forget "$busy_issue" || unknown "the control did not delete the stored conversations"
+  site pause off "$busy_issue" || unknown "the project did not go on"
+  paused=''
+  within "$settle_limit" "the agents reported the two tasks" told_now || [ -e "$dir/end.json" ] || unknown "nobody can read what came after the move"
+  within "$retry_limit" '' talks_now end || {
+    ! jq -e "$defs$one_move told" "$dir/end.json" >/dev/null || unknown "the conversations after the move cannot be read"
+    for who in first second; do [ -s "$dir/end-$who.json" ] || echo '[]' >"$dir/end-$who.json"; done
+  }
+  said=$(jq -n '[inputs | {key: (input_filename | split("/") | last | rtrimstr(".json")), value: .}] | from_entries
+    | {before, during, end, answer, talks: {first: {before: ."before-first", end: ."end-first"}, second: {before: ."before-second", end: ."end-second"}}}' \
+    "$dir"/{before,during,end,answer,before-first,end-first,before-second,end-second}.json | judge_old_pod "$roles") || unknown "the observations cannot be read"
+  ends_with "old-pod $roles" "$said"
+}
+
 good=''
 conclude() {
   local said looks=()
@@ -294,13 +404,16 @@ conclude() {
   said=$(jq -n '[inputs | {key: (input_filename | split("/") | last | rtrimstr(".json")), value: .}] | from_entries' \
     "$dir/restarts.json" "$dir/shown.json" "$dir/end.json" "${looks[@]}" | judge "$roles") || unknown "the observations cannot be read"
   said+=${2:+${said:+$'\n'}UNKNOWN $2}
-  [ -n "$said" ] || {
-    good="ok $roles"
+  ends_with "$roles" "$said"
+}
+ends_with() {
+  [ -n "$2" ] || {
+    good="ok $1"
     exit 0
   }
-  printf '%s\n' "$said" >&2
-  [ -z "$(sed '/^UNKNOWN/d' <<<"$said")" ] || {
-    printf 'FAIL %s\n' "$roles" >&2
+  printf '%s\n' "$2" >&2
+  [ -z "$(sed '/^UNKNOWN/d' <<<"$2")" ] || {
+    printf 'FAIL %s\n' "$1" >&2
     exit 1
   }
   exit 2
@@ -316,7 +429,7 @@ put_back() {
   call_limit=15 site setting | jq -e --slurpfile before "$dir/setting.json" 'sort == ($before[0] | sort)' >/dev/null
 }
 
-busy_issue='' report_issue='' held='' changed=''
+busy_issue='' report_issue='' held='' changed='' paused=''
 finish() {
   local status=$? left='' name
   trap '' INT TERM HUP
@@ -325,6 +438,7 @@ finish() {
     printf '%s\n' "$1" >&2
   }
   if [ -n "$held" ] && call_limit=20 site hold off "$report_issue"; then held=''; fi
+  [ -z "$paused" ] || call_limit=60 site pause off "$busy_issue" || remains "the project is still paused"
   if [ -n "$changed" ] && ! put_back; then
     remains "acp_roles must be $(jq -c . "$dir/setting.json") again, as before the run: it was not written, or no daemon served with it within $back_limit seconds"
   fi
@@ -380,7 +494,7 @@ self_test() {
   }
   expect() {
     local said
-    said=$(jq "${3:-.}" "$work/$2.json" | judge "$2")
+    said=$(jq "${3:-.}" "$work/$2.json" | case $2 in old-pod) judge_old_pod implementer ;; *) judge "$2" ;; esac)
     case $1 in
       '') [ -z "$said" ] ;;
       UNKNOWN*) [[ $'\n'$said == *$'\n'"$1"* ]] && ! grep -qv '^UNKNOWN' <<<"$said" ;;
@@ -468,6 +582,50 @@ self_test() {
   expect "UNKNOWN no issue merged" implementer '.end.merged = []'
   expect "UNKNOWN the records of the messages of legion-x-1-implementer cannot be read" all '.shown[0].ids = null'
   expect "UNKNOWN no agent changed its way" all '.shown = []'
+
+  jq -n '
+    def start($who; $slot; $generation; $way; $entries): {agent: "legion-x-1-\($slot)", issue: "X-1", role: "implementer", $generation, $way, living: true, turn: false,
+      conversation: {id: $who, first: "e", $entries}};
+    def attempt($key; $slot; $launches; $done): {issue: "X-1", id: "a-\($key)", task: "X-1/plan#\($key)@1", agent: "legion-x-1-\($slot)", $launches, report: (if $done then "r-\($key)" else null end), counts: $done};
+    def line($kind; $text): {$kind, $text};
+    {daemon: {start: "s1", roles: []}, agents: [start("first"; "place-2"; 1; "v1"; 9), start("second"; "place-3"; 1; "v1"; 5)],
+      tasks: [("code", "length", "wait", "tell") | {issue: "X-1", id: "X-1/plan#\(.)@1", key: "X-1/plan#\(.)@1"}],
+      attempts: [attempt("code"; "place-2"; 1; true), attempt("length"; "place-2"; 1; true), attempt("wait"; "place-3"; 1; false)],
+      waits: [{attempt: "a-wait", wake: "2027-01-01T00:20:00Z", ended: null}]} as $before
+    | [line("call"; "echo code-$(head)"), line("result"; "code-0a1b2c3d\n")] as $first | [line("call"; "date -u")] as $second
+    | {$before, during: ($before | .daemon = {start: "s2", roles: ["implementer"]}), answer: {tasks: []},
+      end: ($before | .daemon = {start: "s2", roles: ["implementer"]} | .agents += [start("first"; "place-2"; 2; "v2"; 15), start("second"; "second"; 1; "v2"; 12)]
+        | .attempts = (.attempts[:2] + [attempt("wait"; "second"; 2; true), attempt("tell"; "place-2"; 1; true)])
+        | .waits[0].ended = "2027-01-01T00:20:00.25Z"),
+      talks: {first: {before: $first, end: ($first + [line("call"; "dispatch task start"), line("call"; "dispatch report code-0a1b2c3d")])},
+        second: {before: $second, end: ($second + [line("call"; "dispatch task start")])}}}' >"$work/old-pod.json"
+  expect "" old-pod
+  expect "UNKNOWN the daemon did not start again" old-pod '.during.daemon.start = "s1"'
+  expect "UNKNOWN acp_roles was [], then []" old-pod '.during.daemon.roles = []'
+  expect "UNKNOWN when the pod ended" old-pod '.before.agents[1].turn = true'
+  expect "UNKNOWN when the pod ended" old-pod '(.before, .end).agents[0].way = "v2"'
+  expect "UNKNOWN when the pod ended" old-pod '.before.attempts[1].counts = false'
+  expect "UNKNOWN when the pod ended" old-pod '.before.attempts[2].report = "r-wait"'
+  expect "UNKNOWN when the pod ended" old-pod '.before.attempts += [.end.attempts[3]]'
+  expect "UNKNOWN the conversation of second before the move was not read" old-pod '.before.agents[1].conversation = null'
+  expect "UNKNOWN the conversation of first after the move was not read" old-pod '.end.agents[2].conversation = null'
+  expect "UNKNOWN the conversation of first before the move has 0 words, want 1" old-pod '.talks.first.before[1].text = ""'
+  expect "UNKNOWN the word stands in Dispatch" old-pod '.answer.tasks = ["code-0a1b2c3d"]'
+  expect "first did not start again" old-pod '.end.agents |= map(select(.way == "v1"))'
+  expect "first did not start again" old-pod 'del(.end.agents[2])'
+  expect "UNKNOWN when the pod ended" old-pod '.before.attempts[].agent |= sub("place-.*"; "first")'
+  expect "second started as v1, want v2" old-pod '.end.agents[3].way = "v1"'
+  expect "first does not go on in its conversation" old-pod '.end.agents[2].conversation.id = "new"'
+  expect "second does not go on in its conversation" old-pod '.end.agents[3].conversation.entries = 5'
+  expect "second did not get its task with dispatch task start" old-pod '.talks.second.end |= .[:1]'
+  expect "first does not name the word from before the move" old-pod '.talks.first.end[3].text = "dispatch report: I do not know the code."'
+  expect "the task tell has no report that counts" old-pod '.end.attempts |= .[:3]'
+  expect "the task tell has no report that counts" old-pod '.end.attempts |= .[:3] | .end.agents |= .[:2] | .talks[].end = []'
+  expect "the task wait has no report that counts" old-pod '.end.attempts[2].counts = false'
+  expect "the task wait was tried 2 times, want 1" old-pod '.end.attempts += [.end.attempts[2] | .id = "a-again"]'
+  expect "the task wait was started 3 times, want 2 at most" old-pod '.end.attempts[2].launches = 3'
+  expect "the task wait came again 1020 seconds before its wait ended" old-pod '.end.waits[0].ended = "2027-01-01T00:03:00.9Z"'
+  expect "UNKNOWN when the pod ended" old-pod '.before.waits = []'
 
   for look in before-1 during-1 after-1 before-2 after-3 end; do jq --arg look "$look" '.[$look]' "$work/all.json" >"$work/$look.json"; done
   says() {
@@ -592,7 +750,7 @@ self_test() {
   echo "ok self-test"
 }
 
-roles='' busy='' reporting='' dir='' control=''
+roles='' busy='' reporting='' old_pod='' dir='' control=''
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test)
@@ -603,19 +761,22 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    --roles | --busy-spec | --report-spec | --run-dir | --control) [ $# -ge 2 ] || unknown "$1 has no value" ;;&
+    --roles | --busy-spec | --report-spec | --old-pod | --run-dir | --control) [ $# -ge 2 ] || unknown "$1 has no value" ;;&
     --roles) roles=$2 ;;
     --busy-spec) busy=$2 ;;
     --report-spec) reporting=$2 ;;
+    --old-pod) old_pod=$2 ;;
     --run-dir) dir=$2 ;;
     --control) control=$2 ;;
     *) unknown "argument $1" ;;
   esac
   shift 2
 done
-case $control in '' | open-task | every-role) ;; *) unknown "control '$control'" ;; esac
-[ -n "$roles" ] && [ -n "$dir" ] && [ -r "$busy" ] && [ -r "$reporting" ] ||
-  unknown "--roles, --busy-spec, --report-spec and --run-dir are needed"
+case $control in '' | open-task | every-role | conversation) ;; *) unknown "control '$control'" ;; esac
+[ -n "$roles" ] && [ -n "$dir" ] && { [ -r "$old_pod" ] || { [ -r "$busy" ] && [ -r "$reporting" ]; }; } ||
+  unknown "--roles and --run-dir are needed, with --old-pod or with --busy-spec and --report-spec"
+[ -z "$old_pod" ] || { [ "$roles" != all ] && [[ "$control" =~ ^(conversation)?$ ]]; } || unknown "--old-pod takes the roles by name, and the control conversation alone"
+[ -n "$old_pod" ] || [ "$control" != conversation ] || unknown "the control conversation needs --old-pod"
 AGENT_ROLLOUT_SITE=${AGENT_ROLLOUT_SITE:-$root/scripts/e2e/agent-rollout-staging.ts}
 [ -x "$AGENT_ROLLOUT_SITE" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
 scene_limit=${AGENT_ROLLOUT_SCENE:-7200} settle_limit=${AGENT_ROLLOUT_SETTLE:-7200}
@@ -637,6 +798,7 @@ trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
 
 changed=yes
 site roles || unknown "the daemon does not start without acp_roles"
+[ -z "$old_pod" ] || move_old_pod
 runner create busy --case "agent-rollout-busy" --spec-file "$busy" || unknown "the busy issue was not made"
 runner create report --case "agent-rollout-report" --spec-file "$reporting" || unknown "the issue that reports was not made"
 busy_issue=$(issue_of busy) && report_issue=$(issue_of report) || unknown "the issues were not made"

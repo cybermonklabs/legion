@@ -29,7 +29,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE kill-after turn|message|start|wait|report|end agent|envoy-agent|launcher|daemon [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE end-pod|lose-pod|suspend-pod|lose-saved|lose-conversations
   agent-staging.ts do ISSUE pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE say TEXT [ROLE]
@@ -1013,7 +1013,8 @@ function startedIn(processes: Process[]): Program[] {
       .filter(({ parent }) => parent === top.pid)
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
-    const relayed = top.word.endsWith(adapter);
+    const relaysClaude = top.word.endsWith(adapter);
+    const relayed = relaysClaude || (top.name === "omp" && top.word === "acp");
     if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
     const found = below(top);
     if (!relayed && found.length === 0) return [];
@@ -1023,7 +1024,7 @@ function startedIn(processes: Process[]): Program[] {
       role,
       generation,
       way: relayed ? "v2" : "v1",
-      claude: relayed || found.some(({ name }) => name === "claude"),
+      claude: relaysClaude || (!relayed && found.some(({ name }) => name === "claude")),
       pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
@@ -1043,7 +1044,6 @@ type Claim = {
   state: string;
   inTurn: boolean;
   session: string;
-  sessionFile?: string;
   lastDeathCause?: string;
   lastStartFailure?: string;
   locator?: { sandbox?: { podUid: string } };
@@ -1166,7 +1166,65 @@ function sessionsDatabase(): string {
   throw new Error("no process names the database of the conversations");
 }
 
-type Wanted = { glob: string; file: string };
+async function storedTexts(sessions: string[]): Promise<(string | undefined)[]> {
+  let sql: InstanceType<typeof Bun.SQL> | undefined;
+  const named = (text: string) => {
+    for (const line of text.split("\n", 2))
+      try {
+        const { type, id } = JSON.parse(line);
+        if (type === "session") return String(id).toLowerCase();
+        if (type !== "title") return;
+      } catch {
+        return;
+      }
+  };
+  try {
+    const database = new Bun.SQL(sessionsDatabase(), { max: 1 });
+    sql = database;
+    const textOf = async (session: string, files: { path: string }[]) => {
+      for (const { path } of files) {
+        const [row] = await database`select f.content || coalesce((
+            select string_agg(p.content, '' order by p.start_offset)
+            from public.omp_session_files_parts p where p.path = f.path), '') as text
+          from public.omp_session_files f where f.path = ${path}`;
+        if (row && named(row.text) === session) return row.text;
+      }
+    };
+    const texts = [];
+    for (const session of sessions.map((each) => each.toLowerCase())) {
+      const name = `_${session}.jsonl`;
+      texts.push(
+        (await textOf(
+          session,
+          await sql`select path from public.omp_session_files_ids i
+            join public.omp_session_files f using (path)
+            where i.session_id = ${session} order by f.mtime_ms desc, path`
+        )) ??
+          (await textOf(
+            session,
+            await sql`select path from public.omp_session_files
+            where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
+          ))
+      );
+    }
+    return texts;
+  } catch (error) {
+    const { code, message } = error as { code?: unknown; message: string };
+    const why = message.startsWith("no process names") ? message : code;
+    throw new Error(`the database of the conversations gives no answer: ${why}`);
+  } finally {
+    await sql?.close();
+  }
+}
+async function storedOf(pod: Pod, sessions: string[]): Promise<string[]> {
+  if (sessions.length === 0) return [];
+  const read = `${sessionsDatabase}\n${storedTexts}
+    console.log(JSON.stringify(await storedTexts(${JSON.stringify(sessions)})))`;
+  const texts: (string | null)[] = JSON.parse(await inPod(pod, "bun", "-e", read));
+  return texts.filter((text) => text !== null);
+}
+
+type Wanted = { glob: string; session: string };
 async function readTalks(wanted: Wanted[]) {
   const { readFileSync } = require("node:fs") as typeof import("node:fs");
   const talk = (text: string) => {
@@ -1174,32 +1232,20 @@ async function readTalks(wanted: Wanted[]) {
     for (const line of text.split("\n"))
       try {
         const one = JSON.parse(line);
-        const id = one.uuid ?? (one.type === "session" ? undefined : one.id);
+        const id = one.uuid ?? (one.type === "session" ? undefined : (one.copyOf ?? one.id));
         if (typeof id === "string") ids.add(id);
       } catch {}
     const [first] = ids;
     return first === undefined ? null : { first, entries: ids.size };
   };
-  const stored = async (file: string) => {
-    const sql = new Bun.SQL(sessionsDatabase(), { max: 1 });
-    try {
-      const [row] = await sql`select f.content || coalesce((
-          select string_agg(p.content, '' order by p.start_offset)
-          from public.omp_session_files_parts p where p.path = f.path), '') as text
-        from public.omp_session_files f where f.path = ${file}`;
-      return row ? talk(row.text) : null;
-    } catch (error) {
-      const { code } = error as { code?: unknown };
-      throw new Error(`the database of the conversations gives no answer: ${code}`);
-    } finally {
-      await sql.close();
-    }
-  };
   const found = [];
-  for (const { glob, file } of wanted) {
+  for (const { glob, session } of wanted) {
     const [path] = glob === "" ? [] : new Bun.Glob(glob).scanSync({ cwd: "/", absolute: true });
     if (path) found.push(talk(readFileSync(path, "utf8")));
-    else found.push(file === "" ? null : await stored(file));
+    else {
+      const [text] = glob === "" && session !== "" ? await storedTexts([session]) : [];
+      found.push(text === undefined ? null : talk(text));
+    }
   }
   console.log(JSON.stringify(found));
 }
@@ -1208,13 +1254,13 @@ async function startsOf(issue: string) {
   const { claims, pods } = await agentsOf(issue);
   const startsAt = async (pod: Pod) => {
     const starts = startsIn(pod.uid, issue, claims, await programsOf(pod));
-    const wanted = starts.map(({ claim: { session, sessionFile = "" }, program }): Wanted => {
-      if (session === "") return { glob: "", file: "" };
-      if (!program.claude) return { glob: "", file: sessionFile };
+    const wanted = starts.map(({ claim: { session }, program }): Wanted => {
+      if (session === "" || !program.claude) return { glob: "", session };
       const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
-      return { glob: `${home}/*/${session}.jsonl`, file: "" };
+      return { glob: `${home}/*/${session}.jsonl`, session };
     });
-    const read = `${sessionsDatabase}\nawait (${readTalks})(${JSON.stringify(wanted)})`;
+    const read = `${sessionsDatabase}\n${storedTexts}
+      await (${readTalks})(${JSON.stringify(wanted)})`;
     const talks: ({ first: string; entries: number } | null)[] = JSON.parse(
       await inPod(pod, "bun", "-e", read)
     );
@@ -1346,7 +1392,7 @@ async function reportsOf(issue: string): Promise<SavedReport[] | null> {
   ];
 }
 
-function recordsIn(files: [string, string][]) {
+function recordsIn(files: [string, string][], stored: string[] = []) {
   const textOf = (what: string, named: RegExp) => {
     const found = files.filter(([path]) => named.test(path));
     if (found.length === 0) throw new Error(`the disk has no ${what}`);
@@ -1354,8 +1400,9 @@ function recordsIn(files: [string, string][]) {
   };
   return {
     older:
+      stored.join("\n") ||
       textOf("saved conversation", /\/claude\/projects\/.*\.jsonl$/) +
-      textOf("record file of the older plugin", /\/envoy-host-records-[^/]*\.ndjson$/),
+        textOf("record file of the older plugin", /\/envoy-host-records-[^/]*\.ndjson$/),
     launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
   };
 }
@@ -1363,10 +1410,16 @@ async function recordsOf(issue: string, token: string) {
   const claim = (await claimsOf("--issue", issue)).find((each) => each.token === token);
   const slot = claim && slotOf(claim, issue);
   if (!slot) throw new Error(`${issue} has no agent ${token}`);
-  const where = `'./${slot}/claude' './${slot}/agent/journal'`;
-  const named = ["-path '*/projects/*.jsonl'", "-name 'envoy-host-records-*.ndjson'"];
-  const find = `find ${where} -type f \\( ${named.join(" -o ")} -o -name state.json \\)`;
-  return recordsIn(await filesOf(await needPod(issue), find));
+  const pod = await needPod(issue);
+  const named = [
+    "claude/projects/*.jsonl",
+    "claude/envoy-host-records-*.ndjson",
+    "agent/journal/state.json",
+  ];
+  const paths = named.map((path) => `-path './${slot}/${path}'`);
+  const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
+  const claude = files.some(([path]) => path.startsWith(`./${slot}/claude/`));
+  return recordsIn(files, claude ? [] : await storedOf(pod, [claim.session]));
 }
 
 type TurnEnd = { turn: string; number: number; at: string; reason: string; confirmed?: boolean };
@@ -1469,57 +1522,6 @@ function conversationIn(files: [string, string][]): Line[] {
     }
   }
   return lines;
-}
-
-async function readStored(sessions: string[]) {
-  let sql: InstanceType<typeof Bun.SQL> | undefined;
-  const named = (text: string) => {
-    for (const line of text.split("\n", 2))
-      try {
-        const { type, id } = JSON.parse(line);
-        if (type === "session") return String(id).toLowerCase();
-        if (type !== "title") return;
-      } catch {
-        return;
-      }
-  };
-  try {
-    const database = new Bun.SQL(sessionsDatabase(), { max: 1 });
-    sql = database;
-    const textOf = async (session: string, files: { path: string }[]) => {
-      for (const { path } of files) {
-        const [row] = await database`select f.content || coalesce((
-            select string_agg(p.content, '' order by p.start_offset)
-            from public.omp_session_files_parts p where p.path = f.path), '') as text
-          from public.omp_session_files f where f.path = ${path}`;
-        if (row && named(row.text) === session) return row.text;
-      }
-    };
-    const texts = [];
-    for (const session of sessions.map((each) => each.toLowerCase())) {
-      const name = `_${session}.jsonl`;
-      const text =
-        (await textOf(
-          session,
-          await sql`select path from public.omp_session_files_ids i
-            join public.omp_session_files f using (path)
-            where i.session_id = ${session} order by f.mtime_ms desc, path`
-        )) ??
-        (await textOf(
-          session,
-          await sql`select path from public.omp_session_files
-            where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
-        ));
-      if (text) texts.push(text);
-    }
-    console.log(JSON.stringify(texts));
-  } catch (error) {
-    const { code, message } = error as { code?: unknown; message: string };
-    const why = message.startsWith("no process names") ? message : code;
-    throw new Error(`the database of the conversations gives no answer: ${why}`);
-  } finally {
-    await sql?.close();
-  }
 }
 
 type Row = {
@@ -1762,7 +1764,7 @@ function withRoles(text: string, roles: string[]): string {
       `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
     );
   const line = `acp_roles: [${roles.join(", ")}]`;
-  const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
+  const [there] = /^acp_roles:.*\n(?: *- .*\n)*/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
   const own = roles.length > 0 ? `${line}${ownLine}\n` : "";
   const next =
@@ -1781,6 +1783,28 @@ function changed(map: ConfigMap, roles: string[]): { manager: string; map: Confi
     throw new Error(`${metadata.name} has no single owner that applies ${configKey}`);
   const data = { ...map.data, [configKey]: withRoles(map.data[configKey], roles) };
   return { manager, map: { ...map, metadata, data } };
+}
+
+async function loseConversations(issue: string) {
+  const database = readFileSync(required("AGENT_STAGING_SESSIONS"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_SESSIONS names an empty file");
+  const { attempts } = await workOf(issue);
+  const sessions = attempts.flatMap(({ launches }) => launches.map(({ session }) => session));
+  const sql = new Bun.SQL(database, { max: 1 });
+  try {
+    let lost = 0;
+    for (const session of new Set(sessions)) {
+      if (!session) continue;
+      const name = `_${session.toLowerCase()}.jsonl`;
+      await sql`delete from public.omp_session_files_parts where right(path, ${name.length}) = ${name}`;
+      const files =
+        await sql`delete from public.omp_session_files where right(path, ${name.length}) = ${name} returning path`;
+      lost += files.length;
+    }
+    if (lost === 0) throw new Error(`no conversation of ${issue} is stored`);
+  } finally {
+    await sql.close();
+  }
 }
 
 async function loseTasks(issue: string, database: string) {
@@ -1859,15 +1883,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const missing = [...new Set([...all, ...claimed])].filter(
         (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
       );
-      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
-      const stored: string[] =
-        missing.length === 0
-          ? []
-          : await inPod(pod, "bun", "-e", read).then(JSON.parse, (error) => {
-              if (files.length > 0 && `${error}`.includes("no process names the database"))
-                return [];
-              throw error;
-            });
+      const stored = await storedOf(pod, missing).catch((error) => {
+        if (files.length > 0 && `${error}`.includes("no process names the database")) return [];
+        throw error;
+      });
       if (files.length + stored.length === 0)
         throw new Error(`no conversation of the ${role} is on the disk or in the database`);
       if (stored.length === 0) return conversationIn(files);
@@ -2107,6 +2126,25 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
   };
 }
 
+async function suspendPod(issue: string) {
+  const { name, uid } = await needPod(issue);
+  const suspended = JSON.stringify({ spec: { operatingMode: "Suspended" } });
+  await kubectl(
+    "patch",
+    "sandboxes.agents.x-k8s.io",
+    name,
+    "--type",
+    "merge",
+    "--patch",
+    suspended
+  );
+  const until = Date.now() + 5 * 60 * 1000;
+  while ((await podsWith(`legion.dev/issue=${issue}`)).some((pod) => pod.uid === uid)) {
+    if (Date.now() > until) throw new Error(`the pod of ${issue} did not end within 5 minutes`);
+    await Bun.sleep(1000);
+  }
+}
+
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 function ofThisRun(issue: string) {
   if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
@@ -2177,6 +2215,8 @@ async function call(argv: string[]): Promise<unknown> {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
       }
+      if (what === "suspend-pod") return suspendPod(issue);
+      if (what === "lose-conversations") return loseConversations(issue);
       if (what === "pause-pod")
         return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);
@@ -3411,11 +3451,15 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
+      tree(15, 1, "legion", { agent: "planner", claude: false }),
+      tree(16, 15, "omp", { word: "acp", agent: "planner", claude: false }),
+      tree(17, 16, "omp", { agent: "planner", claude: false }),
     ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
     [
       ["task-1f", "v1", true, [7]],
       ["task-1f", "v2", true, [9, 10]],
       ["architect", "v1", false, [13]],
+      ["planner", "v2", false, [16, 17]],
     ]
   );
 
@@ -3466,11 +3510,26 @@ async function selfTest() {
     "{",
   ];
   writeFileSync(talkFile, entries.join("\n"));
-  const wanted = [`${scratch.slice(1)}/*.jsonl`, ""].map((glob) => ({ glob, file: "" }));
+  const wanted = [
+    { glob: `${scratch.slice(1)}/*.jsonl`, session: "s" },
+    { glob: "", session: "" },
+    { glob: "", session: "o" },
+    { glob: `${scratch.slice(1)}/none/*.jsonl`, session: "s" },
+    { glob: "", session: "gone" },
+  ];
+  const ofOmp = [
+    '{"type":"session","id":"o"}',
+    '{"id":"7","copyOf":"3"}',
+    '{"id":"3"}',
+    '{"id":"4"}',
+  ];
+  const texts = `const storedTexts = async ([id]) => [id === "o" ? ${JSON.stringify(ofOmp.join("\n"))} : undefined]`;
   same(
     "the first entry and the number of entries",
-    JSON.parse(await run(["bun", "-e", `await (${readTalks})(${JSON.stringify(wanted)})`])),
-    [{ first: "1", entries: 2 }, null]
+    JSON.parse(
+      await run(["bun", "-e", `${texts}\nawait (${readTalks})(${JSON.stringify(wanted)})`])
+    ),
+    [{ first: "1", entries: 2 }, null, { first: "3", entries: 2 }, null, null]
   );
 
   const storeDir = join(scratch, "task-1f/dispatch/sessions/s");
@@ -3502,6 +3561,11 @@ async function selfTest() {
     older: '{"a":1}\n{"b":2}\n',
     launcher: '{"v":1}\n',
   });
+  same("the records of an agent on Oh My Pi", recordsIn(disk.slice(2), ['{"c":3}']), {
+    older: '{"c":3}',
+    launcher: '{"v":1}\n',
+  });
+  refused("the records on Oh My Pi without a journal", () => recordsIn([], ['{"c":3}']));
   for (const [path] of disk)
     refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
 
@@ -3529,7 +3593,9 @@ async function selfTest() {
   same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
-  refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
+  const byLine = `acp_roles:\n  - implementer\n  - tester\n${programs}`;
+  same("a list with a role on each line", withRoles(byLine, []), `acp_roles: []\n${programs}`);
+  refused("a list cut over lines", () => withRoles(byLine.replace(/:\n.*\n/, ": [\n"), []));
 
   const field = (manager: string, operation: string, key = configKey) => ({
     manager,
