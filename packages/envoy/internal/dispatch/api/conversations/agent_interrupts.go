@@ -93,7 +93,7 @@ func (s *Server) replayAgentInterrupt(w http.ResponseWriter, r *http.Request, po
 	ctx := core.OutlivingTheClient(r)
 	write, cancelWrite := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 	defer cancelWrite()
-	withdrawn, _, err := s.recordWithdrawals(write, point.Actor, point.SessionID, point.TurnID, point.Withdrawn, press, true)
+	withdrawn, _, err := s.recordWithdrawals(write, point, press, true)
 	s.answerStop(ctx, w, r, point.SessionID, func() {
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -218,11 +218,12 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		ids := validWithdrawalIDs(answer.Withdrawn)
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
-		if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}, press); err != nil {
+		stop := core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}
+		if err := s.keepWithdrawals(write, recovery, stop, press); err != nil {
 			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", err)
 		}
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, ids, press, false)
+		withdrawn, counts, err = s.recordWithdrawals(write, stop, press, false)
 		if err != nil {
 			recordError = true
 			s.answerStop(ctx, w, r, sessionID, func() { s.WriteHandlerError(w, r, err) })
@@ -338,7 +339,7 @@ func (s *Server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	if answer.Outcome == agentstream.Stopped {
 		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.AsideFromRequest(ctx)), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		ids := validWithdrawalIDs(answer.Withdrawn)
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, ids, press, false)
+		_, counts, err = s.recordWithdrawals(write, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: turnID, Withdrawn: ids}, press, false)
 		if err == nil {
 			counts.skipped += len(answer.Withdrawn) - len(ids)
 		}
@@ -407,31 +408,31 @@ func validWithdrawalIDs(ids []string) []string {
 	return valid
 }
 
-func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *PressTime, replayed bool) ([]string, withdrawalCounts, error) {
-	withdrawn := make([]string, 0, len(ids))
-	counts := withdrawalCounts{skipped: len(ids)}
-	if len(ids) == 0 {
+func (s *Server) recordWithdrawals(ctx context.Context, stop core.InterruptRecovery, press *PressTime, replayed bool) ([]string, withdrawalCounts, error) {
+	withdrawn := make([]string, 0, len(stop.Withdrawn))
+	counts := withdrawalCounts{skipped: len(stop.Withdrawn)}
+	if len(stop.Withdrawn) == 0 {
 		return withdrawn, counts, nil
 	}
 
-	pressedAt, err := press.wait(ctx)
-	if err != nil {
+	var err error
+	if stop.PressedAt, err = press.wait(ctx); err != nil {
 		return nil, withdrawalCounts{}, err
 	}
 	var recorded int
 	if err := s.RepeatAfterConflict(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit(), func(ctx context.Context) (err error) {
-		withdrawn, recorded, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, replayed)
+		withdrawn, recorded, err = s.writeWithdrawals(ctx, stop, replayed)
 		return err
 	}); err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	return withdrawn, withdrawalCounts{recorded: recorded, skipped: len(ids) - recorded}, nil
+	return withdrawn, withdrawalCounts{recorded: recorded, skipped: len(stop.Withdrawn) - recorded}, nil
 }
 
-func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool) ([]string, int, error) {
-	withdrawn := make([]string, 0, len(ids))
+func (s *Server) writeWithdrawals(ctx context.Context, stop core.InterruptRecovery, replayed bool) ([]string, int, error) {
+	withdrawn := make([]string, 0, len(stop.Withdrawn))
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, stop.Withdrawn)
 		if err != nil {
 			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
@@ -452,7 +453,7 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockWithdrawnMessages(ctx, tx, ids); err != nil {
+	if err := lockWithdrawnMessages(ctx, tx, stop.Withdrawn); err != nil {
 		return nil, 0, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
@@ -466,7 +467,7 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 			order by ($4::boolean and coalesce(withdrawn_at >= $3, false)) desc, attempt desc limit 1
 		) d
 		order by wanted.position
-	`, ids, sessionID, pressedAt, replayed)
+	`, stop.Withdrawn, stop.SessionID, stop.PressedAt, replayed)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
 	}
@@ -484,8 +485,8 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, conversationkit.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
-				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+			changes = append(changes, conversationkit.MessageEvent(message, model.MessageWithdrawn, stop.Actor, model.MessageWithdrawnEventPayload{
+				MessageID: message.ID, Attempt: int(attempt), SessionID: stop.SessionID, Target: target, TurnID: stop.TurnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)
 			attempts = append(attempts, attempt)
