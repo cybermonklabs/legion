@@ -56,6 +56,12 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	for _, label := range []string{"the first member of a batch", "the second member of a batch"} {
 		pooled.Queue(ask(label)).QueryRow(keep(ask(label)))
 	}
+	if err := QueueReadAsOwner(ctx, request, pooled, probeRule, func(b *pgx.Batch) {
+		b.Queue(ask("an owner read in a batch of the pool")).QueryRow(keep(ask("an owner read in a batch of the pool")))
+	}); err != nil {
+		t.Fatalf("queue an owner read for the pool: %v", err)
+	}
+	pooled.Queue(ask("a member after an owner read in a batch")).QueryRow(keep(ask("a member after an owner read in a batch")))
 	if err := request.SendBatch(ctx, pooled).Close(); err != nil {
 		t.Fatalf("send a batch on the pool: %v", err)
 	}

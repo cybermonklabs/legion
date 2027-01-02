@@ -496,6 +496,12 @@ func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
 }
 
+// RequestPart is how many connections the request pool of a process that serves callers takes, and the smallest shared
+// pool that leaves it so many.
+func RequestPart() (connections, leastShared int) {
+	return requestPartSize, requestPartSize + systemPartFloor
+}
+
 // SharedPartsFor is SharedParts of a process that runs set with the pool sizes sizes.
 func SharedPartsFor(set roles.Set, sizes PoolSizes) (request, system int) {
 	return divideShared(set, sizes.effective(set)[sharedPool])

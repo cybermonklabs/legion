@@ -64,12 +64,8 @@ func (r requestObservation) observer(settings *viewerSettings, role *txRole) txO
 }
 
 func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) {
-	if r.observe == nil || settings.form != asRequestRole {
-		return
-	}
-	for _, query := range queued {
-		r.observe(ctx, query.SQL, query.Arguments)
-	}
+	observer := r.observer(settings, nil)
+	observer.seeBatch(ctx, &pgx.Batch{QueuedQueries: queued})
 }
 
 func (o *txObserver) see(ctx context.Context, sql string, args []any) {

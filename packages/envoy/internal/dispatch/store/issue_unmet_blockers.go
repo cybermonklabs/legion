@@ -124,8 +124,9 @@ func IssueUnmetBlockersOf(key string) string {
 		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
 }
 
-// UnmetBlockers is what holds an issue: the keys of its unmet blockers that the reader sees, and whether one that the
-// reader does not see holds it too. It tells neither which one that is nor how many there are.
+// UnmetBlockers is what holds an issue. Where the statements that read it may run in a database role of requests, Seen has
+// the keys of the unmet blockers that the reader sees, and Unseen is whether another one holds the issue too: it tells
+// neither which one that is nor how many there are. Elsewhere Seen has every unmet blocker, whoever reads.
 type UnmetBlockers struct {
 	Seen   []string
 	Unseen bool
@@ -154,7 +155,7 @@ var requestUnmetBlockers = `
 // asks, and the caller withholds what its reader may not see.
 func ReadUnmetBlockers(ctx context.Context, q Queryer, key string) (UnmetBlockers, error) {
 	var unmet UnmetBlockers
-	if !MayRunAsRequest(q) {
+	if !MayRunAsRequest(ctx, q) {
 		err := q.QueryRow(ctx, `select `+IssueUnmetBlockersOf("$1"), key).Scan(&unmet.Seen)
 		return unmet, err
 	}

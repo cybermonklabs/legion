@@ -628,7 +628,7 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, tx pgx.Tx, b
 		}
 	}
 	keys := slices.Sorted(maps.Keys(issues))
-	form, apart := issuekit.IssueRowFormAt(ctx, true).EligibilityApart(tx)
+	form, apart := issuekit.IssueRowFormAt(ctx, true).EligibilityApart(ctx, tx)
 	for _, key := range keys {
 		targets := issues[key]
 		b.Queue("read final atomic issue state", issuekit.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
