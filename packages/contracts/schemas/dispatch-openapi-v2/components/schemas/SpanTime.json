@@ -23,6 +23,10 @@
       "format": "int64",
       "type": "integer"
     },
+    "unknown_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
     "waiting_ms": {
       "format": "int64",
       "type": "integer"
@@ -38,6 +42,7 @@
     "model_ms",
     "tool_ms",
     "waiting_ms",
+    "unknown_ms",
     "span_ms",
     "by_tool"
   ],
