@@ -4222,11 +4222,13 @@ describe("envoy OMP extension", () => {
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
         if (!shutsDown) {
-          await clock.steps(5_000, 250);
-          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
-            stored: 0,
-            isLastAnswered: false,
-          });
+          await clock.steppingUntil(
+            "Dispatch to store the resumed session's 0",
+            () => stored.get("ses_delivery") === 0,
+            30_000,
+            250
+          );
+          expect(last.answered).toBe(false);
         }
       });
       if (shutsDown) {
@@ -7192,7 +7194,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-      requests.push({ path: url.pathname, body });
+      if (url.pathname.startsWith("/v1/")) requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
         return response({

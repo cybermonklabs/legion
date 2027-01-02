@@ -261,8 +261,8 @@ func recordWholeTreeBuildBase(t *testing.T, r *stagingRig, sha, failedJob string
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: id, Push: 1, Kind: mergebot.BuildJobIntent, Job: "mbb-ahead-1-test-p1", Part: 1, Role: mergebot.BuildRolePart})
-	appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: id, Push: 1, Kind: mergebot.BuildJobIntent, Job: failedJob, Part: 2, Role: mergebot.BuildRolePart})
+	r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: 1, Kind: mergebot.BuildJobIntent, Job: "mbb-ahead-1-test-p1", Part: 1, Role: mergebot.BuildRolePart}, "2 days")
+	r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: 1, Kind: mergebot.BuildJobIntent, Job: failedJob, Part: 2, Role: mergebot.BuildRolePart}, "2 days")
 	return id
 }
 
