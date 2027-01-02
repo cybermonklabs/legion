@@ -2,8 +2,9 @@
 title: Carry a check result to a new commit
 ---
 
-Carry a pass when the earlier result still applies and the conflict worker confirms that the range to the pull request's current head contains only merges from its destination branch.
-An ordinary commit in that range requires a fresh run and negative control.
+Carry a pass when the earlier result still applies and the conflict worker confirms that only clean two-parent merges of the pull request's destination branch separate the source and current heads.
+The worker merges each pair of parents again and checks that Git produces the same tree without a conflict.
+Run the check and its negative control again after an ordinary commit, a conflict resolution or an edit made in a merge.
 With `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, the merge gate waits for a fresh result or recorded carry for each applicable `before_merge` check that CI does not run.
 In a Legion issue, the merger decides when it made the merge; otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither.
 Until then, the merge gate lists the check as failing, and the merge bot does not let the pull request through, also where the check names no branch.
@@ -39,8 +40,8 @@ Use a server that offers it, or run the check and record a fresh result.
 
 - `CARRY_SOURCE_NOT_IN_PULL_REQUEST` means Dispatch did not observe both commits on the same open or merged pull request for the issue.
 
-- `CARRY_RANGE_NOT_CONFIRMED` means Dispatch could not confirm a destination-only range for one current pull request head.
-  This includes ambiguous pull requests, missing source ancestry, and ordinary work.
+- `CARRY_RANGE_NOT_CONFIRMED` means Dispatch could not verify a range of clean destination merges for one current pull request head.
+  This includes ambiguous pull requests, missing source ancestry, ordinary work, and merges with conflicts or extra edits.
   Run the check again at the current head and record a fresh result.
 
 - `CARRY_SOURCE_HAS_NO_PASS`: The earlier commit must have a standing pass for the current check revision.

@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   An ordinary new head on a bot's opening pull request or an imported pull request makes the original check stale. After release, Dispatch offers the same plan assignment at the new head.
-  Manual result carry requires the conflict worker to confirm that only merges of the destination branch separate the source result from the current pull request head.
+  A tester's report that became stale when its pull request closed can settle if the same pull request reopens at the tested commit and its checks pass.
+  Carrying a manual result requires the conflict worker to confirm a range of destination merges that Git can recreate from their parents without conflicts or extra edits.
 time: 2027-01-02T07:16:12Z
 custom:
   Issue: INFRA-3570

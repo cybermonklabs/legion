@@ -141,7 +141,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
 		{name: "land_waiting_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "waiting", reviewAddedBeforeMerge: "review-while-waiting", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_waiting_after_an_input_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mergeKeepsHead: true, landHeld: "the merge of main edited the runner after its review, and the merge commit holds that edit", wantCarries: 5},
-		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
+		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry", wantCarries: 5},
+		{name: "land_after_fresh_pass_for_edited_merge", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after fresh pass", wantCarries: 5},
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "plain", reuse: true, land: "after switch on", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", mergeKeepsHead: true, wantCarries: 5},
@@ -186,7 +187,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "review_commit_overlaps_write", joinRunner: true, editVerification: "check", concurrentReview: "append before", wantCarries: 5},
 	}
 	contract := testserver.NewTourContract(t)
-	lands := []string{"", "after reuse", "waiting", "after carry", "after switch on", "after switch off", "after carry retracted", "after base moved and carry retracted"}
+	lands := []string{"", "after reuse", "waiting", "after carry", "after fresh pass", "after switch on", "after switch off", "after carry retracted", "after base moved and carry retracted"}
 	for _, tc := range cases {
 		if !slices.Contains(lands, tc.land) {
 			t.Fatalf("case %s names the land path %q, which is none of %q", tc.name, tc.land, lands[1:])
@@ -1890,10 +1891,17 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						return
 					}
-					carried := recordCarry(forwardManual, joinHead, next)
-					settle("the settler records the joined approval after the carry")
+					recordHeadPass := func() string {
+						t.Helper()
+						if proof.Answers[0].ForwardMergeOnly {
+							return recordCarry(forwardManual, joinHead, next)
+						}
+						return recordJoinedVerification(t, f, forwardManual, next, "pass", "A fresh Verification run passed after the merge changed its inputs.")
+					}
+					headPass := recordHeadPass()
+					settle("the settler records the joined approval after the pass at the new head")
 					if n := joinedApprovals(next); n != 1 {
-						t.Fatalf("after the carry at %s the settler recorded %d joined approvals, want 1", next, n)
+						t.Fatalf("after the pass at %s the settler recorded %d joined approvals, want 1", next, n)
 					}
 					if tc.land != "" {
 						if tc.land == "after base moved and carry retracted" {
@@ -1932,13 +1940,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 									time.Sleep(10 * time.Millisecond)
 								}
 							}
-							retract(carried)
+							retract(headPass)
 							if tc.mergedAfterRetraction {
 								mergedAt = databaseNow()
 							}
 							if tc.mergedInTheRetractionSecond {
 								var retractedAt time.Time
-								if err := pool.QueryRow(ctx, `select created_at from check_result_retractions where result_id = $1::uuid`, carried).Scan(&retractedAt); err != nil {
+								if err := pool.QueryRow(ctx, `select created_at from check_result_retractions where result_id = $1::uuid`, headPass).Scan(&retractedAt); err != nil {
 									t.Fatal(err)
 								}
 								mergedAt = retractedAt.Truncate(time.Second)
@@ -1959,25 +1967,25 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						land(gate)
 						return
 					}
-					assertVerification("after the merger's carry", nil, forwardedReceipts, 1, true)
+					assertVerification("after the merger's result at the new head", nil, forwardedReceipts, 1, true)
 					currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
-					assertVerification("with a failure at the current head after the carry", []string{forwardManual}, nil, 0, false)
+					assertVerification("with a failure after the pass at the new head", []string{forwardManual}, nil, 0, false)
 					retract(currentFailure)
 					assertVerification("after retracting the current failure", nil, forwardedReceipts, 1, true)
-					retract(carried)
-					assertVerification("after retracting the carry", []string{forwardManual}, forwardedReceipts, 1, false)
+					retract(headPass)
+					assertVerification("after retracting the pass", []string{forwardManual}, forwardedReceipts, 1, false)
 					if n := liveApprovals(next); n != 0 {
-						t.Fatalf("after retracting the carry at %s, %d joined approvals stand, want none", next, n)
+						t.Fatalf("after retracting the pass at %s, %d joined approvals stand, want none", next, n)
 					}
-					laterFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure after the carry was retracted.")
-					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, forwardedReceipts, 0, false)
+					laterFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure after the pass was retracted.")
+					assertVerification("with a failure after the pass was retracted", []string{forwardManual}, forwardedReceipts, 0, false)
 					retract(laterFailure)
 					assertVerification("after retracting that failure", []string{forwardManual}, forwardedReceipts, 1, false)
-					recordCarry(forwardManual, joinHead, next)
-					settle("the settler records the joined approval after the second carry")
-					assertVerification("after the merger carries the pass again", nil, forwardedReceipts, 1, true)
+					recordHeadPass()
+					settle("the settler records the joined approval after the second pass")
+					assertVerification("after the merger records a second pass", nil, forwardedReceipts, 1, true)
 					if n := liveApprovals(next); n != 1 {
-						t.Fatalf("after the second carry at %s, %d joined approvals stand, want 1", next, n)
+						t.Fatalf("after the second pass at %s, %d joined approvals stand, want 1", next, n)
 					}
 				}
 				return

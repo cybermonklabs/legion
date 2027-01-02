@@ -58,8 +58,12 @@ func checkedCommit(a *TaskAttempt) string {
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	saved := w.byAttempt[a.ID].decision
-	if saved == report.TaskFail || saved == report.TaskStale && w.reportedPullCheckPlacement(a) != nil {
+	if saved == report.TaskFail {
 		return true
+	}
+	if saved == report.TaskStale && w.staleBoundPullCheck(a) {
+		pull := w.resumableClosedPullCheck(a)
+		return pull == nil || pull.State != "open"
 	}
 	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
 		return defect.Receipt == a.Report.ID
@@ -276,6 +280,46 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 	return nil
 }
 
+// PullCheckStaleReason distinguishes an interrupted check from an invalidated assignment.
+type PullCheckStaleReason string
+
+const (
+	PullCheckStaleClosed       PullCheckStaleReason = "pull_closed"
+	PullCheckStaleOrdinaryHead PullCheckStaleReason = "ordinary_head"
+)
+
+const staleByPushBase int64 = 1 << 62
+
+// EncodeStalePullCheckSerial stores a stale reason while keeping the original check serial.
+// Older Dispatch versions compare the stored value as a serial. A push stays beyond their check
+// serials, and a close stays below them so the same receipt can settle after the pull reopens.
+func EncodeStalePullCheckSerial(serial int64, reason PullCheckStaleReason) int64 {
+	switch reason {
+	case PullCheckStaleOrdinaryHead:
+		return staleByPushBase + serial
+	case PullCheckStaleClosed:
+		return -(serial + 1)
+	default:
+		return serial
+	}
+}
+
+// DecodeStalePullCheckSerial reads the serial and reason of a stale decision.
+func DecodeStalePullCheckSerial(stored int64) (int64, PullCheckStaleReason) {
+	switch {
+	case stored >= staleByPushBase:
+		return stored - staleByPushBase, PullCheckStaleOrdinaryHead
+	case stored < 0:
+		return -(stored + 1), PullCheckStaleClosed
+	default:
+		return stored, ""
+	}
+}
+
+func (w *TaskWorkflow) stalePullCheckReason(a *TaskAttempt) PullCheckStaleReason {
+	return w.byAttempt[a.ID].stalePullCheckReason
+}
+
 // ClosedTest is a tester's waiting report that SettleTaskChecks ended because each pull request it
 // tests closed without a merge.
 type ClosedTest struct {
@@ -324,7 +368,11 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 		decision, serial, tested := w.TestingDecision(a, placement, head)
 		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
-			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
+			stored := a.CheckSerial
+			if w.reportedPullCheckPlacement(a) != nil {
+				stored = EncodeStalePullCheckSerial(stored, PullCheckStaleClosed)
+			}
+			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, stored, nil, tested); err != nil {
 				return nil, nil, err
 			}
 			closed = append(closed, ClosedTest{Task: a.Task, Receipt: a.Report.ID})

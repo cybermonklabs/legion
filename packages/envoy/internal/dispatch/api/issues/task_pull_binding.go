@@ -255,11 +255,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 			return nil, core.ErrReportStale
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into workflow_task_pull_requests
-			(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
-		values ($1, $2, $3, $4, nullif($5::text, ''), $6, $7, $8) on conflict (repo, number) do nothing`,
-		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch, current.RepositoryID, current.PullRequestID); err != nil {
+	if _, err := workflowstore.InsertTaskPullBinding(ctx, tx, issue, task.TaskKey(), repository, task.PullRequest, current); err != nil {
 		return nil, err
 	}
 	if boundIssue, boundTask, err = workflowstore.TaskPullBinding(ctx, tx, repository, task.PullRequest); err != nil {

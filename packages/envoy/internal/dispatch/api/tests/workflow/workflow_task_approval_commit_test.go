@@ -1047,6 +1047,21 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 			if len(changedMerge) == 0 {
 				r.carryRangeProof(t, tester, b, c, "The destination merge left proof's input from B unchanged.")
 			} else {
+				if !t.Run("refuse_carry_across_changed_merge", func(t *testing.T) {
+					const reason = "The earlier proof still applies after merging the destination."
+					t.Run("record", func(t *testing.T) {
+						response := r.sendRangeCarry(t, tester, "", b, c, reason)
+						apitest.RequireRefused(t, response, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED")
+					})
+					t.Run("dry_run", func(t *testing.T) {
+						response := r.sendRangeCarry(t, tester, "/dry-run", b, c, reason)
+						apitest.RequireRefused(t, response, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED")
+					})
+					r.requireRangeResultCount(t, c, 0)
+					r.requireDecisions(t, "after refusing the carry", c, "proof")
+				}) {
+					return
+				}
 				r.recordRangeProof(t, tester, c, "Restored the pre-merge input and proof failed.")
 			}
 			r.Settle(t)

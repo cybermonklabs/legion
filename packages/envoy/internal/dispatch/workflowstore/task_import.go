@@ -181,7 +181,8 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
-		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] ||
+			attempt.CheckSerial < 0 || attempt.CheckSerial >= staleByPushBase {
 			return answer, false, ErrTaskStale
 		}
 		if completed[attempt.Task] && (attempt.Current || attempt.LegacyReviewID != 0 || attempt.Report == nil ||

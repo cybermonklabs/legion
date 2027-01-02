@@ -18,20 +18,26 @@ import (
 type boundPullCheck struct {
 	pull                     report.ResultPullRequest
 	task, head, branch, base string
+	importedPlan             string
 }
 
 const boundPullChecks = `
-	select h.repo, h.number, h.pull_repository_id, h.pull_request_id, bound.task_key, h.head_sha, h.base_ref,
+	select h.repo, h.number, h.pull_repository_id, h.pull_request_id, coalesce(bound.task_key, ''), h.head_sha, h.base_ref,
 	       case when not h.base_sha_unordered and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
-	                 and h.base_sha_event_at is not distinct from h.event_at then coalesce(h.base_sha, '') else '' end
-	from workflow_task_pull_requests bound
-	join pull_request_heads h on (bound.repo, bound.number, bound.issue_key) = (lower(h.repo), h.number, h.issue_key)
-	  and (bound.original_repository_id, bound.original_pull_request_id) = (h.pull_repository_id, h.pull_request_id)
-	where bound.issue_key = $1 and h.state = 'open' and h.attribution_complete and h.base_ref <> ''`
+	                 and h.base_sha_event_at is not distinct from h.event_at then coalesce(h.base_sha, '') else '' end,
+	       coalesce(imported.plan_id::text, '')
+	from pull_request_heads h
+	left join workflow_task_pull_requests bound on (bound.repo, bound.number) = (lower(h.repo), h.number)
+	left join workflow_task_imports imported on imported.issue_key = h.issue_key and bound.repo is null
+	where h.issue_key = $1 and h.state = 'open' and h.attribution_complete and h.base_ref <> ''
+	  and ((bound.issue_key, bound.original_repository_id, bound.original_pull_request_id) =
+	       (h.issue_key, h.pull_repository_id, h.pull_request_id)
+	       or (imported.plan_id is not null and h.pull_repository_id > 0 and h.pull_request_id > 0
+	           and exists (select from merge_window_repositories where repo = lower(h.repo))))`
 
 func scanBoundPullCheck(row pgx.Row) (boundPullCheck, error) {
 	var c boundPullCheck
-	err := row.Scan(&c.pull.Repository, &c.pull.Number, &c.pull.RepositoryID, &c.pull.PullID, &c.task, &c.head, &c.branch, &c.base)
+	err := row.Scan(&c.pull.Repository, &c.pull.Number, &c.pull.RepositoryID, &c.pull.PullID, &c.task, &c.head, &c.branch, &c.base, &c.importedPlan)
 	return c, err
 }
 
@@ -85,7 +91,25 @@ func (c boundPullCheck) selectedCheck(w *workflowstore.TaskWorkflow, key string)
 	if producer := w.MergeProducer(c.pull.Repository, c.pull.Number); producer != nil && !w.ProducerFreePullCheck(producer) {
 		return nil, ""
 	}
-	attempt, from := w.BoundPullChecker(key, c.task, pull)
+	boundTask := c.task
+	if c.importedPlan != "" {
+		if w.Plan.ID != c.importedPlan || !strings.EqualFold(pull.HeadRepository, pull.Repository) {
+			return nil, ""
+		}
+		for _, task := range w.Plan.Tasks {
+			if task.PullRequest != pull.Number || !strings.EqualFold(task.Repository, pull.Repository) {
+				continue
+			}
+			if boundTask != "" {
+				return nil, ""
+			}
+			boundTask = task.TaskKey()
+		}
+		if boundTask != key {
+			return nil, ""
+		}
+	}
+	attempt, from := w.BoundPullChecker(key, boundTask, pull)
 	if attempt == nil || attempt.Delivered || !commitid.Valid(from) || from == c.head {
 		return nil, ""
 	}
@@ -161,8 +185,37 @@ func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c bo
 	if current.ID != prior.ID || current.Report.ID != prior.Report.ID || current.Report.Commit != prior.Report.Commit || from != priorHead {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale'
-		where issue_key = $1 and id = $2::uuid and task_decision = 'pass'`, issue, current.Report.ID)
+	if c.importedPlan != "" {
+		currentHead, err := workflowstore.ReadTaskPullHead(ctx, tx, c.pull.Repository, c.pull.Number)
+		if err != nil {
+			return false, err
+		}
+		if currentHead.Ambiguous || currentHead.Issue != issue || currentHead.Head != c.head || currentHead.Branch == "" ||
+			currentHead.InRepository == nil || !*currentHead.InRepository ||
+			!c.pull.MatchesIdentity(currentHead.RepositoryID, currentHead.PullRequestID) {
+			return false, nil
+		}
+		latest, err := workflowstore.ReadTaskPullHeadByID(ctx, tx, c.pull.Repository, c.pull.Number, c.pull.RepositoryID, c.pull.PullID)
+		if err != nil {
+			return false, err
+		}
+		if latest.Ambiguous || latest.Repository != currentHead.Repository || latest.Head != currentHead.Head ||
+			latest.State != "open" || latest.Issue != issue {
+			return true, nil
+		}
+		held, _, err := delivery.RepositoryIDHeld(ctx, tx, issue, currentHead.RepositoryID)
+		if err != nil || !held {
+			return false, err
+		}
+		inserted, err := workflowstore.InsertTaskPullBinding(ctx, tx, issue, current.TaskKey, c.pull.Repository, c.pull.Number, currentHead)
+		if err != nil || !inserted {
+			return !inserted, err
+		}
+	}
+	serial := workflowstore.EncodeStalePullCheckSerial(current.CheckSerial, workflowstore.PullCheckStaleOrdinaryHead)
+	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale', check_serial = $4
+		where issue_key = $1 and id = $2::uuid and run_id = $3::uuid and task_decision = 'pass'`,
+		issue, current.Report.ID, current.ID, serial)
 	if err != nil || tag.RowsAffected() != 1 {
 		return false, err
 	}

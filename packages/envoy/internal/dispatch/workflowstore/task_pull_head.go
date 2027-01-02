@@ -36,6 +36,16 @@ func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, nu
 	return issue, task, err
 }
 
+// InsertTaskPullBinding keeps a verified pull identity for a task under the pull and issue locks.
+func InsertTaskPullBinding(ctx context.Context, tx pgx.Tx, issue, task, repo string, number int, head TaskPullHead) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into workflow_task_pull_requests
+			(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
+		values ($1, $2, $3, $4, nullif($5::text, ''), $6, $7, $8) on conflict (repo, number) do nothing`,
+		strings.ToLower(repo), number, issue, task, head.Author, head.Branch, head.RepositoryID, head.PullRequestID)
+	return tag.RowsAffected() == 1, err
+}
+
 func TaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, repository string, number int) (ReportPullIdentity, error) {
 	var identity ReportPullIdentity
 	err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)

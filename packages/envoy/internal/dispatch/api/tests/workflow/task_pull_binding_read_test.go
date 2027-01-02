@@ -1194,12 +1194,13 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 73
 	const first, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
-	for _, origin := range []string{"opening", "opening_shared_binding", "opening_shared_tester", "imported", "link_only"} {
+	for _, origin := range []string{"opening", "opening_shared_binding", "opening_shared_tester", "imported", "workflow_import", "link_only"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
 			testingReceipt := origin == "opening_shared_tester"
 			sharedBinding := origin == "opening_shared_binding" || testingReceipt
 			isOpening := origin == "opening" || sharedBinding
+			workflowImport := origin == "workflow_import"
 			role, firstLaunch := "reviewer", first
 			if testingReceipt {
 				role, firstLaunch = "tester", apitest.NearHeadCommit
@@ -1210,9 +1211,9 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 			repositoryID, pullID := apitest.TestPullIDs(repo, number)
-			if isOpening {
+			if isOpening || workflowImport || origin == "link_only" {
 				api.ServerDepsForTest(rig.Served).MergeWindowRepos = []string{repo}
-				apitest.SeedExec(t, rig.Database, "register the opening pull's repository and required check", `
+				apitest.SeedExec(t, rig.Database, "register the pull's repository and required check", `
 					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, array['Dispatch verification'], now())`,
 					repo, apitest.OriginalPullBaseCommit)
@@ -1262,9 +1263,10 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}
 			if origin == "link_only" {
 				rig.SetPlan(t, map[string]any{"id": "unrelated-review", "role": "reviewer", "merges": false})
-				observe(next, nil)
-				if seen, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, number); err != nil || seen.Head != next {
-					t.Fatalf("linked pull was not observed at %s: %+v (%v)", next, seen, err)
+				observe(next, &rig.Issue.Key)
+				if seen, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, number); err != nil ||
+					seen.Head != next || seen.Issue != rig.Issue.Key || !seen.AttributionComplete {
+					t.Fatalf("linked pull was not attributed to %s at %s: %+v (%v)", rig.Issue.Key, next, seen, err)
 				}
 				got := f.Workflow(t)
 				plan := testserver.ReadOriginalPullWorkflow(t, rig)
@@ -1295,37 +1297,91 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				}}
 				checkPull = 0
 			}
+			checker := rig.Worker(t, "session-checker-first")
+			facts := func(head string) report.Facts {
+				facts := report.Facts{Summary: "Checked the dependencies", Verdict: "pass", Commit: head, Body: "{}"}
+				if testingReceipt {
+					facts.Commit, facts.Verdict = "", ""
+				}
+				if !isOpening {
+					facts.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID}
+				}
+				return facts
+			}
+			var attempt, binding, firstResult string
+			var receipt report.Receipt
+			wantAttempts := 0
+			var importedPlanID string
+			if workflowImport {
+				observe(first, &rig.Issue.Key)
+				importedPlanID = uuid.NewString()
+				wantAttempts = 1
+			}
 			if !t.Run("select_the_authorized_checking_assignment", func(t *testing.T) {
-				rig.SetPlan(t, tasks...)
+				if workflowImport {
+					importID := uuid.NewString()
+					attempt, binding = uuid.NewString(), uuid.NewString()
+					checked := facts(first)
+					checked.Body = ""
+					receipt = report.Receipt{ID: uuid.NewString(), Issue: rig.Issue.Key, Run: attempt, Launch: 1,
+						Session: checker.Token, Status: report.Applied, Facts: checked}
+					placement := &report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Revision: first,
+						Repository: repo, RepositoryID: repositoryID, PullRequest: number, PullID: pullID}
+					apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+						"import_id": importID,
+						"plan":      map[string]any{"id": importedPlanID, "source": "default", "generation": 1, "tasks": tasks},
+						"attempts": []workflowstore.TaskImportAttempt{{
+							ID: attempt, Task: "check", TeamRun: f.Team, Current: true, Decision: string(report.TaskPass), Report: &receipt,
+							Launches: []workflowstore.TaskImportLaunch{{Number: 1, Session: checker.Token, Agent: "checker",
+								BindingID: binding, Placement: placement}},
+						}},
+					}), importID, importedPlanID, 1)
+				} else {
+					rig.SetPlan(t, tasks...)
+				}
 			}) {
 				return
 			}
-			observe(first, &rig.Issue.Key)
+			if !workflowImport {
+				observe(first, &rig.Issue.Key)
+			}
 			selected, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
 			if err != nil || selected == nil || selected.Plan == nil {
 				t.Fatalf("read the authorized plan: %+v (%v)", selected, err)
 			}
+			if workflowImport && selected.Plan.ID != importedPlanID {
+				t.Fatalf("selected plan = %q, want the imported plan %q", selected.Plan.ID, importedPlanID)
+			}
 			slot := apitest.TaskSlotIn(t, *selected, "check")
 			if definition := selected.Plan.TaskByKey(slot.Key); definition == nil || definition.ProducesWork() ||
 				definition.Role != role || definition.Agent != "checker" || definition.PullRequest != checkPull ||
-				len(selected.Plan.Tasks) != len(tasks) || len(selected.Attempts) != 0 {
-				t.Fatalf("selected plan = %+v, want a checker assigned without a producer, joiner or prior attempt", selected.Plan)
+				len(selected.Plan.Tasks) != len(tasks) || len(selected.Attempts) != wantAttempts {
+				t.Fatalf("selected plan = %+v with %d attempts, want only the planned tasks and %d prior attempts", selected.Plan, len(selected.Attempts), wantAttempts)
+			}
+			if workflowImport && slot.Attempt != attempt {
+				t.Fatalf("selected checking attempt = %q, want the imported attempt %q", slot.Attempt, attempt)
 			}
 			opening := selected.OpeningGitHubReference.PullRequest()
 			if isOpening && (opening == nil || opening.RepositoryID != repositoryID || opening.PullID != pullID) ||
-				origin == "imported" && opening != nil {
+				!isOpening && opening != nil {
 				t.Fatalf("%s plan has opening pull %+v, want only the bot's opening case to name the pull as its creation subject", origin, opening)
 			}
-			boundSlot := slot.Key
-			if sharedBinding {
-				boundSlot = apitest.TaskSlotIn(t, *selected, "acceptance").Key
-			}
-			if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != boundSlot {
-				t.Fatalf("pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, boundSlot)
-			}
-			identity, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, boundSlot, repo, number)
-			if err != nil || identity.RepositoryID != repositoryID || identity.PullID != pullID {
-				t.Fatalf("saved pull identity = %+v (%v), want repository %d and pull %d", identity, err, repositoryID, pullID)
+			if workflowImport {
+				if issue, task, err := bindingOfPull(); err != pgx.ErrNoRows {
+					t.Fatalf("the imported plan had a separate pull binding before renewal: %s/%s (%v)", issue, task, err)
+				}
+			} else {
+				boundSlot := slot.Key
+				if sharedBinding {
+					boundSlot = apitest.TaskSlotIn(t, *selected, "acceptance").Key
+				}
+				if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != boundSlot {
+					t.Fatalf("pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, boundSlot)
+				}
+				identity, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, boundSlot, repo, number)
+				if err != nil || identity.RepositoryID != repositoryID || identity.PullID != pullID {
+					t.Fatalf("saved pull identity = %+v (%v), want repository %d and pull %d", identity, err, repositoryID, pullID)
+				}
 			}
 
 			const proof = "manual-proof"
@@ -1402,16 +1458,6 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				}
 				return input.BindingID
 			}
-			facts := func(head string) report.Facts {
-				facts := report.Facts{Summary: "Checked the dependencies", Verdict: "pass", Commit: head, Body: "{}"}
-				if testingReceipt {
-					facts.Commit, facts.Verdict = "", ""
-				}
-				if origin == "imported" {
-					facts.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID}
-				}
-				return facts
-			}
 			receiptAt := func(a workflowstore.TaskAttempt, id, head string) bool {
 				if a.Report == nil || a.Report.ID != id {
 					return false
@@ -1421,10 +1467,11 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				}
 				return a.Report.Commit == head
 			}
-			checker := rig.Worker(t, "session-checker-first")
-			var attempt, binding, firstResult string
-			var receipt report.Receipt
 			if !t.Run("first_assignment_at_original_head", func(t *testing.T) {
+				if workflowImport {
+					firstResult = record(t, checker, first)
+					return
+				}
 				if testingReceipt {
 					observe(firstLaunch, &rig.Issue.Key)
 				}
@@ -1453,17 +1500,21 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				}
 			}
 			assertGate("before the push", first, true)
-			if held := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !held.PassStands || forwardReads.Load() != 0 || ordinaryReads.Load() != 0 {
-				t.Fatalf("the accepted check at the exact head does not stand without a range read: %+v", held)
+			original := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			if !original.PassStands || !receiptAt(original, receipt.ID, first) || forwardReads.Load() != 0 || ordinaryReads.Load() != 0 {
+				t.Fatalf("the accepted check at the exact head does not stand without a range read: %+v", original)
+			}
+			if workflowImport && t.Failed() {
+				return
 			}
 
-			if !t.Run("destination_only_merge_keeps_the_report", func(t *testing.T) {
-				rig.Github.Answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusCreated, map[string]any{
-						"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"contents": "read"},
-						"repository_selection": "selected", "repositories": []map[string]any{{"id": repositoryID, "full_name": repo}},
-					})
+			rig.Github.Answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusCreated, map[string]any{
+					"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"contents": "read"},
+					"repository_selection": "selected", "repositories": []map[string]any{{"id": repositoryID, "full_name": repo}},
 				})
+			})
+			if !workflowImport && !t.Run("destination_only_merge_keeps_the_report", func(t *testing.T) {
 				observe(forward, &rig.Issue.Key)
 				settleRounds(t, f.Settler, rig.Issue.Key)
 				kept := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
@@ -1484,7 +1535,7 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			if len(pushed.Attempts) != 1 || len(old.Launches) != 1 || !receiptAt(old, receipt.ID, first) {
 				t.Errorf("push alone selected a check or rewrote its old receipt: %+v", pushed.Attempts)
 			}
-			t.Run("ordinary_push_stales_the_report_and_waits_for_release", func(t *testing.T) {
+			if !t.Run("ordinary_push_stales_the_report_and_waits_for_release", func(t *testing.T) {
 				if ordinaryReads.Load() == 0 || old.Decision != report.TaskStale || old.PassStands {
 					t.Errorf("ordinary head did not make the accepted report stale: %+v", old)
 				}
@@ -1497,7 +1548,21 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				replayed := facts(next)
 				replayed.Commit = next
 				apitest.RequireRefused(t, rig.Submit(t, attempt, binding, checker, replayed), http.StatusConflict, "RUN_REPORT_CONFLICT")
-			})
+			}) {
+				return
+			}
+			var storedSerial int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select check_serial from workflow_run_reports
+				where issue_key = $1 and id = $2`, rig.Issue.Key, receipt.ID).Scan(&storedSerial); err != nil ||
+				storedSerial != (1<<62)+original.CheckSerial || old.CheckSerial != original.CheckSerial {
+				t.Fatalf("stale receipt %s has stored serial %d and displayed serial %d (%v), want %d and %d",
+					receipt.ID, storedSerial, old.CheckSerial, err, (1<<62)+original.CheckSerial, original.CheckSerial)
+			}
+			if workflowImport {
+				if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != slot.Key {
+					t.Fatalf("renewed import pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, slot.Key)
+				}
+			}
 			t.Run("old_result_does_not_count_at_latest_head", func(t *testing.T) {
 				got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), proof)
 				if got.PassStands.Answer != model.PassStandsNo || len(got.Results) != 1 || got.Results[0].ID != firstResult {
