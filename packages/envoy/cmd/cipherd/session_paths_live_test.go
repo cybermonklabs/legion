@@ -423,10 +423,21 @@ func (p pathSession) pathOf(conn *nats.Conn) (string, error) {
 
 func (s *pathStand) unreadPaths(t *testing.T) float64 {
 	t.Helper()
+	return s.decided(t, "path_try_again")
+}
+
+// unreadSignIns counts the sign-ins that ended because a read of the session's path or of its end ran out of time.
+func (s *pathStand) unreadSignIns(t *testing.T) float64 {
+	t.Helper()
+	return s.decided(t, "path_try_again", "login_database_unread")
+}
+
+func (s *pathStand) decided(t *testing.T, decisions ...string) float64 {
+	t.Helper()
 	count := 0.0
 	for _, broker := range s.brokers {
 		for labels, refused := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
-			if strings.Contains(labels, `"path_try_again"`) {
+			if slices.ContainsFunc(decisions, func(decision string) bool { return strings.Contains(labels, `"`+decision+`"`) }) {
 				count += refused
 			}
 		}
@@ -436,14 +447,14 @@ func (s *pathStand) unreadPaths(t *testing.T) float64 {
 
 func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	t.Helper()
-	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
+	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadSignIns(t) > before })
 }
 
 func (p pathSession) missedItsPath(t *testing.T, before float64, waited time.Duration) bool {
 	t.Helper()
 	missed := p.refusedUnread(t, before)
 	if missed && waited < hubPathLimit {
-		t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, waited)
+		t.Fatalf("%s was refused as unread after %s, before a read of its path or its end could run out of its time", p.name, waited)
 	}
 	return missed
 }
@@ -452,7 +463,7 @@ func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nat
 	t.Helper()
 	var conn *nats.Conn
 	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
-		unread, began := p.unreadPaths(t), time.Now()
+		unread, began := p.unreadSignIns(t), time.Now()
 		var err error
 		if conn, err = signIn(); err == nil {
 			return true
@@ -461,7 +472,7 @@ func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nat
 		if !p.missedItsPath(t, unread, took) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
 		}
-		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
+		t.Logf("%s signs in again: the auth service could not read its path or its end after %s", p.name, took)
 		return false
 	})
 	t.Cleanup(conn.Close)
@@ -518,7 +529,7 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 				t.Fatalf("process %d told %s the path %q before its first connection, want its own setting's, %q", k, p.name, a.told, want)
 			}
 		}
-		unread := s.unreadPaths(t)
+		unread := s.unreadSignIns(t)
 		var together sync.WaitGroup
 		for k := range attempts {
 			together.Go(func() { attempts[k].conn, attempts[k].err = p.signIn(attempts[k].token) })
