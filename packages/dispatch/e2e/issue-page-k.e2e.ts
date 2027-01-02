@@ -1161,7 +1161,7 @@ test("the Plan view names a needed task by its words, with no mark of their sour
   });
 });
 
-// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
+// The shell draws one Suspense fallback while a route's code loads (`web/src/app-shell.tsx`), which
 // hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
 // back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
 // draws the same chart again with the state it held. The chart lands the address's step again

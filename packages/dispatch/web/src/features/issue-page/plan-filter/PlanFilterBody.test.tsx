@@ -769,8 +769,8 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   }
 });
 
-// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
-// page instead of taking it away. A Back drawn before that code arrives draws the same chart
+// The shell draws one Suspense fallback while a route's code loads (`app-shell.tsx`), which hides
+// this page instead of taking it away. A Back drawn before that code arrives draws the same chart
 // again, with the state it already held: the browser dropped the focus of the row while the page
 // was hidden, and the chart lands the address's step again. The browser row that meets this is
 // "the Plan chart drawn again after the shell's fallback lands the address's step" in

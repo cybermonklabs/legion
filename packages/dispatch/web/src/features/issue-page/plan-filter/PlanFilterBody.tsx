@@ -187,7 +187,7 @@ export function PlanFilterBody({
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
-  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
+  // The shell draws one Suspense fallback while a route's code loads (`app-shell.tsx`), which hides
   // this page instead of taking it away, and draws it again where the reader comes back to it.
   // The browser drops the focus of the row the chart landed on, so the landing belongs to each
   // drawing of the page: React makes the layout effects again as it draws the page, which is how
