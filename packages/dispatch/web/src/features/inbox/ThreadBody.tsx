@@ -915,7 +915,9 @@ function CommentThreadBody({
   const known = root ?? (gone ? undefined : rootOfRow(thread));
   const checkIn = useQuery({
     ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
+    enabled: ({ state }) =>
+      issueKey !== undefined &&
+      (thread.check_in !== undefined || state.data?.check_in?.thread_id === thread.thread_id),
   }).data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   const reminders = useQuery({
