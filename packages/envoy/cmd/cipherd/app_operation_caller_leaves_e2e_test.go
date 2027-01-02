@@ -39,9 +39,10 @@ import (
 // each written once as a warning. That second operation also shows that this test sees the failure
 // line when there is one.
 //
-// The wait is on Cloud KMS because its client answers a cancel in words and not as a context error.
-// Control: have writeAppOperationRefusal ask the error rather than the request for the cancel, and the
-// first operation is counted failed with an ERROR line. A wait on GitHub's answer passes either way.
+// The wait is on Cloud KMS because its client answers a cancel in words and not as a context error, so
+// the broker knows the caller left only from the cancellation kmssign keeps beside those words.
+// Control: have kmssign's signature drop that cancellation, and the first operation is counted failed
+// with an ERROR line. A wait on GitHub's answer passes either way.
 func TestTheBinaryCountsAnAppOperationWhoseCallerLeavesAsCancelled(t *testing.T) {
 	t.Parallel()
 	const (

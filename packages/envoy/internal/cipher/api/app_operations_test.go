@@ -190,6 +190,7 @@ type appOpsSetup struct {
 	daemonRepositories []string
 	log                *slog.Logger
 	heldRead           chan<- struct{}
+	readEnd            func(ctx context.Context, source string) error
 	client             *http.Client
 }
 
@@ -235,7 +236,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	daemon.Repositories = setup.daemonRepositories
 	var reads secretstore.Reader = store
 	if setup.heldRead != nil {
-		reads = heldReads{Reader: store, entered: setup.heldRead}
+		reads = endingReads{Reader: store, entered: setup.heldRead, end: setup.readEnd}
 	}
 	api.Register(mux, api.Deps{
 		PublicURL: server.URL,
@@ -251,6 +252,20 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		AppOperations: &appops.Executor{Policy: current, Store: reads, GitHub: githubApp, Bindings: bindings, Log: setup.log},
 	})
 	return &appOpsRig{url: server.URL, handler: handler, registry: registry, issuer: issuer, key: signing, github: github, kms: kms}
+}
+
+// endingReads holds each read of the stored value until its request ends, and then fails it with
+// end's error: a store's own words for that end, or a failure of the store's that came meanwhile.
+type endingReads struct {
+	secretstore.Reader
+	entered chan<- struct{}
+	end     func(ctx context.Context, source string) error
+}
+
+func (h endingReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+	h.entered <- struct{}{}
+	<-ctx.Done()
+	return "", h.end(ctx, source)
 }
 
 func (r *appOpsRig) token(t *testing.T, account string) string {
@@ -841,20 +856,22 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 	}
 }
 
-// TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound: whichever of these five steps an App
-// operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no ERROR line and
-// counted cancelled, and the broker's own bound is answered the step's failure with one and counted
-// failed, each once and as nothing else. Either way, a 429 that GitHub had begun to send still writes
-// its github_quota_refusal and github_quota_inspection_gap, each once at WARN. Controls: ask the error
-// rather than the request for the cancel, and a caller that leaves during any step but the two on
-// GitHub's answer is a failure, since the others answer no context error; take any end of the request
-// for the caller's, and no bound is a failure; note no caller's end, and only the count of each caller
-// that leaves is wrong; note one for every failure, and only the count of each bound is; write no quota
-// line for a caller that left, and only the 429 whose caller leaves is wrong.
+// TestAnAppOperationThatEndsEarlyIsCancelledOnlyWhenItsFailureIsTheCallersLeaving: whichever of these
+// five steps an App operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no
+// ERROR line and counted cancelled, and the broker's own bound is answered the step's failure with one
+// and counted failed, each once and as nothing else. A store that answers a failure of its own once the
+// caller has left is answered, logged and counted as that failure, as at the bound. Either way, a 429
+// that GitHub had begun to send still writes its github_quota_refusal and github_quota_inspection_gap,
+// each once at WARN. Controls: have kmssign's signature or checkApp's call to GitHub drop the
+// cancellation it keeps, and a caller that leaves while Cloud KMS signs or while GitHub checks a new
+// binding is a failure; ask only the request for the cancel, and the store's own refusal after its
+// caller left is cancelled; note no caller's end, and only the count of each caller that leaves is
+// wrong; note one for every failure, and only the count of each bound is; write no quota line for a
+// caller that left, and only the 429 whose caller leaves is wrong.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T) {
+func TestAnAppOperationThatEndsEarlyIsCancelledOnlyWhenItsFailureIsTheCallersLeaving(t *testing.T) {
 	type ending struct {
 		name    string
 		begin   func(context.Context) (ctx context.Context, end func())
@@ -869,25 +886,34 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 		status  int
 		code    string
 		quota   []string
+		own     bool
 	}{
 		{"the stored value", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			entered := make(chan struct{}, 1)
-			return newAppOpsRig(t, appOpsSetup{heldRead: entered}), entered
-		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", nil},
+			return newAppOpsRig(t, appOpsSetup{heldRead: entered, readEnd: func(ctx context.Context, source string) error {
+				return fmt.Errorf("secret manager %s/versions/latest: %w", source, ctx.Err())
+			}}), entered
+		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", nil, false},
+		{"the stored value, which the store refuses on its own", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			entered := make(chan struct{}, 1)
+			return newAppOpsRig(t, appOpsSetup{heldRead: entered, readEnd: func(_ context.Context, source string) error {
+				return fmt.Errorf("secret manager %s/versions/latest: PermissionDenied", source)
+			}}), entered
+		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", nil, true},
 		{"Cloud KMS", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
 			arrived, release := rig.kms.Hold(policytest.FixtureKMSKeyVersion)
 			t.Cleanup(release)
 			return rig, arrived
-		}, http.StatusServiceUnavailable, "KMS_UNAVAILABLE", nil},
+		}, http.StatusServiceUnavailable, "KMS_UNAVAILABLE", nil, false},
 		{"the check of a new binding", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
 			return rig, rig.github.holdOnce("GET /app")
-		}, http.StatusBadGateway, "APP_JWT_UNSIGNED", nil},
+		}, http.StatusBadGateway, "APP_JWT_UNSIGNED", nil, false},
 		{"GitHub's answer", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{})
 			return rig, rig.github.holdOnce("GET /app/installations/7")
-		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", nil},
+		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", nil, false},
 		{"the rest of GitHub's 429", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			reading := make(chan struct{})
 			// A github-app source is not checked with GET /app first, so the first body read is the 429's.
@@ -904,10 +930,14 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 				<-r.Context().Done()
 			})
 			return rig, reading
-		}, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", []string{"WARN " + githubrate.QuotaInspectionGapMsg, "WARN " + githubrate.QuotaRefusalMsg}},
+		}, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", []string{"WARN " + githubrate.QuotaInspectionGapMsg, "WARN " + githubrate.QuotaRefusalMsg}, false},
 	} {
+		leaves := ending{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0, "cancelled"}
+		if row.own {
+			leaves.status, leaves.code, leaves.lines, leaves.counted = row.status, row.code, 1, "failed"
+		}
 		for _, ends := range []ending{
-			{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0, "cancelled"},
+			leaves,
 			{"the broker's bound passes", func(ctx context.Context) (context.Context, func()) {
 				fake := clocktest.New(time.Now())
 				ctx, cancel := fake.WithTimeout(ctx, wire.RequestDeadline)

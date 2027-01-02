@@ -64,19 +64,21 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 
 // writeAppOperationRefusal answers err, an App operation's failure before or in reading GitHub's
 // answer, with the broker's own refusal, and logs its cause beside the caller and the operation:
-// a caller that left first, 503 REQUEST_ENDED, counted cancelled with no line; a caller no binding
-// names, 503 APP_OPERATIONS_UNBOUND; a binding the broker cannot make, 503 APP_SOURCE_UNSERVED,
-// APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web Token because Cloud KMS signed none,
-// 503 KMS_UNAVAILABLE, with no other key signing in its place; no JSON Web Token for another cause,
-// 502 APP_JWT_UNSIGNED: the key signed none, or GitHub's GET /app did not answer the check of a new
-// binding; in either the operation itself was not sent; a request GitHub gave no answer to, 502
-// UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; and an answer not read whole, 502
-// GITHUB_ANSWER_INCOMPLETE.
+// a failure that is the caller's leaving (the caller's request ended and err holds that
+// cancellation, as the store, Cloud KMS and GitHub's transport keep it), 503 REQUEST_ENDED,
+// counted cancelled with no line, while any other failure keeps its own code and line after the
+// caller left too; a caller no binding names, 503 APP_OPERATIONS_UNBOUND; a binding the broker
+// cannot make, 503 APP_SOURCE_UNSERVED, APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web
+// Token because Cloud KMS signed none, 503 KMS_UNAVAILABLE, with no other key signing in its place;
+// no JSON Web Token for another cause, 502 APP_JWT_UNSIGNED: the key signed none, or GitHub's GET
+// /app did not answer the check of a new binding; in either the operation itself was not sent; a
+// request GitHub gave no answer to, 502 UPSTREAM_UNAVAILABLE, which GitHub may or may not have
+// acted on; and an answer not read whole, 502 GITHUB_ANSWER_INCOMPLETE.
 func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName, operation string, err error) {
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
 	switch {
-	case errors.Is(r.Context().Err(), context.Canceled):
+	case errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the caller ended the request before the App operation was answered")
 	case errors.Is(err, appops.ErrUnbound):

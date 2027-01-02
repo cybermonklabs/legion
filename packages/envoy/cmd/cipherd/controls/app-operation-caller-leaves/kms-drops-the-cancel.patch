@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/cipher/kmssign/kmssign.go
++++ b/packages/envoy/internal/cipher/kmssign/kmssign.go
+@@ -265,4 +265,4 @@
+ 	ended error
+ }
+ 
+-func (e endedCall) Unwrap() []error { return []error{e.error, e.ended} }
++func (e endedCall) Unwrap() []error { return []error{e.error} }

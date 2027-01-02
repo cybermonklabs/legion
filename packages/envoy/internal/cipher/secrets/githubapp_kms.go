@@ -134,6 +134,10 @@ func (k *KMS) logFingerprint(ctx context.Context, logger *slog.Logger, version s
 	logger.Info(KMSBindingMessage, append(attrs, "public_key_fingerprint", fingerprint)...)
 }
 
+// checkApp asks GitHub's GET /app which App token, a JSON Web Token Cloud KMS signed, is of. A call
+// that reached no answer of GitHub's because the cancellation of ctx ended it also holds that
+// cancellation (errors.Is), which its text does not show, so a caller can tell its own leaving from a
+// failure of GitHub's; an answer GitHub gave is GitHub's, whoever waits for it.
 func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, secret GitHubAppKMSValue) error {
 	const what = "read the GitHub App a Cloud KMS key version signs for"
 	request, err := githubRequest(withMintCallLine(ctx, m.logger(), secret.AppID, 0), http.MethodGet, m.base()+"/app", token, nil)
@@ -141,7 +145,11 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
 	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(secret.AppID), http.StatusOK, mintResponseLimit, true, nil)
-	if err != nil {
+	var transport *mintTransportError
+	switch {
+	case errors.As(err, &transport) && errors.Is(ctx.Err(), context.Canceled):
+		return endedCall{err, ctx.Err()}
+	case err != nil:
 		return err
 	}
 	var app struct {
@@ -155,6 +163,13 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 	}
 	return nil
 }
+
+type endedCall struct {
+	error
+	ended error
+}
+
+func (e endedCall) Unwrap() []error { return []error{e.error, e.ended} }
 
 func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value string) error {
 	if secretType != typeGitHubAppKMS {

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A caller that leaves `POST /v1/github/app-operations` while the broker reads the stored secret from Google Secret Manager, waits for a Cloud KMS signature (but not the new one after GitHub's `401`) or checks a new App key with GitHub is answered `503 REQUEST_ENDED`, writes no ERROR line and is counted `cancelled`. It was logged and counted as a failure of the broker. An operation that fails because the broker's own 45 seconds ran out still writes its ERROR line and is counted `failed`.
+  A caller that leaves `POST /v1/github/app-operations` while the broker reads the stored secret from Google Secret Manager, waits for a Cloud KMS signature (but not the new one after GitHub's `401`) or checks a new App key with GitHub is answered `503 REQUEST_ENDED`, writes no ERROR line and is counted `cancelled`. It was logged and counted as a failure of the broker. An operation that fails because the broker's own 45 seconds ran out still writes its ERROR line and is counted `failed`, and so does one whose store, Cloud KMS or GitHub answered a failure of its own while its caller left.
 time: 2026-12-27T18:08:33Z
 custom:
   Issue: INFRA-4192

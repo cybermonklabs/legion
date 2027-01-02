@@ -314,6 +314,18 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 	return string(data), out.GetName(), nil
 }
 
+// gcpErr is err reduced to its status code, all of Secret Manager's answer that the broker's words
+// repeat. A call that a cancellation ended, which Secret Manager's client answers as the code
+// Canceled or the context's own error, also holds context.Canceled (errors.Is), which the text does
+// not show, so a caller can tell its own leaving from a failure of the store's.
 func gcpErr(err error) error {
-	return fmt.Errorf("%s", status.Code(err))
+	reduced := fmt.Errorf("%s", status.Code(err))
+	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
+		return cancelledCall{reduced}
+	}
+	return reduced
 }
+
+type cancelledCall struct{ error }
+
+func (c cancelledCall) Unwrap() []error { return []error{c.error, context.Canceled} }

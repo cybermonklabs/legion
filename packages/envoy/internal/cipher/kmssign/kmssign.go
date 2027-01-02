@@ -227,7 +227,9 @@ func codeOf(err error) codes.Code {
 
 // SignRS256 answers a failure as ErrSign, the bound key version, and a status code or this package's
 // own words. A release hands that text to its caller, so it never repeats what Cloud KMS answered or
-// what the client library said.
+// what the client library said. A signature that the cancellation of ctx ended also holds that
+// cancellation (errors.Is), which its text does not show, so a caller can tell its own leaving from a
+// failure of Cloud KMS's.
 func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.client.timeout())
 	defer cancel()
@@ -244,6 +246,8 @@ func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) 
 		DigestCrc32C: wrapperspb.Int64(crc32c(digest[:])),
 	})
 	switch {
+	case err != nil && codeOf(err) == codes.Canceled && errors.Is(ctx.Err(), context.Canceled):
+		return nil, endedCall{fmt.Errorf("%w: asymmetric sign with %s failed: %s", ErrSign, s.version, codes.Canceled), ctx.Err()}
 	case err != nil:
 		return nil, fmt.Errorf("%w: asymmetric sign with %s failed: %s", ErrSign, s.version, codeOf(err))
 	case !answer.GetVerifiedDigestCrc32C():
@@ -255,3 +259,10 @@ func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) 
 	}
 	return answer.GetSignature(), nil
 }
+
+type endedCall struct {
+	error
+	ended error
+}
+
+func (e endedCall) Unwrap() []error { return []error{e.error, e.ended} }
