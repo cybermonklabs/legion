@@ -34,7 +34,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
 	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
-	deps.MeaningVectorArms = true
+	deps.MeaningVectorArms = core.MeaningVectorArmsAll
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 	graphs(t, f.Database)
 

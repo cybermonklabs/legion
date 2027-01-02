@@ -1693,7 +1693,7 @@ func answersByKeywords(ctx context.Context, err error) bool {
 }
 
 func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.Deps.SearchHedgeAfter > 0 && !parameters.VectorArms {
+	if _, atCut := asof.CutFrom(ctx); !atCut && s.Deps.SearchHedgeAfter > 0 && parameters.VectorArms == MeaningVectorArmsOff {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
@@ -1933,7 +1933,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
 	fill := s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
-	queueArms := meaningQueueArms(parameters, fill != fillNotDone)
+	var queueArms []*meaningVectorArmKind
+	if fill != fillNotDone {
+		queueArms = meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
+	}
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)
