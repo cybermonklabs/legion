@@ -35,7 +35,6 @@ afterEach(closeList);
 const EDGE_KINDS = [
   "affects",
   "anchored_to",
-  "answers",
   "attests",
   "authored_by",
   "changed_by_run",

@@ -81,7 +81,6 @@
 ["TestAMessageReplyNamesTheBlockItAnswers"]	300
 ["TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent"]	300
 ["TestAMessageToARoleWhoseHolderIsGoneStillFails"]	300
-["TestANestedReplyIsReferencedByTheCommentItAnswers"]	300
 ["TestAPIWritesStoredTimestampsInUTC"]	300
 ["TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage"]	300
 ["TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame"]	300
@@ -135,8 +134,6 @@
 ["TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole"]	300
 ["TestARolesDocumentIsAlwaysADocument"]	300
 ["TestARootInBothCandidateBranchesIsListedOnce"]	300
-["TestARootsDirectReplyIsReferencedOnce"]	300
-["TestARootsUnfilteredReadListsEachReplyOnceAndNoAnswersEdge"]	300
 ["TestASecondAnswerNamingTheSameMessageWritesNothingMore"]	300
 ["TestASendInFlightAtShutdownStillSettles"]	300
 ["TestASendThatLostItsKeyCommitsNothing"]	300
@@ -527,7 +524,6 @@
 ["TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack"]	300
 ["TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt"]	300
 ["TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks"]	300
-["TestTheGraphListsTheCommentAReplyAnswers"]	300
 ["TestTheGraphNodeOfADeletedPostSaysItIsDeleted"]	300
 ["TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder"]	300
 ["TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits"]	300

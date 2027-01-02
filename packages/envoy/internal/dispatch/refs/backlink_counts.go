@@ -692,7 +692,7 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"ask": {
 		// comments_ask_id_text.
-		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.ask_id is not null`, toID: `c.ask_id::text`,
+		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.ask_id is not null and c.answers is null and c.reply_to is null`, toID: `c.ask_id::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
 		// its position filter.
@@ -702,10 +702,10 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"comment": {
 		// comments_reply_to_text.
-		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.reply_to is not null and ` + ownedComment("c"), toID: `c.reply_to::text`,
+		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.reply_to is not null and c.answers is null and ` + ownedComment("c"), toID: `c.reply_to::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comments_answers_text, partial on answers is not null.
-		{kind: "answers", from: `comments c`, alias: "c", where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
+		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
 		// one carries its position filter.

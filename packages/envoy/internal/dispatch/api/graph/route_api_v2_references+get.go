@@ -17,10 +17,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. Some edges have two names, and " +
 			"kind takes either: needs for a blocked_by between issues and a depends_on between components, part_of for a " +
-			"child_of and for a document's attached_to, and replies_to for a comment's answers. Each edge comes once, under the " +
-			"name kind holds: under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds both, " +
-			"and under the newer one where kind is absent, except that an answers keeps its name there. Where kind holds both or " +
-			"is absent, a reply to the first comment of a thread comes as replies_to, not as answers. " +
+			"child_of and for a document's attached_to, and replies_to for an answers between two comments. Each edge comes once, under the " +
+			"name kind holds: under the older one (blocked_by, depends_on, child_of, attached_to) where kind holds both, " +
+			"and under the newer one where kind is absent. A reply has one edge, replies_to, to the comment or the ask that it " +
+			"replies to directly, or to the block or part of it that the reply names, where the caller gets that block. Where kind " +
+			"holds answers without replies_to, the edge between two comments comes as answers, and a reply to an ask does not come. " +
 			"dependency_kind=build or runtime " +
 			"keeps the edges of that kind between components alone, under either name, and each of them answers its " +
 			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +

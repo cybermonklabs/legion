@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 		name         string
 		read         func(store.Queryer) error
 		nodes, links float64
-		byKind       bool
+		forAPlan     bool
 	}{
 		{"the plans of one issue", func(q store.Queryer) error {
 			read, err := PlansOfIssues(ctx, q, []string{"LEG-7"}, nil)
@@ -102,7 +103,10 @@ func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
 		}, 1 + records, 1 + records, true},
 		{"whether an issue has a step since a time", func(q store.Queryer) error {
-			rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+StepWrittenSince("i.key", "$2::timestamptz"),
+			rows, err := q.Query(ctx, `
+				select i.key from issues i where i.key = any($1) and (
+					exists (select 1 from handoffs h where h.issue_key = i.key and h.created_at >= $2::timestamptz)
+					or `+StepWrittenSince("i.key", "$2::timestamptz")+`)`,
 				[]string{"LEG-7", "LEG-299"}, minute(3))
 			if err != nil {
 				return err
@@ -129,15 +133,17 @@ func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 			}
 			for _, mode := range explaintest.PlanCacheModes {
 				plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
-				rows, indexes := map[string]float64{}, map[string]bool{}
+				rows, findsAPlan := map[string]float64{}, false
 				for _, scan := range explaintest.ScanReads(t, plan) {
 					if scan.Node.Type != "Bitmap Index Scan" {
 						rows[scan.Relation] += scan.RowsRead
 					}
-					indexes[scan.Node.Index] = true
+					if scan.Node.Index == linksIndex && scan.Node.Loops > 0 && strings.Contains(scan.Node.IndexCond, `from_kind = '`+KindPlan+`'`) {
+						findsAPlan = true
+					}
 				}
-				if read.byKind && !indexes[linksIndex] {
-					t.Errorf("%s under %s searches %s without %s, the index that has the kind of a link's source:\n%s",
+				if read.forAPlan && !findsAPlan {
+					t.Errorf("%s under %s looks for a plan in %s without %s, the index that has the kind of a link's source:\n%s",
 						read.name, mode, links, linksIndex, explaintest.Outline(t, plan))
 				}
 				if rows[nodes] > read.nodes || rows[links] > read.links {
