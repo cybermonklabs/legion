@@ -16,7 +16,9 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.CreateHeldPlanFields, err = settingOn(env, "DISPATCH_CREATE_HELD_PLAN_FIELDS")
 	problems.invalid("DISPATCH_CREATE_HELD_PLAN_FIELDS", err)
-	boot.EditorCode, err = settingOn(env, "DISPATCH_EDITOR_CODE")
+	if boot.EditorCode, err = settingOn(env, "DISPATCH_EDITOR_CODE"); err == nil {
+		err = editorCodeRefusal(boot.EditorCode)
+	}
 	problems.invalid("DISPATCH_EDITOR_CODE", err)
 	return boot
 }
