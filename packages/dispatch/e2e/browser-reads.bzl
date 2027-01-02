@@ -24,6 +24,7 @@ E2E_READS = {
     "e2e/hand-written-rows.ts": ["//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql"],
     "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
+    "e2e/plan-fixture.ts": ["e2e/fixtures/timeline-plans.json"],
     "e2e/sender-badge.e2e.ts": ["e2e/fonts/noto-emoji/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/task-drawing/transitions-hiding-off.ts": ["e2e/task-drawing/transitions-hiding-off.json"],
