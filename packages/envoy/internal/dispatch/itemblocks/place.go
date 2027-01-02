@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	stdhash "hash"
 	"io"
 	"strings"
 )
@@ -115,29 +116,32 @@ func lineOfWords(body string, from int) int {
 func placeFrom(body string, from int, hashes []string) ([]Span, bool) {
 	spans := make([]Span, 0, len(hashes))
 	for _, hash := range hashes {
-		start := lineOfWords(body, from)
-		to, ok := blockEnd(body, start, hash)
-		if behindFeed := from + strings.LastIndexByte(body[from:start], '\n') + 1; !ok && behindFeed < start {
-			start = behindFeed
-			to, ok = blockEnd(body, start, hash)
+		starts := []int{lineOfWords(body, from)}
+		if behindFeed := from + strings.LastIndexByte(body[from:starts[0]], '\n') + 1; behindFeed < starts[0] {
+			starts = append(starts, behindFeed)
 		}
+		span, ok := blockOn(body, starts, hash)
 		if !ok {
 			return nil, false
 		}
-		spans = append(spans, Span{From: start, To: to})
-		from = to
+		spans = append(spans, span)
+		from = span.To
 	}
 	return spans, strings.TrimSpace(body[from:]) == ""
 }
 
-func blockEnd(body string, from int, hash string) (int, bool) {
+func blockOn(body string, starts []int, hash string) (Span, bool) {
 	want, err := hex.DecodeString(hash)
 	if err != nil {
-		return 0, false
+		return Span{}, false
 	}
-	read := sha256.New()
+	reads := make([]stdhash.Hash, len(starts))
+	for index, start := range starts {
+		reads[index] = sha256.New()
+		_, _ = io.WriteString(reads[index], body[start:starts[0]])
+	}
 	var sum [sha256.Size]byte
-	for from < len(body) {
+	for from := starts[0]; from < len(body); {
 		end := len(body)
 		if ending := strings.IndexAny(body[from:], "\r\n"); ending >= 0 {
 			end = from + ending
@@ -147,19 +151,21 @@ func blockEnd(body string, from int, hash string) (int, bool) {
 			if to == from {
 				continue
 			}
-			_, _ = io.WriteString(read, body[from:to])
-			if bytes.Equal(read.Sum(sum[:0]), want) {
-				return to, true
+			for index, read := range reads {
+				_, _ = io.WriteString(read, body[from:to])
+				if bytes.Equal(read.Sum(sum[:0]), want) {
+					return Span{From: starts[index], To: to}, true
+				}
 			}
 			from = to
 		}
 		if strings.HasPrefix(body[end:], "\r\n") {
 			end++
 		}
-		if end < len(body) {
-			_, _ = io.WriteString(read, body[end:end+1])
+		for _, read := range reads {
+			_, _ = io.WriteString(read, body[end:min(end+1, len(body))])
 		}
 		from = end + 1
 	}
-	return 0, false
+	return Span{}, false
 }

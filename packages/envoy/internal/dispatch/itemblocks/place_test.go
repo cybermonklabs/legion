@@ -40,6 +40,7 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"nothing but definitions under a mark", "\ufeff\n[1]: /u\n[2]:\n/v", nil, nil},
 		{"each kind of start, in a long text", "\ufeff\n[1]: /u\nSee [a][1]:\n" + endless, []string{"See [a][1]:", endless}, nil},
 		{"code behind blanks and a lone carriage return", "a\n\n\t\rx", []string{"a", "\t\rx"}, nil},
+		{"such code many times in a long text", strings.Repeat("# a\n\t\rx\n", 20_000), slices.Repeat([]string{"# a", "\t\rx"}, 20_000), nil},
 		{"such code under a mark", "\ufeff\n    \rx", []string{"    \rx"}, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
@@ -57,7 +58,7 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 			texts = append(texts, test.body[span.From:span.To])
 		}
 		if !ok || !slices.Equal(texts, want) {
-			t.Errorf("%s: Place(%.99q) = %q, %v, want %q", test.name, test.body, texts, ok, want)
+			t.Errorf("%s: Place(%.99q) = %.999q, %v, want %.999q", test.name, test.body, texts, ok, want)
 		}
 	}
 }
