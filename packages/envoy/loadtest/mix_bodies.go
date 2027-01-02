@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -158,6 +159,8 @@ type mixUpload struct {
 	Text    string
 	Summary string
 	Deletes int64
+
+	Replaces string
 }
 
 func (up mixUpload) content() []byte {
@@ -192,6 +195,13 @@ func requestPayload(body any) (string, []byte, error) {
 		}
 		if body.Deletes > 0 {
 			_ = mw.WriteField("delete_count", strconv.FormatInt(body.Deletes, 10))
+		}
+		if body.Replaces != "" {
+			replaced, err := json.Marshal(model.EditPrecondition{Document: body.Replaces})
+			if err != nil {
+				return "", nil, err
+			}
+			_ = mw.WriteField("precondition", string(replaced))
 		}
 		part, err := mw.CreatePart(textproto.MIMEHeader{"Content-Disposition": {multipart.FileContentDisposition("file", body.Name)},
 			"Content-Type": {cmp.Or(body.Type, mixBytesType)}})

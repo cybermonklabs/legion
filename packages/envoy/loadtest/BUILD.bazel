@@ -568,6 +568,7 @@ go_library(
         "mix_closes_run.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
+        "mix_document_tokens.go",
         "mix_draws.go",
         "mix_edit_steps.go",
         "mix_edits.go",

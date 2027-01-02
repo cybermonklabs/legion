@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -120,6 +123,68 @@ func TestTheReplaySendsEachKindOfTheDaysUploads(t *testing.T) {
 	}
 	if days[mixKindFile] != 1 || days[mixKindNewDocument] != 2 || days[mixKindNewVersion] != 3 {
 		t.Errorf("the record holds the day's uploads %v, want 1 file, 2 new documents and the 3 later versions, as the mix holds no edit", days)
+	}
+}
+
+func TestANewVersionNamesTheVersionThatItReplaces(t *testing.T) {
+	t.Parallel()
+	c := dayOfUploads(t)
+	type upload struct {
+		replaces string
+		status   int
+	}
+	var uploads []upload
+	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		form := r.Clone(r.Context())
+		form.Body = io.NopCloser(bytes.NewReader(body))
+		var named model.EditPrecondition
+		if err := json.Unmarshal([]byte(form.FormValue("precondition")), &named); err != nil {
+			t.Errorf("the upload names no version that it replaces: %v", err)
+		}
+		answer := httptest.NewRecorder()
+		c.handler.ServeHTTP(answer, r)
+		uploads = append(uploads, upload{named.Document, answer.Code})
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	}))
+	t.Cleanup(c.server.Close)
+	mr, d := c.weighed(t, accesslog.KindSharedToken, mixIssueUploadRoute)
+	r := rand.New(rand.NewPCG(4, 6))
+	next := func() (mixRequest, *mixNewVersion) {
+		for range 200 {
+			if req, ok := d.draw(r); ok {
+				if version, ok := req.body.(*mixNewVersion); ok {
+					return req, version
+				}
+			}
+		}
+		t.Fatal("200 draws named no new version of a document")
+		return mixRequest{}, nil
+	}
+
+	req, version := next()
+	if status := c.send(t, mr, req); status != http.StatusCreated || len(uploads) != 1 || version.repeated {
+		t.Fatalf("the new version was answered %d after the uploads %+v, want one that the server takes", status, uploads)
+	}
+
+	req, version = next()
+	slot := version.walks.hold(context.Background(), version.id)
+	slot.token = uploads[0].replaces
+	slot.mu.Unlock()
+	if status := c.send(t, mr, req); status != http.StatusCreated {
+		t.Fatalf("the new version that first names an older one was answered %d, want 201 for its repetition", status)
+	}
+	if len(uploads) != 3 || uploads[1].replaces != uploads[0].replaces || uploads[1].status/100 != 4 || uploads[2].replaces == uploads[1].replaces {
+		t.Errorf("the uploads are %+v, want the older version refused and then the one that stands", uploads)
+	}
+	if got := mr.record(nil, nil, nil, mixSocketCounts{}).Uploads; got.Sent != 2 || got.Repeated != 1 {
+		t.Errorf("the run counts %d uploads and %d repeated ones, want 2 and 1", got.Sent, got.Repeated)
 	}
 }
 

@@ -96,6 +96,7 @@ type mixRun struct {
 	issueWrites            mixIssueWriteCounts
 	uploads                atomic.Int64
 	uploadBytes            atomic.Int64
+	uploadsRepeated        atomic.Int64
 	docs                   mixSocketCounts
 	docOpen                atomic.Int64
 	docReconn              atomic.Int64
@@ -447,6 +448,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if size, ok := uploadedSize(req.body); ok && in {
 		mr.uploads.Add(1)
 		mr.uploadBytes.Add(int64(size))
+		if version, ok := req.body.(*mixNewVersion); ok && version.repeated {
+			mr.uploadsRepeated.Add(1)
+		}
 	}
 	if req.conditional && res.err == nil {
 		mr.tags.observe(req.reader, req.path, req.browser, res.status, res.etag)
@@ -1163,7 +1167,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
+		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load(), mr.uploadsRepeated.Load()),
 		Edits:       s.edits.counts(),
 		WriteKinds:  s.pools.weights.record(),
 		Differences: s.differences(),
@@ -1384,6 +1388,7 @@ func (o liveOwed) tally(socket int, bySent []liveWrite, owed []int) {
 type mixUploadCounts struct {
 	Sent      int64     `json:"sent"`
 	SentBytes int64     `json:"sent_bytes"`
+	Repeated  int64     `json:"repeated"`
 	Of        string    `json:"of"`
 	Why       string    `json:"why,omitempty"`
 	DayFrom   time.Time `json:"day_from"`
@@ -1400,9 +1405,9 @@ const (
 
 var mixUploadsWords = map[string]string{mixUploadsOfDay: "the mix's day", mixUploadsOfLastFullDay: "the copy's last full day", mixUploadsOfSeed: "the seed"}
 
-func (s *mixSetup) uploadCounts(sent, sentBytes int64) mixUploadCounts {
+func (s *mixSetup) uploadCounts(sent, sentBytes, repeated int64) mixUploadCounts {
 	of, from, to := s.uploadWindow()
-	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Of: of, Why: s.uploadsWhy(of), DayFrom: from, DayTo: to,
+	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Repeated: repeated, Of: of, Why: s.uploadsWhy(of), DayFrom: from, DayTo: to,
 		DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)}
 }
 
