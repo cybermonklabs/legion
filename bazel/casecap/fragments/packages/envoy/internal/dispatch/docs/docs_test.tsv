@@ -1252,7 +1252,6 @@
 ["TestTheBlockIndexTickBootstrapsANullCursorTimestamp"]	300
 ["TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits"]	300
 ["TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor"]	300
-["TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner"]	300
 ["TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent"]	300
 ["TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor"]	300
 ["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]	300
