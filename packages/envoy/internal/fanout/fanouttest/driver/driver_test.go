@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	_ "unsafe"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -74,6 +75,37 @@ func TestTheRecordIsWholeOnceEndHasAnswered(t *testing.T) {
 	}
 	if err := d.End(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheRecordStandsForWholeWhereEachTableIs(t *testing.T) {
+	unread := errors.New("no reading of the machine")
+	for _, c := range []struct {
+		name    string
+		spoil   func(*Driver) error
+		ends    error
+		isWhole bool
+	}{
+		{"a table that was cut short", func(d *Driver) error { return d.record.messages.file.Close() }, os.ErrClosed, false},
+		{"a machine that could not be read", func(d *Driver) error {
+			d.machine = func() (fanouttest.MachineUse, error) { return fanouttest.MachineUse{}, unread }
+			return nil
+		}, unread, true},
+	} {
+		out := t.TempDir()
+		d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.spoil(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.End(); !errors.Is(err, c.ends) {
+			t.Errorf("with %s the driver ends with %v, want %v", c.name, err, c.ends)
+		}
+		if _, err := os.Stat(filepath.Join(out, MachineFile)); (err == nil) != c.isWhole {
+			t.Errorf("with %s: %v for the file that stands for whole tables, want it there: %v", c.name, err, c.isWhole)
+		}
 	}
 }
 
@@ -288,6 +320,11 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	ask, err := native.EncodeSessionListRequest(native.SessionListRequest{RequestID: strings.Repeat("a", 32), End: strings.Repeat("b", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.asksForList(ask, time.Unix(0, 7))
 	p.listed(native.SessionListResult{List: &native.SessionList{}})
 	if isGone(); !isOwed() {
 		t.Error("the read service has not answered the end, and the session owes none")
@@ -296,11 +333,16 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	p.asksForList(ask, time.Unix(0, 8))
 	p.listed(native.SessionListResult{List: &native.SessionList{}, Status: native.SessionListStatusEnded})
 	if isGone(); isOwed() || len(p.follows) != 0 {
 		t.Errorf("the read service has ended the list, and the session owes its end: %t, and follows %q", isOwed(), p.follows)
 	}
 	isTold(2)
+	ended := slices.DeleteFunc(p.rows(WordsFile), func(row map[string]string) bool { return row["word"] != "ended" })
+	if len(ended) != 1 || ended[0]["about"] != "asked_ns=7" {
+		t.Errorf("the record says of the end %v, want that it came once and was first asked for at 7", ended)
+	}
 }
 
 func TestATopicStaysWhereAFollowOfItWaits(t *testing.T) {
@@ -391,6 +433,17 @@ func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) 
 	messages := p.rows(MessagesFile)
 	if len(messages) != 1 || messages[0]["log_seq"] != "40" || messages[0]["mailbox_seq"] != "8" || messages[0]["message_id"] != "the-message" {
 		t.Errorf("the messages are %v, want one with the numbers 40 in the log and 8 in the mailbox", messages)
+	}
+}
+
+func TestTheJudgeFindsItsColumnsInTheRecord(t *testing.T) {
+	p := returned(t)
+	p.reads("a", 0, 1)
+	if err := p.End(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fanouttest.ReadHosts([]string{p.out}); err != nil {
+		t.Errorf("the judge reads the driver's record: %v", err)
 	}
 }
 
@@ -560,7 +613,7 @@ func TestEachServerIsAskedForTLSWhereOneOfThemIs(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	servers := []string{"tls://127.0.0.1:1", plain.Addr().String()}
+	servers := []string{plain.Addr().String(), " tls://127.0.0.1:1"}
 	d, err := New(Config{Servers: servers, Sessions: 1, Out: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -632,6 +685,58 @@ func TestASendWithoutALoginIsRefused(t *testing.T) {
 	}
 	if err := p.End(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEachServerOfAListIsNamedOrTheListIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		servers, logServers, want, wantLog []string
+		refused                            string
+	}{
+		{servers: []string{"n1:4222", " n2:4222", ""}, want: []string{"nats://n1:4222", "nats://n2:4222"}, wantLog: []string{"nats://n1:4222", "nats://n2:4222"}},
+		{servers: []string{"n1:4222"}, logServers: []string{" n3:4222"}, want: []string{"nats://n1:4222"}, wantLog: []string{"nats://n3:4222"}},
+		{servers: []string{"", " "}, refused: "no server"},
+		{servers: []string{"n1:4222", "ws://n2:80"}, refused: "entry 2 of the servers"},
+		{servers: []string{"n1:4222"}, logServers: []string{"n3:4222", "ws://n4:80"}, refused: "entry 2 of the log's servers"},
+	} {
+		d, err := New(Config{Servers: c.servers, LogServers: c.logServers, Sessions: 1, Out: t.TempDir()})
+		if c.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("%q and %q give %v, want a refusal with %q", c.servers, c.logServers, err, c.refused)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(d.cfg.Servers, c.want) || !slices.Equal(d.cfg.LogServers, c.wantLog) {
+			t.Errorf("%q and %q become %q and %q, want %q and %q", c.servers, c.logServers, d.cfg.Servers, d.cfg.LogServers, c.want, c.wantLog)
+		}
+		if err := d.End(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+//go:linkname builtFrom github.com/sjawhar/envoy/internal/buildversion.commit
+var builtFrom string
+
+func TestTheRecordSaysWhichCommitTheDriverCarries(t *testing.T) {
+	defer func() { builtFrom = "" }()
+	commit := strings.Repeat("a", 40)
+	for of, want := range map[string]string{"": "this driver carries no commit\n", commit: "this driver is built from legion@" + commit + "\n"} {
+		builtFrom = of
+		out := t.TempDir()
+		d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 1, Out: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(out, BuildFile)); err != nil || string(got) != want {
+			t.Errorf("with the commit %q the record says %q (%v), want %q", of, got, err, want)
+		}
+		if err := d.End(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

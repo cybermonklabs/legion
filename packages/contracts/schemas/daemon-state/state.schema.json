@@ -1571,6 +1571,9 @@
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
         },
+        "noPlanSelected": {
+          "type": "boolean"
+        },
         "phase": {
           "type": "string"
         },
@@ -1579,6 +1582,9 @@
         },
         "phaseEntryRole": {
           "type": "string"
+        },
+        "plan": {
+          "$ref": "#/definitions/ApiPlanView"
         },
         "podHold": {
           "$ref": "#/definitions/ApiPodHoldView"
@@ -2252,6 +2258,25 @@
         },
         "rounds": {
           "const": 0
+        }
+      },
+      "type": "object"
+    },
+    "ApiPlanView": {
+      "required": [
+        "version",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
         }
       },
       "type": "object"
@@ -3424,6 +3449,10 @@
         "kind": {
           "type": "string"
         },
+        "lastMovedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
         },
@@ -3465,6 +3494,12 @@
         },
         "waitsFor": {
           "$ref": "#/definitions/ApiAgentStepView"
+        },
+        "workerInTurn": {
+          "type": "boolean"
+        },
+        "workerState": {
+          "type": "string"
         }
       },
       "type": "object"
