@@ -152,9 +152,6 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected 
 			}
 			return err == nil && status == http.StatusOK && json.Unmarshal(body, &comparison) == nil && comparison.MergeBase.SHA == revision
 		}
-		if !reaches(archive.Commit) {
-			return nil, core.Errorf(apicode.PlanInput, "the remote tag %s does not reach task %s's retained revision %s", archive.Tag, archive.Task, archive.Commit)
-		}
 		verifiedArchive := verifiedTaskArchive{TaskArchive: archive, repositoryID: repositoryID}
 		if task := selected.TaskByKey(archive.Task); task != nil {
 			pulls, err := readTaskArchivePulls(ctx, s.Deps.Store.Pool, issue, *task)
