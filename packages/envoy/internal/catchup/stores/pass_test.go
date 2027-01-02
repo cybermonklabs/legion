@@ -91,7 +91,7 @@ func TestAPassTakesAStoreThatStaysBehindItsHighestNumber(t *testing.T) {
 		s := recordStore(t, recordsState("records-a", 100))
 		_, err := s.recordsInfo(t.Context())
 		require.NoError(t, err)
-		for _, waited := range []time.Duration{0, formerLeads} {
+		for _, waited := range []time.Duration{0, formerLeads / 2, formerLeads / 2} {
 			time.Sleep(waited)
 			s.api.Requests.(*recordAnswers).answers = []string{lost}
 			_, err = s.Begin(t.Context())

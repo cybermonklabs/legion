@@ -137,6 +137,28 @@ func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken, jsonNumber(away), jsonNumber(rig.mail(name, "after the return")))
 }
 
+func TestAReturnThatNamesItsMoveAgainLeavesTheNoteOfTheMove(t *testing.T) {
+	rig := newRig(t)
+	from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "settled on the old path")}
+	name := rig.name(0)
+	run := rig.begins("first")
+	moved := rig.moved(name, 2, from, topic)
+	before := rig.mail(name, "before the absence")
+	rig.untilEntries(name, jsonNumber(before))
+	rig.passed(before)
+	run.ageLists(rig, []string{name}, time.Now().Add(-absence))
+	away := rig.mail(name, "while it is away")
+	rig.writes[name] = 0
+	rig.entry(fanouttest.FixtureListEntry{Session: name, Kind: route.EntryList, Topics: []string{topic}, Change: 2},
+		nats.Header{fromHeader: {from.LogID + "/" + jsonNumber(from.Seq)}, fanouttest.FixtureListWriteHeader: {writeID(99)}})
+	after := rig.mail(name, "after the return")
+	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken, jsonNumber(away), jsonNumber(after))
+	rig.passed(after)
+	if row, _ := rig.row(name); row.FromChange != 2 || row.FromListLogSeq != moved {
+		t.Errorf("after the return the row notes the move in the stay %d at the list %d, want 2 and %d", row.FromChange, row.FromListLogSeq, moved)
+	}
+}
+
 func TestAReturnTellsOfItsSubagentsMailFromTheAbsenceAndANewMoveDoesNot(t *testing.T) {
 	rig := newRig(t)
 	from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "settled on the old path")}

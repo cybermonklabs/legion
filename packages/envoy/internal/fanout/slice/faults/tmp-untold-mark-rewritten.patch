@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -435,7 +435,7 @@
+ 
+ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(error)) {
+ 	s := c.sessions[name]
+-	if s == nil || s.behind == nil || !s.behind.stored || !s.behind.told || s.behind.ending {
++	if s == nil || s.behind == nil || !s.behind.stored || s.behind.ending {
+ 		done(ErrNotBehind)
+ 		return
+ 	}

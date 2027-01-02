@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/look/read.go b/packages/envoy/internal/fanout/look/read.go
 --- a/packages/envoy/internal/fanout/look/read.go
 +++ b/packages/envoy/internal/fanout/look/read.go
-@@ -76,7 +76,7 @@
+@@ -60,7 +60,7 @@
  		switch {
  		case err != nil:
- 			return none, err
+ 			return route.Message{}, err
 -		case !held:
 +		case !held || !again:
- 			return none, nats.ErrMsgNotFound
+ 			return route.Message{}, nats.ErrMsgNotFound
  		case again:
- 			return none, fmt.Errorf("look: the leader holds %s and cannot read it: %w", what, bus.ErrUnreadableSubject)
+ 			return route.Message{}, fmt.Errorf("look: the leader holds %s and cannot read it: %w", what, bus.ErrUnreadableSubject)

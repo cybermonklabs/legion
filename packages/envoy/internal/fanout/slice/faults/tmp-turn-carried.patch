@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -206,7 +206,11 @@
+ 			s.lists[i].from = from
+ 		}
+ 	}
+-	s.behind, st.marked = &behind{mark: mark, search: st.search}, true
++	marked := &behind{mark: mark, search: st.search}
++	if s.behind != nil {
++		marked.turn = s.behind.turn
++	}
++	s.behind, st.marked = marked, true
+ 	c.d.Writer.TakeBack(s.name)
+ 	c.marks = append(c.marks, markWrite{s: s})
+ }

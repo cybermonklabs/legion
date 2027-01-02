@@ -112,7 +112,7 @@ func (w *ownSearch) count(ctx context.Context) (counts native.FanoutNewSession, 
 	if err != nil {
 		return counts, err
 	}
-	w.names = nil
+	var names []ownName
 	for i, filters := range directNames(w.session) {
 		name := &counts.Counts[i]
 		for _, filter := range filters {
@@ -122,7 +122,7 @@ func (w *ownSearch) count(ctx context.Context) (counts native.FanoutNewSession, 
 			}
 			for subject, count := range subjects {
 				name.Count += count
-				w.names = append(w.names, ownName{of: i, subject: subject, count: count, last: log.Last, next: 1})
+				names = append(names, ownName{of: i, subject: subject, count: count, last: log.Last, next: 1})
 			}
 			if name.LastSeq == 0 {
 				name.LastSeq = log.Last
@@ -133,6 +133,7 @@ func (w *ownSearch) count(ctx context.Context) (counts native.FanoutNewSession, 
 			}
 		}
 	}
+	w.names = names
 	return counts, nil
 }
 
