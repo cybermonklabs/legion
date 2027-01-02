@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `dispatch api` sends the header `Prefer: handling=strict` with each write. It asks Dispatch to refuse a
+  body that has a member the route does not declare, such as a misspelled name, and to store nothing.
+  Where the answer does not say that Dispatch checked the body, the command says so in one line on
+  standard error. The note on a shortened message or comment, the last line of a full page of
+  `dispatch read --history`, the line of `dispatch doc-read` for a file that it cannot show and the
+  help of `dispatch proxy` now name addresses under `/api/v2`.
+time: 2027-01-02T05:30:00Z
+custom:
+    Issue: INFRA-10465

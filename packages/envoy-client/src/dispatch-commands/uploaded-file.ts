@@ -48,7 +48,7 @@ export async function readUploadedFile(
   const latest = newestVersion(versions)?.number ?? 0;
   const number = requested ?? latest;
   const of = number === latest ? "" : ` of ${latest}`;
-  const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
+  const bytesRoute = `GET /api/v2/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
   const stated = versions.find((version) => version.number === number);
   const hashLine =
     (requested === undefined
