@@ -87,8 +87,15 @@ const rows = [
     resolved_priority: 1,
     title: "Say in a hundred characters what this change does ".repeat(2).trim().padEnd(100, "."),
   }),
-  done("WAREHOUSES-7", { labels: ["legion", ...LONG_LABELS, "type:proof"] }),
-  done("WAREHOUSES-8", { labels: LONG_LABELS }),
+  done("WAREHOUSES-7", {
+    labels: ["legion", ...LONG_LABELS, "type:proof"],
+    parent: "WAREHOUSES-10508",
+  }),
+  done("WAREHOUSES-8", {
+    labels: LONG_LABELS,
+    progress: { children: null, tasks: { done: 3, total: 14 } },
+  }),
+  done("WAREHOUSES-9", {}),
 ];
 
 const cut = (text: string) => ({ cut: true, inside: true, text });
@@ -97,6 +104,7 @@ const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> 
   "WAREHOUSES-10498": [...LONG_LABELS.map(cut), whole("+2")],
   "WAREHOUSES-7": [whole("legion"), cut(LONG_LABELS[0] ?? ""), whole("+2")],
   "WAREHOUSES-8": LONG_LABELS.map(cut),
+  "WAREHOUSES-9": [],
 };
 
 const test = fixtured(
@@ -243,6 +251,31 @@ for (const view of ["Done", "Open"] as const) {
     }
   });
 }
+
+// SLOW(>=2s): 4.0 s in WebKit in a gVisor pod - one load of the page at each of two widths
+test("in Done each title starts on the first line of its row @webkit", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/projects/WAREHOUSES/issues?view=done");
+    await expect(page.locator("tr[data-issue-row]")).toHaveCount(rows.length);
+    const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll((links) =>
+      links.map((link) => {
+        const words = document.createRange();
+        words.selectNodeContents(link);
+        const [first] = words.getClientRects();
+        const box = link.closest("[title]")?.getBoundingClientRect();
+        const line = Number.parseFloat(getComputedStyle(link).lineHeight);
+        return {
+          onFirstLine: first !== undefined && box !== undefined && first.bottom <= box.top + line,
+          title: link.textContent,
+        };
+      })
+    );
+    expect(titles, `at ${width} px`).toEqual(
+      rows.map(({ title }) => ({ onFirstLine: true, title }))
+    );
+  }
+});
 
 // SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
 test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar", async ({

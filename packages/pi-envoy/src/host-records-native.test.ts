@@ -47,8 +47,8 @@ import {
   holdRequest,
   issueComment,
   names,
-  reached,
   type RecordedTestHost,
+  reached,
   settlement,
   typedRows,
   WORDS,
@@ -273,6 +273,35 @@ describe("the servers of each path", () => {
     })
   );
 
+  test.each(["the next start", "a /resume"])(
+    "messages that the agent had no time to read wake it once at %s",
+    async (back) =>
+      await inRow(async () => {
+        const { host, envoy } = await start("left-unread");
+        const raw = personMail({ body: WORDS });
+        host.dispatch.stores(raw);
+        expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        expect(await envoy.library.give("m-2", sessionMail("card-left"))).toBe("handled");
+        const wakes = (on: typeof host) => on.shown("arrived with no turn to read");
+        const left = host.journal();
+        let open = host;
+        if (back === "the next start") open = (await startAgain("left-unread-again", host)).host;
+        else await host.switchTo(new ConfirmedJournal([], "ses_between"), "new");
+        const before = open === host ? wakes(host).length : 0;
+        if (open === host) await host.switchTo(left.reopened("all"), "resume");
+        await until(
+          "the wake",
+          rowProbe(() => wakes(open).length > before)
+        );
+        expect(wakes(open).slice(before)).toMatchObject([
+          {
+            content:
+              "2 Envoy messages above arrived with no turn to read them: read them and act on them.",
+          },
+        ]);
+      })()
+  );
+
   test(
     "each path dials only the servers of its own setting",
     inRow(async () => {
@@ -390,6 +419,30 @@ describe("mail on the native path", () => {
         rowProbe(() => words.length === mail.length)
       );
       expect(new Set(words)).toEqual(new Set(["handled"]));
+    })
+  );
+
+  test(
+    "a saved message that another session handled shows on the relay after a restart, and starts no turn",
+    inRow(async () => {
+      const first = await start("elsewhere-relay");
+      await first.host.startTurn();
+      const mail = Array.from({ length: 5 }, (_, index) => `elsewhere ${index + 10}`);
+      const item = { mail: { handled_elsewhere: "yes" } } as const;
+      const given = mail.map((name) => first.envoy.library.give(name, sessionMail(name), item));
+      expect(await given[4]).toBe("handled");
+
+      const { host } = await startAgain(
+        "elsewhere-relay-again",
+        first.host,
+        new StandInEnvoy("legacy")
+      );
+      await until(
+        "the saved message to show",
+        rowProbe(() => host.shown("words elsewhere 14").length > 0)
+      );
+      expect(host.shown("words elsewhere")).toHaveLength(1);
+      expect(host.shown("words elsewhere 14")[0]?.options).toMatchObject({ triggerTurn: false });
     })
   );
 
@@ -676,7 +729,6 @@ describe("mail on the native path", () => {
       {
         delivery,
         identity: frameIdentity(RECORDED_SESSION, rendered),
-        isDaemonInstruction: false,
         lines: [],
         rendered,
         startsTurn: true,
@@ -1824,18 +1876,20 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
-  test.each([
-    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
-    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
-    {
-      who: "a person with a skill",
-      mail: () => personMail({ body: "/skill:summary" }),
-      words: "/skill:summary",
-    },
-  ].flatMap((kind) => [
-    { ...kind, comes: "in the same turn", isBusy: true },
-    { ...kind, comes: "after that turn", isBusy: false },
-  ]))(
+  test.each(
+    [
+      { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+      { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+      {
+        who: "a person with a skill",
+        mail: () => personMail({ body: "/skill:summary" }),
+        words: "/skill:summary",
+      },
+    ].flatMap((kind) => [
+      { ...kind, comes: "in the same turn", isBusy: true },
+      { ...kind, comes: "after that turn", isBusy: false },
+    ])
+  )(
     "a message of $who that waits in a busy turn as the path moves to the relay, and comes again there $comes, shows once",
     async ({ who, mail, words, isBusy }) =>
       await inRow(async () => {
@@ -1952,10 +2006,7 @@ const FIRST_LIST = {
   at: { logId: "log-a", listSeq: 1n, write: "write-a" },
 };
 
-function subagentOf(
-  session: string,
-  answer: SubagentTopicTarget["deliver"] = () => undefined
-) {
+function subagentOf(session: string, answer: SubagentTopicTarget["deliver"] = () => undefined) {
   const relay = resolveSubagentTopicRelay(`/sessions/${session}/Scout.jsonl`, "ses_child");
   if (relay === undefined) throw new Error("the session has no relay for its subagents");
   const mail: string[] = [];
