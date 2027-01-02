@@ -90,6 +90,7 @@ type outbox struct {
 	notices               notify.Roles
 	laneStream            *notify.Lanes
 	lanesTold             sync.Map
+	life                  context.Context
 	reportSender          func(context.Context, notify.Message) error
 	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)
 	queueWorkerEvent      workerEventQueue

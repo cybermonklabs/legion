@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/publish"
 
@@ -14,10 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const (
-	laneNotStoredAlert = "lane-not-stored"
-	laneAlertTimeout   = 5 * time.Second
-)
+const laneNotStoredAlert = "lane-not-stored"
 
 func (r *outbox) publishLane(ctx context.Context, row record.OutboxRow, id string, message notify.LaneMessage) error {
 	message.DedupeKey, message.Nonce = record.OutboxPublishKey(row.ID, row.CreatedAt), row.PublishNonce
@@ -30,12 +26,12 @@ func (r *outbox) publishLane(ctx context.Context, row record.OutboxRow, id strin
 		}
 		switch refused.Reason {
 		case publish.ReasonOutsideGrant:
-			r.alertLane(ctx, message.Topic, refused, "The daemon sends the lane by the listener's publish route until its NATS login may publish to it.")
+			r.alertLane(message.Topic, refused, "The daemon sends the lane by the listener's publish route until its NATS login may publish to it.")
 		case publish.ReasonTooLarge:
-			r.alertLane(ctx, message.Topic, refused, "The daemon drops the message, and the lane goes on with the next one.")
+			r.alertLane(message.Topic, refused, "The daemon drops the message, and the lane goes on with the next one.")
 			return fmt.Errorf("publish to %s: %w", message.Topic, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: refused.Error()})
 		default:
-			r.alertLane(ctx, message.Topic, refused, "The message stays queued, and the daemon sends it again until the stream takes it.")
+			r.alertLane(message.Topic, refused, "The message stays queued, and the daemon sends it again until the stream takes it.")
 			return err
 		}
 	}
@@ -46,17 +42,18 @@ func (r *outbox) publishLane(ctx context.Context, row record.OutboxRow, id strin
 	return err
 }
 
-func (r *outbox) alertLane(ctx context.Context, topic string, refused *publish.Refused, next string) {
+func (r *outbox) alertLane(topic string, refused *publish.Refused, next string) {
 	key := laneNotStoredAlert + "/" + topic + "/" + string(refused.Reason)
 	if _, told := r.lanesTold.LoadOrStore(key, struct{}{}); told {
 		return
 	}
 	alert := alertline.Alert{Project: r.dispatchProject, Kind: laneNotStoredAlert, Issue: r.dispatchProject, Key: key,
 		Text: fmt.Sprintf("Envoy's stream did not store the daemon's message to %s (%s): %v. %s", topic, refused.Reason, refused.Err, next)}
-	ctx, cancel := context.WithTimeout(ctx, laneAlertTimeout)
-	defer cancel()
-	if err := r.alerts.Deliver(ctx, alert); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-		r.lanesTold.Delete(key)
-		r.logger().Error("the alert of a lane that the stream did not store is raised again with the lane's next message", "key", key, "error", err)
-	}
+	go retryUntilApplied(r.life, r.logger(), alertRetryFirst, alertRetryMost, "raise the alert of a lane that the stream did not store",
+		func(ctx context.Context) error {
+			if err := r.alerts.Deliver(ctx, alert); !errors.Is(err, alertline.ErrNoTopic) {
+				return err
+			}
+			return nil
+		})
 }

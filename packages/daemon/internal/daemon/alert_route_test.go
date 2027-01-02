@@ -68,7 +68,7 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.messages...)
 }
 
-func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
+func alertRouteTo(t *testing.T, logged io.Writer, topic http.Handler) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
 	t.Cleanup(server.Close)

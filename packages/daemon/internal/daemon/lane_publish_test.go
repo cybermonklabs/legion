@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +53,7 @@ func newLaneRig(t *testing.T, captured ...string) *laneRig {
 		stream: testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: captured, MaxMsgSize: 8 << 10})}
 	r.conn = testnats.Connect(t, "nats://"+r.server.Addr, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	r.runner.now = func() time.Time { return r.clock }
+	r.runner.life = t.Context()
 	r.runner.laneStream = notify.NewLanes(func() *nats.Conn { return r.conn }, r.runner.now)
 	r.runner.alerts, err = alertline.NewRoute(t.Context(), r.runner.log, "LEGION", "")
 	if err != nil {
@@ -175,6 +179,11 @@ func (r *laneRig) alertKeys(t *testing.T) []string {
 		}
 	}
 	return keys
+}
+
+func (r *laneRig) alerted(t *testing.T, want string) {
+	t.Helper()
+	testwait.Eventually(t, "the alert "+want+" alone", func() bool { return slices.Equal(r.alertKeys(t), []string{want}) })
 }
 
 // The daemon stores its state and worker messages in Envoy's stream itself, under the row's key and with the payload
@@ -303,9 +312,7 @@ func TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt(t *testin
 	r.clock = r.clock.Add(notify.GrantRefusalLasts)
 	routed(3)
 	asked(2)
-	if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + testStateLane + "/outside_grant"}; !slices.Equal(keys, want) {
-		t.Fatalf("the alerts are %v, want %v", keys, want)
-	}
+	r.alerted(t, "lane-not-stored/"+testStateLane+"/outside_grant")
 
 	r.server.Allow(testStateLane)
 	before := r.conn.Stats().Reconnects
@@ -317,6 +324,32 @@ func TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt(t *testin
 	r.pass(t)
 	if stored, sent := r.stored(t), r.publisher.publishes(); len(stored) != 1 || len(sent) != 3 {
 		t.Fatalf("with a login that may publish, the stream holds %d messages and the route sent %d, want the new message in the stream", len(stored), len(sent))
+	}
+}
+
+// An alert topic that does not answer holds up no lane: the lane's messages go out while the one publish of the alert is
+// still open.
+func TestAnAlertTopicThatHangsHoldsUpNoLane(t *testing.T) {
+	t.Parallel()
+	r := newLaneRig(t, "notifications.>")
+	var asked, ended atomic.Int32
+	r.runner.alerts = alertRouteTo(t, r.logged, http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		_, _ = io.Copy(io.Discard, request.Body)
+		asked.Add(1)
+		<-request.Context().Done()
+		ended.Add(1)
+	}))
+	r.server.Refuse(testStateLane)
+	for range 2 {
+		r.queueState(t)
+		r.pass(t)
+	}
+	if sent := r.publisher.publishes(); len(sent) != 2 || len(r.queued(t)) != 0 {
+		t.Fatalf("the route sent %+v and the outbox holds %v, want both messages sent", sent, r.queued(t))
+	}
+	testwait.Eventually(t, "the alert topic to be asked", func() bool { return asked.Load() > 0 })
+	if asked.Load() != 1 || ended.Load() != 0 {
+		t.Fatalf("the alert topic was asked %d times and %d of them ended before the lane went on, want one that is still open", asked.Load(), ended.Load())
 	}
 }
 
@@ -334,9 +367,7 @@ func TestALaneMessageThatTheStreamDoesNotCaptureStaysQueued(t *testing.T) {
 		t.Fatalf("the outbox holds %v and the route sent %+v, want the row %d still queued and nothing sent; log:\n%s",
 			queued, r.publisher.publishes(), id, r.logged.String())
 	}
-	if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + testWorkerLane + "/uncaptured"}; !slices.Equal(keys, want) {
-		t.Fatalf("the alerts are %v, want %v", keys, want)
-	}
+	r.alerted(t, "lane-not-stored/"+testWorkerLane+"/uncaptured")
 }
 
 // A message that is larger than the stream takes ends its row with one alert, and the lane goes on with its next message.
@@ -367,9 +398,7 @@ func TestALaneMessageThatIsTooLargeEndsItsRowAndTheLaneGoesOn(t *testing.T) {
 			if sent := r.publisher.publishes(); len(sent) != 0 {
 				t.Fatalf("the route sent %+v, want nothing", sent)
 			}
-			if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + lane + "/too_large"}; !slices.Equal(keys, want) {
-				t.Fatalf("the alerts are %v, want %v", keys, want)
-			}
+			r.alerted(t, "lane-not-stored/"+lane+"/too_large")
 			if dropped := strings.Count(r.logged.String(), "refused by Envoy and dropped"); dropped != 1 {
 				t.Fatalf("the log names %d dropped messages, want one:\n%s", dropped, r.logged.String())
 			}
