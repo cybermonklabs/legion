@@ -12,7 +12,6 @@
 ["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
 ["TestDependencyHealthStatus"]	270
-["TestFullMux_StartingState"]	270
 ["TestHealthzAnswersAHookStallPastTheRepairGrace"]	270
 ["TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget"]	270
 ["TestHealthzReadyzAnswers503UntilTheV1GateOpens"]	270
@@ -25,8 +24,6 @@
 ["TestRunSelfHealthMonitor_RetriesPastTransientFailures"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError"]	270
 ["TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks"]	270
-["TestStartingGateLogsEachRefusedRequest"]	270
-["TestStartingGate_Closed_Returns503"]	270
 ["TestTheHealthzIssuerFieldsNeverDecideTheAnswer"]	270
 ["TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount"]	270
 ["TestTheListenerRefusesAGhostWisprWebhookAtItsStart"]	270
@@ -37,7 +34,6 @@
 ["TestTheListenerStatesItsWebhookBodyBudgetAtItsStart"]	270
 ["TestTheRouteLabelIsAPatternNeverAPath"]	270
 ["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270
-["TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal"]	270
 ["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270
 ["TestThermoOpsListenerConfigDefaultsToLoopback"]	270
 ["TestTopicPrefix"]	270

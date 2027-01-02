@@ -1,4 +1,6 @@
-package main
+// Package cirun keeps what the listener records of CI: the lane that holds each workflow event, the
+// identity of the stream that holds the copies, and the repairs that Dispatch read from GitHub.
+package cirun
 
 import (
 	"context"
@@ -11,16 +13,22 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
-const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
+// LaneMetric counts the deliveries of the lane's events by their result.
+const LaneMetric = "envoy_webhook_ci_lane_total"
 
-const ciEventsStreamFailedLine = "CI events stream read or create failed; retrying"
+const (
+	ciEventsStreamFailedLine  = "CI events stream read or create failed; retrying"
+	ciEventsStreamRefusedLine = "CI events stream refused by the NATS grant; retrying"
+)
 
-func ciLaneRow() (topology.Store, bool) {
+// LaneRow returns the lane's row of the topology table. It is false where the table declares none.
+func LaneRow() (topology.Store, bool) {
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			return store, true
@@ -29,15 +37,18 @@ func ciLaneRow() (topology.Store, bool) {
 	return topology.Store{}, false
 }
 
-func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, row topology.Store, logger *logging.Logger) error {
+// OpenEventsStream makes the lane's stream as row declares it where the hub has none, and leaves one
+// that differs as it is. Where an operator makes the streams it makes none, and returns a
+// *bus.StoreNotMadeError for a missing one. Anything else it waits out.
+func OpenEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, row topology.Store, logger *logging.Logger) error {
 	if operatorMade {
 		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}
 	}
 	var notMade *bus.StoreNotMadeError
 	step := ciEventsStreamStep(logger, row.Config().Replicas)
-	step.hooks = []startHook{func(err error) bool { return errors.As(err, &notMade) }}
+	step.Hooks = []startup.Hook{func(err error) bool { return errors.As(err, &notMade) }}
 	var unanswered []reconcile.Change
-	runStartStep(step, func() (struct{}, error) {
+	startup.Run(step, func() (struct{}, error) {
 		return struct{}{}, ensureCIEventsStream(ctx, conn, row, logger, &unanswered)
 	})
 	if notMade != nil {
@@ -46,23 +57,23 @@ func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorM
 	return nil
 }
 
-func ciEventsStreamStep(logger *logging.Logger, declared int) startStep {
+func ciEventsStreamStep(logger *logging.Logger, declared int) startup.Step {
 	stream := slog.String("stream", topology.CIEventsStream)
-	failed := startLine{msg: ciEventsStreamFailedLine, attrs: []slog.Attr{stream}}
-	return startStep{
-		logger:       logger,
-		what:         []slog.Attr{stream},
-		clusterState: ciLaneClusterState,
-		copies:       slog.Int("declared_replicas", declared),
-		grantRefusal: func(err error) (error, []slog.Attr) {
+	failed := startup.Line{Msg: ciEventsStreamFailedLine, Attrs: []slog.Attr{stream}}
+	return startup.Step{
+		Logger:       logger,
+		What:         []slog.Attr{stream},
+		ClusterState: ciLaneClusterState,
+		Copies:       slog.Int("declared_replicas", declared),
+		GrantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, bus.ErrPublishDenied) {
 				return nil, nil
 			}
-			return err, []slog.Attr{stream, slog.String("grant", webhookListenerGrant)}
+			return err, []slog.Attr{stream, slog.String("grant", startup.WebhookListenerGrant)}
 		},
-		grantLine:   ciEventsStreamRefusedLine,
-		unreachable: failed,
-		other:       failed,
+		GrantLine:   ciEventsStreamRefusedLine,
+		Unreachable: failed,
+		Other:       failed,
 	}
 }
 

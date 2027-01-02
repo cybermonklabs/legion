@@ -1,26 +1,21 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/ciruntest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
 const overlapText = "subjects overlap with an existing stream"
@@ -41,9 +36,9 @@ func TestAListenerWhoseStartMeetsAnotherStreamOnItsSubjectsWaitsThenServes(t *te
 		t.Run(row.opens, func(t *testing.T) {
 			t.Parallel()
 			var uri string
-			if row.opens == ciLaneStreamName {
-				hub := startCILaneHub(t)
-				uri = hub.url
+			if row.opens == ciruntest.StreamName {
+				hub := ciruntest.StartHub(t)
+				uri = hub.URL
 			} else {
 				uri = testnats.URL(t)
 			}
@@ -88,85 +83,4 @@ func holdSubjects(t *testing.T, uri, subject string) natsgo.JetStreamContext {
 		t.Fatalf("give %s to the other program's stream: %v", subject, err)
 	}
 	return js
-}
-
-func TestAStartStepWhoseSubjectsAnotherStreamHoldsWaitsAndNamesWhatItOpens(t *testing.T) {
-	t.Parallel()
-	const connectLine = "notification stream refused because another stream holds its subjects; retrying"
-	overlap := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10065, Description: overlapText}
-	ciOverlap := &reconcile.APIError{Code: http.StatusBadRequest, ErrCode: 10065, Description: overlapText}
-	for _, row := range []struct {
-		opens      string
-		step       func(*logging.Logger) startStep
-		answer     error
-		class      startClass
-		line       string
-		key, named string
-	}{
-		{opens: "ENVOY_NOTIFICATIONS", step: func(logger *logging.Logger) startStep {
-			return connectListenerStep(config.Service{NATSReplicas: 1}, logger, newNATSStart(time.Minute))
-		}, answer: overlap, class: classSubjectsOverlap, line: connectLine, key: "stream", named: "ENVOY_NOTIFICATIONS"},
-		{opens: "ENVOY_CI_EVENTS", step: func(logger *logging.Logger) startStep { return ciEventsStreamStep(logger, 3) },
-			answer: ciOverlap, class: classOther, line: "CI events stream read or create failed; retrying", key: "stream", named: "ENVOY_CI_EVENTS"},
-		{opens: "KV_envoy_ci_state", step: func(logger *logging.Logger) startStep {
-			return startStoreStep(logger, "CI store", []string{bus.CIStateBucket}, 1, &storeTry{})
-		}, answer: overlap, class: classSubjectsOverlap, line: "CI store open failed; retrying", key: "buckets", named: "envoy_ci_state"},
-		{opens: "KV_envoy_dpop_proofs", step: func(logger *logging.Logger) startStep {
-			return spentProofStep(logger, 1, &stepConn{})
-		}, answer: overlap, class: classSubjectsOverlap, line: "spent-proof bucket open failed; retrying", key: "bucket", named: "envoy_dpop_proofs"},
-	} {
-		t.Run(row.opens, func(t *testing.T) {
-			t.Parallel()
-			logs := &cmdtest.LockedBuffer{}
-			step := row.step(logging.NewWithWriter("test", logs))
-			refusal := fmt.Errorf("%s create: %w", row.opens, row.answer)
-			if got := step.classify(refusal).class; got != row.class {
-				t.Fatalf("classify(%v) = %d, want %d", refusal, got, row.class)
-			}
-			fake := clocktest.New(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
-			fake.MoveAtEachArm(t)
-			waits := []string{"1s", "2s", "4s", "8s", "16s", "30s", "30s"}
-			tries := 0
-			opened := runStartStepOn(fake, step, func() (string, error) {
-				tries++
-				if tries <= len(waits) {
-					return "", refusal
-				}
-				return "opened", nil
-			})
-			if opened != "opened" || tries != len(waits)+1 {
-				t.Fatalf("the start returned %q after %d tries, want what try %d opened", opened, tries, len(waits)+1)
-			}
-			refusals := parttest.Lines(logs.String(), row.line, map[string]any{"level": "ERROR", row.key: row.named})
-			if len(refusals) != len(waits) {
-				t.Fatalf("the start logged %d %q lines at ERROR naming %s for %d refusals, want one each:\n%s", len(refusals), row.line, row.named, len(waits), logs.String())
-			}
-			for i, wait := range waits {
-				text := fmt.Sprint(refusals[i]["error"])
-				if refusals[i]["retry_in"] != wait || !strings.Contains(text, row.opens) || !strings.Contains(text, overlapText) {
-					t.Fatalf("refusal %d = %v, want retry_in %s and an error that names %s and the server's text", i+1, refusals[i], wait, row.opens)
-				}
-			}
-		})
-	}
-}
-
-func TestAConnectAnsweredThatAnotherStreamHoldsItsSubjectsReportsNoRefusedCredential(t *testing.T) {
-	t.Parallel()
-	start := newNATSStart(time.Minute)
-	start.refused(errors.New("nats: Authorization Violation"))
-	fake := clocktest.New(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
-	fake.MoveAtEachArm(t)
-	step := connectListenerStep(config.Service{NATSReplicas: 1}, logging.NewWithWriter("test", &cmdtest.LockedBuffer{}), start)
-	tries := 0
-	runStartStepOn(fake, step, func() (struct{}, error) {
-		tries++
-		if tries == 1 {
-			return struct{}{}, &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10065, Description: overlapText}
-		}
-		if refusal := start.refusal.Load(); refusal != nil {
-			t.Errorf("after an answer from the stream the start still reports the refused credential %q", *refusal)
-		}
-		return struct{}{}, nil
-	})
 }

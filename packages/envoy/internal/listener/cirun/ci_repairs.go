@@ -1,4 +1,4 @@
-package main
+package cirun
 
 import (
 	"context"
@@ -49,7 +49,9 @@ type ciRepairs struct {
 	retry        time.Duration
 }
 
-func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
+// StartRepairs folds Dispatch's answers onto the records that the store already holds, until ctx ends.
+// The channel closes once the last answer in hand is settled.
+func StartRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
 	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry}
 	done := make(chan struct{})
 	go func() {

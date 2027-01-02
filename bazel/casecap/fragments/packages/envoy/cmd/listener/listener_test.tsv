@@ -43,10 +43,6 @@
 ["TestRunSelfHealthMonitor_TakesNoTickOnceStopped"]	270
 ["TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
-["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270
-["TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference"]	270
-["TestTheCILaneStartReadsAgainAfterAReadThatFailed"]	270
-["TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing"]	270
 ["TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen"]	270
 ["TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux"]	270
 ["TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem"]	270

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -64,13 +65,13 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 
 	met := metrics.New()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	gate := newStartingGate("v1", logger)
+	gate := startup.NewGate("v1", logger)
 	routes := http.NewServeMux()
 	for _, pattern := range []string{"/v1/sessions", "/v1/registry/", "/v1/messages/publish"} {
 		routes.Handle(pattern, callerstest.NoContent)
 	}
-	gate.open(routes)
-	counted := callers.Auth{Logger: logger, Route: gate.route}
+	gate.Open(routes)
+	counted := callers.Auth{Logger: logger, Route: gate.Route}
 	counted.RegisterMetrics(met)
 	withAll, withBrokers := counted, counted
 	withAll.Token, withAll.Verifier, withAll.Brokers = shared, cluster.Verifier, listenerBrokerTokens(t, broker)
@@ -152,12 +153,12 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC))
 	var logged logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logged)
-	gate := newStartingGate("v1", logger)
+	gate := startup.NewGate("v1", logger)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/sessions", callerstest.NoContent)
-	gate.open(routes)
-	closed := callers.Admit(callers.Auth{Token: shared, Verifier: cluster.Verifier, Logger: logger, Route: gate.route, Clock: fake}, gate)
-	open := callers.Admit(callers.Auth{Logger: logger, Route: gate.route, Clock: fake}, gate)
+	gate.Open(routes)
+	closed := callers.Admit(callers.Auth{Token: shared, Verifier: cluster.Verifier, Logger: logger, Route: gate.Route, Clock: fake}, gate)
+	open := callers.Admit(callers.Auth{Logger: logger, Route: gate.Route, Clock: fake}, gate)
 	caller := ciphertokentest.NewCaller(t)
 	unverified := func() *http.Request {
 		return callerstest.BrokerRequest(t, caller, http.MethodGet, "/v1/sessions", "access-token-unverified", "")
@@ -236,8 +237,8 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	gate := newStartingGate("v1", logger)
-	auth := callers.Auth{Logger: logger, Route: gate.route}
+	gate := startup.NewGate("v1", logger)
+	auth := callers.Auth{Logger: logger, Route: gate.Route}
 	auth.RegisterMetrics(met)
 	handler := v1API(auth, gate, newOldPrograms(met, logger))
 	outer := http.NewServeMux()
@@ -252,7 +253,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 	routes := http.NewServeMux()
 	routes.Handle("/v1/registry/", callerstest.NoContent)
 	routes.Handle("GET /v1/github/checks/wait", callerstest.NoContent)
-	gate.open(routes)
+	gate.Open(routes)
 	call("/v1/github/checks/wait?repo=example%2Frepo&pr=42")
 	call("/v1/registry/ses_one")
 	call("/v1/registry/ses_two")
@@ -291,13 +292,13 @@ func TestTheRouteLabelStaysBoundedForUnusualRequests(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			met := metrics.New()
 			logger := logging.NewWithWriter("test-machine", io.Discard)
-			gate := newStartingGate("v1", logger)
+			gate := startup.NewGate("v1", logger)
 			if !tc.closed {
 				routes := http.NewServeMux()
 				routes.Handle("/v1/registry/", callerstest.NoContent)
-				gate.open(routes)
+				gate.Open(routes)
 			}
-			auth := callers.Auth{Token: tc.token, Logger: logger, Route: gate.route}
+			auth := callers.Auth{Token: tc.token, Logger: logger, Route: gate.Route}
 			auth.RegisterMetrics(met)
 			handler := v1API(auth, gate, newOldPrograms(met, logger))
 			outer := http.NewServeMux()
@@ -335,8 +336,8 @@ func TestASendThatFailsItsSignInLeavesItsLine(t *testing.T) {
 	t.Parallel()
 	var logged logtest.Buffer
 	met, logger := metrics.New(), logging.NewWithWriter("test-machine", &logged)
-	gate := newStartingGate("v1", logger)
-	auth := callers.Auth{Token: listenerTestToken, Logger: logger, Route: gate.route}
+	gate := startup.NewGate("v1", logger)
+	auth := callers.Auth{Token: listenerTestToken, Logger: logger, Route: gate.Route}
 	auth.RegisterMetrics(met)
 	handler := v1API(auth, gate, newOldPrograms(met, logger))
 	send := func(wantStatus int, wantOutcome string) {
@@ -353,6 +354,6 @@ func TestASendThatFailsItsSignInLeavesItsLine(t *testing.T) {
 	send(http.StatusServiceUnavailable, "starting")
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/send", callerstest.NoContent)
-	gate.open(routes)
+	gate.Open(routes)
 	send(http.StatusUnauthorized, "auth_refused")
 }

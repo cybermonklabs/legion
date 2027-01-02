@@ -295,7 +295,7 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 
 const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answer"
 
-var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}

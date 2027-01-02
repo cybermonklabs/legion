@@ -116,7 +116,7 @@ func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *test
 
 	const while = "its spent-proof bucket's open drew no answer"
 	failedOpen := func(record map[string]any) bool {
-		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == startRetry.String() &&
+		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == unansweredRetry &&
 			strings.Contains(fmt.Sprint(record["error"]), stream+" STREAM.INFO")
 	}
 	const openWindow = openGuard + 30*time.Second
@@ -182,15 +182,15 @@ func startSpentProofRefusedListener(t *testing.T, machineID, sessionID, token st
 }
 
 func (r *spentProofRefusedListener) refusals() []map[string]any {
-	return parttest.Lines(r.listener.Output.String(), spentProofBucketRefusedLine,
-		map[string]any{"level": "ERROR", "bucket": bus.DPoPProofBucket, "grant": listenerGrant, "subject": r.lookup})
+	return parttest.Lines(r.listener.Output.String(), proofsGrantRefused,
+		map[string]any{"level": "ERROR", "bucket": bus.DPoPProofBucket, "grant": listenersGrant, "subject": r.lookup})
 }
 
 // A listener configured to take broker access tokens whose NATS grant does not carry the
 // spent-proof bucket stays up and not ready,
 // /livez 204 and /healthz 503 "starting", and tries the open again (openSpentProofBucket), naming
 // the refusal at ERROR at each try with the refused subject and the server's text, after a wait of
-// 1 s and then 2 s (refusedBackoff). It catches a start that exits 1 at the refusal.
+// 1 s and then 2 s (the start rule's backoff). It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready(t *testing.T) {
 	t.Parallel()
 	rig := startSpentProofRefusedListener(t, "box-dpop-refused", "ses_dpop_refused", "access-token-the-refused-listener-never-sees")

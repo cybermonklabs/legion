@@ -1,4 +1,4 @@
-package main
+package cirun
 
 import (
 	"bytes"
@@ -104,7 +104,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 		return func(in *contracts.RepairInput) { in.Body = json.RawMessage(raw) }
 	}
 	marked := repairAnswer(t, func(in *contracts.RepairInput) {
-		in.Body = append(bytes.TrimSuffix(in.Body, []byte("}")), `,"output":{"summary":"`+logTextWords+`"}}`...)
+		in.Body = append(bytes.TrimSuffix(in.Body, []byte("}")), `,"output":{"summary":"`+parttest.LogTextWords+`"}}`...)
 	})
 	const (
 		written, unwritten = 1, 0
@@ -149,7 +149,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 			if lines := parttest.Lines(logs.String(), tc.line, nil); len(lines) != 1 {
 				t.Errorf("the log holds %d lines %q, want 1: %s", len(lines), tc.line, logs.String())
 			}
-			requireNoLogText(t, map[string]string{"own logger": logs.String()})
+			parttest.RequireNoLogText(t, map[string]string{"own logger": logs.String()})
 			if !r.settle(msg, got) {
 				t.Fatal("the answer was not sent")
 			}
@@ -270,7 +270,7 @@ func (s *closingStore) RecordHeld(context.Context, contracts.CIObservation) ([]c
 func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	store := listenertest.OpenCIStore(t, client.Conn, cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the CI store's cache: %v", err)
@@ -356,7 +356,7 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 func TestTheAnswersOfOnePullForOneCommitShareItsWrites(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
@@ -452,12 +452,12 @@ func TestTheAnswersOfOnePullForOneCommitShareItsWrites(t *testing.T) {
 func TestAnAnswerThatWasNotSentWritesNoLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "repairs-unsent-lines", time.Hour)
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	store := &closingStore{ciRepairsStore: &failingStore{}, client: client, closed: make(chan struct{})}
 	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewTextHandler(&logs, nil)))
+	done := StartRepairs(ctx, client, store, "77", slog.New(slog.NewTextHandler(&logs, nil)))
 	testwait.Until(t, "the listener to create "+bus.ListenerCIRepairsDurable, func() (bus.CIConsumerState, bool) {
 		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
 		return state, err == nil && state.Exists
@@ -482,7 +482,7 @@ func TestAnAnswerThatWasNotSentWritesNoLine(t *testing.T) {
 func TestEachAnswerOnTheRepairsDurableWritesItsLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "repairs-durable-lines", time.Hour)
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	r := &ciRepairs{client: client, store: &firstWriteFails{ciRepairsStore: &failingStore{}}, verdictAppID: "77",
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 10 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())

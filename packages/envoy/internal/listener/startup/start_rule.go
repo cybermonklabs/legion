@@ -1,6 +1,7 @@
-package main
+package startup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -55,30 +54,44 @@ const (
 	classCount
 )
 
-type startLine struct {
-	msg   string
-	attrs []slog.Attr
+// Line is a log line of a step, with what it names beside the error and the wait.
+type Line struct {
+	Msg   string
+	Attrs []slog.Attr
 }
 
-type startHook func(err error) (stop bool)
+// Hook sees each failure of a step before the step's rule does. Where stop is true the step ends with no
+// line and no wait, and Run returns the zero value.
+type Hook func(err error) (stop bool)
 
-type startStep struct {
-	logger            *logging.Logger
-	what              []slog.Attr
-	clusterState      func(err error) (code int, ok bool)
-	copies            slog.Attr
+// Step is one thing that a start opens, and how its log tells the kinds of failure apart. The first kind
+// that fits a failure decides its line and its wait. A kind whose field is nil or empty fits nothing.
+type Step struct {
+	// Clock times the waits between the tries. Nil is the real clock.
+	Clock  clock.Clock
+	Logger *logging.Logger
+	// What names in the log what the step opens.
+	What []slog.Attr
+	// ClusterState finds the answer of a cluster that has no leader or no room now, which may pass.
+	ClusterState func(err error) (code int, ok bool)
+	// Copies says in a ClusterState line how many copies the step asks for, and who says so.
+	Copies            slog.Attr
 	credentialRefused func(err error) bool
-	grantRefusal      func(err error) (violation error, refused []slog.Attr)
-	grantLine         string
-	limit             startLine
-	unreachable       startLine
-	accountState      func(err error) (code int, ok bool)
-	accountLine       string
-	overlap           startLine
-	other             startLine
-	answered          func()
-	ends              func(err error)
-	hooks             []startHook
+	// GrantRefusal finds the server's refusal of a subject by the user's grant, with what the line names.
+	GrantRefusal func(err error) (violation error, refused []slog.Attr)
+	GrantLine    string
+	limit        Line
+	// Unreachable is the line of a try that NATS did not answer.
+	Unreachable  Line
+	accountState func(err error) (code int, ok bool)
+	accountLine  string
+	overlap      Line
+	// Other is the line of a failure of no other kind, which then waits too. Where its Msg is empty, such a
+	// failure ends the process.
+	Other    Line
+	answered func()
+	ends     func(err error)
+	Hooks    []Hook
 }
 
 func replicasSetting(replicas int) slog.Attr {
@@ -130,22 +143,22 @@ type startFailure struct {
 	refused   []slog.Attr
 }
 
-func (s *startStep) classify(err error) startFailure {
+func (s *Step) classify(err error) startFailure {
 	if s.credentialRefused != nil && s.credentialRefused(err) {
 		return startFailure{class: classCredentialRefused}
 	}
 	last := bus.LastTryError(err)
-	if s.clusterState != nil {
-		if code, ok := s.clusterState(last); ok {
+	if s.ClusterState != nil {
+		if code, ok := s.ClusterState(last); ok {
 			return startFailure{class: classClusterState, code: code}
 		}
 	}
-	if s.grantRefusal != nil {
-		if violation, refused := s.grantRefusal(err); violation != nil {
+	if s.GrantRefusal != nil {
+		if violation, refused := s.GrantRefusal(err); violation != nil {
 			return startFailure{class: classGrantRefused, violation: violation, refused: refused}
 		}
 	}
-	if s.limit.msg != "" && connectionLimitRefusal(last) {
+	if s.limit.Msg != "" && connectionLimitRefusal(last) {
 		return startFailure{class: classConnectionLimit}
 	}
 	if natsConnectionError(last) {
@@ -156,14 +169,14 @@ func (s *startStep) classify(err error) startFailure {
 			return startFailure{class: classAccountState, code: code}
 		}
 	}
-	if s.overlap.msg != "" && overlapRefusal(last) {
+	if s.overlap.Msg != "" && overlapRefusal(last) {
 		return startFailure{class: classSubjectsOverlap}
 	}
 	return startFailure{class: classOther}
 }
 
-func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
-	for _, hook := range s.hooks {
+func (s *Step) waitOut(backoff *startBackoff, err error) (stop bool) {
+	for _, hook := range s.Hooks {
 		if hook(err) {
 			return true
 		}
@@ -172,28 +185,28 @@ func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
 	return false
 }
 
-func (s *startStep) logFailure(backoff *startBackoff, err error) time.Duration {
+func (s *Step) logFailure(backoff *startBackoff, err error) time.Duration {
 	failure := s.classify(err)
 	switch failure.class {
 	case classClusterState:
-		attrs := slices.Concat(s.what, []slog.Attr{s.copies, slog.Int("code", failure.code)})
-		return backoff.log(s.logger, classClusterState, backoff.clusterLevel(failure.code), clusterStateLine, err, attrs...)
+		attrs := slices.Concat(s.What, []slog.Attr{s.Copies, slog.Int("code", failure.code)})
+		return backoff.log(s.Logger, classClusterState, backoff.clusterLevel(failure.code), clusterStateLine, err, attrs...)
 	case classGrantRefused:
 		s.admit()
 		attrs := slices.Concat(failure.refused, []slog.Attr{slog.String("subject", refusedSubject(failure.violation))})
-		return backoff.log(s.logger, classGrantRefused, slog.LevelError, s.grantLine, failure.violation, attrs...)
+		return backoff.log(s.Logger, classGrantRefused, slog.LevelError, s.GrantLine, failure.violation, attrs...)
 	case classConnectionLimit:
-		return backoff.log(s.logger, classConnectionLimit, slog.LevelError, s.limit.msg, err, s.limit.attrs...)
+		return backoff.log(s.Logger, classConnectionLimit, slog.LevelError, s.limit.Msg, err, s.limit.Attrs...)
 	case classAccountState:
 		s.admit()
-		attrs := slices.Concat(s.what, []slog.Attr{slog.Int("code", failure.code)})
-		return backoff.log(s.logger, classAccountState, slog.LevelError, s.accountLine, err, attrs...)
+		attrs := slices.Concat(s.What, []slog.Attr{slog.Int("code", failure.code)})
+		return backoff.log(s.Logger, classAccountState, slog.LevelError, s.accountLine, err, attrs...)
 	case classSubjectsOverlap:
 		s.admit()
-		return backoff.log(s.logger, classSubjectsOverlap, slog.LevelError, s.overlap.msg, err, s.overlap.attrs...)
+		return backoff.log(s.Logger, classSubjectsOverlap, slog.LevelError, s.overlap.Msg, err, s.overlap.Attrs...)
 	case classOther:
-		if s.other.msg != "" {
-			return backoff.log(s.logger, classOther, slog.LevelError, s.other.msg, err, s.other.attrs...)
+		if s.Other.Msg != "" {
+			return backoff.log(s.Logger, classOther, slog.LevelError, s.Other.Msg, err, s.Other.Attrs...)
 		}
 		fallthrough
 	case classCredentialRefused:
@@ -201,23 +214,21 @@ func (s *startStep) logFailure(backoff *startBackoff, err error) time.Duration {
 			s.ends(err)
 		}
 	}
-	s.logger.Warn(s.unreachable.msg, slices.Concat(s.unreachable.attrs,
+	s.Logger.Warn(s.Unreachable.Msg, slices.Concat(s.Unreachable.Attrs,
 		[]slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", startRetry.String())})...)
 	return startRetry
 }
 
-func (s *startStep) admit() {
+func (s *Step) admit() {
 	if s.answered != nil {
 		s.answered()
 	}
 }
 
-func runStartStep[T any](step startStep, try func() (T, error)) T {
-	return runStartStepOn(clock.Real(), step, try)
-}
-
-func runStartStepOn[T any](c clock.Clock, step startStep, try func() (T, error)) T {
-	backoff := newStartBackoff(c)
+// Run tries until try succeeds, and waits after each failure as step tells. It has no bound of its own:
+// a listener whose NATS is away stays up and says so.
+func Run[T any](step Step, try func() (T, error)) T {
+	backoff := newStartBackoff(cmp.Or(step.Clock, clock.Real()))
 	for {
 		opened, err := try()
 		if err == nil {
@@ -238,7 +249,6 @@ const (
 	storeBucketRefusedLine      = "KV bucket refused by the NATS grant; retrying"
 	spentProofBucketRefusedLine = "spent-proof bucket refused by the NATS grant; retrying"
 	streamRefusedLine           = "notification stream refused by the NATS grant; retrying"
-	ciEventsStreamRefusedLine   = "CI events stream refused by the NATS grant; retrying"
 )
 
 const (
@@ -253,7 +263,9 @@ const streamOverlapLine = "notification stream refused because another stream ho
 
 const listenerGrant = "infra/core ListenerPermissions"
 
-const webhookListenerGrant = "infra/core WebhookListenerPermissions"
+// WebhookListenerGrant names, for the operator who reads the log, the grant that the webhook routes'
+// streams need.
+const WebhookListenerGrant = "infra/core WebhookListenerPermissions"
 
 func natsConnectionError(err error) bool {
 	for _, transient := range []error{
@@ -293,35 +305,35 @@ func overlapRefusal(err error) bool {
 	return errors.As(err, &answer) && answer.ErrorCode == streamSubjectsOverlapCode
 }
 
-func connectListener(cfg config.Service, logger *logging.Logger, start *natsStart) *bus.Client {
-	return runStartStep(connectListenerStep(cfg, logger, start), func() (*bus.Client, error) {
-		return bus.ConnectOwningStream(cfg.NATSURLs, start.options()...)
-	})
-}
-
-func connectListenerStep(cfg config.Service, logger *logging.Logger, start *natsStart) startStep {
+// ConnectStep is the main connection, which reconciles the notification stream.
+func (s *Start) ConnectStep() Step {
 	stream := slog.String("stream", bus.Stream)
-	return startStep{
-		logger:            logger,
-		what:              []slog.Attr{stream},
-		clusterState:      bus.ClusterStateAnswer,
-		copies:            replicasSetting(cfg.NATSReplicas),
+	return Step{
+		Logger:            s.config.Logger,
+		What:              []slog.Attr{stream},
+		ClusterState:      bus.ClusterStateAnswer,
+		Copies:            replicasSetting(s.config.Replicas),
 		credentialRefused: bus.FinalTryRefused,
-		grantRefusal: func(err error) (error, []slog.Attr) {
+		GrantRefusal: func(err error) (error, []slog.Attr) {
 			last := bus.LastTryError(err)
 			if !errors.Is(last, bus.ErrPublishDenied) && !errors.Is(last, nats.ErrPermissionViolation) {
 				return nil, nil
 			}
 			return err, []slog.Attr{stream, slog.String("grant", listenerGrant)}
 		},
-		grantLine:    streamRefusedLine,
-		limit:        startLine{msg: connectionLimitLine},
-		unreachable:  startLine{msg: "NATS connect failed; retrying"},
+		GrantLine:    streamRefusedLine,
+		limit:        Line{Msg: connectionLimitLine},
+		Unreachable:  Line{Msg: "NATS connect failed; retrying"},
 		accountState: bus.AccountStateAnswer,
 		accountLine:  streamAccountStateLine,
-		overlap:      startLine{msg: streamOverlapLine, attrs: []slog.Attr{stream}},
-		answered:     start.admitted,
-		ends:         func(err error) { endStartOnNATS(err, start) },
+		overlap:      Line{Msg: streamOverlapLine, Attrs: []slog.Attr{stream}},
+		answered:     s.admitted,
+		ends: func(err error) {
+			if bus.AuthorizationRefused(err) {
+				s.refused(err)
+			}
+			s.config.Fatal(s.failureLine(err))
+		},
 	}
 }
 
@@ -338,16 +350,11 @@ type storeTry struct {
 	before, after error
 }
 
-func endStartOnNATS(err error, start *natsStart) {
-	if bus.AuthorizationRefused(err) {
-		start.refused(err)
-	}
-	fatalListener(startFailureLine(err, start, os.LookupEnv))
-}
-
-func openStartStore[T any](client *bus.Client, logger *logging.Logger, what string, buckets []string, replicas int, open func(*nats.Conn) (T, error)) T {
+// OpenStore opens a store on the client's current connection, again at each try, since a try can
+// outlive the connection that it began on. buckets are the store's own, and a refusal of one is named.
+func OpenStore[T any](start *Start, client *bus.Client, what string, buckets []string, open func(*nats.Conn) (T, error)) T {
 	try := &storeTry{}
-	return runStartStep(startStoreStep(logger, what, buckets, replicas, try), func() (T, error) {
+	return Run(start.storeStep(what, buckets, try), func() (T, error) {
 		try.conn = client.Connection()
 		try.before = try.conn.LastError()
 		store, err := open(try.conn)
@@ -356,86 +363,90 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, what stri
 	})
 }
 
-func startStoreStep(logger *logging.Logger, what string, buckets []string, replicas int, try *storeTry) startStep {
+func (s *Start) storeStep(what string, buckets []string, try *storeTry) Step {
 	named := slog.String("buckets", strings.Join(buckets, ","))
-	failed := startLine{msg: what + " open failed; retrying", attrs: []slog.Attr{named}}
-	return startStep{
-		logger:       logger,
-		what:         []slog.Attr{named},
-		clusterState: bus.ClusterStateAnswer,
-		copies:       replicasSetting(replicas),
-		grantRefusal: func(err error) (error, []slog.Attr) {
+	failed := Line{Msg: what + " open failed; retrying", Attrs: []slog.Attr{named}}
+	return Step{
+		Logger:       s.config.Logger,
+		What:         []slog.Attr{named},
+		ClusterState: bus.ClusterStateAnswer,
+		Copies:       replicasSetting(s.config.Replicas),
+		GrantRefusal: func(err error) (error, []slog.Attr) {
 			bucket, violation := bucketRefusal(buckets, err, try.before, try.after)
 			if violation == nil {
 				return nil, nil
 			}
 			return violation, []slog.Attr{slog.String("bucket", bucket), slog.String("grant", listenerGrant)}
 		},
-		grantLine:    storeBucketRefusedLine,
-		unreachable:  failed,
+		GrantLine:    storeBucketRefusedLine,
+		Unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
 		accountLine:  storeBucketAccountStateLine,
 		overlap:      failed,
 		ends: func(err error) {
-			logger.Error(what+" open failed", named, slog.String("error", err.Error()))
+			s.config.Logger.Error(what+" open failed", named, slog.String("error", err.Error()))
 			try.close()
-			exitListener(1)
+			s.config.Exit(1)
 		},
 	}
 }
 
-func openSpentProofBucket(client *bus.Client, logger *logging.Logger, replicas int, open func(*nats.Conn) error) *nats.Conn {
+// OpenSpentProofs is OpenStore for the bucket of spent DPoP proofs. It returns the connection that the
+// bucket opened on, which FollowOpenedStore takes.
+func (s *Start) OpenSpentProofs(client *bus.Client, open func(*nats.Conn) error) *nats.Conn {
 	opened := &stepConn{}
-	return runStartStep(spentProofStep(logger, replicas, opened), func() (*nats.Conn, error) {
+	return Run(s.spentProofStep(opened), func() (*nats.Conn, error) {
 		opened.conn = client.Connection()
 		return opened.conn, open(opened.conn)
 	})
 }
 
-func spentProofStep(logger *logging.Logger, replicas int, opened *stepConn) startStep {
+func (s *Start) spentProofStep(opened *stepConn) Step {
 	bucket := slog.String("bucket", bus.DPoPProofBucket)
-	failed := startLine{msg: "spent-proof bucket open failed; retrying", attrs: []slog.Attr{bucket}}
-	return startStep{
-		logger:       logger,
-		what:         []slog.Attr{bucket},
-		clusterState: bus.ClusterStateAnswer,
-		copies:       replicasSetting(replicas),
-		grantRefusal: func(err error) (error, []slog.Attr) {
+	failed := Line{Msg: "spent-proof bucket open failed; retrying", Attrs: []slog.Attr{bucket}}
+	return Step{
+		Logger:       s.config.Logger,
+		What:         []slog.Attr{bucket},
+		ClusterState: bus.ClusterStateAnswer,
+		Copies:       replicasSetting(s.config.Replicas),
+		GrantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, bus.ErrPublishDenied) {
 				return nil, nil
 			}
 			return err, []slog.Attr{bucket, slog.String("grant", listenerGrant)}
 		},
-		grantLine:    spentProofBucketRefusedLine,
-		unreachable:  failed,
+		GrantLine:    spentProofBucketRefusedLine,
+		Unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
 		accountLine:  spentProofBucketAccountStateLine,
 		overlap:      failed,
 		ends: func(err error) {
-			logger.Error("spent-proof bucket open failed", bucket, slog.String("error", err.Error()))
+			s.config.Logger.Error("spent-proof bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
-			exitListener(1)
+			s.config.Exit(1)
 		},
 	}
 }
 
-func startReadStep(logger *logging.Logger, grant, what, stream, endedLine string) startStep {
+// ReadStep is a read of a stream that another program makes. what begins each of its lines, and
+// endedLine the last one of a process that the read ends.
+func (s *Start) ReadStep(grant, what, stream, endedLine string) Step {
 	named := slog.String("stream", stream)
-	return startStep{
-		logger:       logger,
-		what:         []slog.Attr{named},
-		clusterState: bus.ClusterStateAnswer,
-		grantRefusal: func(err error) (error, []slog.Attr) {
+	return Step{
+		Logger:       s.config.Logger,
+		What:         []slog.Attr{named},
+		ClusterState: bus.ClusterStateAnswer,
+		GrantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, bus.ErrPublishDenied) {
 				return nil, nil
 			}
 			return err, []slog.Attr{named, slog.String("grant", grant)}
 		},
-		grantLine:    what + " refused by the NATS grant; retrying",
-		unreachable:  startLine{msg: what + " read failed; retrying", attrs: []slog.Attr{named}},
+		GrantLine:    what + " refused by the NATS grant; retrying",
+		Unreachable:  Line{Msg: what + " read failed; retrying", Attrs: []slog.Attr{named}},
 		accountState: bus.AccountStateAnswer,
 		accountLine:  what + " refused by the NATS account's limits or the server's state; retrying",
-		ends:         func(err error) { fatalListener(fmt.Sprintf("%s: %v", endedLine, err)) },
+		ends:         func(err error) { s.config.Fatal(fmt.Sprintf("%s: %v", endedLine, err)) },
 	}
 }
 

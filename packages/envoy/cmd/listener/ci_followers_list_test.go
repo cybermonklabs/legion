@@ -52,7 +52,7 @@ func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 	}
 	rig.lists = store.OpenListFollowers(reading, client, clocktest.New(time.Now()), logging.New("test").Slog())
 	epoch := testCopyEpoch(t, client.JS())
-	rig.handler = webhook.GitHubHandler(webhookSecret, "@legion", "", client, nil,
+	rig.handler = webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", client, nil,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		webhook.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }),
 		webhook.WithCISessionFollowers((&follows{renames: renames, lists: rig.lists}).Followed))
@@ -60,8 +60,8 @@ func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 }
 
 func (r ciListRig) deliver(job int) <-chan int {
-	answered := startWebhookDelivery(r.handler, githubDelivery("workflow_job", fmt.Sprintf("5b0a6c1e-3f0e-4d53-9a55-%012d", job),
-		strings.Replace(copyEpochJob, `"id":51`, fmt.Sprintf(`"id":%d`, job), 1)))
+	answered := parttest.StartDelivery(r.handler, parttest.GitHubDelivery("workflow_job", fmt.Sprintf("5b0a6c1e-3f0e-4d53-9a55-%012d", job),
+		strings.Replace(parttest.CompletedJob, `"id":51`, fmt.Sprintf(`"id":%d`, job), 1)))
 	code := make(chan int, 1)
 	go func() { code <- (<-answered).Code }()
 	return code
@@ -111,7 +111,7 @@ func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerN
 	deliverUntilUnfollowed(t, listener, client.JS())
 	before := len(githubLaneSubjects(t, client.JS()))
 	storeSessionList(t, client, "ses_a", "notifications.github.acme.old-widgets.ci.>")
-	deliverUntilTaken(t, listener, uuid.NewString(), []byte(copyEpochJob))
+	deliverUntilTaken(t, listener, uuid.NewString(), []byte(parttest.CompletedJob))
 	want := []string{"notifications.github.acme.widgets.ci.receipt", widgetsJobs, "notifications.github.acme.old-widgets.ci.workflow_job.completed"}
 	if got := githubLaneSubjects(t, client.JS())[before:]; !slices.Equal(got, want) {
 		t.Fatalf("the log holds the receipt and the references on %v, want %v", got, want)

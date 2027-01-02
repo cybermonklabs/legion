@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -44,26 +43,6 @@ func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
 	}
 }
 
-func linesOf(lines []map[string]any, event string, where map[string]any) []map[string]any {
-	var matched []map[string]any
-	for _, line := range lines {
-		if line["event"] != event {
-			continue
-		}
-		ok := true
-		for key, value := range where {
-			if line[key] != value {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			matched = append(matched, line)
-		}
-	}
-	return matched
-}
-
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -98,17 +77,6 @@ func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-ch
 		}
 	}()
 	return answered
-}
-
-func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
-	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
-		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			return fmt.Sprintf("read the durable %s: %v", consumer, err), false
-		}
-		return fmt.Sprintf("push-bound %v, %d pending ack, %d pending, ack floor %d", info.PushBound, info.NumAckPending, info.NumPending, info.AckFloor.Stream), held(info)
-	})
 }
 
 func newRelease(t *testing.T) (<-chan struct{}, func()) {

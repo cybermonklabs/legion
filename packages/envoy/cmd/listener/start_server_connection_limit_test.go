@@ -21,7 +21,7 @@ import (
 // protocol error, "nats: maximum connections exceeded", and never as nats.ErrMaxConnectionsExceeded,
 // whose text says "server maximum connections exceeded" (errServerConnectionLimit). The limit is
 // the server's state, which other connections change, so the start rule keeps the pod up and not
-// ready, /livez 204 and /healthz 503, logs connectionLimitLine at ERROR with the server's words at
+// ready, /livez 204 and /healthz 503, logs connectLimitRefused at ERROR with the server's words at
 // each try, and the pod serves once connections are freed. It catches a connectionLimitRefusal
 // that matches nats.ErrMaxConnectionsExceeded alone, under which the start exits 1 at its first
 // refusal.
@@ -57,7 +57,7 @@ accounts {
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-server-limit")
 	refusals := func() []map[string]any {
 		var found []map[string]any
-		for _, record := range parttest.Lines(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}) {
+		for _, record := range parttest.Lines(listener.Output.String(), connectLimitRefused, map[string]any{"level": "ERROR"}) {
 			if text, _ := record["error"].(string); strings.Contains(text, "nats: maximum connections exceeded") {
 				found = append(found, record)
 			}
@@ -65,7 +65,7 @@ accounts {
 		return found
 	}
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
-		"the listener to log its second "+connectionLimitLine+" naming the server's limit", func() bool {
+		"the listener to log its second "+connectLimitRefused+" naming the server's limit", func() bool {
 			requireLiveAndStarting(t, listener, "the server's connection limit refused the main client's connection")
 			return len(refusals()) >= 2
 		})

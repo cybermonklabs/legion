@@ -26,7 +26,6 @@ go_test(
         "legion_agents_test.go",
         "testmain_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/listener/legionregistry/legionregistry_test.tsv",
     deadline = 60,  # keep
     embed = [":legionregistry"],
     shards = 1,  # keep

@@ -1,4 +1,4 @@
-package main
+package startup
 
 import (
 	"context"
@@ -14,11 +14,13 @@ import (
 
 const storeMoveFailedLine = "a store that opened before its reconnect hook did not move to the new NATS connection; trying again"
 
-func hookOpenedStore(ctx context.Context, client *bus.Client, logger *logging.Logger, store string, opened *nats.Conn, hook func(context.Context, *nats.Conn) error) {
-	hookOpenedStoreOn(ctx, client, logger, store, opened, hook, clock.Real())
+// FollowOpenedStore moves a store to each new connection of the client from now on, and first to the
+// one that took the place of opened before this call. A failed first move is tried again until ctx ends.
+func FollowOpenedStore(ctx context.Context, client *bus.Client, logger *logging.Logger, store string, opened *nats.Conn, hook func(context.Context, *nats.Conn) error) {
+	followOpenedStoreOn(ctx, client, logger, store, opened, hook, clock.Real())
 }
 
-func hookOpenedStoreOn(ctx context.Context, client *bus.Client, logger *logging.Logger, store string, opened *nats.Conn, hook func(context.Context, *nats.Conn) error, clk clock.Clock) {
+func followOpenedStoreOn(ctx context.Context, client *bus.Client, logger *logging.Logger, store string, opened *nats.Conn, hook func(context.Context, *nats.Conn) error, clk clock.Clock) {
 	client.AddReconnectHook(hook)
 	catchUp := func() error {
 		for conn := client.Connection(); conn != opened; conn = client.Connection() {

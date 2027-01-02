@@ -1,4 +1,4 @@
-package main
+package cirun
 
 import (
 	"encoding/json"
@@ -17,13 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-const copyEpochJob = `{"action":"completed","repository":{"full_name":"acme/widgets"},` +
-	`"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-
 type copyEpochRig struct {
 	js       nats.JetStreamContext
 	listener *nats.Conn
-	identity *ciCopyEpoch
+	identity *CopyEpoch
 	handler  http.Handler
 }
 
@@ -41,17 +38,17 @@ func newCopyEpochRigOver(t *testing.T, url, listenerURL string, options ...bus.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &copyEpochRig{js: js, identity: &ciCopyEpoch{logger: logging.New("test")}}
+	rig := &copyEpochRig{js: js, identity: &CopyEpoch{logger: logging.New("test")}}
 	rig.createCopies(t)
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	client := connectWebhookBus(t, listenerURL, options...)
+	client := parttest.ConnectOwning(t, listenerURL, options...)
 	rig.listener = client.Conn
 	if err := rig.identity.bind(testnats.Context(t), client.Conn); err != nil {
 		t.Fatal(err)
 	}
-	rig.handler = webhook.GitHubHandler(webhookSecret, "@legion", "", client, nil,
+	rig.handler = webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", client, nil,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true, rig.identity.Load, rig.identity.Read))
 	return rig
 }
@@ -89,7 +86,7 @@ func (r *copyEpochRig) replaceCopies(t *testing.T) int64 {
 
 func (r *copyEpochRig) deliver(t *testing.T, delivery string) int {
 	t.Helper()
-	answered := startWebhookDelivery(r.handler, githubDelivery("workflow_job", delivery, copyEpochJob))
+	answered := parttest.StartDelivery(r.handler, parttest.GitHubDelivery("workflow_job", delivery, parttest.CompletedJob))
 	return testwait.Receive(t, "the webhook to answer delivery "+delivery, answered).Code
 }
 

@@ -60,7 +60,6 @@ go_test(
         "testmain_test.go",
         "trusted_proxy_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/listener/callers/callers_test.tsv",
     deadline = 60,  # keep
     embed = [":callers"],
     shards = 1,  # keep

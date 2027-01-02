@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,7 +23,7 @@ import (
 
 func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	t.Parallel()
-	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
+	gate := startup.NewGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	var served atomic.Pointer[listenerDeps]
 	handler := readyzHandler(gate, &served)
 	get := func() readyzAnswer {
@@ -33,7 +34,7 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	if got := get(); got != (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}) {
 		t.Errorf("/readyz while /v1 is closed = %+v, want 503 starting", got)
 	}
-	gate.open(http.NewServeMux())
+	gate.Open(http.NewServeMux())
 	if got := get(); got != (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}) {
 		t.Errorf("/readyz once the gate is open, before /v1's dependencies are published = %+v, want 503 starting", got)
 	}
@@ -66,8 +67,8 @@ func TestHealthzReadyzAnswers503UntilTheCICacheServesOnceAndThenStaysServingThro
 	watchClock := &parttest.Clock{At: time.Now()}
 	replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: hold} },
 		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(parttest.UntilGiveUp(t)))
-	gate := newStartingGate("v1", logger)
-	gate.open(http.NewServeMux())
+	gate := startup.NewGate("v1", logger)
+	gate.Open(http.NewServeMux())
 	var served atomic.Pointer[listenerDeps]
 	served.Store(&listenerDeps{client: client, ciStore: ci})
 	handler := readyzHandler(gate, &served)
@@ -109,8 +110,8 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the server's relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
-	gate.open(http.NewServeMux())
+	gate := startup.NewGate("v1", logging.NewWithWriter("test-machine", io.Discard))
+	gate.Open(http.NewServeMux())
 	fake := clocktest.New(time.Unix(0, 0))
 	var served atomic.Pointer[listenerDeps]
 	served.Store(&listenerDeps{client: client, clock: fake})

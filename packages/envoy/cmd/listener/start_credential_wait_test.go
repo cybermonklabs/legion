@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -36,6 +37,7 @@ const listenerTryName = "envoy-listener start-try"
 type heldWaits struct {
 	fake    *clocktest.Fake
 	running sync.WaitGroup
+	fatal   chan string
 }
 
 func (h *heldWaits) armed() *heldWait {
@@ -133,9 +135,9 @@ func heldFinish[T any](t *testing.T, clock *heldWaits, returned <-chan T, what s
 	}
 }
 
-func heldStart(t *testing.T, seed string) (*natsStart, *heldWaits) {
+func heldStart(t *testing.T, seed string) (*startup.Start, *heldWaits) {
 	t.Helper()
-	return heldStartWaiting(t, seed, listenerCredentialWait)
+	return heldStartWaiting(t, seed, listenerCredentialWait, logging.New("test"))
 }
 
 const authorizationViolation = "Authorization Violation"
@@ -159,7 +161,7 @@ func nkeyUserDenied(public, subject string) string {
 	return fmt.Sprintf("{nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}", public, subject)
 }
 
-func serveStartRoutes(t *testing.T, start *natsStart) string {
+func serveStartRoutes(t *testing.T, start *startup.Start) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
@@ -355,21 +357,21 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			seed, public := testnats.User(t)
 			_, fallback := testnats.User(t)
 			server, uri := testnats.StartConfig(t, row.refusing(t, public, fallback), []string{"-js"}, true)
-			start, clock := heldStart(t, seed)
+			var logs logtest.Buffer
+			start, clock := heldStartWaiting(t, seed, listenerCredentialWait, logging.NewWithWriter("test", &logs))
 			base := serveStartRoutes(t, start)
 			requireStarting(t, base, "before the start")
 			cfg := config.Service{MachineID: "start-credential-wait", NATSURLs: []string{uri}, NATSReplicas: 1}
 
 			if row.grant {
-				var logs logtest.Buffer
 				grantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 				began := time.Now()
-				run.beginStartRule(cfg, start, logging.NewWithWriter("test", &logs))
+				run.beginStartRule(cfg, start)
 				refusals := testwait.Until(t, fmt.Sprintf("the start to name the grant's refusal at ERROR at its first %d tries", len(grantWaits)), func() ([]map[string]any, bool) {
 					if w := clock.armed(); w != nil {
 						t.Fatalf("the listener's start asked for a wait of %s at %s on its clock while the grant refused the stream's reconcile, want each try to get in and the start rule to wait", w.wait, w.at)
 					}
-					refusals := parttest.Lines(logs.String(), streamRefusedLine, map[string]any{"level": "ERROR", "stream": bus.Stream})
+					refusals := parttest.Lines(logs.String(), streamGrantRefused, map[string]any{"level": "ERROR", "stream": bus.Stream})
 					return refusals, len(refusals) >= len(grantWaits)
 				})
 				text, _ := refusals[0]["error"].(string)
@@ -634,7 +636,7 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)
 		server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback), []string{"-js"}, true)
-		start, clock := heldStartWaiting(t, seed, shortCredentialWait)
+		start, clock := heldStartWaiting(t, seed, shortCredentialWait, logging.New("test"))
 		run.begin(config.Service{MachineID: "start-bound", NATSURLs: []string{uri}, NATSReplicas: 1}, start, clock)
 		got, waits := run.finish(t, clock, shortCredentialWait)
 		if got.err == nil {
@@ -647,7 +649,8 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 			t.Fatalf("the start rule would try the start again after it ended at its bound with %v, want it to end the start there", got.err)
 		}
 		awaitClosedTries(t, server, 4)
-		line := startFailureLine(got.err, start, testnats.SeedOnly(seed))
+		go startup.Run(start.ConnectStep(), func() (struct{}, error) { return struct{}{}, got.err })
+		line := testwait.Receive(t, "the start rule to end the listener", clock.fatal)
 		for _, want := range []string{public, authorizationViolation} {
 			if !strings.Contains(line, want) {
 				t.Fatalf("the line the start ends the process with, %q, does not name %q", line, want)
@@ -669,56 +672,41 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		if want := slices.Repeat([]time.Duration{time.Second}, 10); !slices.Equal(waits, want) || got.took != mainsTenTries {
 			t.Fatalf("the listener's start waited %v and ended %s after its first try on its clock, want ten waits %v, ending at %s: error %v", waits, got.took, want, mainsTenTries, got.err)
 		}
-		if refusal := start.refusal.Load(); refusal != nil {
-			t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
+		if refusal, refused := start.CredentialRefusal(); refused {
+			t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", refusal)
 		}
 	})
 }
 
-func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	environment := testnats.SeedOnly(seed)
-	start := newNATSStart(listenerCredentialWait)
-	failed := errors.New("ensure stream ENVOY_NOTIFICATIONS: ENVOY_NATS_REPLICAS=3: replicas > 1 not supported in non-clustered mode")
-	line := startFailureLine(failed, start, environment)
-	if want := "connect to NATS and reconcile the " + bus.Stream + " stream: " + failed.Error(); !strings.HasPrefix(line, want) {
-		t.Fatalf("the start's last line is %q, want it to begin %q", line, want)
-	}
-	if strings.Contains(line, public) || strings.Contains(line, "credential") {
-		t.Fatalf("the start's last line %q names the credential, though nothing refused it", line)
-	}
-
-	start.refused(errors.New("nats: Authorization Violation"))
-	line = startFailureLine(errors.New("bus: the NATS server still refused the credential when the start's 3m0s wait ran out: nats: Authorization Violation"), start, environment)
-	if !strings.Contains(line, "the NATS credential: nkey user "+public) {
-		t.Fatalf("the start's last line %q does not name the credential the server refused, nkey user %s", line, public)
-	}
-}
-
-func heldStartWaiting(t *testing.T, seed string, wait time.Duration) (*natsStart, *heldWaits) {
+func heldStartWaiting(t *testing.T, seed string, wait time.Duration, logger *logging.Logger) (*startup.Start, *heldWaits) {
 	t.Helper()
-	clock := &heldWaits{fake: clocktest.New(heldOrigin)}
+	clock := &heldWaits{fake: clocktest.New(heldOrigin), fatal: make(chan string, 1)}
 	t.Cleanup(func() { clock.release(t) })
-	start := newNATSStart(wait)
-	start.clock = clock.fake
-	start.extra = append(listenerConnectOptions(config.Service{NATSReplicas: 1}, "start-try"), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(clock.fake))
-	return start, clock
+	environment := testnats.SeedOnly(seed)
+	return startup.New(startup.Config{
+		Logger: logger, Replicas: 1, CredentialWait: wait, LookupEnv: environment, Clock: clock.fake,
+		Options: append(listenerConnectOptions(config.Service{NATSReplicas: 1}, "start-try"), bus.WithEnvironment(environment), bus.WithStartClock(clock.fake)),
+		Fatal: func(v ...any) {
+			clock.fatal <- fmt.Sprint(v...)
+			runtime.Goexit()
+		},
+	}), clock
 }
 
-func (r *listenerStartRun) begin(cfg config.Service, start *natsStart, held *heldWaits) {
+func (r *listenerStartRun) begin(cfg config.Service, start *startup.Start, held *heldWaits) {
 	r.begun = true
 	held.goStart(func() {
-		client, err := bus.ConnectOwningStream(cfg.NATSURLs, start.options()...)
-		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began)}
+		client, err := bus.ConnectOwningStream(cfg.NATSURLs, start.ConnectOptions()...)
+		r.outcome <- startOutcome{client: client, err: err, took: held.since()}
 	})
 }
 
-func (r *listenerStartRun) beginStartRule(cfg config.Service, start *natsStart, logger *logging.Logger) {
+func (r *listenerStartRun) beginStartRule(cfg config.Service, start *startup.Start) {
 	r.begun = true
 	go func() {
-		client := connectListener(cfg, logger, start)
-		r.outcome <- startOutcome{client: client, took: start.clock.Now().Sub(start.began)}
+		r.outcome <- startOutcome{client: startup.Run(start.ConnectStep(), func() (*bus.Client, error) {
+			return bus.ConnectOwningStream(cfg.NATSURLs, start.ConnectOptions()...)
+		})}
 	}()
 }
 
@@ -726,8 +714,7 @@ func TestAConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
 	t.Parallel()
 	run := newListenerStartRun(t)
 	seed, _ := testnats.User(t)
-	start, clock := heldStart(t, seed)
-	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
+	start, clock := heldStartWaiting(t, seed, 500*time.Millisecond, logging.New("test"))
 	run.begin(config.Service{NATSURLs: []string{"nats://" + testport.Refused(t)}}, start, clock)
 	got, waits := heldFinish(t, clock, run.outcome, "the listener's connect", mainsTenTries)
 	run.settle(t, got)
@@ -737,7 +724,7 @@ func TestAConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
 	if want := slices.Repeat([]time.Duration{time.Second}, 10); !slices.Equal(waits, want) || clock.since() != mainsTenTries {
 		t.Fatalf("the connect, begun with half a second of the start's bound left, waited %v and ended %s after it began on the start's clock, want ten waits %v, ending at %s: error %v", waits, clock.since(), want, mainsTenTries, got.err)
 	}
-	if refusal := start.refusal.Load(); refusal != nil {
-		t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
+	if refusal, refused := start.CredentialRefusal(); refused {
+		t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", refusal)
 	}
 }

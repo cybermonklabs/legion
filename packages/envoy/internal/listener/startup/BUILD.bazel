@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startup",
+    srcs = [
+        "hook_opened_store.go",
+        "nats_start.go",
+        "start_rule.go",
+        "starting_gate.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/startup",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/listener/callers",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/programcalls",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "startup_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "hook_opened_store_test.go",
+        "nats_start_test.go",
+        "start_overlap_test.go",
+        "start_rule_test.go",
+        "starting_gate_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":startup"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/listener/parttest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsversion",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

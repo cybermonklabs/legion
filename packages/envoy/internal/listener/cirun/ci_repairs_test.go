@@ -1,4 +1,4 @@
-package main
+package cirun
 
 import (
 	"context"
@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/contractstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,7 +40,7 @@ const (
 func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
@@ -56,7 +59,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	}
 	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)))
+	done := StartRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)))
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the repairs fold to stop", done)
@@ -203,4 +206,35 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 			t.Errorf("%d lines acknowledged an answer unread because %q, want %d:\n%s", got, why, times, unread)
 		}
 	}
+}
+
+func linesOf(lines []map[string]any, event string, where map[string]any) []map[string]any {
+	var matched []map[string]any
+	for _, line := range lines {
+		if line["event"] != event {
+			continue
+		}
+		ok := true
+		for key, value := range where {
+			if line[key] != value {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matched = append(matched, line)
+		}
+	}
+	return matched
+}
+
+func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+		if err != nil {
+			return fmt.Sprintf("read the durable %s: %v", consumer, err), false
+		}
+		return fmt.Sprintf("push-bound %v, %d pending ack, %d pending, ack floor %d", info.PushBound, info.NumAckPending, info.NumPending, info.AckFloor.Stream), held(info)
+	})
 }

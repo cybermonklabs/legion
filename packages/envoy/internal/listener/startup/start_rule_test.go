@@ -1,10 +1,12 @@
-package main
+package startup
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,11 +16,60 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsversion"
 )
+
+// The start retries what a later attempt can get past, NATS not answering or not ready yet, and
+// ends on anything else: a refused credential or a configuration the connect refuses before it
+// dials would fail every attempt the same way. A server that ended the handshake because the
+// CONNECT came after its auth_timeout, a slow link's doing, is one a later dial gets past, and so
+// is the version read an owning client's ensure makes finding its connection closed
+// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there), and a request the bus
+// names as sent while nats.go reconnects its connection (bus.ErrReconnecting), whatever nats.go's
+// own words for it: a KV lookup's is that the server is too old for KV, since a connection that is
+// reconnecting reports no server version.
+func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
+	t.Parallel()
+	closed := testnats.Connect(t, testnats.URL(t))
+	closed.Close()
+	_, closedVersion := natsversion.ConnectedVersion(context.Background(), closed)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{name: "connection closed during the handshake", err: io.EOF, retry: true},
+		{name: "no server answered", err: natsgo.ErrNoServers, retry: true},
+		{name: "a request timed out", err: fmt.Errorf("open bucket: %w", natsgo.ErrTimeout), retry: true},
+		{name: "a JetStream request ran out of time", err: context.DeadlineExceeded, retry: true},
+		{name: "no responders", err: natsgo.ErrNoResponders, retry: true},
+		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
+		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
+		{name: "the version read found the connection closed", err: closedVersion, retry: true},
+		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, bus.ErrNoServerVersion), retry: true},
+		{name: "an answer that belongs to another request", err: fmt.Errorf("open bucket: %w", bus.ErrOtherAnswer), retry: true},
+		{name: "a refused credential", err: natsgo.ErrAuthorization},
+		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
+		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := natsConnectionError(tc.err); got != tc.retry {
+				t.Fatalf("natsConnectionError(%v) = %t, want %t", tc.err, got, tc.retry)
+			}
+		})
+	}
+}
+
+type serverProtocolError string
+
+func (e serverProtocolError) Error() string { return "nats: " + string(e) }
+
+func (e serverProtocolError) Is(target error) bool {
+	return strings.ToLower(e.Error()) == target.Error()
+}
 
 // Each class of a step's failures doubles a wait of its own from refusedRetryFirst up to
 // refusedRetryCap, so a refusal of one kind that follows another's waits from the first wait
@@ -52,26 +103,22 @@ func TestEachStartClassBacksOffOnItsOwnWait(t *testing.T) {
 func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	t.Parallel()
 	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, "$JS.API.STREAM.UPDATE.KV_"+bus.CIStateBucket)
-	start := newNATSStart(time.Minute)
-	store := func(after error) startStep {
-		return startStoreStep(nil, "CI store", []string{bus.CIStateBucket}, 1, &storeTry{after: after})
+	start := New(Config{Replicas: 3})
+	store := func(after error) Step {
+		return start.storeStep("CI store", []string{bus.CIStateBucket}, &storeTry{after: after})
 	}
-	connect := connectListenerStep(config.Service{NATSReplicas: 3}, nil, start)
-	spentProof := spentProofStep(nil, 3, &stepConn{})
-	ciLane := ciEventsStreamStep(nil, 3)
-	ciCopies := ciCopyEpochStep(nil)
+	connect := start.ConnectStep()
+	spentProof := start.spentProofStep(&stepConn{})
+	ciCopies := start.ReadStep(WebhookListenerGrant, "CI copies stream", "ENVOY_CI_COPIES", "open the CI copy stream identity")
 	noPeers := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10005, Description: "no suitable peers for placement"}
 	maxStreams := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10027, Description: "maximum number of streams reached"}
 	serverFailed := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10051, Description: "stream read failed"}
 	readRefused := func(stream string) error {
 		return fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+stream, natsgo.ErrPermissionViolation)
 	}
-	ciAnswer := func(status int, code uint16, description string) error {
-		return fmt.Errorf("read stream %s: %w", ciLaneStreamName, &reconcile.APIError{Code: status, ErrCode: code, Description: description})
-	}
 	for _, row := range []struct {
 		name string
-		step startStep
+		step Step
 		err  error
 		want startClass
 	}{
@@ -91,12 +138,6 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the spent-proof bucket refused by the grant", step: spentProof, err: fmt.Errorf("ensure bucket: %w", bus.ErrPublishDenied), want: classGrantRefused},
 		{name: "the spent-proof bucket the account's limit refused", step: spentProof, err: maxStreams, want: classAccountState},
 		{name: "the spent-proof bucket nothing answered", step: spentProof, err: natsgo.ErrTimeout, want: classUnreachable},
-		{name: "the CI events stream's read refused by the grant", step: ciLane, err: fmt.Errorf("read stream %s: bus: %w to %q", ciLaneStreamName, bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+ciLaneStreamName), want: classGrantRefused},
-		{name: "the CI events stream answered with no leader", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"), want: classClusterState},
-		{name: "the CI events stream answered with no suitable peers", step: ciLane, err: ciAnswer(http.StatusBadRequest, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement"), want: classClusterState},
-		{name: "the CI events stream answered with insufficient resources", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, 10023, "insufficient resources"), want: classClusterState},
-		{name: "the CI events stream's read nothing answered", step: ciLane, err: fmt.Errorf("read stream %s: %w", ciLaneStreamName, context.DeadlineExceeded), want: classUnreachable},
-		{name: "the CI events stream's read the hub refused as asked", step: ciLane, err: ciAnswer(http.StatusBadRequest, 10039, "jetstream not enabled for account"), want: classOther},
 		{name: "the CI copies stream's identity nothing answered", step: ciCopies, err: fmt.Errorf("read ENVOY_CI_COPIES stream identity: %w", context.DeadlineExceeded), want: classUnreachable},
 		{name: "the CI copies stream's identity answered from the cluster's state", step: ciCopies, err: noPeers, want: classClusterState},
 		{name: "the CI copies stream's identity refused by the grant", step: ciCopies, err: readRefused("ENVOY_CI_COPIES"), want: classGrantRefused},
@@ -125,10 +166,11 @@ func TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEach
 	fake := clocktest.New(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
 	fake.MoveAtEachArm(t)
 	logs := &cmdtest.LockedBuffer{}
-	step := connectListenerStep(config.Service{NATSReplicas: 3}, logging.NewWithWriter("test", logs), newNATSStart(time.Minute))
+	step := New(Config{Logger: logging.NewWithWriter("test", logs), Replicas: 3}).ConnectStep()
+	step.Clock = fake
 	unavailable := &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: natsgo.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
 	var tried []time.Time
-	opened := runStartStepOn(fake, step, func() (string, error) {
+	opened := Run(step, func() (string, error) {
 		tried = append(tried, fake.Now())
 		if len(tried) <= 8 {
 			return "", unavailable

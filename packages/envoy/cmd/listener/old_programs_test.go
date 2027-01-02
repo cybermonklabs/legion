@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -21,7 +22,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 	met := metrics.New()
 	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logs)
-	gate := newStartingGate("v1", logger)
+	gate := startup.NewGate("v1", logger)
 	handler := v1API(callers.Auth{Token: listenerTestToken, Logger: logger}, gate, newOldPrograms(met, logger))
 	ask := func(method, path, bearer string) (int, listenerwire.APIError) {
 		t.Helper()
@@ -62,7 +63,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{}, logger)
-	gate.open(routes)
+	gate.Open(routes)
 	wantTold("that serves, with a wrong credential", "a-retired-token")
 	wantTold("that serves, with the right credential", listenerTestToken)
 	if code, body := ask(http.MethodPost, "/v1/legion/agents", ""); code != http.StatusUnauthorized {

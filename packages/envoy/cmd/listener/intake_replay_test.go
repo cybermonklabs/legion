@@ -26,6 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/intake/reader"
+	"github.com/sjawhar/envoy/internal/listener/cirun"
+	"github.com/sjawhar/envoy/internal/listener/ciruntest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -59,9 +63,9 @@ func withIntakeReplayQueues(t *testing.T, test func(*testing.T, *queuetest.Fixtu
 	}
 }
 
-func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string, opts ...webhook.GitHubOption) {
+func openIntakeReplayRoutes(t *testing.T, gate *startup.Gate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string, opts ...webhook.GitHubOption) {
 	t.Helper()
-	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, gate.logger.Slog())
+	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, logging.New("test").Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: secret, MergeWindowAppID: intakeReplayApp},
 		Slack:      &webhook.SlackWebhook{Secret: secret},
@@ -70,12 +74,12 @@ func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client
 	openWebhooks(gate, hooks, publisher, lane, ci, merge, nil, guard, opts...)
 }
 
-func startIntakeReplay(t *testing.T, gate *startingGate, stamp *clocktest.Fake, secret string, ci, other, failed queue.Queue) func() {
+func startIntakeReplay(t *testing.T, gate *startup.Gate, stamp *clocktest.Fake, secret string, ci, other, failed queue.Queue) func() {
 	t.Helper()
 	return startIntakeReplayWithCI(t, gate, stamp, secret, reader.Lane{Queue: ci, InHand: 1}, other, failed)
 }
 
-func startIntakeReplayWithCI(t *testing.T, gate *startingGate, stamp *clocktest.Fake, secret string, ci reader.Lane, other, failed queue.Queue) func() {
+func startIntakeReplayWithCI(t *testing.T, gate *startup.Gate, stamp *clocktest.Fake, secret string, ci reader.Lane, other, failed queue.Queue) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := make(chan struct{})
@@ -266,7 +270,7 @@ func TestIntakeReplayPreservesWebhookEnvelopesAfterSecretRotation(t *testing.T) 
 		const owner = "scrubbed-login-2"
 		ctx := testwait.Context(t)
 		logger := logging.NewWithWriter("test", io.Discard)
-		gate := newStartingGate("webhook", logger)
+		gate := startup.NewGate("webhook", logger)
 		server := httptest.NewServer(gate)
 		t.Cleanup(server.Close)
 		ciWriter, ciQueue := fixture.Queue(t, "ci")
@@ -288,16 +292,16 @@ func TestIntakeReplayPreservesWebhookEnvelopesAfterSecretRotation(t *testing.T) 
 		key := cistore.Key(owner, "Hello-World", "2", sha)
 		open := func(secret string) *bus.Client {
 			_, url := testnats.Start(t)
-			client := connectWebhookBus(t, url)
-			if _, err := client.JS().AddStream(&nats.StreamConfig{Name: ciLaneStreamName, Subjects: []string{ciLaneSubjects}}, nats.Context(ctx)); err != nil {
+			client := parttest.ConnectOwning(t, url)
+			if _, err := client.JS().AddStream(&nats.StreamConfig{Name: ciruntest.StreamName, Subjects: []string{ciruntest.Subjects}}, nats.Context(ctx)); err != nil {
 				t.Fatal(err)
 			}
 			openIntakeReplayRoutes(t, gate, client, client, client, openIntakeReplayCI(t, client), nil, stamp, secret)
 			return client
 		}
-		direct := open(webhookSecret)
+		direct := open(parttest.WebhookSecret)
 		for _, stored := range []delivery.Stored{push, review, check, job, policy, slack} {
-			wantIntakeHTTP(t, server, stored, webhookSecret, start, http.StatusOK)
+			wantIntakeHTTP(t, server, stored, parttest.WebhookSecret, start, http.StatusOK)
 		}
 		for _, stored := range []delivery.Stored{push, review, policy, slack} {
 			putIntakeReplay(t, otherWriter, stored)
@@ -308,15 +312,15 @@ func TestIntakeReplayPreservesWebhookEnvelopesAfterSecretRotation(t *testing.T) 
 
 		stamp.Advance(20 * time.Minute)
 		replayed := open(intakeRotatedSecret)
-		wantIntakeHTTP(t, server, push, webhookSecret, start, http.StatusUnauthorized)
+		wantIntakeHTTP(t, server, push, parttest.WebhookSecret, start, http.StatusUnauthorized)
 		wantIntakeHTTP(t, server, slack, intakeRotatedSecret, start, http.StatusUnauthorized)
-		wantIntakeHTTP(t, server, slack, webhookSecret, stamp.Now(), http.StatusUnauthorized)
+		wantIntakeHTTP(t, server, slack, parttest.WebhookSecret, stamp.Now(), http.StatusUnauthorized)
 		startIntakeReplay(t, gate, stamp, intakeRotatedSecret, ciTaken, otherTaken, failed)
 		otherTaken.confirm(t, "replay-push", "replay-review", "replay-policy", "EvReplay")
 		ciTaken.confirm(t, "replay-check", jobID)
 
 		notifications := compareIntakeReplayEnvelopes(t, direct, replayed, bus.Stream)
-		ciEvents := compareIntakeReplayEnvelopes(t, direct, replayed, ciLaneStreamName)
+		ciEvents := compareIntakeReplayEnvelopes(t, direct, replayed, ciruntest.StreamName)
 		for _, want := range []struct {
 			subject, id, fragment string
 		}{
@@ -383,8 +387,8 @@ func TestIntakeReplaySharesRepeatGuardWithConcurrentHTTP(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
 		ctx := testwait.Context(t)
-		client := connectWebhookBus(t, testnats.URL(t))
-		gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
+		client := parttest.ConnectOwning(t, testnats.URL(t))
+		gate := startup.NewGate("webhook", logging.NewWithWriter("test", io.Discard))
 		server := httptest.NewServer(gate)
 		t.Cleanup(server.Close)
 		writer, work := fixture.Queue(t, "other")
@@ -392,8 +396,8 @@ func TestIntakeReplaySharesRepeatGuardWithConcurrentHTTP(t *testing.T) {
 		taken := watchIntakeReplayQueue(work)
 		push := intakeGitHub("push", "concurrent-push", string(recordedDelivery(t, "push")), stamp.Now())
 		publisher := &intakeReplayPublisher{Client: client, holdID: "concurrent-push", entered: make(chan error, 1), release: make(chan struct{})}
-		openIntakeReplayRoutes(t, gate, client, publisher, nil, nil, nil, stamp, webhookSecret)
-		startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+		openIntakeReplayRoutes(t, gate, client, publisher, nil, nil, nil, stamp, parttest.WebhookSecret)
+		startIntakeReplay(t, gate, stamp, parttest.WebhookSecret, nil, taken, failed)
 		putIntakeReplay(t, writer, push)
 		if err := testwait.Receive(t, "the queued push's first NATS publication", publisher.entered); err != nil {
 			t.Fatal(err)
@@ -401,7 +405,7 @@ func TestIntakeReplaySharesRepeatGuardWithConcurrentHTTP(t *testing.T) {
 		answers := make(chan error, 2)
 		for range 2 {
 			go func() {
-				status, body, err := postIntakeReplay(ctx, server, push, webhookSecret, stamp.Now())
+				status, body, err := postIntakeReplay(ctx, server, push, parttest.WebhookSecret, stamp.Now())
 				var refusal listenerwire.APIError
 				if status != http.StatusServiceUnavailable || err != nil || json.Unmarshal(body, &refusal) != nil ||
 					refusal.Error == "" || refusal.Code != listenerwire.CodeMaybeStored {
@@ -418,7 +422,7 @@ func TestIntakeReplaySharesRepeatGuardWithConcurrentHTTP(t *testing.T) {
 		}
 		close(publisher.release)
 		taken.confirm(t, "concurrent-push")
-		wantIntakeHTTP(t, server, push, webhookSecret, stamp.Now(), http.StatusOK)
+		wantIntakeHTTP(t, server, push, parttest.WebhookSecret, stamp.Now(), http.StatusOK)
 		putIntakeReplay(t, writer, push)
 		taken.confirm(t, "concurrent-push")
 		if count := publisher.writes.Load(); count != 1 {
@@ -460,7 +464,7 @@ func TestIntakeReplayConcurrentCheckRunCopiesPublishOnce(t *testing.T) {
 	taken := watchIntakeReplayQueue(work)
 	taken.batches = make(chan int, 1)
 
-	client := connectWebhookBus(t, testnats.URL(t))
+	client := parttest.ConnectOwning(t, testnats.URL(t))
 	for _, config := range []nats.StreamConfig{
 		{Name: topology.CICopiesStream, Subjects: []string{topology.CICopiesSubjects}},
 		{Name: topology.CIReceiptsStream, Subjects: []string{topology.CIReceiptsSubjects}},
@@ -470,20 +474,16 @@ func TestIntakeReplayConcurrentCheckRunCopiesPublishOnce(t *testing.T) {
 		}
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
-	var epoch ciCopyEpoch
-	epoch.logger = logger
-	if err := epoch.bind(testwait.Context(t), client.Conn); err != nil {
-		t.Fatal(err)
-	}
+	epoch := cirun.OpenCopyEpoch(testwait.Context(t), cirun.CopyEpochConfig{Start: startup.New(startup.Config{Logger: logger}), Client: client, Logger: logger})
 	publisher := &intakeReplayCopyPublisher{Client: client, entered: make(chan error, 1), release: make(chan struct{})}
-	gate := newStartingGate("webhook", logger)
-	openIntakeReplayRoutes(t, gate, client, publisher, nil, openIntakeReplayCI(t, client), nil, stamp, webhookSecret,
+	gate := startup.NewGate("webhook", logger)
+	openIntakeReplayRoutes(t, gate, client, publisher, nil, openIntakeReplayCI(t, client), nil, stamp, parttest.WebhookSecret,
 		webhook.WithCICopies(true, epoch.Load, epoch.Read))
 
 	check := intakeGitHub("check_run", "concurrent-check-run", string(recordedDelivery(t, "check_run-completed")), stamp.Now())
 	putIntakeReplay(t, writer, check)
 	putIntakeReplay(t, writer, check)
-	stop := startIntakeReplayWithCI(t, gate, stamp, webhookSecret, reader.Lane{Queue: taken, InHand: 2}, nil, failed)
+	stop := startIntakeReplayWithCI(t, gate, stamp, parttest.WebhookSecret, reader.Lane{Queue: taken, InHand: 2}, nil, failed)
 	if n := testwait.Receive(t, "the first Pub/Sub pull", taken.batches); n != 2 {
 		t.Fatalf("first Pub/Sub pull took %d messages, want both copies in hand in the same response", n)
 	}
@@ -512,20 +512,20 @@ func TestIntakeReplaySkipsSlackResendAnHourLaterAcrossRotation(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
 		url := testnats.URL(t)
-		client := connectWebhookBus(t, url)
-		gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
+		client := parttest.ConnectOwning(t, url)
+		gate := startup.NewGate("webhook", logging.NewWithWriter("test", io.Discard))
 		server := httptest.NewServer(gate)
 		t.Cleanup(server.Close)
 		writer, work := fixture.Queue(t, "other")
 		taken := watchIntakeReplayQueue(work)
 		failed, _ := fixture.Queue(t, "failed")
 		slack := delivery.Stored{Route: delivery.Slack, Body: []byte(intakeSlackBody), Received: stamp.Now()}
-		openIntakeReplayRoutes(t, gate, client, client, nil, nil, nil, stamp, webhookSecret)
-		wantIntakeHTTP(t, server, slack, webhookSecret, stamp.Now(), http.StatusOK)
+		openIntakeReplayRoutes(t, gate, client, client, nil, nil, nil, stamp, parttest.WebhookSecret)
+		wantIntakeHTTP(t, server, slack, parttest.WebhookSecret, stamp.Now(), http.StatusOK)
 		putIntakeReplay(t, writer, slack)
 
 		stamp.Advance(time.Hour)
-		rotated := connectWebhookBus(t, url)
+		rotated := parttest.ConnectOwning(t, url)
 		publisher := &intakeReplayPublisher{Client: rotated}
 		openIntakeReplayRoutes(t, gate, rotated, publisher, nil, nil, nil, stamp, intakeRotatedSecret)
 		wantIntakeHTTP(t, server, slack, intakeRotatedSecret, stamp.Now(), http.StatusOK)
@@ -548,7 +548,7 @@ func TestIntakeReplayRestartsAfterFirstHandlerWrite(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
 		url := testnats.URL(t)
-		client := connectWebhookBus(t, url)
+		client := parttest.ConnectOwning(t, url)
 		logger := logging.NewWithWriter("test", io.Discard)
 		writer, work := fixture.Queue(t, "other")
 		failed, _ := fixture.Queue(t, "failed")
@@ -557,9 +557,9 @@ func TestIntakeReplayRestartsAfterFirstHandlerWrite(t *testing.T) {
 		const thread = "notifications.slack.T01234567.C01234567.thread.1700000000_000001.mention"
 		mention := delivery.Stored{Route: delivery.Slack, Body: []byte(strings.Replace(intakeSlackBody, "EvReplay", eventID, 1)), Received: stamp.Now()}
 		publisher := &intakeReplayPublisher{Client: client, holdID: eventID, entered: make(chan error, 1)}
-		first := newStartingGate("webhook", logger)
-		openIntakeReplayRoutes(t, first, client, publisher, nil, nil, nil, stamp, webhookSecret)
-		stop := startIntakeReplay(t, first, stamp, webhookSecret, nil, taken, failed)
+		first := startup.NewGate("webhook", logger)
+		openIntakeReplayRoutes(t, first, client, publisher, nil, nil, nil, stamp, parttest.WebhookSecret)
+		stop := startIntakeReplay(t, first, stamp, parttest.WebhookSecret, nil, taken, failed)
 		putIntakeReplay(t, writer, mention)
 		select {
 		case got := <-taken.settled:
@@ -587,8 +587,8 @@ func TestIntakeReplayRestartsAfterFirstHandlerWrite(t *testing.T) {
 		client.Close()
 
 		stamp.Advance(time.Hour)
-		restarted := connectWebhookBus(t, url)
-		second := newStartingGate("webhook", logger)
+		restarted := parttest.ConnectOwning(t, url)
+		second := startup.NewGate("webhook", logger)
 		openIntakeReplayRoutes(t, second, restarted, restarted, nil, nil, nil, stamp, intakeRotatedSecret)
 		startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 		taken.confirm(t, eventID)
@@ -614,8 +614,8 @@ func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
 	failed, _ := fixture.Queue(t, "failed")
 	taken := watchIntakeReplayQueue(work)
 	url := testnats.URL(t)
-	admin := connectWebhookBus(t, url)
-	client := connectWebhookBus(t, url, bus.WithEnvironment(func(name string) (string, bool) {
+	admin := parttest.ConnectOwning(t, url)
+	client := parttest.ConnectOwning(t, url, bus.WithEnvironment(func(name string) (string, bool) {
 		if name == bus.StreamsOperatorMadeEnvVar {
 			return "1", true
 		}
@@ -624,15 +624,15 @@ func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
 	logger := logging.NewWithWriter("test", io.Discard)
 	guard := openIntakeRepeatGuard(ctx, client, 1, logger.Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
-		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret},
-		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
+		GitHub:     &webhook.GitHubWebhook{Secret: parttest.WebhookSecret},
+		Slack:      &webhook.SlackWebhook{Secret: parttest.WebhookSecret},
 		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, nil, nil, webhook.WithSlackClock(stamp))
-	gate := newStartingGate("webhook", logger)
+	gate := startup.NewGate("webhook", logger)
 	publisher := &intakeReplayPublisher{Client: client}
 	openWebhooks(gate, hooks, publisher, nil, nil, nil, nil, guard)
 	push := intakeGitHub("push", "push-awaits-repeat-bucket", string(recordedDelivery(t, "push")), stamp.Now().Add(-4*24*time.Hour))
-	stop := startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+	stop := startIntakeReplay(t, gate, stamp, parttest.WebhookSecret, nil, taken, failed)
 	queueNoOps := func() (string, string) {
 		now := stamp.Now()
 		ping := intakeGitHub("ping", fmt.Sprintf("ping-%d", now.Unix()), `{"zen":"Keep it logically awesome."}`, now)
@@ -672,7 +672,7 @@ func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	stamp.Advance(10 * time.Minute)
-	startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+	startIntakeReplay(t, gate, stamp, parttest.WebhookSecret, nil, taken, failed)
 	taken.confirm(t, push.ID())
 	putIntakeReplay(t, writer, push)
 	taken.confirm(t, push.ID())
@@ -702,16 +702,16 @@ func TestIntakeReplayKeepsNewerCIRecords(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
 		const sha = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
-		client := connectWebhookBus(t, testnats.URL(t))
+		client := parttest.ConnectOwning(t, testnats.URL(t))
 		ci := openIntakeReplayCI(t, client)
-		gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
+		gate := startup.NewGate("webhook", logging.NewWithWriter("test", io.Discard))
 		server := httptest.NewServer(gate)
 		t.Cleanup(server.Close)
 		writer, work := fixture.Queue(t, "ci")
 		failed, _ := fixture.Queue(t, "failed")
 		taken := watchIntakeReplayQueue(work)
-		openIntakeReplayRoutes(t, gate, client, client, nil, ci, nil, stamp, webhookSecret)
-		startIntakeReplay(t, gate, stamp, webhookSecret, taken, nil, failed)
+		openIntakeReplayRoutes(t, gate, client, client, nil, ci, nil, stamp, parttest.WebhookSecret)
+		startIntakeReplay(t, gate, stamp, parttest.WebhookSecret, taken, nil, failed)
 
 		at := stamp.Now()
 		check := intakeGitHub("check_run", "new-check", string(recordedDelivery(t, "check_run-completed")), at)
@@ -730,7 +730,7 @@ func TestIntakeReplayKeepsNewerCIRecords(t *testing.T) {
 			putIntakeReplay(t, writer, stored)
 			taken.confirm(t, stored.ID())
 		}
-		wantIntakeHTTP(t, server, check, webhookSecret, at, http.StatusOK)
+		wantIntakeHTTP(t, server, check, parttest.WebhookSecret, at, http.StatusOK)
 		replay(suite)
 		replay(status("4022", "success", "2019-05-15T15:22:00Z"))
 
@@ -753,8 +753,8 @@ func TestIntakeReplayKeepsNewerCIRecords(t *testing.T) {
 		}))
 		wantIntakeHTTP(t, server, intakeCIWithFields(t, suite, "older-suite", "check_suite", "completed", map[string]any{
 			"conclusion": "failure", "updated_at": "2019-05-15T15:21:13Z",
-		}), webhookSecret, at, http.StatusOK)
-		wantIntakeHTTP(t, server, status("4021", "failure", "2019-05-15T15:21:59Z"), webhookSecret, at, http.StatusOK)
+		}), parttest.WebhookSecret, at, http.StatusOK)
+		wantIntakeHTTP(t, server, status("4021", "failure", "2019-05-15T15:21:59Z"), parttest.WebhookSecret, at, http.StatusOK)
 		assertNewest()
 	})
 }
@@ -777,7 +777,7 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	failed, _ := fixture.Queue(t, "failed")
 	taken := watchIntakeReplayQueue(work)
 	url := testnats.URL(t)
-	client := connectWebhookBus(t, url)
+	client := parttest.ConnectOwning(t, url)
 	if err := mergestate.Open(ctx, client, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -790,9 +790,9 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	const eventID = "push-awaits-merge-state"
 	push := intakeGitHub("push", eventID, `{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`, stamp.Now())
 	logger := logging.NewWithWriter("test", io.Discard)
-	first := newStartingGate("webhook", logger)
-	openIntakeReplayRoutes(t, first, client, client, nil, nil, newMergeStateReadiness(true), stamp, webhookSecret)
-	stop := startIntakeReplay(t, first, stamp, webhookSecret, nil, taken, failed)
+	first := startup.NewGate("webhook", logger)
+	openIntakeReplayRoutes(t, first, client, client, nil, nil, newMergeStateReadiness(true), stamp, parttest.WebhookSecret)
+	stop := startIntakeReplay(t, first, stamp, parttest.WebhookSecret, nil, taken, failed)
 	putIntakeReplay(t, writer, push)
 	if got := testwait.Receive(t, "settlement before merge state opens", taken.settled); got.id != eventID || got.confirmed || got.err != nil {
 		t.Fatalf("settlement before merge state opens = %+v, want the push returned to its queue", got)
@@ -805,13 +805,13 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	client.Close()
 
 	stamp.Advance(time.Minute)
-	replacement := connectWebhookBus(t, url)
+	replacement := parttest.ConnectOwning(t, url)
 	bucket = &mergestate.Bound{Client: replacement}
 	merge := newMergeStateReadiness(true)
 	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, replacement, ghrename.Renames{})}, func(ctx context.Context) error {
 		return mergestate.Open(ctx, replacement, 1)
 	}, logger.Slog())
-	second := newStartingGate("webhook", logger)
+	second := startup.NewGate("webhook", logger)
 	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
 	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 	taken.confirm(t, eventID)
@@ -842,7 +842,7 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
 		ctx := testwait.Context(t)
-		client := connectWebhookBus(t, testnats.URL(t))
+		client := parttest.ConnectOwning(t, testnats.URL(t))
 		pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 		storeSessionList(t, client, "ses_intake_merge", "notifications.github.acme.widgets.pr.7.>")
 		subscriptions := followsOf(t, client, ghrename.Renames{})
@@ -860,14 +860,14 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 			Bucket: func() (mergestate.Bucket, error) { return bucket, nil },
 			GitHub: gh, Installation: oneInstallation, Now: stamp.Now, Log: logger.Slog(),
 		}
-		gate := newStartingGate("webhook", logger)
+		gate := startup.NewGate("webhook", logger)
 		server := httptest.NewServer(gate)
 		t.Cleanup(server.Close)
 		writer, work := fixture.Queue(t, "other")
 		failed, _ := fixture.Queue(t, "failed")
 		taken := watchIntakeReplayQueue(work)
-		openIntakeReplayRoutes(t, gate, client, client, nil, nil, observer, stamp, webhookSecret)
-		startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+		openIntakeReplayRoutes(t, gate, client, client, nil, nil, observer, stamp, parttest.WebhookSecret)
+		startIntakeReplay(t, gate, stamp, parttest.WebhookSecret, nil, taken, failed)
 
 		read := func() mergestate.Record {
 			t.Helper()
@@ -885,7 +885,7 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 			body := fmt.Sprintf(`{"action":%q,"number":7,"repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}},"pull_request":{"number":7,"state":%q,"updated_at":%q,"base":{"ref":"main"}}}`, action, state, updated)
 			return intakeGitHub("pull_request", "pr-"+action, body, stamp.Now())
 		}
-		wantIntakeHTTP(t, server, makePull("reopened", "open", "2026-12-29T12:01:00Z"), webhookSecret, stamp.Now(), http.StatusOK)
+		wantIntakeHTTP(t, server, makePull("reopened", "open", "2026-12-29T12:01:00Z"), parttest.WebhookSecret, stamp.Now(), http.StatusOK)
 		mergeReader.Pass(ctx)
 		if record := read(); gh.calls != 1 || record.Closed || record.ClosedAt != 0 || record.First == nil || record.First.Head != "reopened-head" {
 			t.Fatalf("merge state after reopening = %+v after %d GitHub reads, want the reopened head", record, gh.calls)

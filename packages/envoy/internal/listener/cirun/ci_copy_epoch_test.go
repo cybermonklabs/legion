@@ -1,16 +1,20 @@
-package main
+package cirun
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,7 +42,7 @@ func TestCICopyEpochFollowsStreamRecreation(t *testing.T) {
 		return info.Created.UnixMicro()
 	}
 	first := create()
-	identity := &ciCopyEpoch{logger: logging.New("test")}
+	identity := &CopyEpoch{logger: logging.New("test")}
 	if err := identity.bind(testnats.Context(t), listener); err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +66,8 @@ type epochAnswer struct {
 }
 
 func staleAnswersCounted(answers []epochAnswer) int64 {
-	stale := metrics.New().NewCounter(ciCopyStaleEpochMetric, "test")
-	identity := &ciCopyEpoch{logger: logging.New("test"), stale: stale}
+	stale := metrics.New().NewCounter(StaleEpochMetric, "test")
+	identity := &CopyEpoch{logger: logging.New("test"), stale: stale}
 	for _, a := range answers {
 		identity.reportStale(a.epoch, a.sent)
 	}
@@ -180,8 +184,8 @@ func TestAStaleAnswerToARepeatedQuestionIsReported(t *testing.T) {
 	relay.Misdirect(0, 1<<10, asked)
 	listener := testnats.Connect(t, relay.URL())
 	t.Cleanup(listener.Close)
-	stale := metrics.New().NewCounter(ciCopyStaleEpochMetric, "test")
-	identity := &ciCopyEpoch{logger: logging.New("test"), stale: stale}
+	stale := metrics.New().NewCounter(StaleEpochMetric, "test")
+	identity := &CopyEpoch{logger: logging.New("test"), stale: stale}
 	if err := identity.bind(testnats.Context(t), listener); err != nil || identity.Load() != old.UnixMicro() || relay.Sent() != 2 {
 		t.Fatalf("the first read = epoch %d after %d questions (%v), want the old stream's %d after 2", identity.Load(), relay.Sent(), err, old.UnixMicro())
 	}
@@ -215,7 +219,8 @@ func TestCICopyEpochReadNamesARefusedLeaderRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := openCICopyEpoch(t.Context(), client, logging.New("test"), nil)
+	logger := logging.New("test")
+	identity := OpenCopyEpoch(t.Context(), CopyEpochConfig{Start: startup.New(startup.Config{Logger: logger}), Client: client, Logger: logger})
 	grant.Grant(t, "$JS.API.INFO")
 	for _, held := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cache lock available", true: "another read holds the cache lock"}[held], func(t *testing.T) {
@@ -249,8 +254,9 @@ func TestCICopyEpochStartKeepsStaleAnswerReporting(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	logs := &cmdtest.LockedBuffer{}
-	stale := metrics.New().NewCounter(ciCopyStaleEpochMetric, "test")
-	identity := openCICopyEpoch(t.Context(), client, logging.NewWithWriter("test", logs), stale)
+	stale := metrics.New().NewCounter(StaleEpochMetric, "test")
+	logger := logging.NewWithWriter("test", logs)
+	identity := OpenCopyEpoch(t.Context(), CopyEpochConfig{Start: startup.New(startup.Config{Logger: logger}), Client: client, Logger: logger, Stale: stale})
 	const old, newer = int64(1798493808123456), int64(1798493818123456)
 	identity.reportStale(newer, time.UnixMicro(newer).Add(time.Second))
 	identity.reportStale(old, time.UnixMicro(newer).Add(2*time.Second))
@@ -297,19 +303,19 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 
 			logs := &cmdtest.LockedBuffer{}
 			logger := logging.NewWithWriter("test", logs)
-			client := connectForAStart(t, relay.URL(), logger)
-			identity := &ciCopyEpoch{logger: logger}
+			client := parttest.ConnectOn(t, relay.URL(), logger)
+			identity := &CopyEpoch{logger: logger}
 			began := time.Date(2026, 12, 28, 21, 37, 0, 0, time.UTC)
 			fake := clocktest.New(began)
 			done := make(chan error, 1)
-			step := ciCopyEpochStep(logger)
-			step.ends = func(err error) {
-				done <- err
+			step := ciCopyEpochStep(startup.New(startup.Config{Logger: logger, Fatal: func(v ...any) {
+				done <- errors.New(fmt.Sprint(v...))
 				runtime.Goexit()
-			}
+			}}))
+			step.Clock = fake
 			var refused error
 			go func() {
-				runStartStepOn(fake, step, func() (struct{}, error) {
+				startup.Run(step, func() (struct{}, error) {
 					err := identity.bind(t.Context(), client.Connection())
 					if err != nil {
 						refused = err
@@ -354,5 +360,40 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 				t.Fatalf("the start read epoch %d, want the leader's %d", epoch, current)
 			}
 		})
+	}
+}
+
+func TestACICopiesIdentityReadTheGrantRefusesIsNamedAndTriedAgain(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("test-machine", logs)
+	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(logger.Slog()))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	grant.Grant(t, "$JS.API.INFO")
+
+	done := make(chan *CopyEpoch, 1)
+	go func() {
+		done <- OpenCopyEpoch(t.Context(), CopyEpochConfig{Start: startup.New(startup.Config{Logger: logger}), Client: client, Logger: logger})
+	}()
+	refusals := testwait.Until(t, "the start to name the refused read twice", func() ([]map[string]any, bool) {
+		found := parttest.Lines(logs.String(), "CI copies stream refused by the NATS grant; retrying", map[string]any{
+			"level": "ERROR", "stream": "ENVOY_CI_COPIES", "subject": subject, "grant": startup.WebhookListenerGrant,
+		})
+		return found, len(found) >= 2
+	})
+	for i, wait := range []string{"1s", "2s"} {
+		if record := refusals[i]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "Permissions Violation") {
+			t.Fatalf("refusal %d = %v, want retry_in %s and the server's violation", i+1, record, wait)
+		}
+	}
+	grant.Grant(t, subject)
+	if _, ok := testwait.Within(done, 30*time.Second); !ok {
+		t.Fatalf("the start did not go on within 30 s of the grant that allows its read:\n%s", logs.String())
 	}
 }

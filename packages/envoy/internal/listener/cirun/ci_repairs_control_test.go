@@ -1,4 +1,4 @@
-package main
+package cirun
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,7 +28,7 @@ import (
 func TestALaneControlIsAcknowledgedWithNothingWrittenOrLoggedUnread(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client := connectWebhookBus(t, uri)
+	client := parttest.ConnectOwning(t, uri)
 	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
@@ -37,7 +38,7 @@ func TestALaneControlIsAcknowledgedWithNothingWrittenOrLoggedUnread(t *testing.T
 	}
 	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)))
+	done := StartRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)))
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the repairs fold to stop", done)

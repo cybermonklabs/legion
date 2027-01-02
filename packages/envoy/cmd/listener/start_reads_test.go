@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,37 +48,4 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 
 	relay.stall()
 	listener.waitHealthy(t)
-}
-
-func TestACICopiesIdentityReadTheGrantRefusesIsNamedAndTriedAgain(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, ">")
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test-machine", logs)
-	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(logger.Slog()))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
-	grant.Grant(t, "$JS.API.INFO")
-
-	done := make(chan *ciCopyEpoch, 1)
-	go func() { done <- openCICopyEpoch(t.Context(), client, logger, nil) }()
-	refusals := testwait.Until(t, "the start to name the refused read twice", func() ([]map[string]any, bool) {
-		found := parttest.Lines(logs.String(), "CI copies stream refused by the NATS grant; retrying", map[string]any{
-			"level": "ERROR", "stream": "ENVOY_CI_COPIES", "subject": subject, "grant": webhookListenerGrant,
-		})
-		return found, len(found) >= 2
-	})
-	for i, wait := range []string{"1s", "2s"} {
-		if record := refusals[i]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "Permissions Violation") {
-			t.Fatalf("refusal %d = %v, want retry_in %s and the server's violation", i+1, record, wait)
-		}
-	}
-	grant.Grant(t, subject)
-	if _, ok := testwait.Within(done, 30*time.Second); !ok {
-		t.Fatalf("the start did not go on within 30 s of the grant that allows its read:\n%s", logs.String())
-	}
 }

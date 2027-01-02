@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -22,7 +23,7 @@ func TestALongTextOfACallerIsReadToABoundAlone(t *testing.T) {
 	want := credentialform.Mark + " " + strings.Repeat("b", reads-len(token)-1)
 	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	open := func(logger *logging.Logger) http.Handler { return callers.Admit(callers.Auth{Logger: logger}, served) }
-	starting := func(logger *logging.Logger) http.Handler { return newStartingGate("v1", logger) }
+	starting := func(logger *logging.Logger) http.Handler { return startup.NewGate("v1", logger) }
 	for _, row := range []struct {
 		message, field string
 		handler        func(logger *logging.Logger) http.Handler
