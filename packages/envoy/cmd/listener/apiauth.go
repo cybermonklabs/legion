@@ -144,10 +144,6 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 		account := fold.ASCII(claims.Email)
 		var reason string
 		switch {
-		case account == "":
-			reason = "no_email"
-		case !claims.EmailVerified:
-			reason = "email_not_verified"
 		case a.workloadPrincipal(account):
 			reason = workloadPrincipalReason
 		}
