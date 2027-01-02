@@ -110,9 +110,20 @@ func tokenFields(t *testing.T, body []byte, varies []string) string {
 	if err := json.Unmarshal(body, &members); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	for _, name := range varies {
-		if members[name] != nil {
-			members[name] = "varies"
+	parts := []map[string]any{members}
+	if items, listed := members["items"].([]any); listed {
+		for _, item := range items {
+			parts = append(parts, item.(map[string]any))
+		}
+		for _, name := range []string{"limit", "offset", "next"} {
+			delete(members, name)
+		}
+	}
+	for _, part := range parts {
+		for _, name := range varies {
+			if part[name] != nil {
+				part[name] = "varies"
+			}
 		}
 	}
 	encoded, err := json.Marshal(members)
@@ -145,8 +156,10 @@ func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, v
 				if c.undeclared != "" && address == finalTokensAddress {
 					want, again = http.StatusBadRequest, http.StatusBadRequest
 				}
-				send := callerfixture.CallerSend{Method: method, Target: address + suffix, Body: body,
-					Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
+				send := callerfixture.CallerSend{Method: method, Target: address + suffix, Body: body}
+				if method != http.MethodGet {
+					send.Header = http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}
+				}
 				answers[at] = [2]tokenAnswer{w.ask(t, kind, send, varies...), w.ask(t, kind, send, varies...)}
 				if kind.Id == "cookie" && (answers[at][0].status != want || answers[at][1].status != again) {
 					t.Errorf("%s: %s %s for its owner at a browser: %s\n\tand once more: %s\n\twant %d and then %d",
@@ -174,6 +187,158 @@ func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, v
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		if statuses[status] == 0 {
 			t.Errorf("no caller of %s was answered %d: %v", method, status, slices.Sorted(maps.Keys(statuses)))
+		}
+	}
+}
+
+type tokenListPage struct {
+	Items []apitest.AgentTokenResponse `json:"items"`
+	Total int                          `json:"total"`
+	Next  *string                      `json:"next"`
+}
+
+func TestTheTokenListAnswersEachCallerAsItsOldAddressDoes(t *testing.T) {
+	t.Parallel()
+	w := newTokenCallerWorld(t)
+	unlisted := w.mint(t, "alice", "lists none", []string{model.ScopePerson})
+	hidden := w.mint(t, "alice", "lists another project", []string{model.ScopePerson}, callerfixture.CallerOtherProject)
+	w.mint(t, "alice", "reads", []string{model.ScopeRead})
+	revoked := w.mint(t, "alice", "was revoked", []string{model.ScopePerson})
+	apitest.RequireTaken(t, "revoke a token", apitest.DispatchRequest(t, w.Handler, http.MethodDelete, finalTokensAddress+"/"+revoked.ID, nil, "alice"), http.StatusNoContent)
+	others := w.mint(t, callerfixture.CallerOutsider, "another person's", []string{model.ScopePerson})
+	query := func(suffix string) func(*testing.T) (string, any) {
+		return func(*testing.T) (string, any) { return suffix, nil }
+	}
+	w.hold(t, http.MethodGet, []tokenCase{
+		{name: "every token", want: 200, again: 200, send: query("")},
+		{name: "the newest token alone", want: 200, again: 200, send: query("?limit=1")},
+		{name: "a page past the most", want: 400, again: 400, send: query("?limit=201"), misfit: "limit"},
+		{name: "the tokens of a person it names", want: 400, again: 400, send: query("?owner=" + callerfixture.CallerOutsider)},
+	}, "last_used_at")
+
+	lists := func(whose string, answer *httptest.ResponseRecorder) []string {
+		t.Helper()
+		apitest.RequireTaken(t, "read the final list of "+whose, answer, http.StatusOK)
+		var page struct {
+			Items []struct {
+				ID    string  `json:"id"`
+				Token *string `json:"token"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode the final list %s: %v", answer.Body, err)
+		}
+		var ids []string
+		for _, item := range page.Items {
+			if item.Token != nil {
+				t.Errorf("the final list of %s shows the secret of %s", whose, item.ID)
+			}
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	whole := finalTokensAddress + "?limit=200"
+	browser := func(login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, w.Handler, http.MethodGet, whole, nil, login)
+	}
+	if got := lists("an administrator", browser("alice")); !slices.Contains(got, hidden.ID) || !slices.Contains(got, revoked.ID) || slices.Contains(got, others.ID) {
+		t.Errorf("an administrator's final list holds %v, want their own %s and %s and not another person's %s", got, hidden.ID, revoked.ID, others.ID)
+	}
+	if got := lists("another person", browser(callerfixture.CallerOutsider)); !slices.Equal(got, []string{others.ID}) {
+		t.Errorf("another person's final list holds %v, want %s alone", got, others.ID)
+	}
+	if got := lists("a token", apitest.AgentRequest(t, w.Handler, http.MethodGet, whole, nil, unlisted.Token)); slices.Contains(got, hidden.ID) || !slices.Contains(got, revoked.ID) {
+		t.Errorf("the final list of a token that sees no private project holds %v, want %s among them and not %s", got, revoked.ID, hidden.ID)
+	}
+}
+
+func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
+	t.Parallel()
+	w := newTokenCallerWorld(t)
+	get := func(target string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, callerfixture.CallerOutsider)
+	}
+	read := func(target string) tokenListPage {
+		t.Helper()
+		answer := get(target)
+		apitest.RequireTaken(t, "read "+target, answer, http.StatusOK)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(answer.Body.Bytes(), &members); err != nil {
+			t.Fatalf("decode %s: %v", answer.Body, err)
+		}
+		if got := slices.Sorted(maps.Keys(members)); !slices.Equal(got, []string{"items", "next", "total"}) {
+			t.Errorf("GET %s answers the members %v, want items, next and total", target, got)
+		}
+		if links := strings.Join(answer.Header().Values("Link"), ", "); strings.Contains(links, `rel="next"`) {
+			t.Errorf("GET %s names its next page in a Link header too: %s", target, links)
+		}
+		return apitest.DecodeBody[tokenListPage](t, answer)
+	}
+	if none := read(finalTokensAddress); none.Items == nil || len(none.Items) != 0 || none.Total != 0 || none.Next != nil {
+		t.Errorf("the list of a person without a token is %+v, want an empty list and no next page", none)
+	}
+
+	var want []string
+	for _, scope := range []string{model.ScopePerson, model.ScopeRead, model.ScopePerson, model.ScopeRead, model.ScopePerson} {
+		want = append([]string{w.mint(t, callerfixture.CallerOutsider, "a listed token", []string{scope}).ID}, want...)
+	}
+	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
+		if _, err := w.Database.Pool.Exec(t.Context(), `update `+table+` set created_at = (select created_at from agent_tokens where id = $1) where id = any($2::uuid[])`, want[0], want[:3]); err != nil {
+			t.Fatalf("make three tokens of one moment: %v", err)
+		}
+	}
+	slices.SortFunc(want[:3], func(a, b string) int { return strings.Compare(b, a) })
+	if count := read(finalTokensAddress + "?limit=0"); len(count.Items) != 0 || count.Total != len(want) || count.Next != nil {
+		t.Errorf("limit=0 answers %+v, want the total %d alone", count, len(want))
+	}
+	if whole := read(finalTokensAddress); len(whole.Items) != len(want) || whole.Next != nil {
+		t.Errorf("the whole list holds %d tokens, next %v, want %d and no next page", len(whole.Items), whole.Next, len(want))
+	}
+
+	first := read(finalTokensAddress + "?limit=2")
+	if first.Total != len(want) {
+		t.Errorf("a page of two answers the total %d, want %d", first.Total, len(want))
+	}
+	w.mint(t, callerfixture.CallerOutsider, "made between two pages", []string{model.ScopePerson})
+	var got []string
+	pages := 0
+	for page := first; ; page = read(*page.Next) {
+		for _, token := range page.Items {
+			got = append(got, token.ID)
+		}
+		if pages++; page.Next == nil {
+			break
+		}
+	}
+	if !slices.Equal(got, want) || pages != 3 {
+		t.Errorf("the pages of two hold %v in %d pages, want %v in 3: newest first, those of one moment by their ids, each once, whatever is made between", got, pages, want)
+	}
+
+	for _, refused := range []struct {
+		name, target string
+		code         apicode.Code
+	}{
+		{"an offset", finalTokensAddress + "?offset=0", apicode.QueryKeyUnknown},
+		{"a page_token that is none", finalTokensAddress + "?page_token=none", apicode.PageTokenInvalid},
+		{"an empty page_token", finalTokensAddress + "?page_token=", apicode.PageTokenInvalid},
+		{"a page_token of another query", *first.Next + "&session=another", apicode.PageTokenFilters},
+	} {
+		apitest.WantAccess(t, refused.name, get(refused.target), http.StatusBadRequest, refused.code)
+	}
+	w.mint(t, "alice", "newer than the page_token", []string{model.ScopePerson})
+	readAs := func(target string) tokenListPage {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "an administrator reads "+target, answer, http.StatusOK)
+		return apitest.DecodeBody[tokenListPage](t, answer)
+	}
+	others := readAs(*first.Next)
+	if count := readAs(finalTokensAddress + "?limit=0"); others.Total != count.Total || others.Total == 0 {
+		t.Errorf("a page behind the caller's newest token answers the total %d, want all %d of the caller's tokens", others.Total, count.Total)
+	}
+	for _, token := range others.Items {
+		if slices.Contains(want, token.ID) {
+			t.Errorf("an administrator with another person's page_token reads that person's token %s", token.ID)
 		}
 	}
 }
