@@ -2,7 +2,6 @@ import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
-  type UseQueryResult,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -29,7 +28,7 @@ import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { ViewportAnchor } from "../../components/ViewportAnchor";
-import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { nearestScroll } from "../../lib/readers-place";
 import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -63,6 +62,7 @@ import {
   turnPlace,
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
+import { HistoryReadLine } from "./history-read-line";
 import { HistoryTasks } from "./history-tasks";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
@@ -71,34 +71,6 @@ import { scrollingAncestor } from "./scroll-box";
 const PAGE = 200;
 
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
-
-function HistoryReadLine({
-  failed,
-  heading,
-  notRefreshed,
-  read,
-  unread,
-}: {
-  failed: boolean;
-  heading: RefObject<HTMLElement | null>;
-  notRefreshed: string;
-  read: UseQueryResult<unknown>;
-  unread: string;
-}): ReactNode {
-  const handOff = useRetryHandOff(() => heading.current);
-  const neverRead = standsFailed(read);
-  if (!neverRead && !failed) return null;
-  return (
-    <DetailsErrorLine
-      error={read.error}
-      failure={read.errorUpdateCount}
-      message={neverRead ? unread : notRefreshed}
-      onRetry={retryRead(read)}
-      {...handOff}
-      retrying={read.isFetching}
-    />
-  );
-}
 
 export function IssueHistory({
   activityFollowing,
