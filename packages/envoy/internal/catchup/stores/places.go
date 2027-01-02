@@ -34,6 +34,7 @@ var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
 const (
 	writePlaces = 512
 	placeWithin = time.Second
+	endsEarly   = 100 * time.Millisecond
 )
 
 // ErrNoPlace means that this request kind had no free place in time.
@@ -76,8 +77,8 @@ func NewPlaces() *Places {
 	return p
 }
 
-// Take waits for this read kind alone: for Mail until ctx ends, where it has an end, and for each other kind at most one
-// second.
+// Take waits for this read kind alone: for Mail until just before ctx ends, where it has an end, so that its caller still
+// hears ErrNoPlace, and for each other kind at most one second.
 func (p *Places) Take(ctx context.Context, kind Kind) (Place, error) {
 	return p.take(ctx, kind, kind == Mail)
 }
@@ -89,7 +90,7 @@ func (p *Places) take(ctx context.Context, kind Kind, patient bool) (Place, erro
 	}
 	within := placeWithin
 	if ends, limited := ctx.Deadline(); patient && limited {
-		within = time.Until(ends)
+		within = time.Until(ends) - endsEarly
 	}
 	return takePlace(ctx, held, within)
 }

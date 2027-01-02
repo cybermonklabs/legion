@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 
@@ -21,7 +22,8 @@ type Store struct {
 	api     bus.JetStreamAPI
 	infoAPI bus.JetStreamAPI
 
-	absences absences
+	absences   absences
+	metSilence atomic.Bool
 }
 
 // New uses connections with reconnect buffering disabled so an old conditional write cannot
@@ -49,6 +51,10 @@ func New(conns Conns, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, 
 	return s, nil
 }
 
+// MetSilence reports whether a read has waited more than a second for a stream that gave no answer, and so has used up
+// time of its call.
+func (s *Store) MetSilence() bool { return s.metSilence.Load() }
+
 // RequestWithContext accounts for each bus request, including index reads and retries.
 func (s *Store) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	conn, err := s.conns.toStreamOf(subject)
@@ -58,10 +64,11 @@ func (s *Store) RequestWithContext(ctx context.Context, subject string, data []b
 	if _, stream, asksIndex := strings.Cut(subject, infoRequest); asksIndex {
 		return s.askIndex(ctx, conn, stream, subject, data)
 	}
+	stream := strings.TrimPrefix(subject, valueRequest)
 	reply, _, err := bus.Bounded(ctx, conn, func() (*nats.Msg, error) {
-		return s.readStored(ctx, conn, strings.TrimPrefix(subject, valueRequest), subject, data)
+		return s.readStored(ctx, conn, stream, subject, data)
 	})
-	return reply, err
+	return reply, s.places.whyOver(ctx, stream, err)
 }
 
 // Request holds this kind's place until call ends, including a call that outlives its caller's wait.

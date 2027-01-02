@@ -3,8 +3,10 @@ body: |-
   After the sudden death of a hub server, sessions get their mail within a few seconds of the time when
   the store that it led has a new leader. Before, the read service asked such a store once and
   then waited in vain, so some mail came 41 seconds late. Now it asks again each second, and a page of
-  mail waits for its turn and is no longer refused because many others wait too. The service writes one
-  line when a store falls silent, and one when it answers again, with the time between them.
+  mail waits for its turn and is no longer refused because many others wait too. A session whose page or
+  list could not come in time for such a reason asks again after 1 to 2 seconds, and no longer after 5
+  to 30. The service writes one line when a store falls silent, and one when it answers again, with the
+  time between them.
 time: 2027-01-02T11:30:00Z
 custom:
     Issue: INFRA-8632

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -870,6 +871,53 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	require.ErrorAs(t, read.err, &again, "the mailboxes are not those at which the page began")
 	require.Zero(t, read.page)
 	require.Empty(t, s.numbersIn(session).Withheld, "what such a page has found proves nothing")
+}
+
+func TestACallThatWaitedForASilentStoreComesBackSoon(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	url, relays := s.cluster.URLs()[0], []*testnats.UnansweredRelay{}
+	for _, question := range []string{valueRead, "$JS.API.STREAM.INFO."} {
+		relay := testnats.StartUnansweredRelayOn(t, url, question+"KV_"+native.FanoutBucket)
+		url, relays = relay.URL(), append(relays, relay)
+	}
+	silent := s.equips(s.startReplica(url))
+	for _, relay := range relays {
+		relay.Arm(math.MaxInt)
+	}
+	ctx, cancel := context.WithTimeout(s.context(), 3*time.Second)
+	defer cancel()
+	_, err := s.mailOf(ctx, silent, session, nil)
+	require.NoError(t, ctx.Err(), "the reason comes before the end of the call")
+	require.ErrorIs(t, err, stores.ErrStoreSilent)
+	after, _ := Wait(err)
+	require.LessOrEqual(t, after, shortRetryMax)
+}
+
+func TestAPageWhoseTimeWentToASilentStoreComesAgainSoon(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holds(session, nil)
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.INFO.KV_"+native.FanoutBucket)
+	silent := s.equips(s.startReplica(relay.URL()))
+	relay.Arm(2)
+	ctx, answered := s.context(), make(chan error, 1)
+	var page native.SessionMailPage
+	go func() {
+		var err error
+		page, err = s.mailOf(ctx, silent, session, nil)
+		answered <- err
+	}()
+	testwait.Until(t, "the store to be asked a second time", func() (int, bool) { return relay.Sent(), relay.Sent() >= 2 })
+	s.advance(readsFor)
+	require.NoError(t, testwait.Receive(t, "the page", answered))
+	require.Empty(t, page.Copies)
+	require.NotZero(t, page.RetryAfterMs)
+	require.LessOrEqual(t, page.RetryAfterMs, uint64(shortRetryMax.Milliseconds()))
 }
 
 func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {

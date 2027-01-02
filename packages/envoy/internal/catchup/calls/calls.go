@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ const (
 	RetryMax       = 30 * time.Second
 	SignInRetryMin = 2 * time.Second
 	SignInRetryMax = 10 * time.Second
+
+	saysWhyWithin = 200 * time.Millisecond
 )
 
 // MoveUnknown is counted beside the cases of lists.
@@ -126,10 +129,32 @@ func (e *Refused) Error() string {
 	return "calls: refused with " + e.Code
 }
 
+type waitedToItsEnd struct{ error }
+
+func (w waitedToItsEnd) Unwrap() error { return w.error }
+
+func waitedFor(err error, reasons ...error) error {
+	if slices.ContainsFunc(reasons, func(reason error) bool { return errors.Is(err, reason) }) {
+		return waitedToItsEnd{err}
+	}
+	return err
+}
+
+func inTimeToSayWhy(ctx context.Context) (context.Context, context.CancelFunc) {
+	ends, limited := ctx.Deadline()
+	if !limited {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, ends.Add(-saysWhyWithin))
+}
+
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
-// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others, and shortest where the
-// list is being written, since that is soon over.
+// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others. It is shortest where the
+// list is being written, since that is soon over, and where the call has waited to its end for a store or a place.
 func Wait(err error) (after time.Duration, gapsFull bool) {
+	if errors.As(err, new(waitedToItsEnd)) {
+		return between(shortRetryMin, shortRetryMax), false
+	}
 	var again *lists.TryAgain
 	if !errors.As(err, &again) {
 		return between(RetryMin, RetryMax), false

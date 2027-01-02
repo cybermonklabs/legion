@@ -88,7 +88,7 @@ func (s *Store) beforeInfo(ctx context.Context, stream string) (bus.StreamInfo, 
 		flight.waiters++
 	}
 	p.snapshotMu.Unlock()
-	info, err := s.awaitSnapshot(ctx, flight)
+	info, err := s.awaitSnapshot(ctx, stream, flight)
 	if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {
 		return info, err
 	}
@@ -106,7 +106,7 @@ func (s *Store) afterInfo(ctx context.Context, stream string) (bus.StreamInfo, e
 		p.snapshotMu.Lock()
 		flight := s.queueSnapshot(ctx, stream, p.snapshotsFor(stream))
 		p.snapshotMu.Unlock()
-		info, err := s.awaitSnapshot(ctx, flight)
+		info, err := s.awaitSnapshot(ctx, stream, flight)
 		if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {
 			return info, err
 		}
@@ -200,17 +200,21 @@ func (p *Places) isAwaited(flight *snapshotFlight) bool {
 	return flight.waiters != 0
 }
 
-func (s *Store) awaitSnapshot(ctx context.Context, flight *snapshotFlight) (bus.StreamInfo, error) {
+func (s *Store) awaitSnapshot(ctx context.Context, stream string, flight *snapshotFlight) (bus.StreamInfo, error) {
 	defer func() {
 		s.places.snapshotMu.Lock()
 		flight.waiters--
 		s.places.snapshotMu.Unlock()
 	}()
+	began := time.Now()
 	select {
 	case <-flight.done:
+		if time.Since(began) > askAgain {
+			s.metSilence.Store(true)
+		}
 		return flight.info, flight.err
 	case <-ctx.Done():
-		return bus.StreamInfo{}, ctx.Err()
+		return bus.StreamInfo{}, s.places.whyOver(ctx, stream, ctx.Err())
 	}
 }
 

@@ -87,3 +87,24 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 		return held, held == 0
 	})
 }
+
+func TestAReadSaysThatNobodyAnswersForItsStore(t *testing.T) {
+	t.Parallel()
+	member := playStream(t)
+	store := newCall(t, dial(t, member), NewPlaces(), Mail)
+	member.fallsSilent(stateQuestions, readQuestions)
+	for of, read := range map[string]func(context.Context) error{
+		"the state": func(ctx context.Context) error { _, err := store.afterInfo(ctx, recordsStream); return err },
+		"a value": func(ctx context.Context) error {
+			_, err := bus.ReadExactValue(ctx, store.api, recordsStream, 7)
+			return err
+		},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*askAgain/2)
+		err := read(ctx)
+		cancel()
+		require.ErrorIs(t, err, ErrStoreSilent, of)
+		require.ErrorIs(t, err, context.DeadlineExceeded, of)
+		require.NotErrorIs(t, err, ErrNoPlace, of)
+	}
+}

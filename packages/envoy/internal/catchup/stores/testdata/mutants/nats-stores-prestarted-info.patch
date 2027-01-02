@@ -16,5 +16,5 @@
 +			flight.waiters++
 +		}
  		p.snapshotMu.Unlock()
- 		info, err := s.awaitSnapshot(ctx, flight)
+ 		info, err := s.awaitSnapshot(ctx, stream, flight)
  		if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {

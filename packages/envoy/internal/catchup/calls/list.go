@@ -41,6 +41,8 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
 		return native.SessionListResult{}, &Refused{Code: code}
 	}
+	ctx, end := inTimeToSayWhy(ctx)
+	defer end()
 	call.record = readMove(ctx, store, caller.Session)
 	if call.record.tellsAlone() {
 		if err := c.admit(caller.Session, call.record, request, listentry.List{}); err != nil {
@@ -59,7 +61,7 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 		if !request.Start {
 			err = notCrowded(err)
 		}
-		return result, err
+		return result, waitedFor(err, stores.ErrStoreSilent)
 	}
 }
 

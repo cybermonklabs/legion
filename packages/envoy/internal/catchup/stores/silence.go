@@ -2,6 +2,8 @@ package stores
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +14,10 @@ import (
 )
 
 const askAgain = time.Second
+
+// ErrStoreSilent means that the time of a read was over while nobody answered for its store. It stands beside the
+// context.DeadlineExceeded of that read.
+var ErrStoreSilent = errors.New("stores: nobody answers for the store")
 
 type silence struct {
 	heard time.Time
@@ -55,6 +61,13 @@ func (p *Places) isSilent(stream string) bool {
 	p.snapshotMu.Lock()
 	defer p.snapshotMu.Unlock()
 	return !p.snapshotsFor(stream).silence.since.IsZero()
+}
+
+func (p *Places) whyOver(ctx context.Context, stream string, err error) error {
+	if err == nil || errors.Is(err, ErrStoreSilent) || !errors.Is(ctx.Err(), context.DeadlineExceeded) || !p.isSilent(stream) {
+		return err
+	}
+	return fmt.Errorf("%w: %s: %w", ErrStoreSilent, stream, err)
 }
 
 func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject string, data []byte) (*nats.Msg, error) {
@@ -125,9 +138,7 @@ func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject
 			<-open.Done()
 			return ended(open.Err())
 		}
-		if mayAskState {
-			s.places.hearsNothing(stream, asked, false)
-		}
+		s.places.hearsNothing(stream, asked, false)
 		place.leave()
 	}
 }
