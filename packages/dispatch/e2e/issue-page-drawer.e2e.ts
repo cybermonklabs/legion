@@ -281,8 +281,7 @@ async function valueControl(page: Page, label: string, name: RegExp): Promise<vo
   await property(page, label).getByRole("button", { name }).click();
 }
 
-// SLOW(>=2s): a seeded issue with a claim and an approval, then nine writes, each
-// read back from the server and again from the page after a reload.
+// SLOW(>=2s): a seeded issue with a claim and an approval, then nine writes, each read back from the server and again from the page after a reload.
 test(ROWS.writes, async ({ page }) => {
   test.setTimeout(180_000);
   const scene = await seedWrites();
@@ -618,8 +617,7 @@ const REFUSED_READ = {
   status: 500,
 };
 
-// SLOW(>=2s): a seeded issue with a subscriber; the collaborators' read and the subscribers' read
-// are refused and retried, then an unsubscribe is refused and retried.
+// SLOW(>=2s): a seeded issue with a subscriber; the collaborators' read and the subscribers' read are refused and retried, then an unsubscribe is refused and retried.
 test(ROWS.retries, async ({ page }) => {
   test.setTimeout(120_000);
   const scene = await seedDrawerIssue();
@@ -704,8 +702,7 @@ test(ROWS.retries, async ({ page }) => {
   });
 });
 
-// SLOW(>=2s): an issue with no children; a route save from the drawer held at the network while
-// the head closes the issue, then let through.
+// SLOW(>=2s): an issue with no children; a route save from the drawer held at the network while the head closes the issue, then let through.
 test(ROWS.heldWrite, async ({ page }) => {
   test.setTimeout(120_000);
   await createProject({ key: "SDB", name: "Sidebar" });
