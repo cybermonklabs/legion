@@ -268,14 +268,12 @@ func (s *Service) LoginReady() error {
 	now, answer := s.clock.Now(), ErrLoginRefused
 	for _, login := range s.logins {
 		err := login.status.ready(now, login.hub.refusedKey())
-		if err == nil {
-			return nil
-		}
-		if errors.Is(err, ErrLoginPending) {
-			answer = err
+		if err != nil {
+			return err
 		}
 	}
-	return answer
+	_ = answer
+	return nil
 }
 
 // HoldsQueue reports whether the service holds a queue of the hub now by its next keys, or by its first ones.
