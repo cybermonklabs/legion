@@ -42,14 +42,6 @@ export function ClockIcon({ className, paused = false }: { className?: string; p
   );
 }
 
-export function MoreIcon({ className }: { className?: string }) {
-  return (
-    <StrokeIcon className={className}>
-      <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth={2.25} />
-    </StrokeIcon>
-  );
-}
-
 export function OrderIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
