@@ -23,3 +23,15 @@ agent-restart.sh --program claude-code --case daemon-restart --run pod-ends --sp
 agent-restart.sh --program claude-code --case frozen-pod --run paused --spec-file agent-restart-texts/paused.md
 agent-restart.sh --program claude-code --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call.md
 alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md
+agent-restart.sh --program legion-harness --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs-legion-harness.md
+alone agent-restart.sh --program legion-harness --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run architect-hangs --spec-file agent-restart-texts/architect-hangs-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run slow-subagent --spec-file agent-restart-texts/slow-subagent-legion-harness.md
+alone agent-restart.sh --program legion-harness --case daemon-restart --run daemon-stops --spec-file agent-restart-texts/daemon-stops-legion-harness.md
+alone agent-restart.sh --program legion-harness --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout-legion-harness.md
+agent-restart.sh --program legion-harness --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut-legion-harness.md
+agent-restart.sh --program legion-harness --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends-legion-harness.md

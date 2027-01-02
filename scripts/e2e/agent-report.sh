@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One case of "a report arrives once" on staging, with a real agent.
 #
-#   agent-report.sh --program claude-code|omp --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR
+#   agent-report.sh --program claude-code|omp|legion-harness --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR
 #   agent-report.sh --self-test
 #
-# The name after --program must be the program that the implementer runs: only the conversations of Claude Code and Oh My
-# Pi can be read. CASE is through or other, the two controls, or lost-answer, killed, killed-daemon-down,
+# The name after --program must be the program that the implementer runs: only the conversations of Claude Code, Oh My
+# Pi and the Go harness can be read. CASE is through or other, the two controls, or lost-answer, killed, killed-daemon-down,
 # killed-launcher, late-report, refused, replaced, lost-disk-counted, lost-disk, lost-disk-unread, no-answer or no-answer-pull; the
 # guide scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run plants the fault of that name in the
 # case, and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or
@@ -33,9 +33,9 @@ matched_in() {
 }
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
-    or (.kind == "result" and (.text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
+    or (.kind == "result" and (.diagnostic // .text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .diagnostic // .text]}'
 }
-printed_in() { jq '[.[] | select(.kind == "result" and (.text // "" | contains("\"saved\":true"))) | .text]'; }
+printed_in() { jq '[.[] | select(.kind == "result") | (.diagnostic // .text // "") | select(contains("\"saved\":true"))]'; }
 disk_of() { jq --arg running "$1" --arg program "$2" '{pod, agent: ($running == $program), reports}'; }
 stays_open() {
   jq -e 'any(.[]; .msg == "an ended task launch stays open in Dispatch" and (.reason // "" | test("^its launcher sends [1-9][0-9]* reports ")))' >/dev/null
@@ -362,6 +362,9 @@ arrived() {
     "$1/later.json" >/dev/null
 }
 
+# readable PROGRAM: agent-staging.ts reads the conversations of Claude Code, of Oh My Pi and of the Go harness.
+readable() { case $1 in claude-code | omp | legion-harness) ;; *) return 1 ;; esac; }
+
 worst() { grep -v '^UNKNOWN' <<<"$1" || printf '%s\n' "$1"; }
 
 self_test() {
@@ -551,6 +554,7 @@ self_test() {
   same "Claude Code" "$(program_in 'b a' <<<"[$codex,$claude,$other]")" claude-code
   same "another program" "$(program_in 'b' <<<"[$codex,$claude]")" codex
   same "no program" "$(program_in 'b' <<<"[$claude]")" ''
+  same "the programs whose conversations can be read" "$(for each in claude-code omp legion-harness codex legion-harness-x '' 'claude-code, omp'; do readable "$each" && printf y || printf n; done)" yyynnnn
   said() { jq -cn --arg kind "$1" --arg id "$2" --arg text "$3" '{$kind, $id, $text}'; }
   local ask refusal='A report that you saved was refused. The answer has the status 400: {"code":"X"}'
   ask=$(said call 1 '{"command":"dispatch task start"}')
@@ -559,6 +563,11 @@ self_test() {
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
   same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
+  local go_refusal='{"kind":"result","id":"1","at":3,"status":"error","exitCode":1,"text":null,"diagnostic":"dispatch task start: no task is ready"}'
+  same "a Go task refusal with no successful output" \
+    "$(task_starts <<<"[$ask,$go_refusal]" | jq -c '.[0] | {id, at, status, text, refused}')" \
+    '{"id":"1","at":3,"status":"error","text":null,"refused":"no task is ready"}'
+  same "a Go task refusal does not count as work" "$(start "$ask,$go_refusal")" no
   same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
@@ -747,6 +756,7 @@ self_test() {
     put later '[{"id":"a","launches":2,"receipt":"r2","from":2,"status":"applied","facts":["other words","","c",3]}]'
     put disk-during '{"pod":"p","reports":[{"key":"k","attempt":"a","launch":1,"facts":["s","","c",3],"answer":null}]}'
     put seen '[{"key":"k","answer":null},{"key":"k","answer":"{\"id\":\"r1\",\"status\":\"historical\"}"}]'
+    # shellcheck disable=SC2016
     put starts '[{"text":"Do it.","refused":null},{"text":"An earlier start of this work saved a report that does not count. It is in the file `/s/saved/k.json`; x","refused":null}]'
     put pod-before pod-after '{"uid":"p"}'
     put matched '{"pod":2,"report":1,"daemon":1}'
@@ -773,6 +783,7 @@ self_test() {
   ended "0 agents started after" later.json '[{"id":"a","launches":1,"receipt":null}]'
   ended "2 agents started after" later.json "${next/'"launches":2'/'"launches":3'}"
   ended "the next agent did not get the file" starts.json '[{"text":"Do it.","refused":null},{"text":"Do it.","refused":null}]'
+  # shellcheck disable=SC2016
   ended "the next agent did not get the file" starts.json '[{"text":"An earlier start of this work saved a report that does not count. It is in the file `/s/saved/l.json`","refused":null}]'
   ended "Dispatch has 0 reports" later.json '[{"id":"a","launches":2,"receipt":null}]'
   ended "the next agent as returned" later.json "${next/applied/returned}"
@@ -841,10 +852,7 @@ case "$case $planted" in
   *) unknown "control '$planted' of the case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-case $program in
-  claude-code | omp) ;;
-  *) unknown "only the conversations of claude-code and omp can be read, not those of $program" ;;
-esac
+readable "$program" || unknown "only the conversations of claude-code, omp and legion-harness can be read, not those of $program"
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 hold=${AGENT_REPORT_HOLD:-$hold}
 

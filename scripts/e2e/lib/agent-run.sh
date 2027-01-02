@@ -19,7 +19,7 @@ agents_in() {
 }
 
 works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
-program_now() { staging read "$issue" agents | program_in "$agents"; }
+program_now() { staging read "$issue" agents | jq -c 'map(select((.role // "") | IN("", "implementer")))' | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
 runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
 talk() { staging read "$issue" conversation | with_late_results; }
@@ -56,9 +56,12 @@ program_in() {
 task_starts() {
   jq -c '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b")))] as $calls
     | [.[] | select(.kind == "result")] as $results
-    | [$calls[] | .id as $id | first($results[] | select(.id == $id)) as $result
-        | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: $result.text,
-           refused: ([$result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}]'
+    | [$calls[] | .id as $id | .session as $session | first($results[] | select(.id == $id and .session == $session)) as $result
+        | {id: $id, asked: .at, at: $result.at, command: (.text | fromjson | .command), status: $result.status,
+           text: ($result.text | if $result.status != null and ($result.status != "ok" or . == "") then null else . end),
+           refused: (if $result.status == null or ($result.status == "error" and ($result.exitCode // 0) > 0)
+             then ([$result.diagnostic // $result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)
+             else null end)}]'
 }
 got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' >/dev/null; }
 

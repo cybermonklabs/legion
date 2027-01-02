@@ -13,6 +13,8 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
 
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
+  agent-staging.ts check-executor-registration
+      check the harness database's Stop registration schema and read permissions
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
                    [--body REGEX] [--times N] [--instead NOBODY-1]
   agent-staging.ts off ISSUE [DOOR]
@@ -25,11 +27,16 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE child ROLE SESSION
   agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE executor ROLE
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
+  agent-staging.ts read ISSUE enrollment-before CLAIM
+  agent-staging.ts read ISSUE enrollment CLAIM HARNESS_POD --baseline FILE
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
+  agent-staging.ts project backend [ROLE PROGRAM]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -70,6 +77,8 @@ type Fault = Order & {
   until: number;
   requests: number;
   most: number;
+  firstAt?: number;
+  toolCall?: string;
   keys: Map<string, number>;
   waiting: Set<() => void>;
 };
@@ -112,7 +121,10 @@ function decoded(path: string): string {
 function meets(fault: Order, seen: Seen): boolean {
   if (fault.door !== seen.door) return false;
   const own = seen.pod === fault.issue;
-  const daemon = !own && ["dispatch", "envoy"].includes(seen.door);
+  const daemon =
+    !own &&
+    (["dispatch", "envoy"].includes(seen.door) ||
+      (seen.door === "model" && !seen.pod && fault.from === "daemon"));
   const named = daemon && names(fault.issue, `${decoded(seen.path)}\n${seen.body}`);
   if (fault.from === "pod" ? !own : fault.from === "daemon" ? !named : !own && !named) return false;
   if (fault.match && !new RegExp(fault.match).test(`${seen.method} ${decoded(seen.path)}`))
@@ -120,8 +132,49 @@ function meets(fault: Order, seen: Seen): boolean {
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
+function requestToolCall(body: string, match: string): string | undefined {
+  type Item = {
+    type?: string;
+    role?: string;
+    tool_use_id?: string;
+    tool_call_id?: string;
+    call_id?: string;
+    content?: unknown;
+    output?: unknown;
+  };
+  let request: { messages?: Item[]; input?: Item[] };
+  try {
+    request = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  const messages = Array.isArray(request?.messages) ? request.messages : [];
+  const items = [
+    ...(Array.isArray(request?.input) ? request.input : []),
+    ...messages.flatMap((message) => [
+      message,
+      ...(Array.isArray(message?.content) ? message.content : []),
+    ]),
+  ];
+  const pattern = new RegExp(match);
+  const calls = new Set(
+    items.flatMap((item) => {
+      if (!item || !pattern.test(JSON.stringify(item.output ?? item.content ?? ""))) return [];
+      if (item.type === "tool_result") return item.tool_use_id ?? [];
+      if (item.type === "function_call_output") return item.call_id ?? [];
+      if (item.role === "tool") return item.tool_call_id ?? [];
+      return [];
+    })
+  );
+  return calls.size === 1 ? [...calls][0] : undefined;
+}
+
 function note(fault: Fault, seen: Seen, key: string | undefined) {
   fault.requests++;
+  if (fault.door === "model" && fault.from === "daemon" && fault.requests === 1) {
+    fault.firstAt = Date.now() / 1000;
+    if (fault.body) fault.toolCall = requestToolCall(seen.body, fault.body);
+  }
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
@@ -242,12 +295,13 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, most, keys, firstAt, toolCall }) => ({
         door,
         action,
         requests,
         most,
         same: Math.max(0, ...keys.values()),
+        ...(firstAt === undefined ? {} : { firstAt, toolCall }),
       }));
   }
 
@@ -543,6 +597,17 @@ async function run(
   env?: Record<string, string | undefined>,
   input?: string
 ): Promise<string> {
+  const { out, err, code } = await commandResult(argv, env, input);
+  if (code !== 0)
+    throw new Error(`${argv.slice(0, 6).join(" ")}: exit ${code}: ${err.trim().slice(0, 600)}`);
+  return out;
+}
+
+async function commandResult(
+  argv: string[],
+  env?: Record<string, string | undefined>,
+  input?: string
+) {
   const stdin = input === undefined ? "ignore" : Buffer.from(input);
   const child = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe", env });
   const [out, err, code] = await Promise.all([
@@ -550,24 +615,32 @@ async function run(
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  if (code !== 0)
-    throw new Error(`${argv.slice(0, 6).join(" ")}: exit ${code}: ${err.trim().slice(0, 600)}`);
-  return out;
+  return { out, err, code };
 }
 
-async function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+type CommandResult = { out: string; err: string; code: number };
+
+function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+  return kubectlIn(required("AGENT_STAGING_NAMESPACE"), input, ...args);
+}
+async function kubectlIn(
+  namespace: string,
+  input: string | undefined,
+  ...args: string[]
+): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
   if (targetMode() === "scratch" && !context?.startsWith("kind-"))
     throw new Error(
       `AGENT_STAGING_CONTEXT is ${context ?? "not set"}, want the kind cluster of this copy`
     );
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
-  const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
-  return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
+  return run(["kubectl", ...cluster, "--namespace", namespace, ...args], undefined, input);
 }
 function kubectl(...args: string[]): Promise<string> {
   return kubectlWith(undefined, ...args);
 }
+
+type ContainerEnv = { name: string; value?: string; valueFrom?: unknown };
 
 type PodItem = {
   metadata: {
@@ -579,15 +652,25 @@ type PodItem = {
   };
   spec?: {
     nodeName?: string;
+    serviceAccountName?: string;
     containers?: {
       name: string;
+      image?: string;
+      env?: ContainerEnv[];
       readinessProbe?: { periodSeconds?: number; failureThreshold?: number };
     }[];
   };
   status?: {
     podIP?: string;
     phase?: string;
-    containerStatuses?: { name: string; ready: boolean; restartCount: number }[];
+    containerStatuses?: {
+      name: string;
+      ready: boolean;
+      restartCount: number;
+      imageID?: string;
+      containerID?: string;
+      state?: { running?: { startedAt?: string } };
+    }[];
     conditions?: { type: string; status: string; lastTransitionTime?: string }[];
   };
 };
@@ -742,21 +825,56 @@ function agentsIn(work: Workflow, role: string): string[] {
   return found;
 }
 
-function sessionOf(work: Workflow, agent: string): string | null {
+function sessionOf(work: Workflow, agent: string, role?: string): string | null {
   const named = work.attempts
+    .filter((attempt) => !role || attempt.definition.role === role)
     .flatMap((attempt) => attempt.launches)
     .filter((launch) => launch.agent_key === agent && launch.session);
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
-function sessionsOf(work: Workflow, agents: string[]): { all: string[]; runs: boolean } {
+class AmbiguousAgent extends Error {}
+
+function rolesOfAgent(work: Workflow, key: string): string[] {
+  return work.attempts
+    .filter(({ launches }) => launches.some(({ agent_key }) => agent_key === key))
+    .map(({ definition }) => definition.role);
+}
+
+function checkAgentRole(key: string, roles: string[]) {
+  if (new Set(roles).size > 1)
+    throw new AmbiguousAgent(`agent key ${key} belongs to several roles, so name the role`);
+}
+
+function sessionsOf(
+  work: Workflow,
+  name: string,
+  byRole: boolean
+): { all: string[]; runs: boolean } {
   const launches = work.attempts
+    .filter((attempt) => !byRole || attempt.definition.role === name)
     .flatMap((attempt) => attempt.launches)
-    .filter((launch) => agents.includes(launch.agent_key ?? "") && launch.session);
+    .filter((launch) => (byRole || launch.agent_key === name) && launch.session);
   return {
     all: [...new Set(launches.flatMap((launch) => launch.session || []))],
     runs: launches.some((launch) => !launch.ended_at),
   };
+}
+
+const legionRoles = [
+  "architect",
+  "planner",
+  "implementer",
+  "tester",
+  "reviewer",
+  "merger",
+  "controller",
+];
+
+function namesRole(work: Workflow, name: string): boolean {
+  return (
+    legionRoles.includes(name) || work.attempts.some((attempt) => attempt.definition.role === name)
+  );
 }
 
 function factsOf(report: unknown): (string | number)[] {
@@ -836,14 +954,17 @@ async function copySaved(issue: string, who: string, role: string) {
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
   const keys = agentsIn(await workOf(issue), role);
-  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  const processes = await processesOf(pod, issue);
+  const [running, ...others] = programsIn(processes).filter((each) => keys.includes(each.agent) && each.role === role);
+  if (others.length) throw new Error(`several agents of the ${role} run`);
   if (!running) throw new Error(`no agent of the ${role} runs`);
   return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
 }
 
 type Process = {
   pid: number;
+  started?: string;
+  claim?: string;
   parent: number;
   name: string;
   word: string;
@@ -853,39 +974,75 @@ type Process = {
   claude: boolean;
   hidden: boolean;
 };
-function listProcesses() {
-  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+function processStat(pid: string, read: (path: string, encoding: "utf8") => string) {
+  const stat = read(`/proc/${pid}/stat`, "utf8");
+  const end = stat.lastIndexOf(")");
+  const fields = stat.slice(end + 2).split(" ");
+  return {
+    state: fields[0],
+    parent: Number(fields[1]),
+    started: fields[19],
+    name: stat.slice(stat.indexOf("(") + 1, end),
+  };
+}
+
+function argument(args: string[], name: string) {
+  const at = args.findLastIndex((arg) => arg === name || arg.startsWith(`${name}=`));
+  return at < 0 ? undefined : args[at] === name ? args[at + 1] : args[at].slice(name.length + 1);
+}
+
+function listProcesses(
+  statOf: typeof processStat,
+  flag: typeof argument,
+  { readdirSync, readFileSync } = require("node:fs")
+) {
   const wanted = /^(LEGION_ROLE|LEGION_GENERATION|XDG_STATE_HOME|CLAUDE_CONFIG_DIR)=/;
   const found = [];
   let seen = false;
-  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+  for (const pid of readdirSync("/proc").filter((name: string) => /^\d+$/.test(name))) {
+    let stat: ReturnType<typeof processStat>;
     try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const [state, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (state === "Z" || state === "X") continue;
-      let settings: string[] = [];
-      let hidden = false;
-      try {
-        settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        seen ||= settings.length > 1;
-      } catch (error) {
-        hidden = ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+      stat = statOf(pid, readFileSync);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new Error(`cannot identify process ${pid}`);
+    }
+    if ("ZX".includes(stat.state)) continue;
+    let word = "";
+    let settings: string[] = [];
+    let claim: string | undefined;
+    let generation: number | undefined;
+    let hidden = false;
+    try {
+      const [, command, ...args] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      word = command ?? "";
+      if (stat.name === "legion-harness" && word === "executor" && flag(args, "--harness-address")) {
+        claim = flag(args, "--claim");
+        generation = Number(flag(args, "--generation"));
+        hidden = !claim || !Number.isSafeInteger(generation) || generation < 1;
+        seen ||= !hidden;
+      } else {
+        const env: string[] = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        settings = env.filter((entry) => wanted.test(entry));
+        seen ||= env.length > 1;
       }
-      found.push({
-        pid: Number(pid),
-        parent: Number(parent),
-        name: readFileSync(`/proc/${pid}/comm`, "utf8").trim(),
-        word: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[1] ?? "",
-        settings: settings.filter((each) => wanted.test(each)),
-        hidden,
-      });
-    } catch {}
-  console.log(JSON.stringify(seen ? found : null));
+      if (statOf(pid, readFileSync).started !== stat.started)
+        throw new Error("process identity changed during inspection");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !claim && stat.name !== "legion-harness") continue;
+      hidden = true;
+    }
+    found.push({ ...stat, pid: Number(pid), word, settings, claim, generation, hidden });
+  }
+  return seen || found.some(({ hidden }) => hidden) ? found : null;
 }
-const listing = `(${listProcesses})()`;
+const listing = `console.log(JSON.stringify((${listProcesses})(${processStat}, ${argument})))`;
 
 type Listed = {
   pid: number;
+  started?: string;
+  claim?: string;
+  generation?: number;
   parent: number;
   name: string;
   word: string;
@@ -895,12 +1052,12 @@ type Listed = {
 function processesIn(text: string): Process[] {
   const listed = JSON.parse(text) as Listed[] | null;
   if (!listed) throw new Error("no process of the pod can be read");
-  return listed.map(({ settings, ...process }) => {
+  return listed.map(({ settings, generation: commandGeneration, ...process }) => {
     const env = new Map(
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     const home = env.get("CLAUDE_CONFIG_DIR") ?? env.get("XDG_STATE_HOME") ?? "";
-    const generation = Number(env.get("LEGION_GENERATION") ?? "");
+    const generation = commandGeneration ?? Number(env.get("LEGION_GENERATION") ?? "");
     return {
       ...process,
       role: env.get("LEGION_ROLE") ?? "",
@@ -911,16 +1068,42 @@ function processesIn(text: string): Process[] {
   });
 }
 
+// Processes that serve an agent program and are no program: they are not counted as one.
+const helpers = ["envoy-agent", "legion-toolwrap", "legion-toolreap"];
+const harnessProgram = "legion-harness";
+const isExecutor = ({ name, word }: Process) => name === harnessProgram && word === "executor";
+
 function programsIn(processes: Process[]) {
   const agents = new Map<string, Process[]>();
-  for (const each of processes)
-    if (each.agent !== "") agents.set(each.agent, [...(agents.get(each.agent) ?? []), each]);
-  return [...agents].map(([agent, own]) => {
-    const below = (parent: number): Process[] => own.filter((each) => each.parent === parent);
-    const tops = own.filter(
-      (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
+  for (const each of processes) {
+    if (each.agent === "") continue;
+    const key = JSON.stringify([each.role, each.agent, each.generation]);
+    agents.set(key, [...(agents.get(key) ?? []), each]);
+  }
+  return [...agents.values()].flatMap((own) => {
+    const { agent } = own[0];
+    const executors = own.filter(isExecutor);
+    if (executors.length > 0) {
+      if (executors.length !== 1) throw new Error("several executors run for one claim generation");
+      const [executor] = executors;
+      return [
+        {
+          role: executor.role,
+          agent,
+          program: harnessProgram,
+          pids: executors.map(({ pid }) => pid),
+          generation: executor.generation,
+          processes: own.length,
+        },
+      ];
+    }
+    const legacy = own.filter(({ name }) => name !== harnessProgram);
+    const below = (parent: number): Process[] => legacy.filter((each) => each.parent === parent);
+    const tops = legacy.filter(
+      (each) => !helpers.includes(each.name) && !legacy.some(({ pid }) => pid === each.parent)
     );
-    const claude = own.some((each) => each.claude);
+    if (tops.length === 0) return [];
+    const claude = legacy.some((each) => each.claude);
     const leadsToOmp = (each: Process): boolean =>
       each.name === "omp" || below(each.pid).some(leadsToOmp);
     const omp: Process[] = [];
@@ -935,19 +1118,21 @@ function programsIn(processes: Process[]) {
       for (const each of program)
         if (each.name !== "claude")
           program.push(...below(each.pid).filter(({ name }) => name === "claude"));
-    const known = own.find((each) => each.role !== "") ?? own[0];
-    return {
-      role: known.role,
-      agent,
-      program: claude
-        ? "claude-code"
-        : omp.length > 0
-          ? "omp"
-          : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
-      pids: program.map(({ pid }) => pid),
-      generation: known.generation,
-      processes: own.length,
-    };
+    const known = legacy.find((each) => each.role !== "") ?? legacy[0];
+    return [
+      {
+        role: known.role,
+        agent,
+        program: claude
+          ? "claude-code"
+          : omp.length > 0
+            ? "omp"
+            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+        pids: program.map(({ pid }) => pid),
+        generation: known.generation,
+        processes: own.length,
+      },
+    ];
   });
 }
 
@@ -958,6 +1143,7 @@ type Program = {
   generation: number | null;
   way: "v1" | "v2";
   claude: boolean;
+  harness: boolean;
   pids: number[];
 };
 function startedIn(processes: Process[]): Program[] {
@@ -967,26 +1153,46 @@ function startedIn(processes: Process[]): Program[] {
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
     const relayed = top.word.endsWith(adapter);
-    if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
-    const found = below(top);
-    if (!relayed && found.length === 0) return [];
+    const harness = isExecutor(top);
+    const own = relayed || harness;
+    if (top.agent === "" || (!own && top.word !== "worker-shim")) return [];
+    const found = harness ? [] : below(top);
+    if (!own && found.length === 0) return [];
     const { agent, role, generation } = top;
     return {
       agent,
       role,
       generation,
-      way: relayed ? "v2" : "v1",
+      way: own ? "v2" : "v1",
       claude: relayed || found.some(({ name }) => name === "claude"),
-      pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
+      harness,
+      pids: [...(own ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
 }
 
-async function programsOf(pod: Pod): Promise<Program[]> {
-  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const hidden = processes.find((each) => each.hidden);
-  if (hidden) throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-  return startedIn(processes);
+async function processesOf(pod: Pod, issue: string, claims?: Claim[]): Promise<Process[]> {
+  const observed = processesIn(await inPod(pod, "bun", "-e", listing));
+  return bindProcesses(observed, pod.uid, issue, claims ??
+    (observed.some(({ claim }) => claim) ? await claimsOf("--issue", issue) : []));
+}
+
+function bindProcesses(observed: Process[], pod: string, issue: string, claims: Claim[]): Process[] {
+  const hidden = observed.find((each) => each.hidden);
+  if (hidden) throw new Error(`cannot identify process ${hidden.pid} in the pod`);
+  const seen = new Set<string>();
+  return observed.map((process) => {
+    if (!process.claim) return process;
+    const [claim, ...others] = claims.filter((entry) =>
+      entry.token === process.claim && entry.generation === process.generation &&
+      entry.locator?.sandbox?.podUid === pod);
+    if (!claim || others.length || seen.has(claim.token))
+      throw new Error("the pod does not hold one identifiable executor per claim generation");
+    const agent = slotOf(claim, issue);
+    if (!agent) throw new Error("the executor has no slot in this issue");
+    seen.add(claim.token);
+    return { ...process, role: claim.role, agent };
+  });
 }
 
 type Claim = {
@@ -1026,7 +1232,10 @@ function claimSaid(claim: Claim) {
 
 function slotOf(claim: Claim, issue: string): string | undefined {
   if (claim.role === "controller") return claim.role;
-  return claim.token.split(`-${issue.toLowerCase()}-`)[1];
+  const [, key, slot] =
+    /^legion-[a-z0-9]+-([a-z][a-z0-9]*-[0-9]+)-([a-z][a-z0-9-]{0,31})$/.exec(claim.token) ??
+    [];
+  return key === issue.toLowerCase() ? slot : undefined;
 }
 
 async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }> {
@@ -1044,16 +1253,23 @@ async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }
   };
 }
 
-function claimedBy(claims: Claim[], issue: string, role: string): string[] {
-  return claims
-    .filter((claim) => claim.role === role || slotOf(claim, issue) === role)
-    .flatMap(({ session }) => session || []);
+function claimsFor(claims: Claim[], issue: string, name: string, byRole: boolean): Claim[] {
+  return claims.filter((claim) => (byRole ? claim.role === name : slotOf(claim, issue) === name));
+}
+function claimedBy(claims: Claim[], issue: string, name: string, byRole: boolean): string[] {
+  return claimsFor(claims, issue, name, byRole).flatMap(({ session }) => session || []);
 }
 
 function startsIn(pod: string, issue: string, claims: Claim[], programs: Program[]) {
   const starts = programs.map((program) => {
-    const claim = claims.find((each) => slotOf(each, issue) === program.agent);
-    if (!claim || claim.generation !== program.generation)
+    const [claim, ...others] = claims.filter(
+      (each) =>
+        slotOf(each, issue) === program.agent &&
+        each.generation === program.generation &&
+        each.locator?.sandbox?.podUid === pod &&
+        (program.harness ? each.role === program.role : !program.role || each.role === program.role)
+    );
+    if (!claim || others.length > 0)
       throw new Error(`the daemon does not have start ${program.generation} of ${program.agent}`);
     const { token, role, generation, inTurn } = claim;
     const start = { agent: token, role, generation, way: program.way, turn: inTurn };
@@ -1067,6 +1283,86 @@ function startsIn(pod: string, issue: string, claims: Claim[], programs: Program
     )
       throw new Error(`the daemon says that ${token} runs, and its pod has no program of it`);
   return starts;
+}
+
+function agentsInPod(observed: Process[], pod: string, issue: string, work: Workflow, claims: Claim[]) {
+  return programsIn(bindProcesses(observed, pod, issue, claims)).map((program) => {
+    const [claim, ...others] = claims.filter((entry) =>
+      entry.role === program.role && entry.generation === program.generation &&
+      entry.locator?.sandbox?.podUid === pod && slotOf(entry, issue) === program.agent);
+    if (others.length) throw new Error("several claims name this program in the pod");
+    return {
+      ...program,
+      conversation: claim?.session || sessionOf(work, program.agent, program.role),
+    };
+  });
+}
+
+class EvidenceUnavailable extends Error {
+  constructor(message: string) {
+    super(`UNKNOWN ${message}`);
+  }
+}
+
+async function executorRegistrations(id: string, pod: { uid: string; name: string }) {
+  const dsnFile = process.env.LEGION_HARNESS_REGISTRATION_DSN_FILE ??
+    required("LEGION_HARNESS_DSN_FILE");
+  let dsn: string;
+  try {
+    dsn = readFileSync(dsnFile, "utf8").trim();
+  } catch {
+    throw new EvidenceUnavailable("cannot read the registration database address");
+  }
+  if (!dsn) throw new EvidenceUnavailable("the registration database address is empty");
+  const namespace = required("AGENT_STAGING_NAMESPACE");
+  let sql: InstanceType<typeof Bun.SQL> | undefined;
+  try {
+    sql = new Bun.SQL(dsn, { max: 1, connectionTimeout: 10 });
+    return await sql.begin("read only", (tx) => tx`
+      select e.incarnation::text as incarnation, extract(epoch from i.registered_at)::float8 as at
+        from public.executors e join public.executor_incarnations i
+          on i.incarnation = e.incarnation and i.executor_id = e.id
+        where e.id = ${id} and i.host_ref = ${`pod:${pod.uid}`} and i.pod_namespace = ${namespace}
+          and i.pod_name = ${pod.name} and i.container_name = 'roles' and e.expires_at > clock_timestamp()`);
+  } catch {
+    throw new EvidenceUnavailable(
+      "cannot read executor registration metadata. The harness database needs the Stop migration (20261226213916) and read access to executors and executor_incarnations"
+    );
+  } finally {
+    await sql?.close().catch(() => {});
+  }
+}
+
+async function liveExecutor(pod: Pod, worker: Process) {
+  if (!worker.claim || !worker.generation || !worker.started)
+    throw new EvidenceUnavailable("the executor process has no claim, generation or start");
+  const id = `${worker.claim}/${worker.generation}`;
+  const [live, ...others] = await executorRegistrations(id, pod);
+  if (!live || others.length || !sessionPattern.test(live.incarnation) || !Number.isFinite(live.at))
+    throw new EvidenceUnavailable("no unique live executor registration matches the pod");
+  return {
+    id, incarnation: live.incarnation as string, registeredAt: live.at as number,
+    pod: pod.uid, name: pod.name, generation: worker.generation, pid: worker.pid, started: worker.started,
+  };
+}
+
+async function executorOf(issue: string, role: string) {
+  const pod = await needPod(issue);
+  const observed = async () => {
+    const [active, ...others] = (await processesOf(pod, issue)).filter(
+      (one) => isExecutor(one) && one.role === role
+    );
+    if (!active || others.length)
+      throw new Error("UNKNOWN the pod has no unique executor for this role");
+    return active;
+  };
+  const active = await observed();
+  const registration = await liveExecutor(pod, active);
+  const [current, where] = await Promise.all([observed(), needPod(issue)]);
+  if (where.uid !== pod.uid || current.pid !== active.pid || current.started !== active.started ||
+    current.claim !== active.claim || current.generation !== active.generation)
+    throw new Error("UNKNOWN the executor changed while its registration was read");
+  return registration;
 }
 
 function sessionsDatabase(): string {
@@ -1120,10 +1416,11 @@ async function readTalks(wanted: Wanted[]) {
 
 async function startsOf(issue: string) {
   const { claims, pods } = await agentsOf(issue);
+  let harness: History | null | undefined;
   const startsAt = async (pod: Pod) => {
-    const starts = startsIn(pod.uid, issue, claims, await programsOf(pod));
+    const starts = startsIn(pod.uid, issue, claims, startedIn(await processesOf(pod, issue, claims)));
     const wanted = starts.map(({ claim: { session, sessionFile = "" }, program }): Wanted => {
-      if (session === "") return { glob: "", file: "" };
+      if (session === "" || program.harness) return { glob: "", file: "" };
       if (!program.claude) return { glob: "", file: sessionFile };
       const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
       return { glob: `${home}/*/${session}.jsonl`, file: "" };
@@ -1132,6 +1429,15 @@ async function startsOf(issue: string) {
     const talks: ({ first: string; entries: number } | null)[] = JSON.parse(
       await inPod(pod, "bun", "-e", read)
     );
+    // The harness's log of a session has no IDs: first is the time of its first event.
+    for (const [at, { claim, program }] of starts.entries())
+      if (program.harness && claim.session !== "") {
+        harness ??= historyReader();
+        if (!harness)
+          throw new Error(`LEGION_HARNESS_BIN names no central harness to read ${claim.token}`);
+        const events = await harness(claim.session);
+        talks[at] = events?.[0] ? { first: events[0].at, entries: events.length } : null;
+      }
     return starts.map(({ start, claim }, at) => ({
       ...start,
       conversation: talks[at] && { id: claim.session, ...talks[at] },
@@ -1140,8 +1446,51 @@ async function startsOf(issue: string) {
   return (await Promise.all(pods.map(startsAt))).flat();
 }
 
-function freeze(pids: string, seconds = 30): string {
-  return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
+type SignalTarget = { pid: number; started: string };
+type PodSignal = "SIGSTOP" | "SIGCONT" | "SIGKILL" | "SIGABRT";
+
+function signalTargets(processes: Process[], pids: number[]): SignalTarget[] {
+  return [...new Set(pids)].map((pid) => {
+    const started = processes.find((each) => each.pid === pid)?.started;
+    if (!started || !/^\d+$/.test(started)) throw new Error(`process ${pid} has no observed start`);
+    return { pid, started };
+  });
+}
+
+function sendSignals(
+  targets: SignalTarget[], signal: PodSignal, statOf: typeof processStat, thawAfter = 0,
+  containerStart?: string
+) {
+  const { readFileSync } = require("node:fs");
+  const same = ({ pid, started }: SignalTarget) => {
+    try {
+      return Number.isSafeInteger(pid) && pid > 0 && statOf(String(pid), readFileSync).started === started;
+    } catch {
+      return false;
+    }
+  };
+  if (containerStart !== undefined && !same({ pid: 1, started: containerStart }))
+    throw new Error("the container process changed before the signal");
+  if (signal !== "SIGCONT" && targets.some((target) => !same(target)))
+    throw new Error("a target process changed before the signal");
+  if (thawAfter > 0) {
+    const args = JSON.stringify(targets);
+    const retry = `await Bun.sleep(${thawAfter * 1000}); (${String(sendSignals)})(${args},"SIGCONT",${statOf},0,${JSON.stringify(containerStart)})`;
+    Bun.spawn(["bun", "-e", retry], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
+  }
+  for (const target of targets) {
+    if (same(target)) process.kill(target.pid, signal);
+    else if (signal !== "SIGCONT") throw new Error("a target process changed before the signal");
+  }
+}
+
+async function signalPod(pod: Pod, processes: Process[], pids: number[], signal: PodSignal, thawAfter = 0) {
+  const recorded: PodItem = JSON.parse(await kubectl("get", "pod", pod.name, "-o", "json"));
+  if (recorded.metadata.uid !== pod.uid) throw new NothingEnded("the pod changed before the signal");
+  const targets = signalTargets(processes, pids);
+  const [container] = signalTargets(processes, [1]);
+  const command = `(${sendSignals})(${JSON.stringify(targets)},${JSON.stringify(signal)},${processStat},${thawAfter},${JSON.stringify(container.started)})`;
+  await inPod(pod, "bun", "-e", command);
 }
 
 function pauseTree(top: number) {
@@ -1192,18 +1541,19 @@ function pausedOf({ stopped, left }: Paused): number {
 async function restart(issue: string, token: string, generation: number) {
   const until = Date.now() + turnWait;
   const { claims, pods } = await agentsOf(issue);
-  const claim = claims.find((each) => each.token === token);
-  if (!claim) throw new Error(`${issue} has no agent ${token}`);
+  const [claim, ...others] = claims.filter((each) => each.token === token && each.generation === generation);
+  if (!claim || others.length) throw new NothingEnded(`${issue} has no unique start ${generation} of ${token}`);
   const pod = pods.find(({ uid }) => uid === claim.locator?.sandbox?.podUid);
-  const program = (pod ? await programsOf(pod) : []).find(
-    (each) => each.agent === slotOf(claim, issue) && each.generation === generation
-  );
-  if (!pod || !program) throw new NothingEnded(`start ${generation} of ${token} does not run`);
-  const pids = program.pids.join(" ");
+  if (!pod) throw new NothingEnded(`start ${generation} of ${token} does not run`);
+  const processes = await processesOf(pod, issue, claims);
+  const [program, ...duplicates] = startedIn(processes).filter((each) =>
+    each.agent === slotOf(claim, issue) && each.generation === generation && (!each.role || each.role === claim.role));
+  if (!program || duplicates.length) throw new NothingEnded(`start ${generation} of ${token} has no unique program`);
   const only = claim.role === "controller" ? [] : ["--issue", issue];
   const inTurn = async () => {
-    const now = (await claimsOf(...only)).find((each) => each.token === token);
-    if (now?.generation !== generation) throw new NothingEnded(`${token} has another start by now`);
+    const [now, ...duplicates] = (await claimsOf(...only)).filter((each) => each.token === token);
+    if (duplicates.length || now?.generation !== generation || now.locator?.sandbox?.podUid !== pod.uid)
+      throw new NothingEnded(`${token} has another start by now`);
     return now.inTurn;
   };
   while (Date.now() < until) {
@@ -1212,11 +1562,11 @@ async function restart(issue: string, token: string, generation: number) {
       continue;
     }
     let ends = false;
+    await signalPod(pod, processes, program.pids, "SIGSTOP", 30);
     try {
-      await inPod(pod, "sh", "-c", freeze(pids));
       ends = !(await inTurn());
     } finally {
-      await inPod(pod, "sh", "-c", ends ? `kill -KILL ${pids}` : `kill -CONT ${pids} || true`);
+      await signalPod(pod, processes, program.pids, ends ? "SIGKILL" : "SIGCONT");
     }
     if (ends) return;
   }
@@ -1331,9 +1681,18 @@ function entryOf(line: string): Entry | undefined {
 type Line = {
   at: number | null;
   id: string;
-  kind: "message" | "call" | "result" | "answer";
+  kind: "message" | "call" | "result" | "answer" | "tool_started" | "model_error";
   name: string;
-  text: string;
+  text: string | null;
+  status?: string;
+  exitCode?: number;
+  diagnostic?: string;
+  source?: string;
+  child?: string;
+  session?: string;
+  seq?: number;
+  executor?: string;
+  executorIncarnation?: string;
 };
 function conversationIn(files: [string, string][]): Line[] {
   const known = new Set<string>();
@@ -1363,6 +1722,332 @@ function conversationIn(files: [string, string][]): Line[] {
     }
   }
   return lines;
+}
+
+type HarnessItem = {
+  type?: string;
+  role?: string;
+  content?: string | { text?: string }[];
+  call_id?: string;
+  name?: string;
+  arguments?: string;
+};
+type HarnessEvent = {
+  seq: number;
+  kind: string;
+  at: string;
+  body?: {
+    items?: HarnessItem[];
+    call_id?: string;
+    executor_id?: string;
+    executor_incarnation?: string;
+    status?: string;
+    exit_code?: number;
+    refused?: boolean;
+    source?: string;
+    delivery_id?: string;
+    fault?: { detail?: string };
+    result?: { isError?: boolean; content?: { text?: string }[] };
+  };
+};
+type HarnessPage = { events: HarnessEvent[]; next: number };
+type History = (session: string) => Promise<HarnessEvent[] | null>;
+const harnessReader = "agent-staging@staging.invalid";
+const historyRequestId = 2;
+const sessionPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+// The inputs of a session are messages, its model's replies answers and calls, and its tools'
+// results results. A call's text is its arguments as JSON, as Claude Code's is its input.
+function harnessLines(events: HarnessEvent[], session?: string): Line[] {
+  const tools = new Map<string, string>();
+  const lines: Line[] = [];
+  for (const { seq, kind, at: written, body } of events) {
+    const ms = Date.parse(written.replace(/(\.\d{3})\d+/, "$1"));
+    const at = Number.isNaN(ms) ? null : ms / 1000;
+    const coordinates = session === undefined ? {} : { session, seq };
+    if (kind === "tool_started") {
+      const id = body?.call_id ?? "";
+      lines.push({
+        at,
+        id,
+        kind,
+        name: tools.get(id) ?? "",
+        text: null,
+        ...coordinates,
+        executor: body?.executor_id,
+        executorIncarnation: body?.executor_incarnation,
+      });
+      continue;
+    }
+    if (kind === "model_reply" && body?.fault) {
+      lines.push({
+        at,
+        id: String(seq),
+        kind: "model_error",
+        name: "",
+        text: body.fault.detail ?? "",
+        ...coordinates,
+      });
+      continue;
+    }
+    if (kind === "tool_result") {
+      const id = body?.call_id ?? "";
+      const ended = body?.status ?? "unknown";
+      const status =
+        ended === "ok" &&
+        (!body?.result || body.result.isError || body.refused || (body.exit_code ?? 0) !== 0)
+          ? "error"
+          : ended;
+      const output = (body?.result?.content ?? []).map((piece) => piece.text ?? "").join("\n");
+      const evidence = status === "ok" ? { text: output } : { text: null, diagnostic: output };
+      lines.push({
+        at,
+        id,
+        kind: "result",
+        name: tools.get(id) ?? "",
+        status,
+        ...(body?.exit_code === undefined ? {} : { exitCode: body.exit_code }),
+        ...evidence,
+        ...coordinates,
+      });
+      continue;
+    }
+    if (kind !== "input" && kind !== "model_reply") continue;
+    for (const item of body?.items ?? [])
+      if (kind === "model_reply" && item.type === "function_call") {
+        const id = item.call_id ?? "";
+        const name = item.name ?? "";
+        tools.set(id, name);
+        let text = JSON.stringify(item.arguments ?? "");
+        try {
+          text = JSON.stringify(JSON.parse(item.arguments ?? ""));
+        } catch {}
+        lines.push({ at, id, kind: "call", name, text, ...coordinates });
+      } else if (item.type === "message" && (kind === "input" || item.role === "assistant")) {
+        const parts =
+          typeof item.content === "string" ? [{ text: item.content }] : (item.content ?? []);
+        const said = kind === "input" ? "message" : "answer";
+        for (const { text } of parts)
+          if (text !== undefined) {
+            const delivery = body?.delivery_id;
+            const child = delivery?.startsWith("child-end:")
+              ? delivery.slice("child-end:".length)
+              : undefined;
+            const source =
+              kind === "input" && body?.source === "child_end"
+                ? { source: "child_end", child }
+                : {};
+            lines.push({
+              at,
+              id: String(seq),
+              kind: said,
+              name: "",
+              text,
+              ...source,
+              ...coordinates,
+            });
+          }
+      }
+  }
+  return lines;
+}
+
+// Every event of one session: a page holds at most 500 from `from` on, and `next` is where the next
+// page starts, or 0 at the head of the log. null: the harness holds no such session.
+async function historyOf(
+  page: (from: number) => Promise<HarnessPage | null>
+): Promise<HarnessEvent[] | null> {
+  const events: HarnessEvent[] = [];
+  for (let from = 1; from !== 0; ) {
+    const got = await page(from);
+    if (!got) {
+      if (from === 1) return null;
+      throw new Error(`the harness lost the session after page ${from}`);
+    }
+    const { events: more, next } = got;
+    if (next !== 0 && next <= from)
+      throw new Error(`the harness names page ${next} after page ${from}`);
+    events.push(...more);
+    from = next;
+  }
+  return events;
+}
+
+function pageIn({ out, code }: CommandResult): HarnessPage | null {
+  const responses = out.split("\n").flatMap((line) => {
+    try {
+      const message = JSON.parse(line);
+      return message?.jsonrpc === "2.0" && message.id === historyRequestId && !message.method
+        ? [message]
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  if (responses.length === 1) {
+    const [{ error, result }] = responses;
+    if (
+      code === 1 &&
+      error?.code === -32002 &&
+      error.data?.code === "session_not_found" &&
+      result === undefined
+    )
+      return null;
+    if (
+      code === 0 &&
+      error === undefined &&
+      Array.isArray(result?.events) &&
+      result.events.every(
+        (event: HarnessEvent | null) =>
+          event &&
+          Number.isSafeInteger(event.seq) &&
+          typeof event.at === "string" &&
+          typeof event.kind === "string"
+      ) &&
+      Number.isSafeInteger(result.next) &&
+      result.next >= 0
+    )
+      return result;
+  }
+  throw new Error(`the harness did not answer the reading of the history (exit ${code})`);
+}
+
+const harnessSettings = [
+  "LEGION_HARNESS_BIN",
+  "LEGION_HARNESS_DSN_FILE",
+  "LEGION_HARNESS_MODELS_FILE",
+  "LEGION_HARNESS_AGENTS_DIR",
+];
+
+function gatewayOf(env: Record<string, string | undefined>): string[] | null {
+  const [program, dsn, models, agents] = harnessSettings.map((name) => env[name] ?? "");
+  if ([program, dsn, models, agents].every((value) => value === "")) return null;
+  const unset = harnessSettings.filter((name) => !env[name]);
+  if (unset.length > 0) throw new Error(`the central harness is named without ${unset.join(", ")}`);
+  const actor = ["--stdio-actor", `person:${harnessReader}`, "--operator", harnessReader];
+  const log = ["--postgres-dsn-file", dsn, "--models-file", models, "--agents-dir", agents];
+  const reader = [program, "gateway", "--stdio", ...actor, ...log];
+  const agent = reader.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+  return [program, "client", "--legion", "--agent", agent];
+}
+
+function historyReader(env: Record<string, string | undefined> = process.env): History | null {
+  const gateway = gatewayOf(env);
+  if (!gateway) return null;
+  return async (session) => {
+    if (!sessionPattern.test(session)) throw new Error(`${session} is no session of the harness`);
+    return historyOf(async (from) => {
+      const asked = JSON.stringify({ sessionId: session, from, to: Number.MAX_SAFE_INTEGER });
+      return pageIn(await commandResult([...gateway, `_dev.theorem.legion/history ${asked}`]));
+    });
+  };
+}
+
+// The sessions of a role: those of its launches, and while none of them runs, those of its claims
+// too. While the daemon cannot answer, Dispatch's sessions alone, if it has any.
+async function roleSessions(
+  work: Workflow,
+  name: string,
+  byRole: boolean,
+  claimed: () => Promise<string[]>
+): Promise<string[]> {
+  if (!byRole) checkAgentRole(name, rolesOfAgent(work, name));
+  const { all, runs } = sessionsOf(work, name, byRole);
+  const more = runs && byRole
+    ? []
+    : await claimed().catch((error) => {
+        if (!byRole && !(error instanceof AmbiguousAgent))
+          throw new Error(`cannot verify the role of agent key ${name}; name the role`);
+        if (all.length === 0 || error instanceof AmbiguousAgent) throw error;
+        return [];
+      });
+  return runs ? all : [...new Set([...all, ...more])];
+}
+
+// A store of conversations: for each session that it is asked for, the session's lines, or null
+// when the store does not hold it.
+type Store = (sessions: string[]) => Promise<(Line[] | null)[]>;
+
+// Each session of a role is read where it is: Claude Code's files of the role's agents on the pod's
+// disk, then Oh My Pi's stored sessions, then the central harness's log. Each store is asked only
+// for the role's sessions that no store before it holds. The role's backend is not asked, so a role
+// that moved to another backend is read on both, also while the daemon is down.
+async function conversationFrom(disk: [string, string][], sessions: string[], stores: Store[]) {
+  const files = new Map<string, [string, string][]>();
+  for (const file of disk) {
+    const session = file[0]
+      .split("/")
+      .at(-1)
+      ?.replace(/\.jsonl$/, "");
+    if (session && sessions.includes(session) && file[0].endsWith(".jsonl"))
+      files.set(session, [...(files.get(session) ?? []), file]);
+  }
+  let rest = sessions.filter((session) => !files.has(session));
+  const parts = [...files.values()].map(conversationIn);
+  for (const store of stores) {
+    if (rest.length === 0) break;
+    const asked = rest;
+    const found = await store(asked);
+    parts.push(...found.filter((lines): lines is Line[] => lines !== null));
+    rest = asked.filter((_, at) => found[at] === null);
+  }
+  return {
+    lines: parts.length === 1 ? parts[0] : inOrder(parts),
+    read: parts.length,
+    missing: rest,
+  };
+}
+
+async function storedOf(pod: Pod, sessions: string[]): Promise<(Line[] | null)[]> {
+  const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(sessions)})`;
+  const text = await inPod(pod, "bun", "-e", read).catch((error) => {
+    if (!String(error).includes("no process names the database")) throw error;
+    return undefined;
+  });
+  if (text === undefined) return sessions.map(() => null);
+  const texts: (string | null)[] = JSON.parse(text);
+  if (
+    !Array.isArray(texts) ||
+    texts.length !== sessions.length ||
+    texts.some((text) => text !== null && typeof text !== "string")
+  )
+    throw new Error("the database did not give one answer per session");
+  return texts.map((text) => (text ? storedIn(text) : null));
+}
+
+function tryStore(name: string, read: Store, why: string[]): Store {
+  return async (sessions) => {
+    try {
+      return await read(sessions);
+    } catch (error) {
+      why.push(`${name}: ${error}`);
+      return sessions.map(() => null);
+    }
+  };
+}
+
+async function loggedOf(
+  sessions: string[],
+  why: string[],
+  failures = why
+): Promise<(Line[] | null)[]> {
+  const history = historyReader();
+  if (!history) {
+    why.push("LEGION_HARNESS_BIN does not name a central harness, so nobody asked one");
+    return sessions.map(() => null);
+  }
+  return await Promise.all(
+    sessions.map(async (session) => {
+      if (!sessionPattern.test(session)) return null;
+      try {
+        const events = await history(session);
+        return events && harnessLines(events, session);
+      } catch (error) {
+        failures.push(`the central harness could not read ${session}: ${error}`);
+        return null;
+      }
+    })
+  );
 }
 
 async function readStored(sessions: string[]) {
@@ -1404,7 +2089,7 @@ async function readStored(sessions: string[]) {
           await sql`select path from public.omp_session_files
             where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
         ));
-      if (text) texts.push(text);
+      texts.push(text ?? null);
     }
     console.log(JSON.stringify(texts));
   } catch (error) {
@@ -1499,7 +2184,13 @@ type Deployment = {
     selector: { matchLabels: Record<string, string> };
     template?: {
       spec?: {
-        containers: { volumeMounts?: { name: string; mountPath: string }[] }[];
+        serviceAccountName?: string;
+        containers: {
+          name?: string;
+          image?: string;
+          env?: ContainerEnv[];
+          volumeMounts?: { name: string; mountPath: string }[];
+        }[];
         volumes?: { name: string; configMap?: { name: string } }[];
       };
     };
@@ -1621,23 +2312,24 @@ async function configOfDaemon(): Promise<ConfigMap> {
   return JSON.parse(await kubectl("get", "configmap", name, ...shown));
 }
 
-type Config = { acp_roles?: string[] | null; worker_backends?: Record<string, string> };
+type Config = {
+  acp_roles?: string[] | null;
+  worker_backends?: Record<string, string> | null;
+};
 function rolesIn(text: string): string[] {
   return (Bun.YAML.parse(text) as Config).acp_roles ?? [];
 }
 
 function immovable(text: string, roles: string[]): string[] {
-  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
+  const { worker_backends: programs } = Bun.YAML.parse(text) as Config;
+  return roles.filter((role) => !["claude", "omp"].includes(programs?.[role] ?? "omp"));
 }
 
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
-  const other = immovable(text, roles);
-  if (other.length > 0)
-    throw new Error(
-      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
-    );
+  if (new Set(roles).size !== roles.length) throw new Error("acp_roles names a role twice");
+  if (roles.some((role) => !/^[a-z][a-z0-9-]*$/.test(role)))
+    throw new Error("a role must use lowercase letters, digits and dashes");
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -1649,14 +2341,44 @@ function withRoles(text: string, roles: string[]): string {
   return next;
 }
 
-function changed(map: ConfigMap, roles: string[]): { manager: string; map: ConfigMap } {
+// The one line `  ROLE: PROGRAM` of the block worker_backends, as the deployment writes it (one
+// line for each role). Every other byte stays, so writing the old program back gives the old text.
+function withBackend(text: string, role: string, program: string): string {
+  if (!/^[a-z][a-z0-9-]*$/.test(role) || !/^[a-z][a-z0-9-]*$/.test(program))
+    throw new Error(
+      `the role ${role} or the program ${program} is not lowercase letters, digits and dashes`
+    );
+  const before = Bun.YAML.parse(text) as Config;
+  const block = /^worker_backends:\n((?:[ \t]+.*\n)*)/m.exec(text);
+  const lines = block?.[1].split("\n").slice(0, -1) ?? [];
+  const line = new RegExp(`^(  ${role}: *)[a-z][a-z0-9-]*$`);
+  const at = lines.findIndex((entry) => line.test(entry));
+  if (!block || at < 0)
+    throw new Error(
+      `worker_backends in ${configKey} has no line of its own for ${role}; only such a line is changed`
+    );
+  lines[at] = lines[at].replace(line, (_, prefix) => `${prefix}${program}`);
+  const written = lines.map((line) => `${line}\n`).join("");
+  const next = text.replace(block[0], () => `worker_backends:\n${written}`);
+  const after = Bun.YAML.parse(next) as Config;
+  const rest = (config: Config) =>
+    JSON.stringify({ ...config, worker_backends: { ...config.worker_backends, [role]: null } });
+  if (after.worker_backends?.[role] !== program || rest(after) !== rest(before))
+    throw new Error(`the backend of ${role} cannot be written into ${configKey}`);
+  return next;
+}
+
+function changed(
+  map: ConfigMap,
+  edit: (text: string) => string
+): { manager: string; map: ConfigMap } {
   const { managedFields = [], ...metadata } = map.metadata;
   const [manager, ...others] = managedFields
     .filter((each) => each.operation === "Apply" && each.fieldsV1?.["f:data"]?.[`f:${configKey}`])
     .map((each) => each.manager);
   if (!manager || others.length > 0)
     throw new Error(`${metadata.name} has no single owner that applies ${configKey}`);
-  const data = { ...map.data, [configKey]: withRoles(map.data[configKey], roles) };
+  const data = { ...map.data, [configKey]: edit(map.data[configKey]) };
   return { manager, map: { ...map, metadata, data } };
 }
 
@@ -1670,14 +2392,39 @@ async function loseTasks(issue: string, database: string) {
   }
 }
 
-async function setRoles(roles: string[], lose?: string) {
-  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
-  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
-  const { manager, map } = changed(await configOfDaemon(), roles);
+// Writes the edit of legion.yaml with the field manager that applied it, and checks what is there.
+async function writeConfig(edit: (text: string) => string) {
+  const { manager, map } = changed(await configOfDaemon(), edit);
+  const check = `${findConfig}
+    set -eu
+    umask 077
+    scratch=$(mktemp -d)
+    trap 'find "$scratch" -depth -delete' EXIT
+    original=$(realpath -ms -- "$f")
+    parent=\${original%/*}
+    exclude=\${original##*/}
+    mkdir -p -- "$scratch$parent"
+    while :; do
+      pattern=$(printf '%s' "$exclude" | sed 's/[][?*\\\\]/\\\\&/g')
+      find -H "\${parent:-/}" -mindepth 1 -maxdepth 1 ! -name "$pattern" \\
+        -exec ln -s --target-directory="$scratch$parent" -- {} +
+      [ -n "$parent" ] || break
+      exclude=\${parent##*/}
+      parent=\${parent%/*}
+    done
+    cat >"$scratch$original"
+    legion config check --config "$scratch$original"`;
+  await kubectlWith(map.data[configKey], "exec", "-i", daemonName(), "--", "sh", "-c", check);
   const how = ["--server-side", "--force-conflicts", "--field-manager", manager];
   await kubectlWith(JSON.stringify(map), "apply", ...how, "--filename", "-");
   if ((await configOfDaemon()).data[configKey] !== map.data[configKey])
     throw new Error(`${map.metadata.name} does not have what was written`);
+}
+
+async function setRoles(roles: string[], lose?: string) {
+  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
+  await writeConfig((text) => withRoles(text, roles));
   if (!lose || !database) return turnDaemon("restart");
   try {
     await turnDaemon("stop");
@@ -1687,7 +2434,422 @@ async function setRoles(roles: string[], lose?: string) {
   }
 }
 
-async function readOf(issue: string, what: string, role: string): Promise<unknown> {
+type EnrollmentPod = { uid: string; account: string };
+type EnrollmentIdentity = EnrollmentPod & { enrollment: string };
+type ExecutorEnrollment = EnrollmentIdentity & {
+  registration: { id: string; incarnation: string; registeredAt: number };
+};
+type KeeperReady = { executorListen: string; enrollmentId: string; leaseEnd: string };
+type BrokerLog = Record<string, unknown>;
+type TimedLog = BrokerLog & { at: number };
+const centralAccount = "system:serviceaccount:legion:central-harness";
+const daemonAccounts = [
+  "system:serviceaccount:legion:legion-daemon",
+  "system:serviceaccount:legion:legion-infra-daemon",
+];
+const enrollmentVerified = "broker: verified a harness enrollment";
+const enrollmentRefused = "broker: a harness enrollment proof was refused";
+
+class EnrollmentRejected extends Error {}
+
+async function enrollmentEvidence<T>(reason: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof EvidenceUnavailable || error instanceof EnrollmentRejected) throw error;
+    throw new EvidenceUnavailable(reason);
+  }
+}
+
+function enrollmentInput(name: string) {
+  const value = process.env[name];
+  if (!value) throw new EvidenceUnavailable(`${name} is not set`);
+  return value;
+}
+
+const rolesLogKeys: Record<string, true> = {
+  msg: true,
+  message: true,
+  enrollment: true,
+  lease_expires_at: true,
+  executor_id: true,
+  incarnation: true,
+  enrollment_id: true,
+  pod_uid: true,
+  broker_epoch: true,
+};
+
+function rolesLogFields(line: string): BrokerLog {
+  try {
+    return JSON.parse(line) ?? {};
+  } catch {
+    const fields: BrokerLog = {};
+    for (const [, key, value] of line.matchAll(/(?:^|\s)([^=\s]+)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
+      if (!Object.hasOwn(rolesLogKeys, key)) continue;
+      if (Object.hasOwn(fields, key)) return {};
+      fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
+    }
+    return fields;
+  }
+}
+
+function timestamped(log: string, fields: (line: string) => BrokerLog) {
+  return log.split("\n").flatMap((line) => {
+    const gap = line.indexOf(" ");
+    const at = Date.parse(line.slice(0, gap));
+    return Number.isFinite(at) ? [{ ...fields(line.slice(gap + 1)), at }] : [];
+  });
+}
+
+function keeperEnrollment(keeper: TimedLog[], ready: KeeperReady, now: number) {
+  const end = Date.parse(ready.leaseEnd);
+  if (!ready.enrollmentId || !ready.executorListen || !Number.isFinite(end) || end <= now)
+    throw new EvidenceUnavailable("the keeper has no current unexpired ready lease");
+  const message = (entry: BrokerLog) => entry.msg ?? entry.message;
+  const live = keeper.findLastIndex((entry) =>
+    message(entry) === "cipherclient: the pod's enrollment is live" ||
+    message(entry) === "cipherclient: the pod enrolled again");
+  if (live < 0 || keeper[live].enrollment !== ready.enrollmentId)
+    throw new EvidenceUnavailable("the current keeper enrollment is absent from its container log");
+  const later = keeper.slice(live + 1).filter(({ enrollment }) => enrollment === ready.enrollmentId);
+  if (later.some((entry) => typeof message(entry) === "string" &&
+    String(message(entry)).startsWith("cipherclient: the broker holds the pod's enrollment no longer")))
+    throw new EnrollmentRejected("the keeper lost its current enrollment");
+  const renewed = later
+    .filter((entry) => message(entry) === "cipherclient: the pod's enrollment was renewed")
+    .map((entry) => Date.parse(String(entry.lease_expires_at)));
+  if (renewed.length < 2 ||
+    renewed.some((lease, index) => !Number.isFinite(lease) || (index > 0 && lease <= renewed[index - 1])))
+    throw new EvidenceUnavailable("the keeper did not show two increasing renewals of its current enrollment");
+  if (renewed.at(-1) !== Math.floor(end / 1000) * 1000)
+    throw new EvidenceUnavailable("the keeper ready lease differs from its latest renewal");
+  return { enrollment: ready.enrollmentId, since: keeper[live].at, renewals: renewed.length };
+}
+
+function enrollmentFrom(
+  claim: string,
+  broker: BrokerLog[],
+  roles: TimedLog[],
+  central: EnrollmentIdentity & { since: number; renewals: number },
+  executor: ExecutorEnrollment,
+  daemon: string,
+  from: number,
+  now: number
+) {
+  if (broker.length === 0) throw new EvidenceUnavailable("the broker log is empty");
+  const own = broker.filter((entry) => entry.claim === claim && typeof entry.at === "number" &&
+    entry.at >= from && entry.at <= now);
+  if (own.some((entry) => entry.message === enrollmentRefused))
+    throw new EvidenceUnavailable("the broker logged an unclassified enrollment proof error for this claim");
+  const verified = (entry: BrokerLog, pod: EnrollmentIdentity, verifier: string) =>
+    entry.message === enrollmentVerified && verifier === entry.verifier &&
+    pod.account === entry.service_account && pod.uid === entry.pod_uid &&
+    pod.enrollment !== "" && pod.enrollment === entry.enrollment;
+  if (!own.some((entry) => verified(entry, central, daemon) && Number(entry.at) >= central.since))
+    throw new EvidenceUnavailable("the broker did not verify the current keeper enrollment of this harness pod");
+  const { id, incarnation, registeredAt } = executor.registration;
+  const [admission, ...others] = roles.filter((entry) =>
+    (entry.msg ?? entry.message) === "executor admitted" &&
+    entry.executor_id === id && entry.incarnation === incarnation);
+  if (!admission || others.length)
+    throw new EvidenceUnavailable("the roles log does not show one admission for the current executor registration");
+  const epoch = admission.broker_epoch;
+  if (admission.enrollment_id !== executor.enrollment || admission.pod_uid !== executor.uid ||
+    admission.at < Math.floor(registeredAt * 1000) ||
+    !(typeof epoch === "number" || typeof epoch === "string" && /^\d+$/.test(epoch)) ||
+    !Number.isSafeInteger(Number(epoch)) || Number(epoch) <= 0)
+    throw new EvidenceUnavailable("the executor admission does not match the current enrollment and registration");
+  if (!own.some((entry) =>
+    verified(entry, executor, central.account) && Number(entry.at) <= admission.at))
+    throw new EvidenceUnavailable("the broker did not verify the admitted enrollment of this executor pod");
+  return {
+    enrollment: central.enrollment,
+    renewals: central.renewals,
+    harnessPod: central.uid,
+    executorPod: executor.uid,
+  };
+}
+
+function servingContainer(pod: PodItem, name: string) {
+  const [container, ...others] = (pod.status?.containerStatuses ?? []).filter((entry) => entry.name === name);
+  const startedAt = container?.state?.running?.startedAt ?? "";
+  if (pod.metadata.deletionTimestamp || !pod.metadata.uid || pod.status?.phase !== "Running" ||
+    !pod.status.conditions?.some((condition) => condition.type === "Ready" && condition.status === "True") ||
+    !container?.ready || others.length || !container.containerID || !Number.isFinite(Date.parse(startedAt)))
+    throw new EvidenceUnavailable("the required container is not currently serving");
+  return { ...container, startedAt };
+}
+
+function brokerSettings(env: ContainerEnv[] = []) {
+  const read = (name: string) => {
+    const [one, ...others] = env.filter((entry) => entry.name === name);
+    if (others.length > 0) throw new EnrollmentRejected(`${name} is declared more than once`);
+    if (!one?.value || one.valueFrom || one.value.includes("$"))
+      throw new EvidenceUnavailable(`${name} does not have one literal value`);
+    return one.value;
+  };
+  const verifiers = read("BROKER_HARNESS_ENROLLMENT_VERIFIERS").trim().split(/\s+/).sort();
+  const logins = read("BROKER_SERVICE_LOGINS").trim().split(/\s+/).sort();
+  const bindings = logins.map((entry) => entry.split("="));
+  const harnessLogins = logins.filter((_, index) => {
+    const [service, account] = bindings[index];
+    return service === "legion-harness" || account === centralAccount;
+  });
+  if (JSON.stringify(verifiers) !== JSON.stringify([...daemonAccounts, centralAccount].sort()) ||
+    new Set(bindings.map(([, account]) => account)).size !== bindings.length ||
+    harnessLogins.length !== 1 || harnessLogins[0] !== `legion-harness=${centralAccount}=dispatch-stg`)
+    throw new EnrollmentRejected("the broker has conflicting enrollment verifier or service login settings");
+  return JSON.stringify({ verifiers, logins });
+}
+
+async function brokerEnrollmentLogs(since?: string) {
+  const namespace = enrollmentInput("AGENT_STAGING_BROKER_NAMESPACE");
+  const image = /(?:^|@)(sha256:[a-f0-9]{64})$/.exec(enrollmentInput("AGENT_STAGING_BROKER_IMAGE"))?.[1];
+  if (!image) throw new EvidenceUnavailable("AGENT_STAGING_BROKER_IMAGE must identify an immutable broker image digest");
+  const broker = (...args: string[]) =>
+    enrollmentEvidence(
+      args[0] === "logs" ? "cannot read the broker replica log" : "cannot read the broker deployment or replicas",
+      () => kubectlIn(namespace, undefined, ...args)
+    );
+  const deploy: Deployment = JSON.parse(
+    await broker("get", "deployment/envoy-broker", "-o", "json")
+  );
+  const hasEnrollmentSetting = ({ env }: { env?: ContainerEnv[] }) =>
+    env?.some(({ name }) => name === "BROKER_HARNESS_ENROLLMENT_VERIFIERS" || name === "BROKER_SERVICE_LOGINS");
+  const [brokerContainer, ...otherContainers] = (deploy.spec.template?.spec?.containers ?? [])
+    .filter(hasEnrollmentSetting);
+  if (!brokerContainer?.name || otherContainers.length)
+    throw new EvidenceUnavailable("the deployment does not identify one broker container");
+  const settings = brokerSettings(brokerContainer.env);
+  const selector = selectorOf(deploy);
+  if (!selector) throw new EvidenceUnavailable("the broker deployment has no pod selector");
+  const { items }: { items: PodItem[] } = JSON.parse(
+    await broker("get", "pods", "--selector", selector, "-o", "json")
+  );
+  if (items.length === 0) throw new EvidenceUnavailable("no broker pods were found");
+  const snapshots = await Promise.all(
+    items.map(async (item) => {
+      const { name, uid } = item.metadata;
+      const [container, ...others] = (item.spec?.containers ?? []).filter(hasEnrollmentSetting);
+      const running = servingContainer(item, brokerContainer.name);
+      if (!container || others.length || container.name !== brokerContainer.name ||
+        container.image !== brokerContainer.image || !running.imageID?.endsWith(image))
+        throw new EvidenceUnavailable("a broker pod does not run the verified broker container and image");
+      if (brokerSettings(container.env) !== settings)
+        throw new EnrollmentRejected("a broker replica has different enrollment settings from the deployment");
+      const raw = await broker("logs", name, "--container", brokerContainer.name,
+        "--timestamps", since ? `--since-time=${since}` : "--since=30m");
+      const lines = timestamped(raw, (line) => linesIn([line])[0] ?? {})
+        .filter((entry: BrokerLog) => typeof entry.message === "string");
+      if (lines.length === 0) throw new EvidenceUnavailable("a broker replica log is empty");
+      const current: PodItem = JSON.parse(await broker("get", "pod", name, "-o", "json"));
+      const after = servingContainer(current, brokerContainer.name);
+      if (uid !== current.metadata.uid || running.containerID !== after.containerID || running.startedAt !== after.startedAt)
+        throw new EvidenceUnavailable("a broker pod changed while its log was read");
+      return { uid, starts: running.restartCount, containerID: running.containerID, lines };
+    })
+  );
+  return {
+    replicas: snapshots.map(({ uid, starts, containerID }) => ({ uid, starts, containerID })),
+    log: snapshots.flatMap(({ lines }) => lines),
+  };
+}
+
+function brokerEnrollmentURL() {
+  const url = URL.parse(enrollmentInput("AGENT_STAGING_BROKER_URL"));
+  if (!url) throw new EnrollmentRejected("AGENT_STAGING_BROKER_URL must name the broker origin");
+  const privateFixture =
+    targetMode() === "scratch" && url.protocol === "http:" && url.hostname === "127.0.0.1";
+  if (
+    (!privateFixture && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/"
+  )
+    throw new EnrollmentRejected("AGENT_STAGING_BROKER_URL must name the broker origin");
+  return url;
+}
+
+async function enrollmentRoute(
+  url: URL,
+  request: (url: URL, init: RequestInit) => Promise<Response> = fetch
+) {
+  const post = async (path: string) => {
+    const response = await enrollmentEvidence("cannot reach the broker enrollment route", () =>
+      request(new URL(path, url), {
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      })
+    );
+    if (response.status === 429 || response.status >= 500)
+      throw new EvidenceUnavailable("the broker enrollment route is unavailable");
+    return response;
+  };
+  const control = await post("/v1/harness-enrollments-absent");
+  if (control.status !== 404) throw new EnrollmentRejected("the control route did not return 404");
+  const answer = await post(`/v1/harness-enrollments/acceptance-probe/${"A".repeat(43)}`);
+  if (answer.status === 404) throw new EvidenceUnavailable("the broker enrollment route is unavailable");
+  const body = await answer.json().catch(() => null);
+  if (answer.status !== 401 || (body?.code ?? body?.error?.code) !== "ACCOUNT_TOKEN_INVALID")
+    throw new EnrollmentRejected("the enrollment route did not refuse an unauthenticated request as expected");
+}
+
+async function enrollmentBaseline(issue: string, claim: string) {
+  const at = new Date().toISOString();
+  const { replicas, log } = await brokerEnrollmentLogs();
+  if (
+    log.some(
+      (entry) =>
+        entry.claim === claim &&
+        (entry.message === enrollmentVerified || entry.message === enrollmentRefused)
+    ) ||
+    (await claimsOf("--issue", issue)).some((entry) => entry.token === claim)
+  )
+    throw new EnrollmentRejected("the enrollment control started after the claim appeared");
+  await enrollmentRoute(brokerEnrollmentURL());
+  return { issue, claim, at, replicas };
+}
+
+function executorEnrollment(
+  worker: { pid: number; started: string; claim: string; generation: number },
+  uid: string,
+  broker: string,
+  statOf: typeof processStat,
+  flag: typeof argument
+) {
+  const { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } = require("node:fs");
+  const proc = `/proc/${worker.pid}`;
+  const same = () => {
+    const stat = statOf(String(worker.pid), readFileSync);
+    return stat.name === "legion-harness" && stat.started === worker.started && !/[ZX]/.test(stat.state);
+  };
+  try {
+    if (!same()) throw new Error();
+    const [, command, ...args] = readFileSync(`${proc}/cmdline`, "utf8").split("\0");
+    const directory = `/run/legion-executor/${worker.claim}/${worker.generation}/enrollment`;
+    if (command !== "executor" || !flag(args, "--harness-address") ||
+      flag(args, "--claim") !== worker.claim || flag(args, "--generation") !== String(worker.generation) ||
+      flag(args, "--pod-uid") !== uid || flag(args, "--enrollment-dir") !== directory ||
+      realpathSync(directory) !== directory)
+      throw new Error();
+    const explicit = flag(args, "--broker-url");
+    const injected = readFileSync(`${proc}/environ`, "utf8").split("\0")
+      .filter((entry: string) => entry.startsWith("AGENT_SECRETS_URL="));
+    if (injected.length !== 1 || injected[0] !== `AGENT_SECRETS_URL=${broker}` ||
+      (explicit && explicit !== broker))
+      throw new Error();
+    const file = openSync(`${directory}/enrollment`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(file);
+      const bytes = Buffer.alloc(257);
+      if (!info.isFile() || info.size < 1 || info.size > 256 || (info.mode & 0o077) ||
+        readSync(file, bytes, 0, info.size, null) !== info.size || !same())
+        throw new Error();
+      const enrollment = bytes.subarray(0, info.size).toString("utf8").trim();
+      if (!/^[A-Za-z0-9_-]+$/.test(enrollment)) throw new Error();
+      console.log(JSON.stringify({ enrollment, since: info.mtimeMs }));
+    } finally {
+      closeSync(file);
+    }
+  } catch {
+    console.log("null");
+  }
+}
+
+async function readExecutorEnrollment(pod: Pod, issue: string, claim: Claim, broker: string) {
+  const [worker, ...others] = (await processesOf(pod, issue)).filter((entry) =>
+    isExecutor(entry) && entry.claim === claim.token && entry.generation === claim.generation);
+  if (!worker?.started || others.length)
+    throw new EvidenceUnavailable("the issue pod has no unique live executor for this claim generation");
+  const identity = { pid: worker.pid, started: worker.started, claim: claim.token, generation: claim.generation };
+  const registration = await liveExecutor(pod, worker);
+  const args = [identity, pod.uid, broker].map((value) => JSON.stringify(value));
+  const check = `(${executorEnrollment})(${args.join(", ")}, ${processStat}, ${argument})`;
+  const reading = await inPod(pod, "bun", "-e", check).catch(() => "null");
+  const evidence = JSON.parse(reading) as { enrollment: string; since: number } | null;
+  if (!evidence?.enrollment || !Number.isFinite(evidence.since))
+    throw new EvidenceUnavailable("the current executor enrollment ID or injected broker URL cannot be verified");
+  return { ...evidence, registration };
+}
+
+async function readEnrollment(issue: string, claim: string, harness: string, baselinePath: string) {
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as Awaited<
+    ReturnType<typeof enrollmentBaseline>
+  >;
+  const from = Date.parse(baseline.at);
+  if (baseline.issue !== issue || baseline.claim !== claim || !baseline.replicas?.length ||
+    !Number.isFinite(from) || from > Date.now())
+    throw new EnrollmentRejected("the enrollment baseline is not for this claim");
+  const broker = brokerEnrollmentURL();
+  const getCentral = async () =>
+    JSON.parse(await kubectlIn("legion", undefined, "get", "pod", harness, "-o", "json")) as PodItem;
+  const [where, claims, deploy, central] = await Promise.all([
+    needPod(issue), claimsOf("--issue", issue), deploymentOfDaemon(), getCentral(),
+  ]);
+  if (central.spec?.serviceAccountName !== "central-harness")
+    throw new EnrollmentRejected("the named harness pod does not run as central-harness");
+  const container = process.env.AGENT_STAGING_HARNESS_CONTAINER ?? "roles";
+  const running = servingContainer(central, container);
+  const readyPath = enrollmentInput("AGENT_STAGING_HARNESS_READY_FILE");
+  if (!readyPath.startsWith("/"))
+    throw new EnrollmentRejected("AGENT_STAGING_HARNESS_READY_FILE must be an absolute path");
+  const getReady = async () => {
+    try {
+      const { executorListen, enrollmentId, leaseEnd }: KeeperReady = JSON.parse(
+        await kubectlIn("legion", undefined, "exec", harness, "--container", container, "--", "cat", readyPath));
+      return { executorListen, enrollmentId, leaseEnd };
+    } catch {
+      throw new EvidenceUnavailable("the current roles ready file cannot be read");
+    }
+  };
+  const [one, ...others] = claims.filter(
+    (entry) => entry.token === claim && entry.locator?.sandbox?.podUid === where.uid);
+  if (!one || others.length || !Number.isSafeInteger(one.generation) || one.generation < 1)
+    throw new EvidenceUnavailable("the issue pod does not hold one generation of this claim");
+  const namespace = enrollmentInput("AGENT_STAGING_NAMESPACE");
+  const daemon = `system:serviceaccount:${namespace}:${deploy.spec.template?.spec?.serviceAccountName}`;
+  if (!daemonAccounts.includes(daemon))
+    throw new EnrollmentRejected("the daemon is not one of the enrollment verifiers");
+  const getWorker = async () => JSON.parse(await kubectl("get", "pod", where.name, "-o", "json")) as PodItem;
+  const [before, worker, ready] = await Promise.all([
+    readExecutorEnrollment(where, issue, one, broker.origin), getWorker(), getReady(),
+  ]);
+  const servingWorker = servingContainer(worker, "roles");
+  if (worker.metadata.uid !== where.uid || !worker.spec?.serviceAccountName)
+    throw new EvidenceUnavailable("the executor pod identity changed");
+  const [audit, log] = await Promise.all([
+    brokerEnrollmentLogs(baseline.at),
+    kubectlIn("legion", undefined, "logs", harness, "--container", container, "--timestamps", `--since-time=${running.startedAt}`),
+  ]);
+  if (baseline.replicas.length !== audit.replicas.length ||
+    baseline.replicas.some(({ uid, starts, containerID }) =>
+      !audit.replicas.some((item) => item.uid === uid && item.starts === starts && item.containerID === containerID)))
+    throw new EvidenceUnavailable("the set of serving broker replicas changed after the baseline");
+  const [after, current, currentWorker, currentReady] = await Promise.all([
+    readExecutorEnrollment(where, issue, one, broker.origin), getCentral(), getWorker(), getReady(),
+  ]);
+  if (current.metadata.uid !== central.metadata.uid ||
+    servingContainer(current, container).containerID !== running.containerID ||
+    currentReady.enrollmentId !== ready.enrollmentId || currentReady.executorListen !== ready.executorListen)
+    throw new EvidenceUnavailable("the keeper identity changed while enrollment was read");
+  if (currentWorker.metadata.uid !== where.uid ||
+    servingContainer(currentWorker, "roles").containerID !== servingWorker.containerID ||
+    JSON.stringify(before) !== JSON.stringify(after))
+    throw new EvidenceUnavailable("the executor identity changed while enrollment was read");
+  const now = Date.now();
+  const started = Date.parse(running.startedAt);
+  const roles = timestamped(log, rolesLogFields).filter(({ at }) => at >= started && at <= now);
+  const keeper = keeperEnrollment(roles, currentReady, now);
+  return enrollmentFrom(claim, audit.log, roles,
+    { ...keeper, uid: central.metadata.uid, account: centralAccount },
+    { ...after, uid: where.uid, account: `system:serviceaccount:${namespace}:${worker.spec.serviceAccountName}` },
+    daemon, from, now);
+}
+
+async function readOf(issue: string, what: string, role: string, child?: string): Promise<unknown> {
   switch (what) {
     case "work":
       return workOf(issue);
@@ -1701,49 +2863,86 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
     case "claims":
       return (await claimsOf("--issue", issue)).map(claimSaid);
+    case "executor":
+      return executorOf(issue, role);
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
-      const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-      const hidden = processes.find((each) => each.hidden);
-      if (hidden)
-        throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
-        ...each,
-        conversation: sessionOf(work, each.agent),
-      }));
+      const observed = processesIn(await inPod(pod, "bun", "-e", listing));
+      const claims = await claimsOf("--issue", issue).catch((error) => {
+        if (observed.some(({ claim }) => claim)) throw error;
+        return [];
+      });
+      return agentsInPod(observed, pod.uid, issue, work, claims);
     }
+    case "child":
     case "conversation": {
-      const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
+      const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
+      const byRole = namesRole(work, role);
       const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      const { all, runs } = sessionsOf(work, agents);
-      const claimed = runs
-        ? []
-        : await claimsOf("--issue", issue).then(
-            (claims) => claimedBy(claims, issue, role),
-            (error) => {
-              if (all.length === 0) throw error;
-              return [];
-            }
+      const why: string[] = pod ? [] : [`${issue} has no pod`];
+      const failures: string[] = [];
+      const claimed = async () => {
+        const own = claimsFor(await claimsOf("--issue", issue), issue, role, byRole);
+        if (!byRole)
+          checkAgentRole(role, [...rolesOfAgent(work, role), ...own.map((claim) => claim.role)]);
+        for (const claim of own) {
+          const slot = slotOf(claim, issue);
+          if (slot && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slot) && !agents.includes(slot))
+            agents.push(slot);
+        }
+        return own.flatMap(({ session }) => session || []);
+      };
+      const sessions = await roleSessions(work, role, byRole, claimed);
+      if (what === "child") {
+        if (!child || !sessionPattern.test(child))
+          throw new Error("read child needs a harness session ID");
+        const parents = await loggedOf(sessions, why);
+        if (
+          !parents.some((lines) =>
+            lines?.some((line) => line.source === "child_end" && line.child === child)
+          )
+        )
+          throw new Error(
+            `there is no recorded completion of child ${child} for the ${role}${why.length ? `: ${why.join("; ")}` : ""}`
           );
-      const missing = [...new Set([...all, ...claimed])].filter(
-        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
-      );
-      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
-      const stored: string[] =
-        missing.length === 0
-          ? []
-          : await inPod(pod, "bun", "-e", read).then(JSON.parse, (error) => {
-              if (files.length > 0 && `${error}`.includes("no process names the database"))
-                return [];
-              throw error;
-            });
-      if (files.length + stored.length === 0)
-        throw new Error(`no conversation of the ${role} is on the disk or in the database`);
-      if (stored.length === 0) return conversationIn(files);
-      return inOrder([conversationIn(files), ...stored.map(storedIn)]);
+        const [lines] = await loggedOf([child], why);
+        if (!lines)
+          throw new Error(
+            `the harness does not hold child ${child}${why.length ? `: ${why.join("; ")}` : ""}`
+          );
+        return lines;
+      }
+      const names = sessions
+        .filter((session) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session))
+        .map((session) => `-name '${session}.jsonl'`);
+      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
+      const disk =
+        pod && names.length > 0
+          ? await filesOf(
+              pod,
+              `find . -type f \\( ${paths.join(" -o ")} \\) \\( ${names.join(" -o ")} \\)`
+            ).catch((error) => {
+              failures.push(`the pod's disk: ${error}`);
+              return [];
+            })
+          : [];
+      const stores: Store[] = [
+        ...(pod
+          ? [tryStore("the database of Oh My Pi", (rest) => storedOf(pod, rest), failures)]
+          : []),
+        tryStore("the central harness", (rest) => loggedOf(rest, why, failures), failures),
+      ];
+      const { lines, read, missing } = await conversationFrom(disk, sessions, stores);
+      for (const reason of [...why, ...failures]) console.error(`agent-staging.ts: ${reason}`);
+      for (const session of missing)
+        console.error(
+          `agent-staging.ts: the conversation of ${role} leaves out session ${session}`
+        );
+      if (read === 0) throw new Error(`no store holds the conversation of ${role}`);
+      if (missing.length > 0 && failures.length > 0)
+        throw new Error(`the conversation of ${role} is incomplete after a store failed`);
+      return lines;
     }
     case "saved": {
       const pod = await podOf(issue);
@@ -1779,30 +2978,37 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
   }
 }
 
-async function holderOf(issue: string, role: string): Promise<string | undefined> {
+async function holderOf(issue: string, name: string, byRole: boolean): Promise<string | undefined> {
   const claims = await claimsOf("--issue", issue);
-  return claims.find((each) => slotOf(each, issue) === role)?.session;
+  return claimedBy(claims, issue, name, byRole)[0];
 }
 
 async function say(issue: string, text: string, role: string) {
   const work = await workOf(issue);
+  const byRole = namesRole(work, role);
   const to =
     agentsIn(work, role)
-      .map((agent) => sessionOf(work, agent))
-      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
+      .map((agent) => sessionOf(work, agent, byRole ? role : undefined))
+      .findLast((session) => session !== null) ?? (await holderOf(issue, role, byRole));
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
 async function kill(issue: string, who: string, role: string): Promise<unknown> {
   const pod = await needPod(issue);
-  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  let signal = "KILL";
+  const processes = await processesOf(pod, issue);
+  let signal: PodSignal = "SIGKILL";
   let pids: number[] = [];
   if (who === "agent") {
-    const keys = agentsIn(await workOf(issue), role);
+    const work = await workOf(issue);
+    const keys = agentsIn(work, role);
+    const byRole = namesRole(work, role);
+    if (!byRole) {
+      const claims = claimsFor(await claimsOf("--issue", issue), issue, role, false);
+      checkAgentRole(role, [...rolesOfAgent(work, role), ...claims.map((entry) => entry.role)]);
+    }
     pids = programsIn(processes)
-      .filter((each) => keys.includes(each.agent))
+      .filter((each) => keys.includes(each.agent) && (!byRole || each.role === role))
       .flatMap((each) => each.pids);
   } else if (who === "envoy-agent") {
     pids = processes.filter(({ name }) => name === "envoy-agent").map(({ pid }) => pid);
@@ -1811,13 +3017,13 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
         .filter((each) => each.name === "envoy-agent" && each.role === role)
         .map(({ pid }) => pid);
   } else if (who === "launcher") {
-    signal = "ABRT";
+    signal = "SIGABRT";
     pids = processes
       .filter(({ name, word }) => name === "legion" && word === "launcher")
       .map(({ pid }) => pid);
   } else throw new Error(`nobody is called ${who}`);
   if (pids.length === 0) throw new Error(`no ${who} runs`);
-  await inPod(pod, "sh", "-c", `kill -${signal} ${pids.join(" ")}`);
+  await signalPod(pod, processes, pids, signal);
   return pids;
 }
 
@@ -1867,6 +3073,12 @@ function ofThisRun(issue: string) {
 }
 
 async function call(argv: string[]): Promise<unknown> {
+  if (argv[0] === "check-executor-registration" && argv.length === 1)
+    return enrollmentEvidence("cannot check the executor registration database", async () => {
+      // An impossible ID checks the exact read-only query without requiring a running executor.
+      await executorRegistrations("", { uid: "", name: "" });
+      return { executorRegistrationQuery: true };
+    });
   const option = { type: "string" } as const;
   const { values, positionals } = parseArgs({
     args: argv,
@@ -1878,12 +3090,24 @@ async function call(argv: string[]): Promise<unknown> {
       times: option,
       instead: option,
       lose: option,
+      baseline: option,
     },
   });
   const [verb, issue, ...words] = positionals;
   if (!issue) throw new Error(usage);
   if (verb === "project") {
     const [order, ...roles] = words;
+    if (issue === "backend") {
+      if (Object.keys(values).length > 0 || ![0, 2].includes(words.length)) throw new Error(usage);
+      await ask({ verb: "about", issue: nobody });
+      if (words.length === 0) {
+        const text = (await configOfDaemon()).data[configKey];
+        return (Bun.YAML.parse(text) as Config).worker_backends ?? {};
+      }
+      const [role, program] = words;
+      await writeConfig((text) => withBackend(text, role, program));
+      return turnDaemon("restart");
+    }
     const orders = [undefined, "set", "immovable"];
     if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
     if (values.lose !== undefined) {
@@ -1932,8 +3156,33 @@ async function call(argv: string[]): Promise<unknown> {
       return;
     }
     case "read":
+      if (
+        words[0] === "enrollment-before" &&
+        words.length === 2 &&
+        Object.keys(values).length === 0
+      )
+        return enrollmentEvidence("cannot read the enrollment baseline", async () => {
+          await ask({ verb: "about", issue });
+          return enrollmentBaseline(issue, words[1]);
+        });
+      if (
+        words[0] === "enrollment" &&
+        words.length === 3 &&
+        Object.keys(values).length === 1 &&
+        values.baseline
+      )
+        return enrollmentEvidence("cannot read the current enrollment evidence", async () => {
+          await ask({ verb: "about", issue });
+          return readEnrollment(issue, words[1], words[2], values.baseline as string);
+        });
+      if (
+        words[0] === "enrollment" ||
+        words[0] === "enrollment-before" ||
+        values.baseline !== undefined
+      )
+        throw new Error(usage);
       await ask({ verb: "about", issue });
-      return readOf(issue, words[0] ?? "", words[1] ?? "implementer");
+      return readOf(issue, words[0] ?? "", words[1] ?? "implementer", words[2]);
     default:
       throw new Error(usage);
   }
@@ -1947,6 +3196,211 @@ async function selfTest() {
     console.error("FAIL self-test", what, "got", JSON.stringify(got), "want", JSON.stringify(want));
   };
 
+  const auditFrom = Date.parse("2030-01-01T00:00:00Z");
+  const auditNow = Date.parse("2030-01-01T00:10:00Z");
+  const auditCentral = { uid: "central-pod", account: centralAccount };
+  const auditClaim = "claim-for-test";
+  const auditExecutor = {
+    uid: "worker-pod",
+    account: "system:serviceaccount:legion:worker",
+    enrollment: "worker-E",
+    registration: { id: `${auditClaim}/3`, incarnation: "current", registeredAt: (auditFrom + 3000) / 1000 },
+  };
+  const auditDaemon = daemonAccounts[0];
+  const ready = {
+    executorListen: "127.0.0.1:1234",
+    enrollmentId: "E",
+    leaseEnd: "2030-01-01T00:20:00Z",
+  };
+  const auditKeeper = [
+    `2030-01-01T00:00:01Z {"msg":"cipherclient: the pod's enrollment is live","enrollment":"E"}`,
+    `2030-01-01T00:05:00Z msg="cipherclient: the pod's enrollment was renewed" enrollment=E lease_expires_at=2030-01-01T00:15:00Z`,
+    `2030-01-01T00:08:00Z {"msg":"cipherclient: the pod's enrollment was renewed","enrollment":"E","lease_expires_at":"2030-01-01T00:20:00Z"}`,
+  ];
+  const auditVerified = (identity: EnrollmentPod, verifier: string, enrollment: string) => ({
+    message: enrollmentVerified,
+    claim: auditClaim,
+    verifier,
+    service_account: identity.account,
+    pod_uid: identity.uid,
+    enrollment,
+    at: auditFrom + 2000,
+  });
+  const auditBroker = [
+    auditVerified(auditCentral, auditDaemon, "E"),
+    auditVerified(auditExecutor, auditCentral.account, auditExecutor.enrollment),
+  ];
+  const admissionFields = {
+    msg: "executor admitted",
+    executor_id: auditExecutor.registration.id,
+    incarnation: auditExecutor.registration.incarnation,
+    enrollment_id: auditExecutor.enrollment,
+    pod_uid: auditExecutor.uid,
+    broker_epoch: auditFrom * 1000,
+  };
+  const admitted = (fields: Partial<typeof admissionFields> = {}, at = auditFrom + 4000) =>
+    `${new Date(at).toISOString()} ${JSON.stringify({ ...admissionFields, ...fields })}`;
+  const currentAdmission = admitted();
+  const tried = (probe: () => unknown) => {
+    try {
+      return probe();
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  const audit = (keeper: string[], logs: BrokerLog[], lease = ready, admissions = [currentAdmission]) => {
+    const roles = timestamped([...keeper, ...admissions].join("\n"), rolesLogFields);
+    return tried(() => enrollmentFrom(
+      auditClaim, logs, roles,
+      { ...auditCentral, ...keeperEnrollment(roles, lease, auditNow) },
+      auditExecutor, auditDaemon, auditFrom, auditNow));
+  };
+  const accepted = { enrollment: "E", renewals: 2, harnessPod: "central-pod", executorPod: "worker-pod" };
+  const noAdmission = "UNKNOWN the roles log does not show one admission for the current executor registration";
+  const wrongAdmission = "UNKNOWN the executor admission does not match the current enrollment and registration";
+  const wrongVerification = "UNKNOWN the broker did not verify the admitted enrollment of this executor pod";
+  same("no admission for the current executor", audit(auditKeeper, auditBroker, ready, []), noAdmission);
+  same("an admission for the previous incarnation",
+    audit(auditKeeper, auditBroker, ready, [admitted({ incarnation: "earlier" })]), noAdmission);
+  same("an admission for another generation",
+    audit(auditKeeper, auditBroker, ready, [admitted({ executor_id: `${auditClaim}/2` })]), noAdmission);
+  same("an admission for another enrollment",
+    audit(auditKeeper, auditBroker, ready, [admitted({ enrollment_id: "old" })]), wrongAdmission);
+  same("an admission for another pod",
+    audit(auditKeeper, auditBroker, ready, [admitted({ pod_uid: "other" })]), wrongAdmission);
+  same("an admission before the current registration",
+    audit(auditKeeper, auditBroker, ready, [admitted({}, auditFrom + 2000)]), wrongAdmission);
+  same("two admissions for the current incarnation",
+    audit(auditKeeper, auditBroker, ready, [currentAdmission, admitted({ enrollment_id: "other" })]), noAdmission);
+  same("a verification for another worker enrollment",
+    audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], enrollment: "old" }]), wrongVerification);
+  same("a verification after admission cannot certify it",
+    audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], at: auditFrom + 5000 }]), wrongVerification);
+  same("a single keeper renewal is insufficient", audit(auditKeeper.slice(0, 2), auditBroker),
+    "UNKNOWN the keeper did not show two increasing renewals of its current enrollment");
+  same("a repeated keeper lease is insufficient", audit([...auditKeeper.slice(0, 2), auditKeeper[1]], auditBroker),
+    "UNKNOWN the keeper did not show two increasing renewals of its current enrollment");
+  same("an expired ready lease is insufficient",
+    audit(auditKeeper, auditBroker, { ...ready, leaseEnd: "2030-01-01T00:09:00Z" }),
+    "UNKNOWN the keeper has no current unexpired ready lease");
+  same("an unclassified broker warning cannot prove a refusal", audit(auditKeeper, [
+    ...auditBroker,
+    { claim: auditClaim, message: enrollmentRefused, at: auditNow, error: "private-proof-store-sentinel" },
+  ]), "UNKNOWN the broker logged an unclassified enrollment proof error for this claim");
+  same("an empty broker log is unknown", audit(auditKeeper, []), "UNKNOWN the broker log is empty");
+  same("a verification from another executor pod", audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], pod_uid: "other" }]),
+    wrongVerification);
+  same("a verification for another keeper enrollment", audit(auditKeeper, [{ ...auditBroker[0], enrollment: "other" }, auditBroker[1]]),
+    "UNKNOWN the broker did not verify the current keeper enrollment of this harness pod");
+  same("both current enrollments after two renewals", audit(auditKeeper, auditBroker), accepted);
+  const textAdmission = [
+    new Date(auditFrom + 4000).toISOString(),
+    ...Object.entries(admissionFields).map(([name, value]) => `${name}=${JSON.stringify(value)}`),
+  ].join(" ");
+  same("a text handler can record the current admission",
+    audit(auditKeeper, auditBroker, ready, [textAdmission]), accepted);
+  const again = auditKeeper.map((line) => line.replace("the pod's enrollment is live", "the pod enrolled again")
+    .replace('enrollment":"E"', 'enrollment":"new"').replace("enrollment=E", "enrollment=new"));
+  same("re-enrollment after a historical enrollment", audit([auditKeeper[0], ...again],
+    [{ ...auditBroker[0], enrollment: "new" }, auditBroker[1]], { ...ready, enrollmentId: "new" }),
+    { ...accepted, enrollment: "new" });
+  const brokerEnv = [
+    { name: "BROKER_HARNESS_ENROLLMENT_VERIFIERS", value: [...daemonAccounts, centralAccount].join("\n") },
+    { name: "BROKER_SERVICE_LOGINS", value: `legion-harness=${centralAccount}=dispatch-stg` },
+  ];
+  same("duplicate broker environment setting", tried(() => brokerSettings([...brokerEnv, brokerEnv[0]])),
+    "BROKER_HARNESS_ENROLLMENT_VERIFIERS is declared more than once");
+  same("unresolved broker environment setting", tried(() => brokerSettings([brokerEnv[0], {
+    name: brokerEnv[1].name, valueFrom: { configMapKeyRef: { key: "setting" } },
+  }])), "UNKNOWN BROKER_SERVICE_LOGINS does not have one literal value");
+  same("conflicting service login", tried(() => brokerSettings([brokerEnv[0], {
+    ...brokerEnv[1], value: `${brokerEnv[1].value} other=${centralAccount}=dispatch-stg`,
+  }])), "the broker has conflicting enrollment verifier or service login settings");
+  same("fixed broker settings compare without environment ordering",
+    brokerSettings(brokerEnv.toReversed()), brokerSettings(brokerEnv));
+  const rolesStatus: PodItem = {
+    metadata: { name: "central", uid: auditCentral.uid },
+    status: {
+      phase: "Running",
+      conditions: [{ type: "Ready", status: "True" }],
+      containerStatuses: [{ name: "roles", ready: true, restartCount: 0,
+        containerID: "containerd://roles", state: { running: { startedAt: "2030-01-01T00:00:00Z" } } }],
+    },
+  };
+  same("a failed roles pod cannot supply a ready lease", tried(() => servingContainer({
+    ...rolesStatus, status: { ...rolesStatus.status, phase: "Failed" },
+  }, "roles")), "UNKNOWN the required container is not currently serving");
+  same("current ready roles container", servingContainer(rolesStatus, "roles").containerID, "containerd://roles");
+  const outcome = async (check: () => Promise<unknown>) => {
+    try {
+      await check();
+      return [0, null];
+    } catch (error) {
+      return [exitFor(error), (error as Error).message];
+    }
+  };
+  const route = new URL("https://broker.test");
+  same("a broker transport error cannot print the command's diagnostic", await outcome(() =>
+    enrollmentEvidence("cannot read the broker replica log", async () => {
+      throw new Error("UNKNOWN private-broker-sentinel");
+    })), [2, "UNKNOWN cannot read the broker replica log"]);
+  same("an unreachable HTTP broker is unknown", await outcome(() => enrollmentRoute(route, async () => {
+    throw new Error("private-http-sentinel");
+  })), [2, "UNKNOWN cannot reach the broker enrollment route"]);
+  same("a broker returning 503 is unknown", await outcome(() => enrollmentRoute(route, async () =>
+    new Response(null, { status: 503 }))), [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  same("a throttled absent-route check is unknown", await outcome(() => enrollmentRoute(route, async () =>
+    new Response(null, { status: 429 }))), [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  const post = (status: number) => async (url: URL) =>
+    url.pathname === "/v1/harness-enrollments-absent"
+      ? new Response(null, { status: 404 })
+      : Response.json({ code: "ACCOUNT_TOKEN_INVALID" }, { status });
+  same("a throttled enrollment request is unknown", await outcome(() => enrollmentRoute(route, post(429))),
+    [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  same("an absent enrollment endpoint is unknown", await outcome(() => enrollmentRoute(route, post(404))),
+    [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  same("an enrollment endpoint taking unauthenticated requests fails", await outcome(() => enrollmentRoute(route, post(200))),
+    [1, "the enrollment route did not refuse an unauthenticated request as expected"]);
+  same("the enrollment route refuses unauthenticated requests", await outcome(() => enrollmentRoute(route, post(401))),
+    [0, null]);
+
+  const modelMarker = "agent-restart-ready-42";
+  same(
+    "the model fault names the tool result that carried the marker",
+    [
+      requestToolCall(
+        JSON.stringify({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "tool_result", tool_use_id: "anthropic-call", content: modelMarker },
+              ],
+            },
+          ],
+        }),
+        modelMarker
+      ),
+      requestToolCall(
+        JSON.stringify({
+          input: [{ type: "function_call_output", call_id: "responses-call", output: modelMarker }],
+        }),
+        modelMarker
+      ),
+      requestToolCall(
+        JSON.stringify({
+          messages: [{ role: "tool", tool_call_id: "chat-call", content: modelMarker }],
+        }),
+        modelMarker
+      ),
+      requestToolCall(
+        JSON.stringify({ messages: [{ role: "user", content: modelMarker }] }),
+        modelMarker
+      ),
+    ],
+    ["anthropic-call", "responses-call", "chat-call", undefined]
+  );
+
   const report = { method: "PUT", path: "/api/v2/issues/T-1/runs/r/reports", body: "{}" };
   const seen = (more: Partial<Seen>): Seen => ({ door: "dispatch", ...report, ...more });
   const order = (words: string, options: Record<string, string> = {}) =>
@@ -1958,6 +3412,24 @@ async function selfTest() {
     ["in the body", order("envoy count"), seen({ door: "envoy", body: '{"i":"T-1"}' }), true],
     ["in a coded path", order("dispatch count"), seen({ path: "/x/%54-1" }), true],
     ["a longer key", order("dispatch count"), seen({ path: "/api/v2/issues/T-12" }), false],
+    [
+      "central model request for the issue",
+      order("model hold", { from: "daemon", body: "ready-42" }),
+      seen({ door: "model", path: "/v1/responses", body: '{"text":"ready-42 T-1"}' }),
+      true,
+    ],
+    [
+      "central model request for another issue",
+      order("model hold", { from: "daemon", body: "ready-42" }),
+      seen({ door: "model", path: "/v1/responses", body: '{"text":"ready-42 T-12"}' }),
+      false,
+    ],
+    [
+      "model request from another issue's pod",
+      order("model hold", { from: "daemon", body: "ready-42" }),
+      seen({ door: "model", pod: "T-12", path: "/v1/responses", body: '{"text":"ready-42 T-1"}' }),
+      false,
+    ],
     ["another project", order("dispatch count"), seen({ path: "/api/v2/issues/XT-1" }), false],
     ["a path that is no code", order("dispatch count"), seen({ path: "/%ZZ" }), false],
     ["another door", order("envoy count"), seen({}), false],
@@ -2434,13 +3906,19 @@ async function selfTest() {
     for (let tries = 0; is() !== want && tries < 100; tries++) await Bun.sleep(100);
     return is();
   };
-  const stop = Bun.spawn(["sh", "-c", freeze(`${leaves.pid} ${stays.pid}`, 5)], {
-    stderr: "ignore",
-  });
-  same("a stop that misses a process fails", (await stop.exited) !== 0, true);
-  same("and stops the other", await stopped(true), true);
+  const stayIdentity = { pid: stays.pid, started: processStat(String(stays.pid), readFileSync).started };
+  const stale = { pid: leaves.pid, started: "0" };
+  const stoppedAt = (targets: SignalTarget[]) => Bun.spawn(
+    ["bun", "-e", `(${sendSignals})(${JSON.stringify(targets)},"SIGSTOP",${processStat},2)`],
+    { stderr: "ignore" },
+  );
+  same("a stale process refuses the whole stop", (await stoppedAt([stale, stayIdentity]).exited) !== 0, true);
+  same("a stale process leaves the other running", await stopped(false), false);
+  same("the observed process can be stopped", await stoppedAt([stayIdentity]).exited, 0);
+  same("the observed process is stopped", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+  await stays.exited;
 
   const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
   const beside = await asleep({});
@@ -2596,6 +4074,33 @@ async function selfTest() {
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
     [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+  );
+  // The executor of the Go harness runs its helpers, legion-toolreap for each generation of tools
+  // and legion-toolwrap for each call; a helper whose parent is not the agent's is no program.
+  const executor = { word: "executor", claude: false, agent: "task-2f" };
+  const helper = { ...executor, word: "" };
+  const onHarness = [
+    tree(15, 1, "legion-harness", executor),
+    tree(16, 1, "legion-toolreap", helper),
+    tree(17, 16, "legion-toolwrap", helper),
+    tree(18, 17, "bash", { ...helper, word: "-c" }),
+  ];
+  same(
+    "the Go harness's executor is the program, not its helpers",
+    programsIn(onHarness).map(({ program, pids }) => [program, pids]),
+    [["legion-harness", [15]]]
+  );
+  same(
+    "only a harness executor is an agent program",
+    [
+      programsIn([...onHarness, tree(20, 15, "omp", helper)]).map(({ program, pids }) => [
+        program,
+        pids,
+      ]),
+      programsIn([tree(15, 1, "legion-harness", { ...executor, word: "client" })]),
+      programsIn([tree(16, 1, "legion-toolreap", helper), tree(17, 16, "envoy-agent", helper)]),
+    ],
+    [[["legion-harness", [15]]], [], []]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
@@ -2843,12 +4348,13 @@ async function selfTest() {
           { definition: { role: "implementer" }, launches: [{ agent_key: "c", session: "s3" }] },
         ],
       },
-      ["a", "c"]
+      "implementer",
+      true
     ),
     { all: ["s1", "s3"], runs: true }
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
-  same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
+  same("no agent of a task runs", sessionsOf(ended, "a", false), { all: ["s1"], runs: false });
   const claimOf = (slot: string, role: string, session?: string) =>
     ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
   same(
@@ -2860,7 +4366,8 @@ async function selfTest() {
         claimOf("task-2f", "implementer"),
       ],
       "X-1",
-      "task-1f"
+      "task-1f",
+      false
     ),
     ["s5"]
   );
@@ -2872,6 +4379,120 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
+  const event = (seq: number, kind: string, body: HarnessEvent["body"]): HarnessEvent => ({
+    seq,
+    kind,
+    at: "2027-01-02T03:04:05.123456789Z",
+    body,
+  });
+  const said = (role: string, content: HarnessItem["content"]) => ({
+    type: "message",
+    role,
+    content,
+  });
+  const bashCall = (id: string, args: string) => ({
+    type: "function_call",
+    call_id: id,
+    name: "bash",
+    arguments: args,
+  });
+  const prompt = "Your turn ended, and your task is not done.";
+  const logged = [
+    event(1, "input", { items: [said("user", [{ text: "do it" }])] }),
+    event(2, "turn_started", {}),
+    event(3, "model_reply", {
+      items: [
+        { type: "reasoning" },
+        said("assistant", [{ text: "I do." }]),
+        bashCall("c1", '{"command": "ls"}'),
+        bashCall("c2", "{"),
+      ],
+    }),
+    event(4, "tool_result", {
+      call_id: "c1",
+      status: "ok",
+      result: { content: [{ text: prompt }, { text: "b" }] },
+    }),
+    event(5, "input", { items: [said("developer", "more")] }),
+  ];
+  const loggedAt = Date.parse("2027-01-02T03:04:05.123Z") / 1000;
+  same("a conversation of the Go harness", harnessLines(logged), [
+    { at: loggedAt, id: "1", kind: "message", name: "", text: "do it" },
+    { at: loggedAt, id: "3", kind: "answer", name: "", text: "I do." },
+    { at: loggedAt, id: "c1", kind: "call", name: "bash", text: '{"command":"ls"}' },
+    { at: loggedAt, id: "c2", kind: "call", name: "bash", text: '"{"' },
+    { at: loggedAt, id: "c1", kind: "result", name: "bash", status: "ok", text: `${prompt}\nb` },
+    { at: loggedAt, id: "5", kind: "message", name: "", text: "more" },
+  ]);
+  same("a durable start preserves its executor ID and incarnation separately",
+    harnessLines([...logged.slice(0, 3), event(4, "tool_started", {
+      call_id: "c1", executor_id: "executor-id", executor_incarnation: "executor-incarnation",
+    })], "session").at(-1),
+    { at: loggedAt, id: "c1", kind: "tool_started", name: "bash", text: null,
+      session: "session", seq: 4, executor: "executor-id", executorIncarnation: "executor-incarnation" });
+  const notStarted = "the tool did not run: its executor ended before it released the tool";
+  const failures = [
+    { status: "not_started", result: { isError: true, content: [{ text: notStarted }] } },
+    { status: "ok", result: { isError: true, content: [{ text: "error" }] } },
+    { status: "ok", exit_code: 1, result: { content: [{ text: "failed" }] } },
+  ];
+  same(
+    "failed Go tool results have no successful output",
+    failures.map((body) =>
+      harnessLines([event(1, "tool_result", { call_id: "c1", ...body })]).map(
+        ({ text, status, diagnostic, exitCode }) => [text, status, diagnostic, exitCode]
+      )
+    ),
+    [[[null, "not_started", notStarted, undefined]], [[null, "error", "error", undefined]],
+      [[null, "error", "failed", 1]]]
+  );
+  const froms: number[] = [];
+  const pages: Record<number, HarnessPage> = {
+    1: { events: logged.slice(0, 2), next: 3 },
+    3: { events: logged.slice(2), next: 0 },
+  };
+  const history = await historyOf(async (from) => {
+    froms.push(from);
+    return pages[from];
+  });
+  same(
+    "every page of a history",
+    [froms, history.map(({ seq }) => seq)],
+    [
+      [1, 3],
+      [1, 2, 3, 4, 5],
+    ]
+  );
+  const back = await historyOf(async () => ({ events: [], next: 1 })).then(
+    () => "taken",
+    () => "refused"
+  );
+  same("a history that names a page again", back, "refused");
+  const printedPage = (result: unknown) =>
+    [
+      '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}',
+      JSON.stringify({ jsonrpc: "2.0", id: 2, result }),
+      "",
+    ].join("\n");
+  same("the history response", pageIn({ out: printedPage(pages[1]), err: "", code: 0 }), pages[1]);
+  const pageOf = (out: string, code = 0, err = "") => {
+    try {
+      return pageIn({ out, err, code });
+    } catch {
+      return "refused";
+    }
+  };
+  same(
+    "a client that printed no page",
+    [
+      pageOf(printedPage({ events: [] })),
+      pageOf(printedPage({ events: [], next: -1 })),
+      pageOf(""),
+      pageOf(JSON.stringify(pages[3])),
+      pageOf(printedPage(pages[1]), 1),
+    ],
+    ["refused", "refused", "refused", "refused", "refused"]
+  );
   same(
     "the agents of a role",
     agentsIn(
@@ -2897,14 +4518,14 @@ async function selfTest() {
     [true, false, false, false]
   );
 
-  const refused = (what: string, act: () => unknown) => {
+  const refused = (what: string, act: () => unknown, diagnostic?: string) => {
     let got = "taken";
     try {
       act();
-    } catch {
-      got = "refused";
+    } catch (error) {
+      got = diagnostic ? (error instanceof Error ? error.message : String(error)) : "refused";
     }
-    same(what, got, "refused");
+    same(what, got, diagnostic ?? "refused");
   };
   const shim = { word: "worker-shim" };
   const relay = { word: `/opt/x${adapter}` };
@@ -2920,11 +4541,14 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
-    ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
+      ...onHarness,
+      tree(19, 1, "legion-harness", { ...executor, word: "roles", agent: "tester" }),
+    ]).map(({ agent, way, claude, harness, pids }) => [agent, way, claude, harness, pids]),
     [
-      ["task-1f", "v1", true, [7]],
-      ["task-1f", "v2", true, [9, 10]],
-      ["architect", "v1", false, [13]],
+      ["task-1f", "v1", true, false, [7]],
+      ["task-1f", "v2", true, false, [9, 10]],
+      ["architect", "v1", false, false, [13]],
+      ["task-2f", "v2", false, true, [15]],
     ]
   );
 
@@ -2942,6 +4566,255 @@ async function selfTest() {
     claim("legion-t-t-1-task-1f", "implementer"),
     claim("legion-t-controller", "controller", { locator: { sandbox: { podUid: "v" } } }),
   ];
+  const architect = claim("legion-t-t-1-architect", "architect");
+  const bare = { ...tree(15, 1, "legion-harness", { word: "executor" }), claim: architect.token, started: "100" };
+  const snap = (unreadable: boolean, reused: boolean) => {
+    let reads = 0;
+    const fs = {
+      readdirSync: () => unreadable ? ["15", "16"] : ["15"],
+      readFileSync: (path: string) => {
+        if (path !== "/proc/15/cmdline")
+          throw Object.assign(new Error("cannot read process file"), { code: "EACCES" });
+        return ["legion-harness", "executor", "--harness-address=x", `--claim=${architect.token}`,
+          "--generation=3"].join("\0");
+      },
+    };
+    const stat = () => ({ state: "S", parent: 1, name: "legion-harness",
+      started: reused && reads++ > 0 ? "101" : "100" });
+    return processesIn(JSON.stringify(listProcesses(stat, argument, fs)));
+  };
+  same("the architect's claim supplies its session without any workflow launch",
+    agentsInPod(snap(false, false), "u", "T-1", { attempts: [] }, [architect])
+      .map(({ role, conversation }) => [role, conversation]), [["architect", "s"]]);
+  refused("an unreadable second executor is ambiguous",
+    () => bindProcesses(snap(true, false), "u", "T-1", [architect]), "cannot identify process 16 in the pod");
+  refused("a reused PID is ambiguous",
+    () => bindProcesses(snap(false, true), "u", "T-1", [architect]), "cannot identify process 15 in the pod");
+  refused("duplicate executor processes are ambiguous",
+    () => bindProcesses([bare, { ...bare, pid: 16 }], "u", "T-1", [architect]));
+  // The harness answers a session that it does not hold with session_not_found; another refusal,
+  // or a session that goes away between pages, is an error.
+  const refusal = (code: string, id = 2) =>
+    JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32002, data: { code } } });
+  const absent = refusal("session_not_found");
+  const forbidden = refusal("forbidden");
+  same("a session that the harness does not hold", pageOf(absent, 1), null);
+  same(
+    "a different error with the missing-session data code",
+    pageOf(absent.replace("-32002", "-32603"), 1),
+    "refused"
+  );
+  same("a malformed history event", pageOf(printedPage({ events: [null], next: 0 })), "refused");
+  same("history failure prints only a safe exit code",
+    tried(() => pageIn({ code: 7, out: "", err: "private-history-sentinel" })),
+    "the harness did not answer the reading of the history (exit 7)");
+  const unrelatedPage = JSON.stringify({ jsonrpc: "2.0", id: 8, result: pages[1] });
+  same(
+    "only the requested response can give history or absence",
+    [
+      pageOf(`${unrelatedPage}\n${forbidden}`, 1),
+      pageOf(`${refusal("session_not_found", 8)}\n${forbidden}`, 1),
+      pageOf(forbidden, 1, absent),
+      pageOf(absent, 0),
+    ],
+    ["refused", "refused", "refused", "refused"]
+  );
+  const missingHistory = await historyOf(async () => null);
+  const lost = await historyOf(async (from) => (from === 1 ? pages[1] : null)).then(
+    () => "taken",
+    () => "refused"
+  );
+  same(
+    "a history of no session, and one that goes away",
+    [missingHistory, lost],
+    [null, "refused"]
+  );
+
+  const harnessBin = mkdtempSync(join(tmpdir(), "agent-staging-harness-"));
+  const program = (name: string, text: string) => {
+    writeFileSync(join(harnessBin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    return join(harnessBin, name);
+  };
+  const fakeHarness = program(
+    harnessProgram,
+    '[ "$1" != client ] || exec sh -c "$4"\nprintf "%s\\n" "$@"'
+  );
+  const named = (bin: string) => ({
+    LEGION_HARNESS_BIN: bin,
+    LEGION_HARNESS_DSN_FILE: "/run/it's the dsn",
+    LEGION_HARNESS_MODELS_FILE: "/run/models.yaml",
+    LEGION_HARNESS_AGENTS_DIR: "/run/agents",
+  });
+  const printedByGateway = await run([...(gatewayOf(named(fakeHarness)) ?? []), "x/y {}"]);
+  same(
+    "the gateway that reads the harness's log, through the shell",
+    printedByGateway.split("\n"),
+    [
+      ...["gateway", "--stdio", "--stdio-actor", `person:${harnessReader}`],
+      ...["--operator", harnessReader, "--postgres-dsn-file", "/run/it's the dsn"],
+      ...["--models-file", "/run/models.yaml", "--agents-dir", "/run/agents", ""],
+    ]
+  );
+  const oldSession = "11111111-1111-4111-8111-111111111111";
+  const newSession = "22222222-2222-4222-8222-222222222222";
+  const otherSession = "33333333-3333-4333-8333-333333333333";
+  const answering = (code: string) => program(code, `
+    [ "$#" -eq 5 ] && [ "$1" = client ] && [ "$2" = --legion ] && [ "$3" = --agent ] &&
+      [ "$5" = '_dev.theorem.legion/history {"sessionId":"${newSession}","from":1,"to":${Number.MAX_SAFE_INTEGER}}' ] ||
+      exit 64
+    echo '${refusal(code)}'
+    exit 1`);
+  const readBy = async (bin: string) => {
+    const history = historyReader(named(bin));
+    return history ? history(newSession).catch(() => "refused") : "no reader";
+  };
+  same(
+    "what the harness's client says when it ends with 1",
+    [await readBy(answering("session_not_found")), await readBy(answering("forbidden"))],
+    [null, "refused"]
+  );
+  rmSync(harnessBin, { recursive: true });
+  same("no harness is named", historyReader({}), null);
+  refused("a harness named in part", () => gatewayOf({ LEGION_HARNESS_BIN: fakeHarness }));
+
+  // A role that moved from Claude Code to the Go harness: its old session is on the disk, its new
+  // one in the central harness, and each store is asked only for the role's sessions that the stores
+  // before it do not hold. A session of another role is never asked for or read.
+  const storesAsked: string[][] = [];
+  const heldBy =
+    (held: Record<string, Line[]>): Store =>
+    async (sessions) => {
+      storesAsked.push(sessions);
+      return sessions.map((session) => held[session] ?? null);
+    };
+  const oldTalk = JSON.stringify({
+    uuid: "u1",
+    type: "user",
+    timestamp: "2027-01-02T03:00:00Z",
+    message: { content: "the old task" },
+  });
+  const oldDisk: [string, string][] = [
+    [`./task-1f/claude/projects/p/${oldSession}.jsonl`, oldTalk],
+    [
+      `./task-1f/claude/projects/p/${otherSession}.jsonl`,
+      oldTalk.replace("u1", "u2").replace("the old task", "another role"),
+    ],
+  ];
+  const otherLine: Line = { at: 1, id: "x", kind: "message", name: "", text: "another role" };
+  const harnessHeld = heldBy({ [newSession]: harnessLines(logged), [otherSession]: [otherLine] });
+  const movedRole = await conversationFrom(
+    oldDisk,
+    [oldSession, newSession],
+    [heldBy({}), harnessHeld]
+  );
+  same(
+    "a role that moved to the Go harness is read on both, and only its own sessions",
+    [movedRole.lines.map(({ text }) => text), movedRole.missing, storesAsked],
+    [
+      ["the old task", "do it", "I do.", '{"command":"ls"}', '"{"', `${prompt}\nb`, "more"],
+      [],
+      [[newSession], [newSession]],
+    ]
+  );
+  const laterDisk = oldTalk
+    .replace("u1", "u3")
+    .replace("03:00:00", "03:10:00")
+    .replace("the old task", "the later task");
+  const interleaved = await conversationFrom(
+    [[`./task-1f/claude/projects/p/${otherSession}.jsonl`, laterDisk], oldDisk[0]],
+    [oldSession, newSession, otherSession],
+    [harnessHeld]
+  );
+  same(
+    "interleaved disk and harness sessions keep their times",
+    interleaved.lines.map(({ text }) => text),
+    [
+      "the old task",
+      "do it",
+      "I do.",
+      '{"command":"ls"}',
+      '"{"',
+      `${prompt}\nb`,
+      "more",
+      "the later task",
+    ]
+  );
+  const errors: string[] = [];
+  const unreachable = tryStore(
+    "Oh My Pi database",
+    async () => {
+      throw new Error("ECONNREFUSED");
+    },
+    errors
+  );
+  const recovered = await conversationFrom([], [newSession], [unreachable, harnessHeld]);
+  same(
+    "a database failure leaves the harness readable",
+    [recovered.read, recovered.missing, errors],
+    [1, [], ["Oh My Pi database: Error: ECONNREFUSED"]]
+  );
+  const leftOut = await conversationFrom(oldDisk, [oldSession, newSession], [heldBy({})]);
+  same(
+    "a session that no store holds is named",
+    [leftOut.missing, leftOut.read],
+    [[newSession], 1]
+  );
+  const none = await conversationFrom([], [newSession], [heldBy({}), heldBy({})]);
+  same("and nothing read", [none.missing, none.read], [[newSession], 0]);
+
+  // An explicit key must have one role across Dispatch and the daemon's claims.
+  const down = () => Promise.reject(new Error("the daemon is down"));
+  const endedWork = launched({ agent_key: "a", session: oldSession, ended_at: "x" });
+  let claimsAsked = 0;
+  const claimsUp = async () => {
+    claimsAsked += 1;
+    return [newSession];
+  };
+  const activeWork = launched({ agent_key: "a", session: oldSession, ended_at: null });
+  const keyRead = (name: string, get: () => Promise<string[]>) =>
+    roleSessions(activeWork, name, false, get).catch((error: Error) => error.message);
+  same(
+    "the sessions of a role while the daemon is down and up",
+    [
+      await roleSessions(endedWork, "implementer", true, down),
+      await keyRead("a", down),
+      await keyRead("unknown", down),
+      await roleSessions(endedWork, "a", false, claimsUp),
+      await roleSessions(endedWork, "b", false, claimsUp),
+      await keyRead("a", claimsUp),
+      await keyRead("a", async () => {
+        checkAgentRole("a", ["implementer", "tester"]);
+        return [otherSession];
+      }),
+      claimsAsked,
+    ],
+    [[oldSession], "cannot verify the role of agent key a; name the role",
+      "cannot verify the role of agent key unknown; name the role", [oldSession, newSession],
+      [newSession], [oldSession], "agent key a belongs to several roles, so name the role", 3]
+  );
+  const sharedWork: Workflow = {
+    attempts: [
+      ...endedWork.attempts,
+      { definition: { role: "reviewer" }, launches: [{ agent_key: "a", session: otherSession }] },
+    ],
+  };
+  const sharedClaims = [
+    claim("legion-t-t-1-implementer", "reviewer", { session: otherSession }),
+    claim("legion-t-t-1-a", "implementer", { session: newSession }),
+  ];
+  same(
+    "shared agent keys cannot expand a role's sessions",
+    [
+      await roleSessions(sharedWork, "implementer", true, async () =>
+        claimedBy(sharedClaims, "T-1", "implementer", true)
+      ),
+      await roleSessions(sharedWork, "a", false, down).then(
+        () => "read",
+        (error) => error.message
+      ),
+    ],
+    [[oldSession, newSession], "agent key a belongs to several roles, so name the role"]
+  );
   same(
     "the starts in a pod",
     startsIn("u", "T-1", claims, startedIn(older)).map(({ start }) => start),
@@ -2961,6 +4834,18 @@ async function selfTest() {
   );
   refused("a program of another start", () =>
     startsIn("u", "T-1", [{ ...claims[0], generation: 4 }], startedIn(older))
+  );
+  refused("a legacy program of another pod", () => startsIn("other", "T-1", claims, startedIn(older)));
+  same("a slot can contain its issue key", slotOf(claim("legion-t-t-1-dev-t-1-suffix", "implementer"), "T-1"),
+    "dev-t-1-suffix");
+  const goStart = startedIn(older).map((program) => ({ ...program, harness: true }));
+  same(
+    "the Go claim belongs to the pod that ran its executor",
+    startsIn("u", "T-1", claims, goStart).length,
+    1
+  );
+  refused("an executor observed in a different pod does not count", () =>
+    startsIn("old", "T-1", claims, goStart)
   );
   const queued = { ...claims[0], state: "queued" };
   same("a claim without a program yet", startsIn("u", "T-1", [queued], []), []);
@@ -3032,12 +4917,70 @@ async function selfTest() {
   same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role on Codex", () => withRoles(given, ["architect"]));
+  same("a Codex role candidate reaches validation", withRoles(given, ["architect"]),
+    given.replace("[implementer]", "[architect]"));
   const asked = ["architect", "implementer", "planner", "tester"];
   same("the roles that cannot move", immovable(given, asked), ["architect"]);
   same("no program is named", immovable("a: 1\n", asked), []);
+  same(
+    "a null backend map uses the default program",
+    immovable("worker_backends: null\n", asked),
+    []
+  );
+  same(
+    "removing roles works with a null backend map",
+    withRoles("acp_roles: [implementer]\nworker_backends: null\n", []),
+    "acp_roles: []\nworker_backends: null\n"
+  );
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
+  const setting = "harness:\n  issuer: https://issuer.test\n  service_account: legion/harness\n";
+  const onLegion = given.replace("implementer: claude", "implementer: legion") + setting;
+  same("removing a legion role passes the candidate to validation", withRoles(onLegion, []),
+    onLegion.replace("[implementer]", "[]"));
+  same("a role on legion that stays", withRoles(onLegion, ["implementer"]), onLegion);
+  same(
+    "while another comes in",
+    withRoles(onLegion, ["implementer", "planner"]),
+    onLegion.replace("[implementer]", "[implementer, planner]")
+  );
+  same("is still no role that moves", immovable(onLegion, ["implementer"]), ["implementer"]);
+  same(
+    "the backend that is changed",
+    withBackend(given + setting, "implementer", "legion"),
+    onLegion
+  );
+  same("and put back", withBackend(onLegion, "implementer", "claude"), given + setting);
+  const onOmp = given.replace("implementer: claude", "implementer: omp");
+  same("an acp role on Oh My Pi", withBackend(given, "implementer", "omp"), onOmp);
+  same("a legion backend candidate keeps the other settings", withBackend(given, "implementer", "legion"),
+    given.replace("implementer: claude", "implementer: legion"));
+  refused(
+    "a role with no line of its own",
+    () => withBackend(given, "tester", "omp"),
+    "worker_backends in legion.yaml has no line of its own for tester; only such a line is changed"
+  );
+  refused("duplicate roles", () => withRoles(given, ["implementer", "implementer"]));
+  same("role names are checked by the daemon", withRoles(given, ["typo"]), given.replace("[implementer]", "[typo]"));
+  same("backend names are checked by the daemon", withBackend(taken, "implementer", "typo"),
+    taken.replace("implementer: claude", "implementer: typo"));
+  const spaced = given.replace("implementer: claude", "implementer:  claude");
+  same(
+    "an edit keeps the padding before the backend",
+    withBackend(withBackend(spaced, "implementer", "omp"), "implementer", "claude"),
+    spaced
+  );
+  same(
+    "project backend refuses stray flags before checking the deployment",
+    await call(["project", "backend", "--from", "daemon"]).then(
+      () => false,
+      (error) => error.message === usage
+    ),
+    true
+  );
+  same("a compatible ACP role can select Codex", withBackend(given, "implementer", "codex"),
+    given.replace("implementer: claude", "implementer: codex"));
+  refused("a program that is no name", () => withBackend(given, "implementer", "a b"));
   refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
 
   const field = (manager: string, operation: string, key = configKey) => ({
@@ -3050,15 +4993,20 @@ async function selfTest() {
     data: { [configKey]: given, other: "x" },
   });
   const owners = [field("x", "Update"), field("y", "Apply", "other"), field("z", "Apply")];
-  same("the write of the owner", changed(map(...owners), []), {
+  const asRoles = (roles: string[]) => (text: string) => withRoles(text, roles);
+  same("the write of the owner", changed(map(...owners), asRoles([])), {
     manager: "z",
     map: { metadata: { name: "c" }, data: { [configKey]: taken, other: "x" } },
   });
-  refused("a setting without an owner", () => changed(map(owners[0]), []));
-  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), []));
+  refused("a setting without an owner", () => changed(map(owners[0]), asRoles([])));
+  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), asRoles([])));
   if (faults > 0) process.exit(1);
   console.log("ok self-test");
   process.exit(0);
+}
+
+function exitFor(error: unknown) {
+  return error instanceof EnrollmentRejected ? 1 : error instanceof NothingEnded ? 3 : 2;
 }
 
 const argv = process.argv.slice(2);
@@ -3071,5 +5019,5 @@ try {
   }
 } catch (error) {
   console.error(`agent-staging: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(error instanceof NothingEnded ? 3 : 2);
+  process.exit(exitFor(error));
 }

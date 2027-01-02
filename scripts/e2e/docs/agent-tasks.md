@@ -3,8 +3,9 @@
 The script shows on staging that a message and a task reach a real agent once, also when the agent program, its launcher, Dispatch or the daemon is away.
 It judges what Dispatch, the pod, Envoy's requests and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-tasks.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
-It can read only the conversations of Claude Code, so a run with any other program exits 2.
+Call it as `scripts/e2e/agent-tasks.sh --program claude-code|legion-harness --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+It can read only the conversations of Claude Code and of the Go harness (`legion-harness`), so a run with any other program exits 2.
+A run on the Go harness also needs the settings of the central harness that [`agent-staging.ts`](agent-staging.md) names.
 The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-tasks.runs` has each case with its text.
 
 |Case|What happens|What must hold|

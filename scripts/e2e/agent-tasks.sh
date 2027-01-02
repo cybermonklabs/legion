@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # One case of "a message and a task reach a real agent once" on staging.
 #
-#   agent-tasks.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR
+#   agent-tasks.sh --program claude-code|legion-harness --case CASE --spec-file FILE --run-dir DIR
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
 # next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
 # scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
-# read.
+# pause-kept pause the project, so each of them must be the only run there. The conversations of Claude Code and of the
+# Go harness (legion-harness) can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -57,7 +57,7 @@ judge_notices() {
     elif $notices == [] then "UNKNOWN nobody saw a message about a task"
     elif any($notices[]; .key == "") then "UNKNOWN a message has no key"
     elif $again != [] then $again[] | "launch \(.of.launch) of \(.of.task) was announced with \(.keys) messages"
-    elif any($asked[]; .refused == null and .at != null and .at >= $fault[0].start) | not then "the start that Dispatch did not answer never gave the task"
+    elif any($asked[]; .refused == null and .text != null and .at >= $fault[0].start) | not then "the start that Dispatch did not answer never gave the task"
     elif ($attempts | length) < 2 then "the implementer did not get its second task"
     elif any($attempts[]; .report == null) then "a task has no report"
     else "" end'
@@ -70,7 +70,7 @@ judge_pods() {
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
     [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
     ($notices | group_by([.payload.attempt, .payload.launch]) | map({of: .[0].payload, keys: (map(.key) | unique | length)})) as $told |
-    [$starts[0][] | select(.refused == null and .at != null)] as $given |
+    [$starts[0][] | select(.refused == null and .text != null and .at != null)] as $given |
     ([$pods[0][].uid] | unique | length) as $count |
     if $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
     elif ([$pods[0][].launch] | unique | length) < 11 then "UNKNOWN \([$pods[0][].launch] | unique | length) launches stood in the \($count) pods"
@@ -114,14 +114,16 @@ judge_start() {
   local file files=()
   for file in work starts stop last; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" '
-    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and .text != null)] as $plain |
-    (first($plain[] | select(.refused == null)) // null) as $first |
+    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and (.text != null or .refused != null or .status != null))] as $plain |
+    (first($plain[] | select(.refused == null and .text != null)) // null) as $first |
     [$plain[] | select(.asked >= $stop[0].start and .at <= $stop[0].end)] as $alone |
     [$last[0][] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch report\\b(?!.*--help)"))) | .at] as $reports |
     [$plain[] | select(.asked >= ($reports | max))] as $later |
     if $first == null or $first.at >= $stop[0].start then "UNKNOWN the task was not read before the daemon stopped"
     elif ($alone | length) < 2 then "UNKNOWN the agent asked \($alone | length) times for its task while the daemon was stopped"
-    elif any($alone[]; .refused != null) then "while the daemon was stopped, the start said: \(first($alone[] | .refused | values))"
+    elif any($alone[]; .refused == "timed out") then "while the daemon was stopped, the start said: timed out"
+    elif any($alone[]; .refused != null) then "while the daemon was stopped, Dispatch refused a task start"
+    elif any($alone[]; .text == null) then "while the daemon was stopped, a task start did not complete successfully"
     elif any($alone[]; . as $start | ($start.text | rtrimstr("\n") | endswith($first.text | rtrimstr("\n"))) | not) then "while the daemon was stopped, the start gave another text"
     elif any($work[0].attempts[]; .definition.role == "implementer" and .report != null) | not then "the task has no report"
     elif $reports == [] or $later == [] then "UNKNOWN the agent did not ask for a task after its report"
@@ -192,7 +194,7 @@ judge_next() {
   jq -rn "${files[@]}" "$two_tasks"'
     $last[0] as $said |
     ($said | message(of_task($second))) as $told |
-    (if $told == null then null else first($starts[0][] | select(.asked >= $said[$told].at and .text != null)) // null end) as $start |
+    (if $told == null then null else first($starts[0][] | select(.asked >= $said[$told].at and (.text != null or .refused != null or .status != null))) // null end) as $start |
     ($starts[0] | given | first) as $before |
     [$disk[0].reports[] | select(.attempt == $one)] as $saved |
     if $met[0][0].requests == 0 then "UNKNOWN the fault met no report"
@@ -200,7 +202,11 @@ judge_next() {
     elif $second == null or $second.launches == [] then "the second task was not launched while the first report had no answer"
     elif $told == null then "the agent got no message about its second task"
     elif $start == null then "UNKNOWN the agent did not ask for its second task"
-    elif $start.refused != null then "after the message about the second task, the start said: \($start.refused)"
+    elif $start.refused == "no task is ready" then "after the message about the second task, the start said: no task is ready"
+    elif $start.refused != null then "after the message about the second task, Dispatch refused the start"
+    elif $start.text == null then
+      ($start.status | if IN("error", "timeout", "not_started", "may_have_run", "cancelled") then . else "unknown" end) as $status |
+      "the first task start after the second message ended as \($status)"
     elif $start | same_as($before) then "after the message about the second task, the start gave the first one"
     elif $disk[0].at < $start.at then "UNKNOWN nobody read the disk after the second start"
     elif $saved == [] or any($saved[]; .answer != null) then "UNKNOWN the first report had its answer when the second task started"
@@ -314,6 +320,10 @@ end_case() {
   not_shown "$case"
   exit "$status"
 }
+
+# readable PROGRAM: the judges read the conversations of Claude Code and of the Go harness, whose calls of dispatch have the
+# same shape: a call with the argument command, and its result.
+readable() { case $1 in claude-code | legion-harness) ;; *) return 1 ;; esac; }
 
 self_test() {
   local work faults=0 one
@@ -438,6 +448,8 @@ self_test() {
   one=start
   files stop '{"start":20,"end":50}' starts "[$first,$second,$third,$fourth]" last "[$reported]" work '{"attempts":['"$implementer"']}'
   expect judge_start ""
+  expect judge_start "" starts "[$first,$second,$third,$(jq -c '.text = null' <<<"$fourth")]"
+  expect judge_start "after the report, the start did not say that no task is ready" starts "[$first,$second,$third,$(jq -c '.text = null | .refused = null | .status = "timeout"' <<<"$fourth")]"
   expect judge_start "UNKNOWN the task was not read before the daemon stopped" starts "[$second,$third,$fourth]"
   expect judge_start "UNKNOWN the agent asked 1 times for its task while the daemon was stopped" starts "[$first,$second,$fourth]"
   expect judge_start "while the daemon was stopped, the start said: timed out" starts "[$first,$second,$(start 40 41 'dispatch task start: timed out' 'timed out'),$fourth]"
@@ -497,6 +509,13 @@ self_test() {
   expect judge_next "the agent got no message about its second task" last "[$turn,$ended]"
   expect judge_next "UNKNOWN the agent did not ask for its second task" starts "[$do_first]"
   expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready'),$(start 60 61 'do second')]"
+  expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready' | jq -c '.text = null'),$(start 60 61 'do second')]"
+  local private_refusal='{"kind":"result","id":"second","at":44,"status":"error","exitCode":1,"text":null,"diagnostic":"dispatch task start: unexpected response private-task-sentinel"}'
+  local refused_start
+  refused_start=$(task_starts <<<"[$(call_at 43 'dispatch task start' | jq -c '.id = "second"'),$private_refusal]")
+  expect judge_next "after the message about the second task, Dispatch refused the start" starts "[$do_first,${refused_start:1:-1},$do_second]"
+  expect judge_next "the first task start after the second message ended as timeout" starts "[$do_first,$(start 43 44 '' | jq -c '.text = null | .status = "timeout"'),$do_second]"
+  expect judge_next "the first task start after the second message ended as unknown" starts "[$do_first,$(start 43 44 '' | jq -c '.text = null | .status = "private-status-sentinel"'),$do_second]"
   expect judge_next "after the message about the second task, the start gave the first one" starts "[$do_first,$(start 43 44 'do first')]"
   expect judge_next "UNKNOWN nobody read the disk after the second start" disk '{"at":43,"reports":[{"attempt":"a","answer":null}]}'
   expect judge_next "UNKNOWN the first report had its answer when the second task started" disk '{"at":46,"reports":[{"attempt":"a","answer":{"id":"r1"}}]}'
@@ -580,6 +599,9 @@ self_test() {
   done
   test_child
   test_idle
+  local readings
+  readings=$(for each in claude-code legion-harness omp codex legion-harness-x '' 'claude-code, legion-harness'; do readable "$each" && printf y || printf n; done)
+  [ "$readings" = yynnnnn ] || { printf 'FAIL self-test the programs whose conversations can be read: want yynnnnn, got %s\n' "$readings" >&2; faults=1; }
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -603,7 +625,7 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+readable "$program" || unknown "only the conversations of claude-code and legion-harness can be read, not those of $program"
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
@@ -621,7 +643,7 @@ reported() {
 }
 met_start() { staging met "$issue" >"$dir/met.json" && jq -e '.[0].requests > 0' "$dir/met.json" >/dev/null; }
 asked_alone() {
-  staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and .text != null)] | length >= 2' >/dev/null
+  staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and (.text != null or .refused != null or .status != null))] | length >= 2' >/dev/null
 }
 look() {
   keep agents agents-after && keep pod pod-after || return 1
@@ -674,6 +696,7 @@ at_work() {
 }
 
 read_program='' agents=''
+runs_for_issue() { works_now && runs; }
 mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 begin_run "agent-tasks-$program-$case"
 case $case in
@@ -683,6 +706,7 @@ esac
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+  within 900 "the implementer runs $program" runs_for_issue || unknown "the implementer runs ${read_program:-no program that anybody saw}, expected $program"
   within 3600 "Dispatch gave no answer to a start of a task" met_start || unknown "no agent asked for a task"
   sleep 60
   met_start || unknown "nobody can read which requests the fault met"
@@ -701,10 +725,16 @@ fi
 if [ "$case" = ten-pods ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+  within 900 "the implementer runs $program" runs_for_issue || unknown "the implementer runs ${read_program:-no program that anybody saw}, expected $program"
   echo '[]' >"$dir/pods.json"
   for count in {0..10}; do
     within 3600 "pod $((count + 1)) runs" another_pod || break
     within 1200 "Envoy has a message about the task for its agent" announced || break
+    within 900 "the implementer runs $program in pod $((count + 1))" runs_for_issue ||
+      unknown "the implementer runs ${read_program:-no program that anybody saw} in pod $((count + 1)), expected $program"
+    if ! { keep pod pod-with-program && jq -e --slurpfile expected "$dir/pod-now.json" '.uid == $expected[0].uid' "$dir/pod-with-program.json" >/dev/null; }; then
+      unknown "pod $((count + 1)) changed before its program was verified"
+    fi
     jq --slurpfile now "$dir/pod-now.json" --slurpfile launch "$dir/launch.json" '. + [{uid: $now[0].uid, launch: $launch[0]}]' "$dir/pods.json" >"$dir/pods-now.json" && mv "$dir/pods-now.json" "$dir/pods.json"
     [ "$count" = 10 ] || staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
   done

@@ -23,12 +23,9 @@
 #                 for each entry of RESTARTS below, each with an issue of its own in DIR/RUN. --run RUN does that run
 #                 alone
 #
-# On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, or RUN-omp.md where NAME is
-# omp, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read,
-# and frozen-pod has texts for claude-code alone. AGENT_STAGING is the absolute path of scripts/e2e/agent-staging.ts on
-# staging, or of a stand-in, which causes each fault and reads what happened. Its head has its calls. The runs
-# daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of the whole project, so no other run may go on
-# beside them.
+# The default text for pod runs is RUN.md for Claude Code, RUN-omp.md for Oh My Pi, or RUN-legion-harness.md for the Go harness.
+# Frozen-pod has texts for Claude Code. AGENT_STAGING points to the script that applies each fault and reads the evidence.
+# The runs daemon-down, daemon-stops, daemon-rollout and no-daemon stop the project daemon, so run them alone.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # For save-failure and with --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment.
@@ -54,6 +51,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=lib/agent-restart-harness.sh
+source "$root/scripts/e2e/lib/agent-restart-harness.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -874,16 +873,26 @@ restarts='daemon-stops daemon-rollout daemon-cut pod-ends'
 # restart_reading makes run.json of the readings of a run of daemon-restart: from and to are the times of the fault.
 restart_reading() {
   jq -n --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" --argjson heard "${heard_at:-null}" --argjson met "${met:-null}" \
+    --arg program "$program" \
+    --arg faulted "${harness_call_id:-}" --argjson oldExecutor "${original_executor:-null}" --argjson newExecutor "${replacement_executor:-null}" \
     --slurpfile talk "$1/conversation.json" --slurpfile work "$1/work.json" --slurpfile agents "$1/agents.json" \
-    --slurpfile pod "$1/pod.json" --slurpfile before "$1/before.json" "$talk$state"'
-    $talk[0] as $talk | ([$talk | to_entries[] | select(.value | .at > $from and acts) | .key] | first) as $next |
+    --slurpfile pod "$1/pod.json" --slurpfile before "$1/before.json" "$talk$state$harness_talk"'
+    ($program == "legion-harness") as $go |
+    ($talk[0] | if $go then map(select(.session == $before[0].conversation)) else . end) as $talk |
+    ([$talk | to_entries[] | select(.value | .at > $from and acts) | .key] | first) as $next |
     {from: $from, to: $to, heard: $heard, met: $met, before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
       calls: [$talk | commands[] | . as $call |
         ([$talk[] | select(.kind == "result" and .id == $call.id)] | first) as $result |
-        {began: .at, ended: $result.at, broken: ($result // {} | broken),
-          ticks: [$result.text // "" | split("\n")[] | select(test("^[0-9]+$")) | tonumber]}],
-      goes_on: ($next != null),
-      prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text]}'
+        {began: (if $go then ($talk | began_command($call.id)) // null else .at end),
+          ended: $result.at, broken: (if $go then $result.status != "ok" else ($result // {} | broken) end),
+          ticks: [$result.text // "" | split("\n")[] | select(test("^[0-9]+$")) | tonumber]} |
+        if $go then . + {id: $call.id, status: $result.status} | select(.began != null) else . end],
+      goes_on: (if $go and $to == null then ($pod[0].uid == $newExecutor.pod and $before[0].pod == $oldExecutor.pod and
+        ($newExecutor.pid as $pid | agent($agents[0]; "implementer") |
+          .program == "legion-harness" and .generation == $newExecutor.generation and (.pids | index($pid) != null)) and
+        ($talk | replacement_work($faulted; $oldExecutor; $newExecutor))) else $next != null end),
+      prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text]} |
+    if $go then . + {harness: true, faulted: $faulted} else . end'
 }
 
 frozen_reading() {
@@ -923,7 +932,7 @@ pod_restart_judge='
   def open($at): .began < $at and (.ended == null or .ended > $at);
   def still: ([.began] + .ticks + [.ended]) as $t | [range(1; $t | length) | $t[.] - $t[. - 1]] | max | floor;
   def wrong($run):
-    . as $r | ([.calls[]? | select(open($r.from // 0))] | first) as $first | ([.calls[]? | select(open($r.to // 0))] | first) as $second |
+    . as $r | ([.calls[]? | select(($r.faulted == null or .id == $r.faulted) and open($r.from // 0))] | first) as $first | ([.calls[]? | select(open($r.to // 0))] | first) as $second |
     (if $run == "pod-ends" then ["task", "conversation"] else ["pod", "process", "launch", "task", "conversation"] end) as $kept |
     [
       (if any($kept[], "pod"; $r.before[.] == null) then "UNKNOWN the agent before the fault is missing" else empty end),
@@ -938,7 +947,11 @@ pod_restart_judge='
       ($kept[] | select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
       if $run == "pod-ends" then
         (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
-        ($r | resumed)
+        (if $r.harness then
+          (if $first.status | IN("may_have_run", "cancelled") then empty
+           else "the interrupted Go command ended as \($first.status), expected a recorded interruption" end),
+          (if $r.goes_on then empty else "the agent did nothing after the end of its pod" end)
+        else $r | resumed end)
       else
         ([$first, $second] | map(select(. != null)) | unique[] |
           (if .ended == null or .broken then "the command that began at \(.began) got no result"
@@ -987,7 +1000,10 @@ self_test_pod_restart() {
     says("so it stays idle"; "pod-ends"; .prompts = [] | .goes_on = false),
     says("the agent did nothing"; "pod-ends"; .goes_on = false),
     says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on with your work: agent-restart-call"]),
-    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"])'
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"]),
+    says(""; "pod-ends"; .harness = true | .calls[0] += {status: "may_have_run", ended: 1160} | .prompts = []),
+    says("expected a recorded interruption"; "pod-ends"; .harness = true | .calls[0] += {status: "ok", ended: 1160}),
+    says("the agent did nothing"; "pod-ends"; .harness = true | .calls[0] += {status: "may_have_run", ended: 1160} | .goes_on = false)'
 }
 
 # The conversation of a cancelled tool call, of a call of the model that took long, and of an agent whose pod ended.
@@ -1119,6 +1135,49 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
+  local program=legion-harness harness_call_id=old
+  local original_executor='{"pod":"P","id":"exec","incarnation":"first","registeredAt":900,"generation":1,"pid":7}'
+  local replacement_executor='{"pod":"Q","name":"q","id":"exec","incarnation":"second","registeredAt":1100,"generation":2,"pid":8}'
+  down_at=1050 up_at=''
+  printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
+  printf '{"uid":"Q","name":"q"}' >"$work/pod.json"
+  printf '[{"role":"implementer","conversation":"C","program":"legion-harness","pids":[8],"generation":2}]' >"$work/agents.json"
+  jq -cn '[{at: 999, id: "old", kind: "call", name: "bash", text: ": agent-restart-call; for"},
+    {at: 1000, kind: "tool_started", id: "old", executor: "exec", executorIncarnation: "first"},
+    {at: 1090, kind: "result", id: "old", status: "may_have_run"},
+    {at: 1105, id: "new", kind: "call", name: "bash", text: ": agent-restart-call; for"},
+    {at: 1110, kind: "tool_started", id: "new", executor: "exec", executorIncarnation: "second"},
+    {at: 1200, kind: "result", id: "new", status: "ok", text: "agent-restart-pod q\n"}] | map(. + {session: "C"})' >"$work/conversation.json"
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
+  jq -c '.[5].status = "not_started"' "$work/conversation.json" >"$work/refused.json"
+  cp "$work/conversation.json" "$work/recovered.json"
+  cp "$work/refused.json" "$work/conversation.json"
+  restart_reading "$work" >"$work/run.json"
+  says "the agent did nothing" "$(judge_pod_restart pod-ends "$work/run.json")"
+  cp "$work/recovered.json" "$work/conversation.json"
+  jq -c 'map(if .kind == "tool_started" and .id == "new" then .executor = "wrong-exec" else . end)' "$work/recovered.json" >"$work/conversation.json"
+  restart_reading "$work" >"$work/run.json"
+  says "the agent did nothing" "$(judge_pod_restart pod-ends "$work/run.json")"
+  cp "$work/recovered.json" "$work/conversation.json"
+  printf '[{"role":"implementer","conversation":"C","program":"legion-harness","pids":[]}]' >"$work/agents.json"
+  restart_reading "$work" >"$work/run.json"
+  says "the agent did nothing" "$(judge_pod_restart pod-ends "$work/run.json")"
+}
+
+show() {
+  [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, status}' "$dir/published.json"
+  if [ -s "$dir/run.json" ]; then
+    jq -c '
+      def timing: {began, ended, ticks: (.ticks // [] | {count: length, first: .[0], last: .[-1]})};
+      {from, to, down, up, heard, met, goes_on, calls: [.calls[]? | timing], call: (.call | timing), childCall: (.childCall | timing)}
+    ' "$dir/run.json"
+    return
+  fi
+  [ ! -s "$dir/workflow.json" ] ||
+    jq -c '.attempts[] | {role: .definition.role, launches: (.launches | length), reported: (.report != null)}' "$dir/workflow.json"
+  [ ! -s "$dir/conversation.json" ] ||
+    jq -c '.[-5:][] | {at, kind, status}' "$dir/conversation.json"
+  [ ! -s "$dir/conversation.err" ] || printf 'The conversation reader reported an error.\n'
 }
 
 self_test() {
@@ -1131,6 +1190,21 @@ self_test() {
   fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
+  local log_fixture="$work/display" shown
+  mkdir "$log_fixture"
+  printf '[{"at":1,"kind":"result","status":"error","text":"private-tool-output","diagnostic":"private-tool-diagnostic"}]\n' >"$log_fixture/conversation.json"
+  printf 'private-reader-error\n' >"$log_fixture/conversation.err"
+  shown=$(dir="$log_fixture" show)
+  if [[ $shown == *private-* || $shown != *'"kind":"result"'* || $shown != *'reader reported an error'* ]]; then
+    printf 'FAIL self-test of the restart log before the verdict\n' >&2
+    faults=1
+  fi
+  printf '{"from":1,"calls":[{"began":2,"ticks":[3],"diagnostic":"private-result"}],"prompts":["private-prompt"]}\n' >"$log_fixture/run.json"
+  shown=$(dir="$log_fixture" show)
+  if [[ $shown == *private-* || $shown != *'"from":1'* || $shown != *'"count":1'* ]]; then
+    printf 'FAIL self-test of the restart verdict log\n' >&2
+    faults=1
+  fi
   local text='the agent legion-x-1-implementer is not saved: read-only store'
   good() {
     printf '{"agent":"legion-x-1-implementer","error":"read-only store","at":[100,128]}' >"$work/refused-short.json"
@@ -1183,6 +1257,12 @@ self_test() {
     printf 'FAIL self-test of hung-call: %s\n' "$hung" >&2
     faults=1
   fi
+  local go_runs
+  go_runs=$(self_test_harness_hung) || go_runs='the Go harness judge does not run'
+  if [ -n "$go_runs" ]; then
+    printf 'FAIL self-test of Go harness hung-call: %s\n' "$go_runs" >&2
+    faults=1
+  fi
   local pods
   pods=$(self_test_pod_restart) || pods='the judge of daemon-restart on pods does not run'
   if [ -n "$pods" ]; then
@@ -1224,14 +1304,18 @@ case $runtime:$case in
 esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
 if [ -n "$on_staging" ]; then
+  if [ "$case:$program" = frozen-pod:legion-harness ]; then
+    printf 'skipped %s frozen-pod: no Go harness fixture\n' "$program" >&2
+    exit 3
+  fi
   case $program in
-    omp | claude-code) ;;
-    *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
+    omp | claude-code | legion-harness) ;;
+    *) unknown "the conversation of $program cannot be read, only those of omp, claude-code and legion-harness" ;;
   esac
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [ "$program" != omp ] || spec=${spec%.md}-omp.md
+    [ "$program" = claude-code ] || spec=${spec%.md}-$program.md
   fi
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
@@ -1324,7 +1408,9 @@ talks() {
     if staging read conversation "$role" >"$dir/conversation.new" 2>"$dir/conversation.err" &&
       mv -- "$dir/conversation.new" "$dir/conversation.json" &&
       jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" \
-        "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
+        --arg session "${harness_session:-}" --arg target "${harness_call_id:-}" \
+        --argjson oldExecutor "${original_executor:-null}" --argjson newExecutor "${replacement_executor:-null}" \
+        "$talk$harness_talk (if \$session == \"\" then . else map(select(.session == \$session)) end) | $2" "$dir/conversation.json" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
   done
@@ -1343,7 +1429,12 @@ fault_on() {
 }
 
 # take_met: how many requests or connections the fault met so far. It is read before the fault ends.
-take_met() { met=$(staging met | jq 'map(.requests) | add // 0') || unknown "nobody can read what the fault met"; }
+take_met() {
+  staging met >"$dir/met.json" || unknown "nobody can read what the fault met"
+  met=$(jq 'map(.requests) | add // 0' "$dir/met.json") || unknown "nobody can read what the fault met"
+  met_at=$(jq '[.[] | select(.door == "model") | .firstAt] | first // null' "$dir/met.json")
+  met_tool=$(jq -r '[.[] | select(.door == "model") | .toolCall] | first // ""' "$dir/met.json")
+}
 
 fault_off() {
   staging off || unknown "the fault did not end"
@@ -1353,7 +1444,11 @@ fault_off() {
 # hung does the run of $what. The longest limit is 8 minutes, and each call that only takes long answers within 6.
 # shellcheck disable=SC2016
 hung() {
-  talks 1800 'place($run) != null' || unknown "the agent did not begin the call"
+  if [ "$program" = legion-harness ]; then
+    talks 1800 'harness_call($run).began != null' || unknown "the Go harness logged no start of the call"
+  else
+    talks 1800 'place($run) != null' || unknown "the agent did not begin the call"
+  fi
   take work agents
   jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
     "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
@@ -1361,7 +1456,11 @@ hung() {
     order_daemon stop
     down_at=$(date +%s)
   fi
-  talks 720 'any(.[]; cancels) or call($run).answered != null' || true
+  if [ "$program" = legion-harness ]; then
+    talks 750 'harness_call($run).ended != null' || true
+  else
+    talks 720 'any(.[]; cancels) or call($run).answered != null' || true
+  fi
   if [ -n "$faulty" ]; then
     take_met
     fault_off
@@ -1371,8 +1470,23 @@ hung() {
     order_daemon start
   fi
   sleep 180
-  take conversation published work agents
-  hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
+  take conversation work agents
+  if [ "$program" = legion-harness ]; then
+    printf '[]\n' >"$dir/child.json"
+    if [[ $what = *subagent* ]]; then
+      local child
+      child=$(jq -r --arg run "$what" --arg session "$harness_session" "$talk$harness_talk"'
+        map(select(.session == $session)) | harness_call($run) | select(.status == "child_end") | .child' "$dir/conversation.json") ||
+        unknown "nobody can identify the subagent"
+      if [ -n "$child" ]; then
+        staging read child "$role" "$child" >"$dir/child.json" || unknown "nobody can read the subagent's command"
+      fi
+    fi
+    harness_hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
+  else
+    take published
+    hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
+  fi
 }
 
 take_before() {
@@ -1443,18 +1557,55 @@ freezes() {
 # shellcheck disable=SC2016
 restarts_daemon() {
   local end
-  talks 1800 'commands != []' || unknown "the agent did not begin its command"
+  if [ "$program" = legion-harness ]; then
+    talks 1800 '. as $log | any(commands[]; .id as $id | $log | open_command($id))' ||
+      unknown "the Go harness logged no open command"
+    harness_call_id=$(jq -er --arg session "$harness_session" "$talk$harness_talk"'
+      map(select(.session == $session)) | . as $log |
+      first(commands[] | .id as $id | select($log | open_command($id)) | .id)' "$dir/conversation.json") ||
+      unknown "nobody can identify the open Go harness command"
+  else
+    talks 1800 'commands != []' || unknown "the agent did not begin its command"
+  fi
   take_before
   if [ "$what" = pod-ends ]; then
     sleep 60
+    if [ "$program" = legion-harness ]; then
+      original_executor=$(staging read executor "$role") || unknown "the original executor registration is unavailable"
+      jq -e --slurpfile before "$dir/before.json" '.pod == $before[0].pod' <<<"$original_executor" >/dev/null ||
+        unknown "the original executor belongs to another pod"
+      talks 5 '. as $log | (command_start($target) | belongs_to($oldExecutor)) and ($log | open_command($target))' ||
+        unknown "the Go command is no longer open on the original executor"
+    fi
     down_at=$(date +%s)
     staging "do" end-pod || unknown "the pod was not deleted"
-    talks 1200 'any(.[]; .at > $from and acts)' || true
+    if [ "$program" = legion-harness ]; then
+      local original_pod found until_replaced=$((SECONDS + 1200))
+      original_pod=$(jq -er .pod "$dir/before.json") || unknown "nobody read the original pod"
+      until staging read pods >"$dir/pods-after.json" && found=$(jq -ec --arg original "$original_pod" '
+          select(all(.[]; .uid != $original)) | map(select(.ending == null)) | select(length == 1) | .[0]' "$dir/pods-after.json") &&
+          replacement_executor=$(staging read executor "$role" 2>"$dir/executor.err") &&
+          jq -e --argjson pod "$found" '.pod == $pod.uid and .name == $pod.name' <<<"$replacement_executor" >/dev/null; do
+        [ "$SECONDS" -lt "$until_replaced" ] || unknown "the old pod was not gone with one registered replacement"
+        sleep 5
+      done
+      talks 1200 'replacement_work($target; $oldExecutor; $newExecutor)' || true
+    else
+      talks 1200 'any(.[]; .at > $from and acts)' || true
+    fi
     take conversation work agents pod
+    if [ "$program" = legion-harness ]; then
+      staging read executor "$role" >"$dir/executor-after.json" &&
+        jq -e --argjson earlier "$replacement_executor" '. == $earlier' "$dir/executor-after.json" >/dev/null ||
+        unknown "the replacement executor changed during the observation"
+    fi
     restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
     return
   fi
   if [ "$program" = omp ]; then sleep 50; else sleep 150; fi
+  if [ "$program" = legion-harness ]; then
+    talks 5 'open_command($target)' || unknown "the Go command ended before the daemon fault"
+  fi
   word="agent-restart-$RANDOM$RANDOM"
   down_at=$(date +%s)
   case $what in
@@ -1489,23 +1640,10 @@ restarts_daemon() {
   restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json has only those that
-# Envoy took. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a
-# Job runs the script, its log is all that stays of DIR.
-show() {
-  [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, to, status, text: (.text // "" | .[:120])}' "$dir/published.json"
-  if [ -s "$dir/run.json" ]; then
-    jq -c '.calls[]?.ticks |= {count: length, first: .[0], last: .[-1]}' "$dir/run.json"
-    return
-  fi
-  [ ! -s "$dir/workflow.json" ] ||
-    jq -c '.attempts[] | {role: .definition.role, launches: (.launches | length), reported: (.report != null)}' "$dir/workflow.json"
-  [ ! -s "$dir/conversation.json" ] || jq -c '.[-5:][] | .text |= .[:200]' "$dir/conversation.json"
-  [ ! -s "$dir/conversation.err" ] || tail -n 3 "$dir/conversation.err"
-}
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' watched='' role=implementer
+harness_session='' harness_call_id='' met_at='' met_tool='' original_executor='' replacement_executor=''
 [ "$what" != architect-hangs ] || role=architect
 finish() {
   trap '' INT TERM HUP
@@ -1546,6 +1684,9 @@ trap 'finish 129' HUP
 trap 'finish 130' INT
 trap 'finish 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
+if [ "$on_staging" = yes ] && [ "$program" = legion-harness ] && [ "$what" = pod-ends ]; then
+  "$AGENT_STAGING" check-executor-registration >/dev/null || exit "$?"
+fi
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
@@ -1555,11 +1696,11 @@ if [ -n "$on_staging" ]; then
     printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
     exit 3
   fi
-  if [[ $case =~ ^(frozen-pod|hung-call)$ ]] && jq -e '.role_service == true' "$dir/setting.json" >/dev/null; then
+  if [ "$program" != legion-harness ] && [[ $case =~ ^(frozen-pod|hung-call)$ ]] && jq -e '.role_service == true' "$dir/setting.json" >/dev/null; then
     unknown "$program $what: role_service is true, so the daemon sends its notices over NATS, where nobody sees them"
   fi
   limits=$(jq -c '[.tool_call_limit_seconds, .model_call_limit_seconds, .wait_call_limit_seconds]' "$dir/setting.json")
-  [ "$case" != hung-call ] || [ "$limits" = '[120,240,480]' ] ||
+  [ "$case" != hung-call ] || [ "$program" = legion-harness ] || [ "$limits" = '[120,240,480]' ] ||
     unknown "$program $what: the limits of the deployment are $limits, want 120, 240 and 480 seconds"
   limit=$(jq '.tool_call_limit_seconds // 3600' "$dir/setting.json")
   if [ "$what" = tool-call ] && [ "$limit" -lt 960 ]; then
@@ -1569,9 +1710,11 @@ if [ -n "$on_staging" ]; then
 fi
 # A fault of the model stands before the agent starts, so that no call of the model is ahead of it. Only a request that
 # holds the answer of the first command meets it.
+model_scope=(--from pod)
+[ "$program" != legion-harness ] || model_scope=(--from daemon --times 1)
 case $what in
-  model-call-hangs) fault_on model hold --from pod --body agent-restart-ready-42 ;;
-  slow-model) fault_on model delay:180 --from pod --body agent-restart-ready-42 ;;
+  model-call-hangs) fault_on model hold "${model_scope[@]}" --body agent-restart-ready-42 ;;
+  slow-model) fault_on model delay:180 "${model_scope[@]}" --body agent-restart-ready-42 ;;
 esac
 runner start || unknown "the issue was not started"
 end=$((SECONDS + 3600))
@@ -1579,12 +1722,24 @@ until works; do
   [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
   sleep 5
 done
+if [ "$on_staging" = yes ] && [ "$program" = legion-harness ]; then
+  identity_at=$((SECONDS + 120))
+  until staging read agents >"$dir/agents.json" && harness_session=$(jq -er --arg role "$role" \
+      '[.[] | select(.role == $role and .program == "legion-harness")] | select(length == 1) | .[0].conversation | strings | select(length > 0)' "$dir/agents.json"); do
+    [ "$SECONDS" -lt "$identity_at" ] || unknown "no Go harness executor ran for the $role"
+    sleep 5
+  done
+fi
 if [ "$case" = frozen-pod ]; then
   freezes
   wrong=$(judge_frozen "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = hung-call ]; then
   hung
-  wrong=$(judge_hung "$what" "$dir/run.json") || unknown "the observations cannot be read"
+  if [ "$program" = legion-harness ]; then
+    wrong=$(judge_harness_hung "$what" "$dir/run.json") || unknown "the Go harness observations cannot be read"
+  else
+    wrong=$(judge_hung "$what" "$dir/run.json") || unknown "the observations cannot be read"
+  fi
 elif [ "$case" = daemon-restart ]; then
   restarts_daemon
   wrong=$(judge_pod_restart "$what" "$dir/run.json") || unknown "the observations cannot be read"

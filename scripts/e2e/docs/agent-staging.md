@@ -104,7 +104,7 @@ It gives the same bytes only where the line had the form `acp_roles: [implemente
 A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
+The candidate preserves the rest of the configuration. The running daemon decides which programs can use `acp_roles`.
 
 `project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
 It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
@@ -112,6 +112,14 @@ A daemon that runs would see the ended launch at once, and give the task again o
 The order fails when the issue has no open launch, and the daemon starts again in that case too.
 
 `project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
+
+`project backend` prints `worker_backends` from the same ConfigMap.
+Both `project backend` and `project roles` take no issue argument.
+`project backend ROLE PROGRAM` sets the program of one role, starts the daemon again and returns when the new one serves.
+A run that uses it must be the only one in the project.
+It changes only the line `  ROLE: PROGRAM` of the block `worker_backends`, the form that the deployment writes, and leaves every other byte, so the old program written back gives the old file.
+It refuses a role with no editable line and names containing characters other than lowercase letters, digits and dashes.
+Before either command writes, it runs `legion config check` on the candidate in the current daemon's container.
 
 ## The readings
 
@@ -128,24 +136,38 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
-  `conversation` is its session in Envoy as Dispatch has it, or null.
+- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, `legion-harness` for the executor of the Go harness, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+  `envoy-agent`, `legion-toolreap` and `legion-toolwrap` serve a program and are none.
+  `conversation` is the session of the matching claim on that pod and generation, or the session recorded by Dispatch when the claim supplies none.
   The reading fails when the owner of one process is hidden from it.
+
+- `executor ROLE` gives the current Go executor ID, incarnation, registration time, pod UID, generation and process identity.
+  It uses the harness database or the data source named by `LEGION_HARNESS_REGISTRATION_DSN_FILE`.
+  Use a harness build carrying the [executor tunnel](https://github.com/cybermonklabs/legion/pull/22369) and the [Stop migration `20261226213916`](https://github.com/cybermonklabs/legion/blob/65ef4c789ea284588656c56f73f0cd5325fc9a19/packages/daemon/internal/agentsession/sessionlog/migrations/20261226213916_stop.up.sql).
+  The login needs read access to the executor and incarnation metadata. Run `agent-staging.ts check-executor-registration` with the same settings to check the query and its permissions before an executor starts.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
   A call and its result have one `id`, and the text of a call is its input as JSON.
-  In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
-  Claude Code's conversation is a file on the disk of the pod.
-  Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
-  The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
-  Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
+  An agent key must belong to one role across Dispatch and the daemon's claims. Give a role name if the daemon cannot check the key or if several roles used it.
+  A name that is also a role means that role.
+  Each session is read where it is, not by the role's backend now: a file of Claude Code on the disk of the pod, else Oh My Pi's database of the project's sessions, which the program reads from inside the pod, else the log of the Go harness's central harness.
+  The workflow names the sessions, and while no launch of the role runs, the daemon's claims name more, such as the architect's; while the daemon is down, those of the workflow are read alone.
+  A session that no store holds is named on standard error and left out, and the reading fails when it reads nothing.
+  Where an agent had several sessions, their lines stand in the order of their times.
   Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
   The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
+  In the Go harness log, inputs are messages, model text is an answer, and function calls carry their arguments as JSON.
+  A result has a structured `status`. A successful result holds its output in `text`, and a failed result has null `text` and keeps the tool output in `diagnostic`.
+  Conversation readings also include tool starts, model errors and messages from completed subagents.
+  A Go tool start records `executor` and `executorIncarnation` separately.
+  The `id` of a message or an answer is the number of its event, and that of a call and its result is the call's ID; the model's reasoning gives no line.
   The conversations of other programs cannot be read.
+
+- `child ROLE SESSION` reads a Go harness child session when the selected role's history records that child's completion.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
@@ -171,9 +193,10 @@ Times are in Unix seconds.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and for the executor of the Go harness, `legion-harness executor`, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  The Go harness's is the log of its session in the central harness, where `first` is the time of its first event, and `entries` the number of its events.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
   A script with a fault at `store` thus reads `met` before `starts`.
   The reading fails while the daemon and the pod disagree: a claim runs and has no program, or a program lives that the daemon does not have.
@@ -188,6 +211,29 @@ Times are in Unix seconds.
 - `records CLAIM`: what an agent saved about the messages that it got.
   `older` has its conversations and the record file of the older Envoy plugin, and `launcher` has the journal of its launcher.
   The reading fails when one of the three is not there.
+
+## Harness enrollment
+
+Use an isolated run with a claim name known before the claim starts. Set `AGENT_STAGING_BROKER_NAMESPACE` and `AGENT_STAGING_BROKER_URL`. Set `AGENT_STAGING_BROKER_IMAGE` to the deployed image digest after verifying that the release contains [the enrollment verifier](https://github.com/cybermonklabs/legion/pull/22893).
+Set `AGENT_STAGING_HARNESS_READY_FILE` to the path from `legion-harness roles --ready-file`. The central container defaults to `roles` and can be set with `AGENT_STAGING_HARNESS_CONTAINER`.
+
+Before starting the claim, save the baseline to a file in the run's directory.
+
+```sh
+bun scripts/e2e/agent-staging.ts read "$issue" enrollment-before "$claim" > "$run/enrollment-before.json"
+```
+
+The baseline checks the Deployment and the settings and image digest of each serving broker replica. It requires no existing log or daemon record for the claim and checks that the enrollment route returns `401` while an absent route returns `404`.
+
+Once the harness keeper has renewed its enrollment twice, read the evidence for the same claim.
+
+```sh
+bun scripts/e2e/agent-staging.ts read "$issue" enrollment "$claim" "$harness_pod" --baseline "$run/enrollment-before.json"
+```
+
+The reading checks the current roles container's readiness file against two increasing renewals of the same unexpired lease. It checks the worker registration, the enrollment ID in the claim generation's directory and the injected `AGENT_SECRETS_URL` without printing the environment.
+The central roles log must contain exactly one `executor admitted` record for the live executor ID and incarnation. It must follow database registration, name the worker's current enrollment and pod UID, and match a broker verification for that claim, account, enrollment and pod from at or before admission.
+Missing or ambiguous admission evidence, an unclassified broker proof warning, and an unavailable or throttled broker response print `UNKNOWN` and exit 2. Conflicting broker settings exit 1.
 
 ## The pass-through
 
@@ -208,9 +254,12 @@ It does not hand on an upgrade of an HTTP connection.
 The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name of the daemon's Deployment), `AGENT_STAGING_DISPATCH_HOST` (the host that the pass-through must stand before), `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`.
 Outside the cluster they also need `AGENT_STAGING_CONTEXT`.
 Their account needs, in that namespace only: get, list and delete pods, `pods/exec` and `pods/log`, and get and patch the daemon's Deployment.
-`project roles` also needs get and patch of the daemon's ConfigMap.
+`project roles` and `project backend` also need get and patch of the daemon's ConfigMap.
 `--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
 Without the file it writes nothing.
+The caller supplies `LEGION_HARNESS_BIN`, `LEGION_HARNESS_DSN_FILE`, `LEGION_HARNESS_MODELS_FILE` and `LEGION_HARNESS_AGENTS_DIR` together to read the Go harness log on the machine that runs the script.
+The program then runs `legion-harness client` with a gateway on the harness's database as the operator `agent-staging@staging.invalid`, and asks for `_dev.theorem.legion/history` page by page.
+Without them no central harness is asked, and a session that only it holds is left out.
 
 ## On a copy of the whole system
 
