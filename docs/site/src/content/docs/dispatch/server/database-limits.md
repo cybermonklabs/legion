@@ -81,7 +81,7 @@ After a change of the password, its open connections go on, and Postgres refuses
 ## Default statement timeout
 
 A session that the server's database role opens in Dispatch's database starts with a `statement_timeout` of 30 seconds.
-Migration `20261224031500_role_statement_timeout` sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
+A migration sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
 A statement that runs or waits past it ends with SQLSTATE `57014`, and its caller fails.
 
 A statement that is known to need longer sets a bound of its own; any other ends at 30 seconds.
@@ -91,9 +91,8 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its [lifetime](#connection-lifetime).
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
-It also deletes the migration's version row, so the next migration run sets the default again.
-Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
+To remove the default, run `alter role <role> in database <database> reset statement_timeout` as that role.
+Leave the migration's row in `schema_migrations`: no later run sets the default again while it stands, and a release without the migration's file refuses a database without it.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
 
@@ -225,7 +224,7 @@ Let the holder finish or end it, then start that run again.
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
 The watch of a background build of an owed or search index takes a connection of the index builds' own pool instead.
-The watch of a meaning graph build, or of the drop of a retired index, takes one of the shared pool.
+The watch of a meaning graph build, or of the drop of a retired index, takes one of the system pool, the larger part of the shared pool.
 Where that pool is too small for the watch of a graph build, the build has none.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.

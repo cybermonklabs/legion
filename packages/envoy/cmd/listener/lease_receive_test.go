@@ -27,10 +27,11 @@ func (s *receiveSignal) backUp()   { s.up.Store(true) }
 
 // A holder whose receive connection stays down releases the record once it has been down for the
 // bound, and not before: its renewals land all the while, so nothing but the signal ends the
-// term. The record it releases is unsettled and says its holder was subscribed - the dead
-// connection's subscription can still be bound at the server - so the pod that takes it settles
-// beside that binding. The pod that released it takes it back from no poll while the connection is
-// down, and stands by again once it is up.
+// term. The record it releases is unsettled, owes its successor an ack wait and says its holder
+// was subscribed - the dead connection's subscription can still be bound at the server - so the
+// pod that takes it settles beside that binding for the full ack wait and is no hand-back
+// candidate. The pod that released it takes it back from no poll while the connection is down,
+// and stands by again once it is up.
 func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBound(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
@@ -71,8 +72,8 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 		t.Fatal("the release signalled no change, so the receive loop would not end its term")
 	}
 	record, _ := readLease(t, kv)
-	if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.Subscribed {
-		t.Fatalf("record = %+v, want pod-a's released record, unsettled, its holder subscribed", record.leaseFields)
+	if !record.Released || record.Holder != "pod-a" || !record.Unsettled || !record.AckWaitOwed || !record.Subscribed {
+		t.Fatalf("record = %+v, want pod-a's released record, unsettled, owing an ack wait, its holder subscribed", record.leaseFields)
 	}
 
 	for waited := time.Duration(0); waited < 2*leaseTTL; waited += leaseStandbyPoll {
@@ -88,8 +89,8 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	if !a.Holding() {
 		t.Fatal("the pod took no record once its receive connection was back")
 	}
-	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle || !status.StaleBinding {
-		t.Fatalf("status = %+v, want a term taken from the released record that must settle beside a stale binding", status)
+	if status := a.Status(); status.How != leaseTakenReleased || !status.Settle || !status.StaleBinding || status.HandBack() {
+		t.Fatalf("status = %+v, want a term taken from the released record that must settle beside a stale binding and is no hand-back candidate", status)
 	}
 }
 

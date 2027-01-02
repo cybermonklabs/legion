@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -73,11 +74,11 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	search := "/api/v1/search/results?project=" + apitest.ReleaseOneProject + "&q=meaning+vectors"
-	for _, target := range []string{
-		search, WithAsOf(t, search, cut), "/api/v1/projects/" + apitest.ReleaseOneProject + "/related?text=meaning+vectors",
-	} {
+	for _, target := range []string{search, WithAsOf(t, search, cut)} {
 		rig.Read(t, target)
 	}
+	rig.Answered(t, "the related search", rig.Alice(t, http.MethodPost,
+		"/api/v2/projects/"+apitest.ReleaseOneProject+"/related-searches", map[string]any{"text": "meaning vectors"}))
 	AwaitBackgroundWrites(t, rig.Served)
 	records := SearchRecordsWhere(t, rig.Database, `words = 'meaning vectors'`)
 	if len(records) == 0 {

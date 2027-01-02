@@ -109,7 +109,7 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
@@ -133,7 +133,9 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	for _, one := range l.asked.News {
-		l.say(one)
+		if one.ID != l.asked.CutOff {
+			l.say(one)
+		}
 	}
 	go l.mail.Run(ctx)
 	if s.Role != "" && !s.Resumed {
@@ -182,15 +184,17 @@ type link struct {
 	sources  func() json.RawMessage
 	put      func(Message, func(refused string))
 	takeBack func(message string) bool
+	forget   func(message string) bool
 	changed  chan struct{}
 
 	early atomic.Bool
 
-	changing sync.Mutex
-	wanting  time.Time
-	mu       sync.Mutex
-	asked    asked
-	trouble  error
+	changing  sync.Mutex
+	wanting   time.Time
+	elsewhere time.Time
+	mu        sync.Mutex
+	asked     asked
+	trouble   error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -237,6 +241,9 @@ func (l *link) register(ctx context.Context) error {
 	defer l.changing.Unlock()
 	own := l.wants()
 	if _, err := l.registerNow(ctx, nil); err != nil {
+		if l.cutOff(err) {
+			return nil
+		}
 		return err
 	}
 	if err := l.keepRole(ctx, own); err != nil {
@@ -287,6 +294,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 		return answer, errors.New("the listener gives the session no consumer")
 	}
 	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
+	l.served()
 	return answer, l.leave(ctx)
 }
 

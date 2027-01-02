@@ -33,6 +33,7 @@
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
       "!!packages/contracts/src/dispatch-api-internal.generated.ts",
       "!!packages/contracts/src/dispatch-api-test-hooks.generated.ts",
+      "!!packages/dispatch/**/*.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
       "!!packages/dispatch/e2e/tools/browser-cover/plant",
       "!!packages/dispatch/e2e/tools/replay",

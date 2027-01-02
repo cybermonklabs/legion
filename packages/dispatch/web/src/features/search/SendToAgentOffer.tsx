@@ -8,7 +8,7 @@ import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { commentQuery } from "../refs/reference-target";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   barNoteClassName,
   type Offer,

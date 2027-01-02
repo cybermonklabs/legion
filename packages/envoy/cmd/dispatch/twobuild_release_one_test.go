@@ -746,11 +746,13 @@ func releaseOnePatternMatches(pattern, path string) bool {
 // TestTheBaseAnswersNoRouteAtEachNewPath: release 1 first writes the five kinds of direct post to S
 // (a post that starts a conversation, a reply in it, a broadcast copy, an Ask Rewrite side
 // question, and a Define side question, by its definition's id). Each method, on each post's id,
-// at /api/v1 and /api/v2 comments/{id}/direct-replies and at /api/v2 agents/{session_id}/comments
-// and comments/{id}/deliveries/{attempt}/state, on the pinned base answers 404 (NOT_FOUND at
-// /api/v1, NO_ROUTE at /api/v2) with an error that starts "no route for " and Connection: close,
+// at /api/v2 comments/{id}/direct-replies, agents/{session_id}/comments and
+// comments/{id}/deliveries/{attempt}/state, and a POST at /api/v1 comments/{id}/direct-replies, where
+// a client sends an answer, on the pinned base answers 404 (NOT_FOUND at /api/v1, NO_ROUTE at /api/v2)
+// with an error that starts "no route for ", which a client sends again. Each other method at that
+// /api/v1 path, which no client calls, answers 410 API_V1_ENDED. Each answer has Connection: close,
 // and no row changes; the base's route list (GET /api/v2) holds no pattern that matches any of
-// these paths under any method. The base's answers on the first post are the base half of
+// the /api/v2 paths under any method. The base's 404 answers on the first post are the base half of
 // packages/contracts/fixtures/no_route_answers.json: under -update-no-route-answers, before its
 // assertions run, the row rewrites that half from them, and otherwise a run whose answers differ from
 // it fails.
@@ -775,13 +777,26 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 
 	quiet := releaseOneQuietTables(t, roll.database, 3*releaseOneSweep)
 	var recorded []releaseOneNoRouteAnswer
-	type failure struct{ what, answer string }
+	type refusal struct {
+		status      int
+		code, error string
+	}
+	type failure struct {
+		what, answer string
+		want         refusal
+	}
 	var failures []failure
 	for _, kind := range slices.Sorted(maps.Keys(posts)) {
 		for _, version := range []string{"v1", "v2"} {
-			wantCode := map[string]string{"v1": "NOT_FOUND", "v2": "NO_ROUTE"}[version]
 			for _, path := range releaseOneNewPaths(version, posts[kind], s) {
 				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+					want := refusal{http.StatusNotFound, "NO_ROUTE", "no route for "}
+					switch {
+					case version == "v1" && method == http.MethodPost:
+						want.code = "NOT_FOUND"
+					case version == "v1":
+						want = refusal{http.StatusGone, "API_V1_ENDED", "Dispatch does not serve "}
+					}
 					answer, closes := releaseOneCallClosing(t, base, method, path, map[string]any{}, agentBearer())
 					connection := ""
 					if closes {
@@ -789,15 +804,15 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 					}
 					var body map[string]string
 					_ = json.Unmarshal(answer.body, &body)
-					if kind == "root" {
+					if kind == "root" && want.status == http.StatusNotFound {
 						recorded = append(recorded, releaseOneNoRouteAnswer{
 							Method: method, Path: strings.ReplaceAll(strings.ReplaceAll(path, posts[kind], releaseOneFixturePost), s, "s-fixture"),
 							Status: answer.status, Connection: connection,
 							Body: map[string]string{"code": body["code"], "error": strings.ReplaceAll(strings.ReplaceAll(body["error"], posts[kind], releaseOneFixturePost), s, "s-fixture"), "hint": body["hint"]},
 						})
 					}
-					if answer.status != http.StatusNotFound || body["code"] != wantCode || !strings.HasPrefix(body["error"], "no route for ") || !closes {
-						failures = append(failures, failure{fmt.Sprintf("%s %s (%s)", method, path, kind), fmt.Sprintf("%s Connection=%q", answer, connection)})
+					if answer.status != want.status || body["code"] != want.code || !strings.HasPrefix(body["error"], want.error) || !closes {
+						failures = append(failures, failure{fmt.Sprintf("%s %s (%s)", method, path, kind), fmt.Sprintf("%s Connection=%q", answer, connection), want})
 					}
 				}
 			}
@@ -809,7 +824,7 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 		requireReleaseOneFixtureHalf(t, "the base's no-route answers", recorded, readReleaseOneFixture(t).Base)
 	}
 	for _, f := range failures {
-		t.Errorf("%s answered %s, want the base's 404 no route with Connection: close", f.what, f.answer)
+		t.Errorf("%s answered %s, want the base's %d %s with Connection: close", f.what, f.answer, f.want.status, f.want.code)
 	}
 	requireReleaseOneTablesUnchanged(t, roll.database, quiet, "the base's answers at release 1's new paths")
 
@@ -1023,7 +1038,7 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 	}{
 		{"the agent message route", "/api/v1/agents/" + s + "/messages", map[string]any{"body": "A keyed direct message.", "delivery": "steer"}},
 		{"the issue message route", "/api/v1/issues/" + issue + "/messages", map[string]any{"body": "A keyed issue message.", "target": "session:" + s, "delivery": "steer"}},
-		{"the broadcast route", "/api/v1/broadcasts", map[string]any{"body": "A keyed broadcast.", "delivery": "steer", "session_ids": []string{s}}},
+		{"the broadcast route", "/api/v2/broadcasts", map[string]any{"body": "A keyed broadcast.", "delivery": "steer", "session_ids": []string{s}}},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
@@ -1049,8 +1064,8 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		roll.listener.setGone(gone, true)
 		key := uuid.NewString()
 		body := map[string]any{"body": "A keyed broadcast no session takes.", "delivery": "steer", "session_ids": []string{gone}}
-		first := releaseOneCall(t, head, http.MethodPost, "/api/v1/broadcasts", body, asReleaseOneKeyed(key))
-		repeat := releaseOneCall(t, base, http.MethodPost, "/api/v1/broadcasts", body, asReleaseOneKeyed(key))
+		first := releaseOneCall(t, head, http.MethodPost, "/api/v2/broadcasts", body, asReleaseOneKeyed(key))
+		repeat := releaseOneCall(t, base, http.MethodPost, "/api/v2/broadcasts", body, asReleaseOneKeyed(key))
 		if repeat.status != first.status || repeat.code() != first.code() {
 			t.Errorf("the base answered the repeat of a broadcast that excluded every session %s, where release 1 answered %s", repeat, first)
 		}
@@ -1121,7 +1136,8 @@ func releaseOneMemberDiffs(path string, want, got any) []string {
 // definition's question, which no stored post holds), event.issue_key null, no project, only the
 // payload keys the spec lists, the delivery keys attempt, mode, comment_id and target; each carried
 // post's frame carries event.id 0 and event.seq 0, and the copy's its broadcast_id; the issue
-// comment's frame has direct_session_id null.
+// comment's frame has direct_session_id null. The reply quotes a block of the direct post, and its frame
+// gives the quoted words and names the block as a message's, for the listeners of the base's release.
 func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -1140,7 +1156,8 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
 	root := releaseOneDirectPost(t, head, s, "The frames' direct post.", "steer", nil)
-	reply := releaseOneDirectPost(t, head, s, "The frames' reply.", "steer", &root)
+	reply := releaseOneID(t, "alice's reply that quotes the direct post", releaseOneCall(t, head, http.MethodPost, "/api/v2/agents/"+s+"/comments",
+		map[string]any{"body": "The frames' reply.", "delivery": "steer", "reply_to": root, "reply_to_block": "b1"}, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 	_, copies := releaseOneBroadcast(t, head, "The frames' broadcast.", s)
 	ask := releaseOneWriterAsk(t, head, issue, "Should the store keep the drafts for a week?")
 	releaseOneRewrite(t, head, ask)
@@ -1195,6 +1212,12 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 		}
 		if string(payload["direct_session_id"]) != strconv.Quote(c.session) {
 			t.Errorf("%s %s: payload.direct_session_id is %s, want %q", c.kind, c.post, payload["direct_session_id"], c.session)
+		}
+		if c.post == reply {
+			var quoted model.ReplyBlock
+			if err := json.Unmarshal(payload["reply_block"], &quoted); err != nil || quoted.Node != "message/"+root+"#b1" || quoted.Text != "The frames' direct post." {
+				t.Errorf("%s %s: payload.reply_block is %s, want the words of block b1 of message %s", c.kind, c.post, payload["reply_block"], root)
+			}
 		}
 		var replyWith map[string]string
 		if held, ok := payload["reply_with"]; c.post == definition {
@@ -1483,12 +1506,13 @@ func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 	})
 	for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
 		for _, side := range []string{"comment", "message"} {
-			awaitReleaseOneDrained(t, roll.database, "the base to window and embed "+post, side, post)
-			for _, text := range releaseOneWindowTexts(releaseOneWindows(t, roll.database, side, post)) {
-				if !strings.Contains(text, stem) {
-					t.Errorf("a %s window of %s does not hold its text after the base's edit: %q", side, post, text)
-				}
-			}
+			awaitReleaseOneIndexed(t, roll.database, "the base to window "+post, side, post)
+			testwait.Until(t, "each "+side+" window of "+post+" to hold its text after the base's edit, with a vector", func() ([]releaseOneWindow, bool) {
+				windows := releaseOneWindows(t, roll.database, side, post)
+				return windows, len(windows) > 0 && !slices.ContainsFunc(windows, func(window releaseOneWindow) bool {
+					return !window.Vector || !strings.Contains(window.Text, stem)
+				})
+			})
 		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)

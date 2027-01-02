@@ -62,7 +62,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       });
       const broadcast = await live.asPerson<{
         recipients: { session_id: string; message: { id: string } }[] | null;
-      }>("POST", "/api/v1/broadcasts", {
+      }>("POST", "/api/v2/broadcasts", {
         body: `A broadcast for T ${randomUUID()}`,
         delivery: "btw",
         session_ids: [t.sid],

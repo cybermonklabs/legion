@@ -285,12 +285,12 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 				return err
 			}
 			if asked == graphstore.StateGone {
-				if !graphstore.IsConversationKind(stored.Kind) && !proving.Credential.Holds(model.ScopePerson) {
+				if !graphstore.IsConversationKind(stored.Type.Kind()) && !proving.Credential.Holds(model.ScopePerson) {
 					return goneNotPermitted(target)
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, asked) && !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, asked) && !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, asked)
@@ -321,11 +321,11 @@ func maySettle(proving, author model.Actor) bool {
 }
 
 func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.Node, asked string, proving model.Actor) error {
-	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Kind, stored.ID)
+	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Type.Kind(), stored.ID)
 	if err != nil || !found {
 		return err
 	}
-	err = graphstore.ConversationStateRefusal(stored.Kind, stored.ID, &held, asked, proving, false)
+	err = graphstore.ConversationStateRefusal(stored.Type.Kind(), stored.ID, &held, asked, proving, false)
 	var permission *graphstore.ConversationPermissionError
 	switch {
 	case errors.As(err, &permission) && asked == graphstore.StateSettled:
@@ -356,7 +356,7 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
+			if !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)

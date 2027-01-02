@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
 func (s *session) requestTokens() int {
@@ -17,8 +18,8 @@ func (s *session) requestTokens() int {
 		if evs[i].Kind != event.KindModelReply {
 			continue
 		}
-		r, err := event.Decode[event.ModelReply](evs[i].Body)
-		if err != nil || !r.Usage.Metered {
+		r, err := s.window.Reply(evs[i])
+		if err != nil || !r.Usage.Metered || r.Usage.Estimated || r.RequestSeq < s.window.OpenedAt {
 			continue
 		}
 		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
@@ -43,6 +44,34 @@ func (s *session) requestTokens() int {
 	return n
 }
 
+func (s *session) meteredRatio() float64 {
+	sizing := s.imageEstimate()
+	evs := s.window.Events
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != event.KindModelReply {
+			continue
+		}
+		r, err := s.window.Reply(evs[i])
+		if err != nil || !r.Usage.Metered || r.RequestSeq < s.window.OpenedAt {
+			continue
+		}
+		estimate := 0
+		if cp := s.window.Checkpoint; cp != nil {
+			estimate = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
+		}
+		for _, ev := range evs[:i] {
+			if ev.Seq <= r.RequestSeq {
+				estimate += sizing.eventTokens(ev)
+			}
+		}
+		if estimate <= 0 {
+			return 0
+		}
+		return float64(r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite) / float64(estimate)
+	}
+	return 0
+}
+
 func (s *session) apiKind() agentloop.Kind {
 	if len(s.routes) == 0 {
 		return ""
@@ -64,10 +93,11 @@ func windowHeadTokens(head *event.WindowHead) int {
 type imageEstimate struct {
 	kind   agentloop.Kind
 	vision bool
+	window *reqctx.Window
 }
 
 func (s *session) imageEstimate() imageEstimate {
-	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision}
+	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision, window: &s.window}
 }
 
 func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
@@ -85,15 +115,15 @@ func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
 func (s imageEstimate) eventTokens(ev event.Event) int {
 	switch ev.Kind {
 	case event.KindInput:
-		if in, err := event.Decode[event.Input](ev.Body); err == nil {
+		if in, err := s.window.Input(ev); err == nil {
 			return s.itemTokens(in.Items)
 		}
 	case event.KindModelReply:
-		if r, err := event.Decode[event.ModelReply](ev.Body); err == nil && r.Fault == nil {
+		if r, err := s.window.Reply(ev); err == nil && r.Fault == nil {
 			return s.itemTokens(r.Items)
 		}
 	case event.KindToolResult:
-		if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
+		if r, err := s.window.Result(ev); err == nil {
 			n := 0
 			for _, c := range r.Result.Content {
 				switch {

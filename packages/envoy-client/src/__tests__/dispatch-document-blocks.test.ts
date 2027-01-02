@@ -62,7 +62,7 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
   "doc-plan-file": { markdown: "A file.\n", blocks: [block("file-1", "paragraph", 0, 7)] },
 };
 
-const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest";
+const ISSUE_READ = "/api/v2/issues/DSP-1";
 
 function dispatch(
   override: (path: string) => Response | Promise<Response> | undefined = () => undefined

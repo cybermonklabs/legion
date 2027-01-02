@@ -1309,23 +1309,26 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
 const OUTAGE = "notice: Envoy inbound unavailable"
 const OUTAGE_ENDED = "notice: Envoy inbound restored"
 
-test("the lines of an outage start no turn in a terminal and leave no record, and a message after them shows once, also after a restart", async () => {
+test("a refused registration retries silently and recovers without an outage row, a prompt or a record, and a message after recovery shows once, also after a restart", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
   const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
   await process.endTurn()
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
   process.refuseRegistrations(false)
-  await until("the row of its end", async () => (await machine.shown(OUTAGE_ENDED)) === 1)
+  await until("the registration to recover", () => process.registrationRecoveries > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
+  expect(await machine.shown(OUTAGE_ENDED)).toBe(0)
   process.startTurn()
   expect(await process.settled(process.relay(raw))).toBe("done")
 
   await process.kill()
   const back = await claudeProcess("a terminal", machine)
   expect(await back.settled(back.relay(raw))).toBe("done")
-  expect([await machine.shown(), await machine.shown("Envoy inbound")]).toEqual([1, 2])
+  expect(await machine.shown()).toBe(1)
+  expect(await machine.shown("Envoy inbound")).toBe(0)
   expect([...process.prompts, ...back.prompts]).toEqual([])
   expect((await machine.completions()).map(({ identity }) => identity.person?.id)).toEqual([
     MESSAGE,
@@ -1521,7 +1524,7 @@ test.each([
   },
 )
 
-test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
+test("a refused registration while a person's message still waits to be saved produces no outage row, and no prompt quotes the refusal when the turn ends", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
@@ -1530,7 +1533,8 @@ test("the line of an outage shows in a terminal while a person's message still w
   const reply = process.relay(raw)
   await until("Claude Code to hold the message", process.holds)
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
   expect(await machine.shown()).toBe(0)
 
   expect(await process.stop()).toEqual([MESSAGE])

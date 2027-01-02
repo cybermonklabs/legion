@@ -179,7 +179,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 func directPostReadVariants(t *testing.T, route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 	t.Helper()
 	at := url.QueryEscape(cut)
-	variants := testserver.VariantsOf(route)
+	variants := testserver.StoredTextVariants(route)
 	add := func(query string) { variants = append(variants, apitest.ReadVariant{Name: query, Query: query}) }
 	if route.Read.AsOf == core.AsOfAnswersForTest {
 		add("as_of=" + at)

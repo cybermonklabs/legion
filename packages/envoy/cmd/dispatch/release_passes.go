@@ -42,6 +42,7 @@ const (
 	movedPostWritersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
+	personNodesReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -84,6 +85,25 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
+		},
+	},
+	personNodesReleasePass: {
+		Name: readiness.PassPersonNodesFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
+			if err != nil {
+				return err
+			}
+			if !ended {
+				filled, err := store.FillPersonNodes(ctx, env.Database.Pool)
+				if err != nil {
+					return err
+				}
+				if filled > 0 {
+					slog.Info("dispatch: filled person_nodes for the ties stored before this release", "rows", filled)
+				}
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
 		},
 	},
 	parentStatusReleasePass: {

@@ -5,7 +5,6 @@ import type {
   Issue,
   IssueComponents,
   IssueComponentsInput,
-  IssueDetails,
   IssueRouteStatus,
   IssueSummary,
   SearchResultKind,
@@ -14,6 +13,7 @@ import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -21,6 +21,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
@@ -68,12 +69,12 @@ import {
 } from "./older-server";
 import {
   claimText,
-  holdsSession,
   type LiveAgents,
   liveAgents,
   priorityText,
   progressText,
   routeText,
+  sessionsOf,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import {
@@ -83,20 +84,9 @@ import {
   statusChangeCommand,
 } from "./status-change";
 
-const REPO_LABEL = "repo:";
-const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+$/;
+const labelKey = (label: string) => repoLabelKey(goTrimSpace(label));
 
-const labelKey = (label: string) => goTrimSpace(label).toLowerCase();
-
-function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): string | undefined {
-  const linked = (issue.external_links ?? []).flatMap(({ url }) => {
-    const repo = GITHUB_ISSUE_URL.exec(url)?.[1];
-    return repo === undefined ? [] : [`${REPO_LABEL}${repo.toLowerCase()}`];
-  });
-  return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
-}
-
-const isRepoLabel = (key: string) => key.startsWith(REPO_LABEL);
+const canBeOwnLabel = (key: string) => /^repo:[^/]+\/[^/]+$/.test(key);
 
 function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
   const flag = fieldFlag("dispatch_issue_update", "labels");
@@ -115,6 +105,15 @@ function labelProblems(labels: readonly string[], isExempt: (key: string) => boo
   ];
 }
 
+function replacedLabelsRefusal(
+  issue: Pick<IssueWith, "labels" | "external_links">,
+  labels: readonly string[]
+): ToolInputError | undefined {
+  const own = ownRepoLabel(issue.labels ?? [], issue.external_links ?? []);
+  const problems = labelProblems(labels, (key) => key === own);
+  return problems.length === 0 ? undefined : new ToolInputError("dispatch_issue_update", problems);
+}
+
 function unreadIssueVerdict(
   context: DryRunContext,
   labels: readonly string[],
@@ -126,16 +125,18 @@ function unreadIssueVerdict(
     kind: "refused",
     refusal: new ToolInputError(context.tool, problems),
   });
-  const certain = labelProblems(labels, isRepoLabel);
+  const certain = labelProblems(labels, canBeOwnLabel);
   if (certain.length > 0) {
     return refused([
       ...certain,
-      unread("It checked no repo: label, since the issue's own is exempt from the limits."),
+      unread(
+        "It checked no repo:owner/name label, since the issue's own is exempt from the limits."
+      ),
     ]);
   }
   const fitsAsOwn = labels
     .map(labelKey)
-    .find((own) => isRepoLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+    .find((own) => canBeOwnLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
   return fitsAsOwn === undefined
     ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
     : {
@@ -145,19 +146,17 @@ function unreadIssueVerdict(
 }
 
 export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
-  const { tool, args, client } = context;
+  const { args, client } = context;
   const labels = optionalStringArray(args, "labels") ?? [];
   if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
-  let own: string | undefined;
+  let issue: IssueWith;
   try {
-    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
+    issue = await client().getIssue(stringArg(args, "issue"), []);
   } catch (error) {
     return unreadIssueVerdict(context, labels, error);
   }
-  const problems = labelProblems(labels, (key) => key === own);
-  return problems.length === 0
-    ? { kind: "passed" }
-    : { kind: "refused", refusal: new ToolInputError(tool, problems) };
+  const refusal = replacedLabelsRefusal(issue, labels);
+  return refusal === undefined ? { kind: "passed" } : { kind: "refused", refusal };
 }
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
@@ -185,7 +184,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function issueRevisionFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueWith): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -385,13 +384,16 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ? [...new Set(args.external_links as string[])]
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
-  const options = issueStatusOptionsOf(args);
+  const option = issueStatusOptionsOf(args).at(0);
   if (args["ended"] === true) {
     return await endedCloseCommand(context, issueKey, reason, expectedSequence);
   }
-  let before: IssueDetails;
+  let before: IssueWith & Partial<IssueWith<"children">>;
   try {
-    before = await client.getIssue(issueKey);
+    before =
+      option === undefined
+        ? await client.getIssue(issueKey, [])
+        : await client.getIssue(issueKey, ["children"]);
   } catch (error) {
     throw refusalWithCode(error);
   }
@@ -414,13 +416,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the close was not sent and this call stored no reason: read the issue's comments for the reason of the earlier close`
     );
   }
-  const own = ownRepoLabel(before);
-  const problems = labelProblems(labels ?? [], (key) => key === own);
-  if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
-  const issuesBefore =
-    options.length === 0
-      ? new Map<string, never>()
-      : await issuesBeforeStatusChange(client, before, options);
+  const labelsRefusal = replacedLabelsRefusal(before, labels ?? []);
+  if (labelsRefusal !== undefined) throw labelsRefusal;
+  const childrenChange =
+    option === undefined
+      ? undefined
+      : { option, issuesBefore: await issuesBeforeStatusChange(client, before, option) };
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
@@ -458,12 +459,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const closingReason = foldedInto === undefined ? reason : undefined;
   if (closingReason !== undefined) {
     const writesFields = Object.keys(fields).length > 0;
-    await checkStatusChange(context, options, closeBasis, writesFields);
+    await checkStatusChange(context, option, closeBasis, writesFields);
     if (!writesFields) {
-      return closeWithReason(context, before, closingReason, options, issuesBefore);
+      return closeWithReason(context, before, closingReason, childrenChange);
     }
-  } else if (options.length > 0) {
-    return statusChangeCommand(context, before, options, issuesBefore);
+  } else if (childrenChange !== undefined) {
+    return statusChangeCommand(context, before, childrenChange);
   }
   let after: Advised<Issue>;
   try {
@@ -578,7 +579,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
   if (closingReason !== undefined) {
-    return closeWithReason(context, before, closingReason, options, issuesBefore, {
+    return closeWithReason(context, before, closingReason, childrenChange, {
       changes,
       answer: after,
     });
@@ -870,10 +871,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
-  const agents = await liveAgents(
-    client,
-    issues.some((row) => holdsSession(row.claim))
-  );
+  const agents = await liveAgents(client, sessionsOf(issues.map((row) => row.claim?.actor)));
   const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial
     ? ""

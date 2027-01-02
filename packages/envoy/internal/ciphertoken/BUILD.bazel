@@ -75,6 +75,7 @@ go_test(
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
+    shards = 1,  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -96,6 +97,7 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -123,7 +125,7 @@ go_srcs(
     name = "formal_model_go_srcs",
     testonly = True,
     visibility = ["//tests/models:__pkg__"],
-    deps = [":ciphertoken_test"],
+    deps = [":ciphertoken_test_shard_1"],
 )
 
 # keep

@@ -15,7 +15,9 @@ body: |-
     hands over the messages it held, giving back at once those its connection can still reach,
     and writes its hand-over line, which says when it could not give one back: a pull that a
     closed connection failed gives back none, and those still wait out the ack wait. Before,
-    they all waited out the consumer's 60 s ack wait, and no line said so.
+    they all waited out the consumer's 60 s ack wait, and no line said so. A relay whose frame
+    publish failed on its connection, or whose pull its receive term ended, hands its messages
+    over the same way.
 time: 2026-11-02T02:30:00.000000000Z
 custom:
     Issue: pr2404

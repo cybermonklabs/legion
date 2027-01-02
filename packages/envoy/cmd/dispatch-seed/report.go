@@ -186,7 +186,7 @@ func expertPressIssueDistribution(table string) string {
 }
 
 func (r *seedRun) reportDistributions(ctx context.Context) error {
-	deliveries, err := store.EventDeliveryRelation(ctx, r.database.Pool)
+	deliveries, err := answerswindow.EventDeliveryRelation(ctx, r.database.Pool)
 	if err != nil {
 		return err
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,7 +190,7 @@ func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.View
 	}
 	defer AuthTimeOf(ctx).Span()()
 	var sees bool
-	err := q.QueryRow(ctx, sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
+	err := q.QueryRow(ctx, sightkit.SightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err
 }
 

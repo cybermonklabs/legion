@@ -115,7 +115,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
   AgentConversationPage,
@@ -217,6 +217,25 @@ const conversation: AgentConversationRead[] = [
 ];
 
 const spies: { mockRestore: () => void }[] = [];
+
+function answerAgentPictures(): void {
+  spies.push(
+    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) => ({
+      created_at: "2026-09-27T21:00:00Z",
+      created_by: { id: session, kind: "session" },
+      id: `artifact-${slug}`,
+      issue_key: null,
+      kind: "image",
+      name: slug,
+      primary: false,
+      project: "",
+      ref_key: `agent/${session}/${slug}`,
+      session_id: session,
+      slug,
+      versions: [],
+    }))
+  );
+}
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 
@@ -1708,6 +1727,86 @@ test("the live view attributes other people's messages to the session to their a
   );
 });
 
+function announcedCard(post: string, type: string): string {
+  return [
+    "envoy:",
+    `  to: you (${SESSION})`,
+    "  from: dispatch",
+    "  reply_with:",
+    `    command: dispatch comment --issue CORE-1 --body ... --reply-to ${post}`,
+    "  dispatch:",
+    "    owner: CORE-1",
+    `    type: ${type}`,
+    "    attempt: 1",
+    "    actor:",
+    "      kind: user",
+    "      id: bob",
+    "    payload:",
+    `      id: ${post}`,
+    "      body: Ship it today?",
+  ].join("\n");
+}
+
+const PI_CARD = (at: number, card: string) => ({
+  id: `c${at}:delivery`,
+  texts: [`Envoy message from dispatch:\n\n\`\`\`\n${card}\n\`\`\``],
+});
+const CLAUDE_CARD = (at: number, card: string) => ({
+  id: `e:${at}`,
+  texts: ["Envoy message from dispatch:", card],
+});
+
+test.each([
+  ["Oh My Pi's card", PI_CARD],
+  ["Claude Code's card", CLAUDE_CARD],
+])("a post on an issue stands once, where %s of it reached the agent", async (_, cardAt) => {
+  const at = Date.parse("2026-09-28T09:00:00Z");
+  const frame = (seq: number, { id, texts }: { id: string; texts: string[] }) => {
+    const { message: turn, ...rest } = userFrame(seq, at + seq, "");
+    const parts = texts.map((text) => ({ text, type: "text" as const }));
+    return { ...rest, message: { ...turn, id, parts } } satisfies AgentStreamFrame;
+  };
+  const onIssue = { author: { id: "bob", kind: "user" }, issue_key: "CORE-1" } as const;
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", "Ship it today?", onIssue), replies: [] },
+      {
+        message: message("m2", "Never delivered.", {
+          ...onIssue,
+          created_at: "2026-09-27T21:16:16Z",
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at + 1, "Typed before it."),
+      frame(2, cardAt(at + 2, announcedCard("m1", "comment.created"))),
+      frame(3, cardAt(at + 3, announcedCard("m2", "comment.resolved"))),
+      frame(4, cardAt(at + 4, announcedCard("m3", "comment.created"))),
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText("Typed before it.");
+  await thread.findByText("Never delivered.");
+  const rows = [...document.querySelectorAll("[data-message-id]")];
+  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
+    "dispatch:m2",
+    `u${at + 1}`,
+    "dispatch:m1",
+    cardAt(at + 3, "").id,
+    cardAt(at + 4, "").id,
+  ]);
+  expect(rows[2]).toHaveAttribute("data-testid", "agent-message-other");
+  expect(rows[2]).toHaveTextContent("bob · CORE-1Ship it today?");
+  expect(rows.slice(3).map((row) => row.getAttribute("data-testid"))).toEqual([
+    "agent-message-event",
+    "agent-message-event",
+  ]);
+});
+
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
@@ -3013,6 +3112,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
 });
 
 test("a streamed turn that adds a picture of its own hides nothing", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const forged = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-red96-png@v1";
   renderLiveView({
@@ -3096,6 +3196,7 @@ function pictureTurn(seq: number, at: number, dispatchMessageId: string, text: s
 }
 
 test("a person's message embedding a picture shows once, with or without the markdown in the row", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
   renderLiveView({
@@ -3965,6 +4066,62 @@ test("a Send the live session does not accept says so 30 seconds after it was se
   expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+test("a Send that failed and was sent again waits 30 seconds of its own before it says that no session accepted it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const failure = "No receipt from the session";
+  const attempt = { envelope_id: null, error: failure, state: "failed" } as const;
+  const { row, view } = await steerBeforeLater("failed-then-sent", body, attempt);
+  await onFakeClock(async () => {
+    const failed = sendRead("failed-then-sent", body, storedAt, attempt);
+    await view.storeThread([failed], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).getByText(new RegExp(failure))).toBeInTheDocument();
+
+    const again = sendRead("failed-then-sent", body, storedAt, {
+      attempt: 2,
+      created_at: new Date(storedAt + 2_000).toISOString(),
+      envelope_id: "envelope-again",
+    });
+    const deliveries = [...(failed.message.deliveries ?? []), ...(again.message.deliveries ?? [])];
+    await view.storeThread(
+      [{ ...again, message: { ...again.message, deliveries } }],
+      storedAt + 3_000
+    );
+    await tick(0);
+    expect(within(row).queryByText(new RegExp(failure))).not.toBeInTheDocument();
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(28_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+  });
+});
+
+test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and after 30 seconds without the reason once the turn ended", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 10_000).toISOString();
+  const { row, view } = await steerBeforeLater("busy-unaccepted", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("busy-unaccepted", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    view.frame(RUNNING_TURN);
+    await tick(0);
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(`${UNACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+
+    view.frame(IDLE_TURN);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(20_000);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+});
+
 test("a Send that failed before its session accepted it shows the stored error in its row", async () => {
   const body = "Start an agent on the cache costs";
   const { row } = await steerBeforeLater("failed-send", body, {
@@ -4006,6 +4163,50 @@ test.each(["Start an agent on the cache costs", "!uptime"])(
     expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
   }
 );
+
+const BUSY_TURN = "The agent is busy in a turn";
+
+test("while the session's turn runs, a Send it accepted says the agent is busy; when the turn ends the reason goes and the Send still waits", async () => {
+  const { row, view } = await steerBeforeLater(
+    "busy-accepted",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  await within(row).findByText(ACCEPTED_SEND);
+
+  view.frame(RUNNING_TURN);
+  expect(await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+  view.frame(IDLE_TURN);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+  expect(within(row).queryByText(/Delivered|taken/)).not.toBeInTheDocument();
+});
+
+test("a turn seen before the stream dropped gives no reason while the stream is not live, nor once it is live again with no turn", async () => {
+  const { history, row, view } = await steerBeforeLater(
+    "busy-dropped",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  view.frame(RUNNING_TURN);
+  await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`);
+
+  const first = sockets.latest();
+  act(() => first.restart());
+  expect(connectionStatus()).toEqual(["Reconnecting"]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+
+  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  const second = sockets.latest();
+  act(() => second.open());
+  answer(second, [history]);
+  expect(connectionStatus()).toEqual(["Live"]);
+  expect(within(row).getByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+});
 
 test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {
   const id = "carried-send";
@@ -7468,6 +7669,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
 });
 
 test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  answerAgentPictures();
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
