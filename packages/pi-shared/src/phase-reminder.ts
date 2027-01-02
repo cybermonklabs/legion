@@ -456,9 +456,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
 
   const tellArchitect = async (work: string, textCall: boolean): Promise<void> => {
     if (deps.claim() === undefined || reportWaitActive() || reportInFlight()) return;
-    const buildingFor = report.key;
+    const buildingFor = report;
     const publish = await deps.publisher();
-    if (report.key !== buildingFor || !architectDue() || reportWaitActive() || reportInFlight()) {
+    if (report !== buildingFor || !architectDue() || reportWaitActive() || reportInFlight()) {
       return;
     }
     const claim = deps.claim();

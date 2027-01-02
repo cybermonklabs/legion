@@ -1199,6 +1199,40 @@ test("a notice whose publisher was still being built when the run ended tells no
   expect(entries.at(-1)).toMatchObject({ count: 2, reported: true });
 });
 
+test("a notice whose publisher was still being built when its run ended does not tell the next run's work", async () => {
+  const firstBuilding = Promise.withResolvers<void>();
+  const secondBuilding = Promise.withResolvers<void>();
+  const built = Promise.withResolvers<void>();
+  let builds = 0;
+  let work = "old work";
+  const { reminder, timers, entries, published } = rig({
+    owed: async () => ({ owes: true, work }),
+    buildPublisher: () => {
+      builds += 1;
+      (builds === 1 ? firstBuilding : secondBuilding).resolve();
+      return built.promise;
+    },
+  });
+
+  expect(await reminder.settle(said("Pushed."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  const first = fireLast(timers);
+  await settled("the first run's notice to start building its publisher", firstBuilding.promise);
+
+  reminder.apply({ kind: "tool-call" });
+  work = "new work";
+  expect(await reminder.settle(said("Working on it."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  const second = fireLast(timers);
+  await settled("the next run's notice to start building its publisher", secondBuilding.promise);
+
+  built.resolve();
+  await Promise.all([first, second]);
+  expect(published.map((input) => JSON.parse(input.payload ?? "{}").work)).toEqual(["new work"]);
+  expect(published[0]?.message).toContain("has let 2 reminders go unanswered");
+  expect(entries.at(-1)).toMatchObject({ count: 2, reported: true });
+});
+
 test("a run whose claim has ended builds no publisher for its notice", async () => {
   let claimed = true;
   let builds = 0;
