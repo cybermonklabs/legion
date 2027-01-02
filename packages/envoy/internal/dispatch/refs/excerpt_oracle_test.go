@@ -2256,6 +2256,8 @@ func (twins excerptTwins) histories(t *testing.T) {
 					movedOurs, movedWhole = write(tx, thisBuild, ours), write(tx, wholeBuild, whole)
 				})
 			}
+			slices.SortFunc(movedOurs, compareTargets)
+			slices.SortFunc(movedWhole, compareTargets)
 			if !slices.Equal(movedOurs, movedWhole) {
 				t.Fatalf("history %d: after %s, this build names %v and the build that sends every excerpt %v", seed, listed(steps), movedOurs, movedWhole)
 			}

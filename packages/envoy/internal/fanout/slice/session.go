@@ -501,7 +501,7 @@ type standingRow struct {
 func (c *core) standingRow(ctx context.Context, w *rowWrite, answer state.Answer) (standingRow, error) {
 	row, revision, err := c.d.State.ReadRow(ctx, c.cfg.Slice, w.s.name)
 	stands := standingRow{row: &row, revision: revision}
-	if errors.Is(err, nats.ErrKeyNotFound) {
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, bus.ErrUnreadableSubject) {
 		stands.row, stands.revision, err = nil, answer.Seq, nil
 	}
 	if err != nil && revision == 0 {

@@ -727,13 +727,16 @@ type rig struct {
 	silentLeakCheck       bool
 	causelessLeakCheck    bool
 	deafLauncher          bool
+	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
 	resumesBySession      bool
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	envoyProgram          bool
 	givesReports          bool
 	lacksTaskStart        bool
 	refuseTaskCheckout    bool
+	checkoutDisposition   shimwire.StartDisposition
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
@@ -1854,12 +1857,16 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
+	if g.wrapLauncherConn != nil {
+		server = g.wrapLauncherConn(token, server)
+	}
 	pod := g.pod(g.r.sandboxOf(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		EnvoyProgram:      g.envoyProgram,
 		DispatchTaskStart: !g.lacksTaskStart,
 		CredentialWait:    !g.legacyCredentialHello,
 	})
@@ -1912,7 +1919,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
 					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
-					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable", CheckoutUnavailable: true})
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable",
+						CheckoutUnavailable: true, Disposition: g.checkoutDisposition})
 					continue
 				}
 				answers, _ := answerGeneration(frame, &running)

@@ -956,7 +956,7 @@ func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMem
 
 func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
-	selected := heaviestBuildsOf(t, "full-margin", fullMarginPartOf, part, want)
+	selected := buildsOfPart(t, heaviestAdmittedBuilds(), "full-margin", fullMarginPartOf, part, want)
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, build := range selected {

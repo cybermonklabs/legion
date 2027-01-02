@@ -71,7 +71,7 @@ func (p *launcherPods) order(spec runtime.SpawnSpec) error {
 		return nil
 	}
 	if !slices.Contains(p.programs, spec.AgentProgram) {
-		return errors.Join(supervise.ErrLaunchWaits, runtime.ErrProgramMissing)
+		return runtime.NoProcessStarted(errors.Join(supervise.ErrLaunchWaits, runtime.ErrProgramMissing))
 	}
 	p.registry.Ordered(spec.Claim, taskway.Run{Generation: spec.Generation, PodUID: p.pod})
 	return nil
@@ -130,7 +130,16 @@ type oldPodRig struct {
 	holdSend atomic.Bool
 }
 
+func onClaudeCode(claim.Role) runtime.Backend { return runtime.BackendClaude }
+
+func everyRoleOnClaudeCode(claim.Role) string { return shimwire.AgentProgramClaudeCode }
+
 func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
+	t.Helper()
+	return newOldPodRigOn(t, moves, onClaudeCode)
+}
+
+func newOldPodRigOn(t *testing.T, moves bool, backendFor func(claim.Role) runtime.Backend) *oldPodRig {
 	t.Helper()
 	ctx := t.Context()
 	r := &oldPodRig{issueRig: newIssueRig(t), st: taskCustodyTestStore(t), conn: fake.NewConn(), logs: &testlog.Buffer{},
@@ -148,16 +157,17 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 		t.Fatal(err)
 	}
 	role := func(claim.Role) bool { return moves }
+	programOf := agentPrograms(role, backendFor)
 	deps := &r.sup.deps
 	r.sup.store, deps.Store = r.st, r.st
 	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods})
 	deps.TaskClaim, deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
-	deps.TaskByCommand = taskByCommand(role, r.pods, runs)
+	deps.TaskByCommand = taskByCommand(programOf, r.pods, runs)
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
 		stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, log: log,
-		agentRole: role, agentRun: runs.ordered, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
+		agentRole: role, agentRun: runs.ordered, backendFor: backendFor,
 		runtime: r.pods, oldPods: &sync.Map{}, models: []string{anotherModel},
 	}}
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -182,7 +192,7 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 	}
 	r.board = &oldPodBoard{taskwayRelaunchBoard: &taskwayRelaunchBoard{store: r.st, texts: map[claim.TaskLaunch]*report.SavedTaskText{}}}
 	r.w = &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: r.board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: role, log: log}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: programOf, log: log}
 	r.w.taskIssues = &taskIssueQueue{work: r.w}
 	return r
 }
@@ -327,6 +337,33 @@ func TestARoleMovesInItsConversationWithItsFirstStartInAPodThatRunsItsProgram(t 
 	}
 }
 
+func TestAnOhMyPiImplementerGoesTheOldWayInAPodThatRunsOnlyClaudeCode(t *testing.T) {
+	t.Parallel()
+	r := newOldPodRigOn(t, true, func(claim.Role) runtime.Backend { return runtime.BackendOmp })
+	r.pods.replacePod("pod-old", shimwire.AgentProgramClaudeCode)
+	r.pass()
+	r.wantStarts(oldWay)
+	r.wantUncharged()
+	if logs := r.logs.String(); !strings.Contains(logs, oldPodStartLine) || !strings.Contains(logs, "program="+shimwire.AgentProgramOhMyPi) {
+		t.Errorf("the start in the old pod is not logged as one that waits for a pod that runs %s:\n%s", shimwire.AgentProgramOhMyPi, logs)
+	}
+	r.readyThenPass()
+	r.wantTask(1)
+	r.takesTheTask()
+	session := r.machine.Claim().Session
+
+	r.pods.replacePod("pod-new", shimwire.AgentProgramOhMyPi)
+	r.dies()
+	r.pass()
+	r.wantStarts(oldWay, shimwire.AgentProgramOhMyPi)
+	r.wantUncharged()
+	if resumed := r.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSessionID != session {
+		t.Fatalf("the start in the new pod resumed %+v, want the conversation %s", resumed, session)
+	}
+	r.readyThenPass()
+	r.wantTask(1, 2)
+}
+
 func TestARoleStartsItsProgramWhereItsIssueHasNoPod(t *testing.T) {
 	t.Parallel()
 	r := newOldPodRig(t, true)
@@ -424,7 +461,7 @@ func TestATaskThatReplacesALivingProgramFollowsTheWayOfItsOwnStart(t *testing.T)
 				}
 			}
 			podThatRuns("pod-1", tc.living)
-			if err := r.machine.StartTaskProcess(t.Context(), "", supervise.EndsWithIssue, nil); err != nil {
+			if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
 				t.Fatal(err)
 			}
 			r.sayReady(r.token, r.machine)
@@ -563,44 +600,57 @@ func TestAMessageForARoleFollowsTheWayOfItsNextStart(t *testing.T) {
 
 func TestTheDaemonAsksItsRuntimeForTheProgramsOfAPod(t *testing.T) {
 	t.Parallel()
-	st, err := store.Open(t.Context(), isolatedOutboxPool(t).Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
-		WorkerRPCTimeout: 5 * time.Second, ACPRoles: []claim.Role{claim.RoleImplementer}}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pods := &launcherPods{Runtime: fake.NewRuntime(), registry: taskway.NewRegistry()}
-	pods.replacePod("pod-old")
-	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
-		project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
-		newRuntime: fakeRuntime(pods, &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
-		agentProgramRole: cfg.ACPRole,
-	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.stop)
-	launches, ok := s.supervisor.deps.Specs.(specs)
-	if !ok {
-		t.Fatalf("the daemon's launch specs are %T", s.supervisor.deps.Specs)
-	}
-	next := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Role: claim.RoleImplementer}
-	if way := launches.wayOfStart(t.Context(), next); way.oldPod != "pod-old" || way.program != "" {
-		t.Errorf("the next start goes the way %+v, want the old way in pod-old", way)
-	}
-	if launches.oldPods == nil {
-		t.Error("the daemon keeps no record of the old pods that it logged")
-	}
-	if s.supervisor.deps.TaskByCommand(next) {
-		t.Error("the supervisor gives a role in an old pod its task by command")
-	}
-	pods.replacePod("pod-new", newWay)
-	if way := launches.wayOfStart(t.Context(), next); way.program != newWay || !s.supervisor.deps.TaskByCommand(next) {
-		t.Errorf("the next start in the new pod goes the way %+v, want its program and its task by command", way)
+	for _, tc := range []struct {
+		backend runtime.Backend
+		program string
+		old     []string
+	}{
+		{runtime.BackendClaude, shimwire.AgentProgramClaudeCode, nil},
+		{runtime.BackendOmp, shimwire.AgentProgramOhMyPi, []string{shimwire.AgentProgramClaudeCode}},
+	} {
+		t.Run(string(tc.backend), func(t *testing.T) {
+			t.Parallel()
+			st, err := store.Open(t.Context(), isolatedOutboxPool(t).Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
+			cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
+				WorkerRPCTimeout: 5 * time.Second, ACPRoles: []claim.Role{claim.RoleImplementer},
+				WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: tc.backend}}
+			project, err := claim.ProjectToken(cfg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pods := &launcherPods{Runtime: fake.NewRuntime(), registry: taskway.NewRegistry()}
+			pods.replacePod("pod-old", tc.old...)
+			s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
+				project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
+				newRuntime: fakeRuntime(pods, &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
+				agentProgramOf: agentPrograms(cfg.ACPRole, cfg.BackendFor),
+			}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.stop)
+			launches, ok := s.supervisor.deps.Specs.(specs)
+			if !ok {
+				t.Fatalf("the daemon's launch specs are %T", s.supervisor.deps.Specs)
+			}
+			next := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Role: claim.RoleImplementer}
+			if way := launches.wayOfStart(t.Context(), next); way.oldPod != "pod-old" || way.program != "" {
+				t.Errorf("the next start goes the way %+v, want the old way in pod-old", way)
+			}
+			if launches.oldPods == nil {
+				t.Error("the daemon keeps no record of the old pods that it logged")
+			}
+			if s.supervisor.deps.TaskByCommand(next) {
+				t.Error("the supervisor gives a role in an old pod its task by command")
+			}
+			pods.replacePod("pod-new", tc.program)
+			if way := launches.wayOfStart(t.Context(), next); way.program != tc.program || !s.supervisor.deps.TaskByCommand(next) {
+				t.Errorf("the next start in the new pod goes the way %+v, want its program and its task by command", way)
+			}
+		})
 	}
 }

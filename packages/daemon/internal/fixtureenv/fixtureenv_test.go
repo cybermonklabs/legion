@@ -37,12 +37,6 @@ const deadlineScript = "bazel/sh/deadline.sh"
 
 const allowancePastTheDeadline = 10 * time.Second
 
-// guardMargin widens the guard of TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet, because
-// testwait.Run sets -test.timeout again after TestMain records it, and rules_go can cut it once more
-// then. The guard counts the recorded timeout from the time that TestMain reads before flag.Parse. That
-// count is safe because the target passes -test.timeout, so flag.Parse sets the flag after that read;
-// without that argument, rules_go's test main sets the flag from TEST_TIMEOUT before TestMain runs, and
-// the margin covers only 100 ms of the time from that set to the read.
 const guardMargin = 100 * time.Millisecond
 
 func deadlineExports(t *testing.T) []string {
@@ -102,6 +96,50 @@ func TestGuardKeepsTheVariablesOfTheRunsDeadlineThatDeadlineShExports(t *testing
 	fixtureenv.RequireGuarded(t)
 }
 
+func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.T) {
+	// Not parallel: Guard and t.Setenv change the process environment.
+	t.Setenv("PATH", "")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
+	t.Setenv("TEST_TIMEOUT", "3")
+	end, budget := time.Unix(4102444800, 0), 25*time.Second
+	kept := map[string]string{"LEGION_DEADLINE_END": strconv.FormatInt(end.Unix(), 10), "LEGION_DEADLINE_BUDGET": strconv.Itoa(int(budget.Seconds()))}
+	for name, value := range kept {
+		t.Setenv(name, value)
+	}
+	cleared := []string{"LEGION_ACTION_DEADLINE_MS", "LEGION_DEADLINE_OTHER", "LEGION_DEADLINE_ENDS", "LEGION_DEADLINE_BUDGETS"}
+	for _, name := range cleared {
+		t.Setenv(name, "guarded")
+	}
+	if err := fixtureenv.Guard(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range kept {
+		if got, set := os.LookupEnv(name); !set || got != want {
+			t.Errorf("after Guard, %s is %q (set %t); want %q kept: testwait reads it", name, got, set, want)
+		}
+	}
+	if got, bounded := shared.OuterDeadline(); !bounded || !got.Equal(end) {
+		t.Errorf("after Guard, testwait.OuterDeadline() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_END", got, bounded, end)
+	}
+	if got, bounded := shared.OuterBudget(); !bounded || got != budget {
+		t.Errorf("after Guard, testwait.OuterBudget() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_BUDGET while LEGION_DEADLINE_END is set, else from TEST_TIMEOUT", got, bounded, budget)
+	}
+	for _, name := range cleared {
+		if got, set := os.LookupEnv(name); set {
+			t.Errorf("after Guard, %s is %q; want it unset: of the run's deadline variables, Guard keeps only the two exact names that testwait reads", name, got)
+		}
+	}
+	fixtureenv.RequireGuarded(t)
+}
+
+// TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet fails at once when the -test.timeout that
+// TestMain records ends no later than allowancePastTheDeadline plus guardMargin past
+// LEGION_DEADLINE_END, counted from the time that TestMain reads before flag.Parse. guardMargin is in
+// that sum because testwait.Run sets -test.timeout again after TestMain records it, and rules_go can
+// cut it once more then. That count is safe because the target passes -test.timeout, so flag.Parse
+// sets the flag after that read; without that argument, rules_go's test main sets the flag from
+// TEST_TIMEOUT before TestMain runs, and the margin covers only 100 ms of the time from that set to
+// the read.
 func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TEST_SRCDIR") == "" {

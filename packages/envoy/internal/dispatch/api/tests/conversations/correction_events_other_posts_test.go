@@ -10,27 +10,34 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+func deletesAPost(route core.ApiRouteForTest) bool {
+	if route.Version != core.ApiV1ForTest || route.Method != http.MethodDelete || route.IDs == nil || !strings.HasSuffix(route.Pattern, "/{id}") {
+		return false
+	}
+	_, _, err := conversations.PostHistoryOwnerForTest(refs.ItemKind(route.IDs.Kind))
+	return err == nil
+}
+
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
-	for _, declared := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
+	for _, route := range apptest.Table(false) {
+		if !deletesAPost(route) {
 			continue
 		}
-		path := declared.Pattern
-		kind := refs.ItemKind(declared.ID.Kind)
-		if _, _, err := conversations.PostHistoryOwnerForTest(kind); err != nil {
-			continue
-		}
+		path := route.Pattern
+		kind := refs.ItemKind(route.IDs.Kind)
 		if held, twice := routes[kind]; twice {
 			t.Fatalf("two routes delete a %s, %s and %s: give the second posts of its own", kind, held, path)
 		}
@@ -41,9 +48,11 @@ func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database := testserver.BrowserDocumentService(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Register: apptest.RegisterModules})
+	documentService := testserver.RoutedDocuments(t, served)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
 	routes := correctionDeleteRoutes(t)
+	visits := apptest.VisitsOf(t, false, deletesAPost)
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -176,6 +185,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
 			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, routes[post.kind], response.Code, response.Body.String())
 		}
+		visits.AddNamed(http.MethodDelete + " " + routes[post.kind])
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id
 		`, before)

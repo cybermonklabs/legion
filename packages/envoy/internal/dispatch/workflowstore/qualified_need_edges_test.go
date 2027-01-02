@@ -101,3 +101,52 @@ func TestQualifiedNeedEdgesReadTheNewestPlansNeedsIntoOtherIssues(t *testing.T) 
 		t.Fatalf("the wait graph's inputs of LEG-1 b-work = %+v, want LEG-3's delivery and nothing of LEG-4", inputs)
 	}
 }
+
+func TestNeedsIntoIssuesReachEveryPlanThatNamesThem(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG",
+		seededIssue{"LEG-1", "todo", nil}, seededIssue{"LEG-2", "todo", nil}, seededIssue{"LEG-3", "todo", nil},
+		seededIssue{"LEG-4", "todo", nil}, seededIssue{"LEG-5", "todo", nil}, seededIssue{"LEG-6", "todo", nil}, seededIssue{"LEG-7", "todo", nil})
+	into := func(issue, block string) TaskNeed {
+		if block == "" {
+			return TaskNeed{Reference: "dispatch://" + issue, Issue: issue}
+		}
+		return TaskNeed{Reference: "dispatch://" + issue + "/spec#" + block, Issue: issue, TaskKey: block}
+	}
+	first, firstTask, second, secondTask := into("LEG-1", ""), into("LEG-1", "b-one"), into("LEG-2", ""), into("LEG-2", "b-two")
+	putPlan(t, pool, qualifiedNeedPlan("LEG-5", 1, needingTask("work", "", second, first)), minute(0))
+	putPlan(t, pool, qualifiedNeedPlan("LEG-5", 2, needingTask("work", "", firstTask, second, first)), minute(1))
+	putPlan(t, pool, qualifiedNeedPlan("LEG-4", 1, needingTask("later", "b-later", secondTask), needingTask("earlier", "b-earlier", secondTask)), minute(2))
+	putPlan(t, pool, qualifiedNeedPlan("LEG-3", 1, needingTask("work", "", first)), minute(3))
+	putPlan(t, pool, qualifiedNeedPlan("LEG-6", 1, needingTask("work", "", second)), minute(4))
+	putPlan(t, pool, qualifiedNeedPlan("LEG-6", 2, needingTask("work", "", into("LEG-3", ""))), minute(5))
+
+	every := []QualifiedNeedEdge{
+		{Waiter: "LEG-3", Task: "default/work", Target: "LEG-1", Reference: first.Reference},
+		{Waiter: "LEG-4", Task: "b-earlier", Target: "LEG-2", Reference: secondTask.Reference},
+		{Waiter: "LEG-4", Task: "b-later", Target: "LEG-2", Reference: secondTask.Reference},
+		{Waiter: "LEG-5", Task: "default/work", Target: "LEG-1", Reference: first.Reference},
+		{Waiter: "LEG-5", Task: "default/work", Target: "LEG-1", Reference: firstTask.Reference},
+		{Waiter: "LEG-5", Task: "default/work", Target: "LEG-2", Reference: second.Reference},
+	}
+	for _, read := range []struct {
+		name    string
+		targets []string
+		want    []QualifiedNeedEdge
+	}{
+		{"several issues, one of them twice and one that nothing waits on", []string{"LEG-2", "LEG-7", "LEG-1", "LEG-2"}, every},
+		{"one issue", []string{"LEG-1"}, []QualifiedNeedEdge{every[0], every[3], every[4]}},
+		{"an issue that nothing waits on", []string{"LEG-7"}, nil},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			got, err := QualifiedNeedsInto(t.Context(), pool, read.targets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, read.want) {
+				t.Fatalf("the needs into %v = %+v, want %+v", read.targets, got, read.want)
+			}
+		})
+	}
+}

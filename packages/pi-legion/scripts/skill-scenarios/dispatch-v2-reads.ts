@@ -61,6 +61,7 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/issues/{key}/checks": { v1: "/issues/{key}/results", under: "checks" },
   "/issues/{key}/decisions": { under: "decisions" },
   "/issues/{key}/role-holder-set": { v1: "/issues/{key}/role-holders" },
+  "/issues/{key}/runs": { v1: "/issues/{key}/steps" },
   "/issues/{key}/step-tasks": { v1: "/issues/{key}/steps", under: "tasks" },
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
@@ -122,7 +123,7 @@ const REACH_MEMBERS = [
   "takeable_at",
 ];
 const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
-const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
+const PAGE_MEMBERS = ["items", "total", "limit", "offset", "next"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
   403: "each",
@@ -282,11 +283,14 @@ class Read {
   }
 
   page(listed: readonly unknown[], members: Json = {}): Json {
-    const { itemMembers } = this.declared;
+    const { limit, offset } = this;
+    const { itemMembers, members: declared } = this.declared;
     const items = listed
-      .slice(this.offset, this.offset + this.limit)
+      .slice(offset, offset + limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
-    return { total: listed.length, ...members, items, limit: this.limit, offset: this.offset };
+    const page: Json = { total: listed.length, ...members, items, limit, offset };
+    const ends = typeof page.total === "number" && offset + items.length >= page.total;
+    return ends && declared?.includes("next") === true ? { ...page, next: null } : page;
   }
 
   list(template: string, query: URLSearchParams, under = "items") {
@@ -710,11 +714,22 @@ function me(read: Read): Json {
   };
 }
 
+const FILE_LIMITS = {
+  file_bytes: STAND_INS.fileBytes,
+  file_too_large: STAND_INS.fileTooLarge,
+};
+
 function limitSet(read: Read, template: string): Json {
+  return { ...movedRead(read, template), ...FILE_LIMITS };
+}
+
+function schemaRead(read: Read): Json {
+  const blocks = read.object("/api/v1/schema/blocks");
+  const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
   return {
-    ...movedRead(read, template),
-    file_bytes: STAND_INS.fileBytes,
-    file_too_large: STAND_INS.fileTooLarge,
+    ...without(blocks, ["store_types"]),
+    lens_kinds: [],
+    limits: { ...limits, ...FILE_LIMITS },
   };
 }
 
@@ -869,6 +884,22 @@ function relatedCheckStats(read: Read, template: string): Json {
   return { ...stats, project: typeof stats.project === "string" ? [stats.project] : null };
 }
 
+function issueRuns(read: Read): Json {
+  const { tasks, ...answer } = read.object(read.at("/issues/{key}/steps"));
+  const listed = rows(tasks);
+  return {
+    ...picked(answer, ["issue", ...read.include]),
+    tasks: listed
+      .filter(
+        ({ needs, planned, steps }) =>
+          Array.isArray(needs) || Array.isArray(planned) || rows(steps).length === 0
+      )
+      .map((task) => ({ planned: [], ...without(task, ["steps"]) })),
+    runs: listed.flatMap(({ steps }) => rows(steps)),
+    next: null,
+  };
+}
+
 function movedRead(read: Read, template: string): Json {
   const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
@@ -905,6 +936,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
   "/issues/{key}/messages": threads,
+  "/issues/{key}/runs": issueRuns,
   "/limit-set": limitSet,
   "/me": me,
   "/me/answers": personHistory,
@@ -914,6 +946,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,
   "/related-check-stats": relatedCheckStats,
+  "/schema": schemaRead,
   "/search-results": searchResults,
 };
 

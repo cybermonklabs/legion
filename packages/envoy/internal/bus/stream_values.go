@@ -70,7 +70,8 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 // ErrNoMessage says that the stream's leader returned no message for the number or the filter that a read asked for.
 // It never proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from a leader
 // that lost its quorum (server/jetstream_api.go). A caller proves absence only by a bound that it reads after the
-// miss and that a stale answer can only weaken, such as the stream's first sequence above the place searched.
+// miss and that a stale answer can only weaken, such as the stream's first sequence above the place searched, or by a
+// SubjectIndex that leaves the subject out, and that for the time of its reading alone.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
@@ -197,7 +198,7 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 }
 
 // ListSubjectsInfo returns the subject index with the identity and bounds of its leader reading.
-// All pages must name the same store and last number, so a partial index never counts as whole.
+// All pages must name the same store, last number and count of subjects, so a partial index never counts as whole.
 func ListSubjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, StreamInfo, error) {
 	return listSubjects(ctx, api, stream, filter, true)
 }
@@ -205,6 +206,7 @@ func ListSubjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter stri
 func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, identified bool) ([]string, StreamInfo, error) {
 	subjects := map[string]struct{}{}
 	var snapshot StreamInfo
+	var total int
 	for offset := 0; ; {
 		info, err := subjectsInfo(ctx, api, stream, filter, offset)
 		if err != nil {
@@ -215,10 +217,11 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 			if read.ID == "" {
 				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 			}
-			if offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq) {
+			cutShort := len(info.State.Subjects) == 0 && offset < info.Total
+			if cutShort || offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq || total != info.Total) {
 				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")
 			}
-			snapshot = read
+			snapshot, total = read, info.Total
 		}
 		for subject := range info.State.Subjects {
 			subjects[subject] = struct{}{}

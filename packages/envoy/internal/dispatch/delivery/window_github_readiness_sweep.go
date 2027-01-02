@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -72,6 +74,7 @@ const (
 	windowReadinessStartRetryMax = 5 * time.Minute
 	windowReadinessConfirmations = 3
 	windowReadinessStampTimeout  = 30 * time.Second
+	windowReadinessCountTimeout  = 10 * time.Second
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
@@ -98,6 +101,9 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 			return
 		}
 		wait := backoff.Next()
+		if !errors.Is(err, errReadinessNotRun) {
+			wait = min(wait, max(r.nextCompleteReadinessRead(ctx).Sub(r.clock.Now()), windowReadinessStartRetry))
+		}
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
 		if r.clock.Sleep(ctx, wait) != nil {
 			return
@@ -106,25 +112,25 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 }
 
 func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
+	count, cancel := r.clock.WithTimeout(ctx, windowReadinessCountTimeout)
+	defer cancel()
 	var covered bool
-	err := r.pool.QueryRow(ctx, `select not exists (select from unnest($1::text[]) c(repo)
+	err := r.pool.QueryRow(count, `select not exists (select from unnest($1::text[]) c(repo)
 		left join merge_window_repositories w on w.repo = c.repo
 		where coalesce(w.github_readiness_complete_at, w.github_readiness_empty_at) is null)`, r.readiness).Scan(&covered)
 	return err == nil && covered
 }
 
+// sweepGitHubReadiness is the read at start: it lists every readiness repository at once, each on
+// its own, as readReadinessScopes says, and reads the head checks of their merged pull requests
+// whose passing review waits for them.
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
-	var errs []error
+	scopes := make([]windowReadinessScope, 0, len(r.readiness))
 	for _, repo := range r.readiness {
-		if err := r.claimReadinessPushes(ctx, repo); err != nil {
-			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", repo, err))
-			continue
-		}
-		if _, err := r.readGitHubReadinessRepository(ctx, windowReadinessScope{repo: repo}, "start", true); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", repo, err))
-		}
+		scopes = append(scopes, windowReadinessScope{repo: repo, reason: "start"})
 	}
-	return errors.Join(errs...)
+	_, err := r.readReadinessScopes(ctx, scopes, true)
+	return err
 }
 
 // claimReadinessPushes moves the repository's pending push to the census about to start, so a
@@ -192,35 +198,50 @@ func (r *WindowReconcile) runMergedReviewChecks(ctx context.Context, leases duty
 	})
 }
 
+// sweepMergedReviewChecks reads, for each readiness repository on its own and at the same time as
+// the others, the head checks of its merged pull requests whose passing review waits for them, so
+// a slow repository holds no other.
 func (r *WindowReconcile) sweepMergedReviewChecks(ctx context.Context) error {
-	var errs []error
-	for _, full := range r.readiness {
-		repo, err := settingRepo(full)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
-		start := r.clock.Now()
-		bound := r.readinessSweepTimeout(ctx, full)
-		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
-		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
-		err = r.readMergedReviewChecks(readCtx, repo, &cost)
-		cancel()
-		r.logger.Info("dispatch: merge window merged review checks", "repo", full, "complete", err == nil,
-			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts(), "error", err)
-		r.logUnread(&cost)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", full, err))
-		}
+	errs := make([]error, len(r.readiness))
+	var repos sync.WaitGroup
+	for i, full := range r.readiness {
+		repos.Go(func() {
+			errs[i] = r.sweepMergedReviewChecksOf(ctx, full)
+		})
 	}
+	repos.Wait()
 	return errors.Join(errs...)
 }
 
+func (r *WindowReconcile) sweepMergedReviewChecksOf(ctx context.Context, full string) error {
+	repo, err := settingRepo(full)
+	if err != nil {
+		return err
+	}
+	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
+	start := r.clock.Now()
+	bound := r.readinessSweepTimeout(ctx, full)
+	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
+	err = r.readMergedReviewChecks(readCtx, repo, &cost)
+	cancel()
+	r.logger.Info("dispatch: merge window merged review checks", "repo", full, "complete", err == nil,
+		"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts(), "error", err)
+	r.logUnread(&cost)
+	if err != nil {
+		return fmt.Errorf("%s: %w", full, err)
+	}
+	return nil
+}
+
 func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string) time.Duration {
+	count, cancel := r.clock.WithTimeout(ctx, windowReadinessCountTimeout)
+	defer cancel()
 	var open int64
-	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
+	if err := r.pool.QueryRow(count, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
 		repo).Scan(&open); err != nil {
+		r.logger.Warn("dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound",
+			"repo", repo, "error", err, "bound", windowReadinessSweepTimeout)
 		return windowReadinessSweepTimeout
 	}
 	return windowReadinessSweepTimeout + time.Duration(open)*windowReadinessSweepPullTime
@@ -236,9 +257,24 @@ type windowReadinessScope struct {
 	eventSeconds  *float64
 	retryDelay    time.Duration
 	failures      int
+	due           time.Time
+	reason        string
 }
 
+// readOwedGitHubReadiness lists each readiness repository that owes a census
+// (owedReadinessScopes), as readReadinessScopes says, and returns the earliest deadline the
+// repositories owe.
 func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Time, error) {
+	scopes, err := r.owedReadinessScopes(ctx, r.readiness)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return r.readReadinessScopes(ctx, scopes, false)
+}
+
+// owedReadinessScopes answers, for each of repos that has a repository row, when its next census
+// is due and why.
+func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []string) ([]windowReadinessScope, error) {
 	period := windowColdReadAge
 	if r.readinessUnrepaired.Load() {
 		period = windowReadinessRetry
@@ -259,9 +295,9 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		) gap on true
 		left join lateral (`+windowReadinessEventCensus+`) ev on true
 		where w.repo = any($1)
-		order by w.repo`, r.readiness, period, windowReadinessPushDelay, windowReadinessRetry)
+		order by w.repo`, repos, period, windowReadinessPushDelay, windowReadinessRetry)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	scopes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessScope, error) {
 		var scope windowReadinessScope
@@ -272,26 +308,20 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		return scope, err
 	})
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	periods, err := r.readinessPeriodDeadlines(ctx, scopes)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	now := r.clock.Now()
-	var errs []error
-	var next time.Time
-	retryAt := func(at time.Time) {
-		if next.IsZero() || at.Before(next) {
-			next = at
-		}
-	}
-	for _, scope := range scopes {
-		due := now
-		reason := "initial coverage"
+	for i := range scopes {
+		scope := &scopes[i]
+		scope.due = now
+		scope.reason = "initial coverage"
 		switch {
 		case scope.gap != nil:
-			reason = "recorded event gap"
+			scope.reason = "recorded event gap"
 			hold := scope.spacedSeconds
 			if period, ok := periods[strings.ToLower(scope.repo)]; ok && hold != nil && scope.gapLimit != nil {
 				if limit := min(period, *scope.gapLimit); limit > *hold {
@@ -306,86 +336,180 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 				if scope.eventSeconds != nil && *scope.eventSeconds < wait {
 					wait = max(*scope.eventSeconds, 0)
 				}
-				due = now.Add(time.Duration(wait * float64(time.Second)))
+				scope.due = now.Add(time.Duration(wait * float64(time.Second)))
 			}
 		case scope.pushSeconds != nil && scope.hourlySeconds != nil && *scope.pushSeconds < *scope.hourlySeconds &&
 			(scope.eventSeconds == nil || *scope.pushSeconds <= *scope.eventSeconds):
-			reason = "base branch moved"
-			due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
+			scope.reason = "base branch moved"
+			scope.due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
 		case scope.eventSeconds != nil && scope.hourlySeconds != nil && *scope.eventSeconds < *scope.hourlySeconds:
-			reason = "pull request event"
-			due = now.Add(time.Duration(*scope.eventSeconds * float64(time.Second)))
+			scope.reason = "pull request event"
+			scope.due = now.Add(time.Duration(*scope.eventSeconds * float64(time.Second)))
 		case scope.hourlySeconds != nil:
-			reason = "hourly recovery"
-			due = now.Add(time.Duration(*scope.hourlySeconds * float64(time.Second)))
+			scope.reason = "hourly recovery"
+			scope.due = now.Add(time.Duration(*scope.hourlySeconds * float64(time.Second)))
 			if period != windowColdReadAge {
-				reason = "census without repairs"
-				if at, ok := r.readinessCensusStart(scope.repo); ok && at.Add(period).After(due) {
-					due = at.Add(period)
+				scope.reason = "census without repairs"
+				if at, ok := r.readinessCensusStart(scope.repo); ok && at.Add(period).After(scope.due) {
+					scope.due = at.Add(period)
 				}
 			}
 		}
-		if retry := now.Add(scope.retryDelay); scope.retryDelay > 0 && retry.After(due) {
-			due = retry
+		if retry := now.Add(scope.retryDelay); scope.retryDelay > 0 && retry.After(scope.due) {
+			scope.due = retry
 		}
 		if scope.spacedSeconds != nil {
-			if spaced := now.Add(time.Duration(*scope.spacedSeconds * float64(time.Second))); spaced.After(due) {
-				due = spaced
+			if spaced := now.Add(time.Duration(*scope.spacedSeconds * float64(time.Second))); spaced.After(scope.due) {
+				scope.due = spaced
 			}
-		}
-		start := r.clock.Now()
-		if due.After(start) {
-			retryAt(due)
-			continue
-		}
-		if err := r.claimReadinessPushes(ctx, scope.repo); err != nil {
-			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", scope.repo, err))
-			retryAt(start.Add(windowReadinessRetry))
-			continue
-		}
-		if _, err := r.readGitHubReadinessScope(ctx, scope, reason); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", scope.repo, err))
-			if errors.Is(context.Cause(ctx), duty.ErrFenced) {
-				return next, errors.Join(errs...)
-			}
-			failures := min(scope.failures+1, maxReadinessFailures)
-			if errors.Is(err, errReadinessIncomplete) {
-				failures = 0
-			}
-			if ctx.Err() != nil {
-				failures = scope.failures
-			}
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			_, writeErr := duty.ExecFenced(writeCtx, r.pool, `update merge_window_repositories
-				set github_readiness_retry_at = clock_timestamp() + $2::interval,
-					github_readiness_census_failures = $3
-				where repo = $1`, scope.repo, windowReadinessRetry, failures)
-			cancel()
-			if writeErr != nil {
-				errs = append(errs, fmt.Errorf("%s: record readiness retry: %w", scope.repo, writeErr))
-			}
-			retryAt(r.clock.Now().Add(windowReadinessRetry))
-			continue
-		}
-		var seconds float64
-		err := r.pool.QueryRow(ctx, `
-			select extract(epoch from greatest(least(
-				`+windowReadinessLastAttempt+` + $2::interval,
-				`+windowReadinessFirstPush+` + $3::interval,
-				`+windowReadinessEventDue+`,
-				case when exists(select from merge_window_event_gaps g where `+windowReadinessGapOwed+`)
-					then `+windowReadinessLastAttempt+` + $4::interval end),
-				`+windowReadinessLastAttempt+` + $4::interval, w.github_readiness_retry_at) - statement_timestamp())::float8
-			from merge_window_repositories w left join lateral (`+windowReadinessEventCensus+`) ev on true where w.repo = $1`,
-			scope.repo, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry).Scan(&seconds)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: read readiness census deadline: %w", scope.repo, err))
-			retryAt(r.clock.Now().Add(windowWakeGap))
-		} else {
-			retryAt(r.clock.Now().Add(time.Duration(seconds * float64(time.Second))))
 		}
 	}
+	return scopes, nil
+}
+
+// readReadinessScopes lists each of scopes, each on its own and at the same time as the others: at
+// once where start holds, as at the read at start, and otherwise at its due time where that has
+// come. While a read that started at once has not ended, a repository whose read has ended, or
+// whose due time had not come, lists again once its census is due (owedReadinessScopes), at
+// least five minutes after its last read in this call began, and looks at its due time again at
+// least every windowReadinessPushDelay. The call ends when its last read that started at once
+// ends: it cuts short each later read still running, its completion stamp included, and waits for
+// them to stop. A later read cut short leaves its repository owed as before it, and its error is
+// not an error of the call. So a slow read holds neither the read nor the next read of another
+// repository, and a slow later read does not hold the call. It returns the earliest deadline the
+// repositories owe.
+func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []windowReadinessScope, start bool) (time.Time, error) {
+	var nextMu sync.Mutex
+	var next time.Time
+	retryAt := func(at time.Time) {
+		nextMu.Lock()
+		defer nextMu.Unlock()
+		if next.IsZero() || at.Before(next) {
+			next = at
+		}
+	}
+	now := r.clock.Now()
+	first := make([]bool, len(scopes))
+	var owed int64
+	for i, scope := range scopes {
+		if first[i] = start || !scope.due.After(now); first[i] {
+			owed++
+		}
+	}
+	if owed == 0 {
+		for _, scope := range scopes {
+			retryAt(scope.due)
+		}
+		return next, nil
+	}
+	errs := make([]error, len(scopes))
+	repeats, endRepeats := context.WithCancel(ctx)
+	defer endRepeats()
+	var firstReads atomic.Int64
+	firstReads.Store(owed)
+	var repos sync.WaitGroup
+	for i, scope := range scopes {
+		repos.Go(func() {
+			var spaced time.Time
+			if first[i] {
+				spaced = r.clock.Now().Add(windowReadinessSweepInterval)
+				errs[i] = r.readReadinessScope(ctx, ctx, scope, start)
+				if firstReads.Add(-1) == 0 {
+					endRepeats()
+				}
+			}
+			for fresh := !first[i]; ; fresh = false {
+				if ctx.Err() != nil {
+					return
+				}
+				if !fresh {
+					owedNow, err := r.owedReadinessScopes(ctx, []string{scope.repo})
+					if err != nil {
+						errs[i] = errors.Join(errs[i], fmt.Errorf("%s: read readiness census deadline: %w", scope.repo, err))
+						retryAt(r.clock.Now().Add(windowWakeGap))
+						return
+					}
+					if len(owedNow) != 1 {
+						return
+					}
+					scope = owedNow[0]
+				}
+				due := scope.due
+				if spaced.After(due) {
+					due = spaced
+				}
+				look := r.clock.Now().Add(windowReadinessPushDelay)
+				wait := due
+				if look.Before(wait) {
+					wait = look
+				}
+				if !r.awaitReadinessRead(repeats, wait) {
+					retryAt(due)
+					return
+				}
+				if due.After(r.clock.Now()) {
+					continue
+				}
+				spaced = r.clock.Now().Add(windowReadinessSweepInterval)
+				err := r.readReadinessScope(repeats, ctx, scope, false)
+				if repeats.Err() != nil && err != nil {
+					retryAt(due)
+					return
+				}
+				errs[i] = errors.Join(errs[i], err)
+			}
+		})
+	}
+	repos.Wait()
 	return next, errors.Join(errs...)
+}
+
+// awaitReadinessRead waits until due, and reports whether ctx is still live.
+func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time) bool {
+	if ctx.Err() == nil && due.After(r.clock.Now()) {
+		timer := r.clock.NewTimerAt(due)
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+		case <-ctx.Done():
+		}
+	}
+	return ctx.Err() == nil
+}
+
+// readReadinessScope claims the pushes scope's census serves and lists its repository. A failed
+// census other than the read at start waits windowReadinessRetry and counts as a failure of the
+// repository, unless the end of call, the read that runs its reads that start at once, cut it
+// short: that read leaves its repository owed as before it.
+func (r *WindowReconcile) readReadinessScope(ctx, call context.Context, scope windowReadinessScope, start bool) error {
+	if err := r.claimReadinessPushes(ctx, scope.repo); err != nil {
+		return fmt.Errorf("%s: reserve readiness listing: %w", scope.repo, err)
+	}
+	_, err := r.readGitHubReadinessRepository(ctx, scope, start)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("%s: %w", scope.repo, err)
+	if start || errors.Is(context.Cause(ctx), duty.ErrFenced) || ctx.Err() != nil && call.Err() == nil {
+		return err
+	}
+	failures := min(scope.failures+1, maxReadinessFailures)
+	if errors.Is(err, errReadinessIncomplete) {
+		failures = 0
+	}
+	if ctx.Err() != nil {
+		failures = scope.failures
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_, writeErr := duty.ExecFenced(writeCtx, r.pool, `update merge_window_repositories
+		set github_readiness_retry_at = clock_timestamp() + $2::interval,
+			github_readiness_census_failures = $3
+		where repo = $1`, scope.repo, windowReadinessRetry, failures)
+	cancel()
+	if writeErr != nil {
+		return errors.Join(err, fmt.Errorf("%s: record readiness retry: %w", scope.repo, writeErr))
+	}
+	return err
 }
 
 func (r *WindowReconcile) readinessPeriodDeadlines(ctx context.Context, scopes []windowReadinessScope) (map[string]float64, error) {
@@ -418,10 +542,6 @@ func (r *WindowReconcile) readinessPeriodDeadlines(ctx context.Context, scopes [
 	return periods, err
 }
 
-func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope windowReadinessScope, reason string) (bool, error) {
-	return r.readGitHubReadinessRepository(ctx, scope, reason, false)
-}
-
 // readinessCensusStart is when, on the reconcile's clock, this process last started a census of
 // repo.
 func (r *WindowReconcile) readinessCensusStart(repo string) (time.Time, bool) {
@@ -431,29 +551,68 @@ func (r *WindowReconcile) readinessCensusStart(repo string) (time.Time, bool) {
 	return at, ok
 }
 
-func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, scope windowReadinessScope, reason string, mergedChecks bool) (bool, error) {
+func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope windowReadinessScope, reason string) (bool, error) {
+	scope.reason = reason
+	return r.readGitHubReadinessRepository(ctx, scope, false)
+}
+
+// nextCompleteReadinessRead is the earliest due time (owedReadinessScopes) of a repository whose
+// last census in this process was complete, and at most windowReadinessSweepInterval from now.
+func (r *WindowReconcile) nextCompleteReadinessRead(ctx context.Context) time.Time {
+	next := r.clock.Now().Add(windowReadinessSweepInterval)
+	var complete []string
+	r.readinessCensusMu.Lock()
+	for _, full := range r.readiness {
+		if r.readinessComplete[strings.ToLower(full)] {
+			complete = append(complete, full)
+		}
+	}
+	r.readinessCensusMu.Unlock()
+	if len(complete) == 0 {
+		return next
+	}
+	scopes, err := r.owedReadinessScopes(ctx, complete)
+	if err != nil {
+		return next
+	}
+	for _, scope := range scopes {
+		if scope.due.Before(next) {
+			next = scope.due
+		}
+	}
+	return next
+}
+
+func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, scope windowReadinessScope, start bool) (bool, error) {
 	repo, err := settingRepo(scope.repo)
 	if err != nil {
 		return false, err
 	}
 	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
-	start := r.clock.Now()
-	r.readinessCensusMu.Lock()
-	if r.readinessCensusAt == nil {
-		r.readinessCensusAt = make(map[string]time.Time)
-	}
-	r.readinessCensusAt[strings.ToLower(repo.full)] = start
-	r.readinessCensusMu.Unlock()
+	begin := r.clock.Now()
 	bound := r.readinessSweepTimeout(ctx, repo.full)
 	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, repo.full), bound)
 	defer cancel()
 	var checksErr error
-	if mergedChecks {
+	if start {
 		checksErr = r.readMergedReviewChecks(readCtx, repo, &cost)
 	}
-	complete, err := r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
+	complete, err := r.sweepGitHubReadinessRepository(readCtx, ctx, repo, &cost)
 	err = errors.Join(checksErr, err)
+	r.readinessCensusMu.Lock()
+	key := strings.ToLower(repo.full)
+	if err == nil || ctx.Err() == nil {
+		if r.readinessCensusAt == nil {
+			r.readinessCensusAt = make(map[string]time.Time)
+		}
+		r.readinessCensusAt[key] = begin
+	}
+	if r.readinessComplete == nil {
+		r.readinessComplete = make(map[string]bool)
+	}
+	r.readinessComplete[key] = err == nil
+	r.readinessCensusMu.Unlock()
 	outcome := "complete"
 	switch {
 	case err != nil:
@@ -462,16 +621,16 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, sco
 		outcome = "UNKNOWN"
 	}
 	end := r.clock.Now()
-	r.logger.Info("dispatch: merge window readiness census", "repo", repo.full, "scope", reason, "gap_at", scope.gap,
-		"window_start", start, "window_end", end, "outcome", outcome, "complete", complete, "renewed", cost.readinessRenewed,
+	r.logger.Info("dispatch: merge window readiness census", "repo", repo.full, "scope", scope.reason, "gap_at", scope.gap,
+		"window_start", begin, "window_end", end, "outcome", outcome, "complete", complete, "renewed", cost.readinessRenewed,
 		"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,
-		"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "wall", end.Sub(start),
+		"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "wall", end.Sub(begin),
 		"bound", bound, "requests", cost.requests.Counts(), "error", err)
 	r.logUnread(&cost)
 	return complete, err
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Context, repo windowRepo, cost *windowPassCost) (bool, error) {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
 		return false, err
@@ -483,6 +642,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if err != nil {
 		return false, err
 	}
+	scope.wakesRepair = true
 	var pushedBase string
 	var seenMove *time.Time
 	if err := r.pool.QueryRow(ctx, `
@@ -502,10 +662,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
-		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, '') where exists (select from pull_request_window_facts
-			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'true')`,
-			repo.full, numbers, MergeWindowRefreshChannel)
-		return errors.Join(err, wakeErr)
+		return err
 	}
 	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
@@ -566,30 +723,30 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if census.multiplePages {
 		membershipConfirmed, again, err = r.confirmReadinessMembership(ctx, scope, census, uncovered, readBatch, cost)
 	}
-	if err != nil {
-		membershipConfirmed = false
-	}
 	unheld := r.readUnheldReadinessSubjects(ctx, repo, again, cost)
-	write := ctx
 	if ctx.Err() != nil {
 		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return false, errors.Join(err, unheld, ctx.Err())
 		}
-		var cancel context.CancelFunc
-		write, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
-		defer cancel()
 		err = fmt.Errorf("%w: the read ended at its bound after its full read: %w", errReadinessIncomplete, errors.Join(err, unheld, context.Cause(ctx)))
 		unheld = nil
 	}
-	var membership error
-	if !membershipConfirmed && err == nil {
-		membership = fmt.Errorf("%w: open pull request membership changed during each of %d confirming reads", errReadinessIncomplete, windowReadinessConfirmations)
-	}
-	incomplete := errors.Join(err, membership, readinessCoverageError(uncovered), unheld)
+	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
+	defer cancelWrite()
+	stopWrite := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			cancelWrite()
+		}
+	})
+	defer stopWrite()
+	endWrite := context.AfterFunc(sweep, cancelWrite)
+	defer endWrite()
+	incomplete := errors.Join(err, readinessCoverageError(uncovered), unheld)
 	var numbers []int
 	if membershipConfirmed {
 		numbers = append([]int{}, slices.Sorted(maps.Keys(uncovered))...)
 	}
+	var renewed bool
 	var invalidated int
 	var movedUnder bool
 	stampErr := duty.WriteFenced(write, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -603,7 +760,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(write, `
+		if err := tx.QueryRow(write, `
 			with covered as (
 				update merge_window_repositories w set github_readiness_complete_at = $2,
 					github_readiness_retry_at = case when $4::boolean then null else w.github_readiness_retry_at end,
@@ -634,14 +791,17 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				returning f.number
 			)
 			select exists (select from covered), (select count(*) from invalidated)`,
-			repo.full, queue.started, numbers, incomplete == nil && !staleBase && !movedUnder, movedUnder).Scan(&cost.readinessRenewed, &invalidated)
+			repo.full, queue.started, numbers, incomplete == nil && !staleBase && !movedUnder, movedUnder).Scan(&renewed, &invalidated); err != nil || !renewed || invalidated == 0 {
+			return err
+		}
+		_, err = tx.Exec(write, `select pg_notify($1, '')`, MergeWindowRefreshChannel)
+		return err
 	})
-	cost.readinessInvalidated = invalidated
-	switch {
-	case stampErr == nil && !cost.readinessRenewed:
-		stampErr = fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
-	case stampErr == nil && invalidated > 0:
-		_, stampErr = r.pool.Exec(write, `select pg_notify($1, '')`, MergeWindowRefreshChannel)
+	if stampErr == nil {
+		cost.readinessRenewed, cost.readinessInvalidated = renewed, invalidated
+		if !renewed {
+			stampErr = fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
+		}
 	}
 	if incomplete != nil || stampErr != nil {
 		return false, errors.Join(incomplete, stampErr)
@@ -663,12 +823,11 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 		identity += " " + windowReadinessPullIDs
 	}
 	var confirmed windowReadinessCensus
-	var err error
+	var failed []error
 	listed := false
 	again := map[int]bool{}
 	for confirmation := 1; ; confirmation++ {
-		var next windowReadinessCensus
-		next, err = r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
+		next, err := r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
 			for _, p := range pulls {
 				head := scope.censusHead(p)
 				if head.head == "" || head.baseRef == "" {
@@ -680,15 +839,18 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 			}
 			return nil
 		})
-		if err == nil {
+		if err != nil {
+			failed = append(failed, fmt.Errorf("confirming read %d of %d: %w", confirmation, windowReadinessConfirmations, err))
+		} else {
 			confirmed, listed = next, true
 		}
 		if err == nil && !next.countChanged || ctx.Err() != nil || confirmation == windowReadinessConfirmations {
 			break
 		}
 	}
+	listErr := errors.Join(failed...)
 	if !listed {
-		return false, again, err
+		return false, again, listErr
 	}
 	candidates := slices.Sorted(maps.Keys(again))
 	if confirmed.countChanged {
@@ -709,10 +871,13 @@ func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope 
 			delete(uncovered, number)
 		}
 		if err := readBatch(batch, confirmed.heads); err != nil {
-			return false, again, err
+			return false, again, errors.Join(listErr, err)
 		}
 	}
-	return !confirmed.countChanged, again, nil
+	if confirmed.countChanged {
+		listErr = errors.Join(listErr, fmt.Errorf("%w: open pull request membership changed during the last confirming read GitHub answered", errReadinessIncomplete))
+	}
+	return !confirmed.countChanged, again, listErr
 }
 
 func (r *WindowReconcile) readUnheldReadinessSubjects(ctx context.Context, repo windowRepo, again map[int]bool, cost *windowPassCost) error {
@@ -822,6 +987,7 @@ type windowReadinessRepo struct {
 	staleCensusBase *bool
 	repairs         map[int]windowReadinessRepair
 	mergedReviews   map[int]*mergewindow.GitHubReadiness
+	wakesRepair     bool
 }
 
 type windowReadinessTaskSubject struct {
@@ -1412,6 +1578,11 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
+	}
+	if repo.wakesRepair && fence != nil && fence.Retry {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
+			return false, err
+		}
 	}
 	return covered, tx.Commit(ctx)
 }

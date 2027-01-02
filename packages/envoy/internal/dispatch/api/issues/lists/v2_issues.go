@@ -83,7 +83,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return core.ListRefusals(slices.Concat(core.EnvoyListenerRefusals(
-		apiissues.PriorityInvalidRefusal, apiissues.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
+		apiissues.PriorityInvalidRefusal, core.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
@@ -162,7 +162,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
-	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
 	"unknown; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
@@ -338,15 +338,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
-	labels, err := issuekit.NormalizeLabels(filters.Label, LabelFilterLimit)
+	picks, err := core.LabelFilter(filters.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKey(label)
-	}
-	labelsFrom, labelsTo := LabelFoldMap(labels)
+	labels, labelsFrom, labelsTo := picks.Keys, picks.From, picks.To
 	if filters.UpdatedFrom != nil && filters.UpdatedTo != nil && !filters.UpdatedFrom.Before(*filters.UpdatedTo) {
 		core.WriteError(w, r, apicode.InvalidQuery, "updated_from must be before updated_to")
 		return
@@ -375,7 +372,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r)
+		roster, ok := s.boardClaimRoster(w, r, routeStatus != "" || !viewer.Open)
 		if !ok {
 			return
 		}

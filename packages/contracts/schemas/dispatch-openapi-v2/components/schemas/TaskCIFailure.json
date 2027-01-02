@@ -4,6 +4,9 @@
     "check": {
       "type": "string"
     },
+    "current": {
+      "$ref": "#/components/schemas/TaskCIResult"
+    },
     "fix": {
       "type": "string"
     },

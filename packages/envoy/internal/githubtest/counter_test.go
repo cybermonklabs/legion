@@ -1,6 +1,7 @@
 package githubtest
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,8 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const counterSHA = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
@@ -18,8 +17,8 @@ const counterSHA = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 // The Counter counts each request by the CI read it is: REST check runs, check suites, commit
 // statuses and workflow runs by path, and GraphQL queries by what they ask for, a status context
 // (context(name:) among the statuses. The test's own handler answers each request with its body
-// whole and without the Counter's caller mark. A request a real App client sends under a caller kind
-// is counted under that kind, one sent under none under githubrate.Other. A Counter that took no
+// whole and without the Counter's caller mark. A request that HTTPClient sends under a caller kind is
+// counted under that kind, one sent under none under githubrate.Other. A Counter that took no
 // request summarises as UNKNOWN, never as a count of zero.
 func TestTheCounterCountsEachCIReadByKind(t *testing.T) {
 	var mu sync.Mutex
@@ -68,26 +67,29 @@ func TestTheCounterCountsEachCIReadByKind(t *testing.T) {
 		{http.MethodGet, "/repos/acme/web/pulls/7", "", Other},
 		{http.MethodPost, "/app/installations/1/access_tokens", "", Other},
 	}
-	plain := counter.server.Client()
-	for _, row := range rows {
+	send := func(ctx context.Context, client *http.Client, method, path, query string) {
+		t.Helper()
 		var body io.Reader
-		if row.query != "" {
-			payload, err := json.Marshal(map[string]any{"query": row.query, "variables": map[string]any{}})
+		if query != "" {
+			payload, err := json.Marshal(map[string]any{"query": query, "variables": map[string]any{}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			body = strings.NewReader(string(payload))
 		}
-		request, err := http.NewRequestWithContext(t.Context(), row.method, counter.URL()+row.path, body)
+		request, err := http.NewRequestWithContext(ctx, method, counter.URL()+path, body)
 		if err != nil {
 			t.Fatal(err)
 		}
 		request.Header.Set("User-Agent", "counter-test")
-		response, err := plain.Do(request)
+		response, err := client.Do(request)
 		if err != nil {
-			t.Fatalf("%s %s: %v", row.method, row.path, err)
+			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		_ = response.Body.Close()
+	}
+	for _, row := range rows {
+		send(t.Context(), counter.server.Client(), row.method, row.path, row.query)
 	}
 	requests := counter.Requests()
 	if len(requests) != len(rows) {
@@ -114,22 +116,10 @@ func TestTheCounterCountsEachCIReadByKind(t *testing.T) {
 		t.Errorf("Summary = %q, want %q", got, want)
 	}
 
-	_, key := Key(t)
-	gh, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.counter", PEM: key}, counter.URL(),
-		githubapp.WithHTTPClient(counter.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(githubrate.NewCounter()))
-	if err != nil {
-		t.Fatalf("new GitHub client: %v", err)
-	}
-	repair := githubrate.WithCaller(t.Context(), "ci_repair")
-	if _, status, _, err := gh.Read(repair, "ghs_counter", "/repos/acme/web/check-runs/97"); err != nil || status != http.StatusOK {
-		t.Fatalf("read a check run: %d, %v", status, err)
-	}
-	if _, status, _, err := gh.GraphQL(repair, "ghs_counter", rows[8].query, nil); err != nil || status != http.StatusOK {
-		t.Fatalf("read a status context: %d, %v", status, err)
-	}
-	if _, status, _, err := gh.Read(t.Context(), "ghs_counter", "/repos/acme/web/check-suites/9001"); err != nil || status != http.StatusOK {
-		t.Fatalf("read a check suite: %d, %v", status, err)
-	}
+	marked, repair := counter.HTTPClient(githubrate.CallerOf), githubrate.WithCaller(t.Context(), "ci_repair")
+	send(repair, marked, http.MethodGet, "/repos/acme/web/check-runs/97", "")
+	send(repair, marked, http.MethodPost, "/graphql", rows[8].query)
+	send(t.Context(), marked, http.MethodGet, "/repos/acme/web/check-suites/9001", "")
 	for _, row := range []struct {
 		kind   Kind
 		caller string
@@ -147,6 +137,6 @@ func TestTheCounterCountsEachCIReadByKind(t *testing.T) {
 		}
 	}
 	if got := counter.Count(CheckRuns); got != 4 {
-		t.Errorf("Count(check_runs) after the App client's read = %d, want 4", got)
+		t.Errorf("Count(check_runs) after the marked read = %d, want 4", got)
 	}
 }

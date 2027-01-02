@@ -539,6 +539,39 @@ func TestReadinessSweepWakesTheRepairForAConflictResultGitHubHadNotComputed(t *t
 	}
 }
 
+// The readiness repair runs again at the time its own read asked for (readinessRetryAt), so that
+// read wakes nobody. A wake would run the repair again after windowWakeGap, and a pull request that
+// stays due after the repair's read whatever time it asked for, as one that GitHub answers with no
+// target branch, would be read every 2 seconds.
+//
+// Fails where each write of a read that owes the repair a read wakes the repair, the repair's own
+// writes included.
+func TestTheReadinessRepairsOwnReadWakesNobody(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	primeReadiness(t, r)
+	wait := readinessConflictAsked(t, r, clk)
+	if wait <= 0 {
+		t.Fatalf("setup: after a sweep that got UNKNOWN the repair asks again in %v", wait)
+	}
+	clk.Advance(wait)
+	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	reads := readinessReadsOfSeven(fake)
+	next, err := r.refreshGitHubReadiness(ctx)
+	if err != nil || readinessReadsOfSeven(fake) == reads {
+		t.Fatalf("setup: the repair at %v did not read #7, due then: %v", clk.Now(), err)
+	}
+	if !readinessRetryOwed(t, r, "acme/widgets", 7) || next.IsZero() || !next.After(clk.Now()) {
+		t.Fatalf("control: the repair's read of UNKNOWN owes no later read of #7, or asks to run again at %v", next)
+	}
+	if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) != 0 {
+		t.Fatalf("the repair's own read of UNKNOWN woke the repair %d times; it runs again at %v by its own timer", len(got), next)
+	}
+}
+
 func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconcile) (mergewindow.PullRequest, mergewindow.Readiness) {
 	t.Helper()
 	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
