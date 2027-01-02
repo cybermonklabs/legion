@@ -581,12 +581,6 @@ func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context,
 			and credit.payload @> jsonb_build_object(
 				'number', $3::int, 'head', $4::text, 'merge', $5::text,
 				'state', 'merged', 'base', $6::text, 'protected', true)
-			and not exists (select from events later
-				where later.issue_key = $1 and later.type = 'pull_request.finalized' and later.seq > credit.seq
-					and lower(later.payload->>'repository') = lower($2)
-					and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
-					and not later.payload @> jsonb_build_object(
-						'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
 		order by credit.seq limit 1`, owner, repository, number, head, merge, base).
 		Scan(&evidence)
 	if errors.Is(err, pgx.ErrNoRows) {
