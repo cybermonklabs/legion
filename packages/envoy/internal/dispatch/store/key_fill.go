@@ -451,11 +451,6 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 			leaving = append(leaving, name)
 		}
 	}
-	for name := range droppedTables {
-		if _, walked := classes[name]; !walked {
-			leaving = append(leaving, name)
-		}
-	}
 	if len(leaving) == 0 {
 		return nil
 	}
