@@ -11,6 +11,9 @@ body: |-
   one for issues alone, one at a past time, and one for a key of a project that does not exist or
   that the reader may not read. The record of such a search has the new shape `references`, and
   `GET /api/v2/search-records` lists it by the rule of the shape `issue-key`.
+  A migration replaces the stamp of a search record's access keys, `dispatch_stamp_search_record`, so
+  that the row policy of search records holds such a search to the project of its key too. It locks no
+  table and changes no stored record.
 time: 2027-01-01T20:00:00Z
 custom:
   Issue: INFRA-7302
