@@ -300,8 +300,10 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		waiting := view.State == "waiting" && view.Plan != nil && view.Plan.State == "waiting"
 		switch {
 		case waiting && asked.leave:
+			// The run's events go on while its plan waits, so a turn that leaves the plan waiting
+			// reads none of them.
 			d.Rows = append(d.Rows, len(view.Plan.Rows))
-			return p.finish(ctx, d)
+			return d
 		case waiting && len(d.Reviews) < mostReviews:
 			d.Reviews, d.Rows = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve)), append(d.Rows, len(view.Plan.Rows))
 			waitingSince = time.Time{}
