@@ -72,7 +72,9 @@ var ServerAskRewriteRefusalForTest = func(s *server, err error) string { return 
 
 var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
-var ServerCallerPrincipalForTest = (*server).CallerPrincipal
+var ServerCallerPrincipalForTest = func(_ *server, r *apihttp.Request) (string, error) {
+	return apicore.CallerPrincipal(r.Context())
+}
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
 	return func(r *http.Request) (string, bool, error) {

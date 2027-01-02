@@ -121,7 +121,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerCommentDelivery(w, r, reply, followUp, followUpErr)
+	s.writeDeliveryAnswer(w, r, reply, followUp, followUpErr)
 }
 
 // commentReply is the reply to the comment that message is stored as, on the attempt of its recipient.

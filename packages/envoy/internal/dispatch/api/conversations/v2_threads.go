@@ -398,7 +398,7 @@ func (s *Server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !conversationkit.Of(s.Server).RequireHeldV2(w, r, id, "comment", answeredHeldSQL, missingCommentV2(id)) {
 		return
 	}
-	s.answerCommentDelivery(w, r, core.V2Body[CommentReplyInput](r), core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
+	s.writeDeliveryAnswer(w, r, core.V2Body[CommentReplyInput](r), core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 func commentStateOf(comment model.Comment) string {
