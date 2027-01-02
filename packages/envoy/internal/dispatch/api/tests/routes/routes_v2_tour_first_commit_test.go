@@ -293,26 +293,30 @@ func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused12(t *testing.T) {
 	requireFirstV2CommitsRefused(t, 11)
 }
 
-// requireFirstV2CommitsRefused fails the first writing transaction of each attempt of a write step at
+func requireFirstV2CommitsRefused(t *testing.T, part int) {
+	t.Helper()
+	t.Parallel()
+	firstV2CommitsRefused(t, tableInventory(t, apptest.ReadOnlyTable()), part, firstV2CommitParts)
+}
+
+// firstV2CommitsRefused fails the first writing transaction of each attempt of a write step at
 // its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
 // firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
 // expected status, and its key is marked committed or holds its recovery point (R8). One part takes
 // every step of a route, since a step can need what an earlier one wrote ("the narrowing put back"
 // restores what the steps of its route before it dismissed) and a route is judged by all its steps.
-func requireFirstV2CommitsRefused(t *testing.T, part int) {
-	t.Helper()
-	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+func firstV2CommitsRefused(t *testing.T, inventory routeInventory, part, parts int) {
+	tour := inventory.routeTour(t)
 	named, dealt := map[string]bool{}, map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
 	takes := func(route string) bool {
 		steps[route]++
 		if steps[route] == 1 {
-			dealt[route] = len(steps)%firstV2CommitParts == part
+			dealt[route] = len(steps)%parts == part
 		}
 		return dealt[route]
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range inventory.sentSteps() {
 		named[step.NameMethod()] = true
 		route := tour.StepRoute(t, step)
 		if route.Method == http.MethodGet || !takes(step.Route()) {
@@ -329,9 +333,9 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 		})
 	}
 	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
-	for _, route := range apptest.Table(true) {
+	for _, route := range inventory.routes {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
+		if !inventory.sends(name) || route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
 			continue
 		}
 		named[name] = true
@@ -352,7 +356,7 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 		})
 	}
 	for name := range firstCommitDifferences {
-		if strings.Contains(name, " /api/v2/") && !named[name] {
+		if inventory.own == nil && strings.Contains(name, " /api/v2/") && !named[name] {
 			t.Errorf("firstCommitDifferences names %s, which is no step of the tour", name)
 		}
 	}
@@ -364,7 +368,7 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 		}
 	}
 	for route := range routesWithNoCommitToRefuse {
-		if strings.Contains(route, " /api/v2/") && steps[route] == 0 {
+		if inventory.own == nil && strings.Contains(route, " /api/v2/") && steps[route] == 0 {
 			t.Errorf("routesWithNoCommitToRefuse names %s, which no writing step of the tour sends", route)
 		}
 	}

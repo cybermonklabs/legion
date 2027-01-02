@@ -21,7 +21,7 @@ import (
 // (FromMemory). A read that moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
-	world := newDriveWorld(t)
+	world := newDriveWorld(t, apptest.RegisterModules)
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	mux := http.NewServeMux()

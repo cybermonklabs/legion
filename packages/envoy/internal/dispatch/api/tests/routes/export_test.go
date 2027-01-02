@@ -24,13 +24,13 @@ func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
-	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, tableInventory(t, api.ComposedRoutesForTest(hooked, nil)))
 }
 
 // ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
 func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route) {
-	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil))
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, tableInventory(t, api.ComposedRoutesForTest(hooked, nil)))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is

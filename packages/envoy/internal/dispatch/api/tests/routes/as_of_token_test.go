@@ -33,10 +33,11 @@ import (
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
 // aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
-// cutTokenRoutes, a case at the address of its route. It holds every other route of kind answers to
-// a read in the harness, whose test reads each with a cut token.
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+// cutTokenRoutes, a case at the address of its route, or to the module's own routes where the
+// inventory holds a module's. It holds every other route of kind answers to a read in the harness,
+// whose test reads each with a cut token.
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory routeInventory) {
+	rig := inventory.asOfRig(t, testserver.TestServerOptions{})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -57,12 +58,15 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, apitest.MalformedAsOf)
 
 	rows := map[string]testserver.AsOfRow{}
-	for _, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
+	for _, row := range inventory.asOf {
 		rows[row.Route] = row
 	}
-	sent := 0
-	visits := apptest.VisitsOfEntries(t, true, testserver.RowAnswersAsOf)
-	for _, route := range core.RoutesAndEntries(routes) {
+	sent, sends := 0, func(name string) bool { return slices.Contains(cutTokenRoutes, name) }
+	if inventory.own != nil {
+		sends = inventory.sends
+	}
+	visits := inventory.visitsOfEntries(t, true, testserver.RowAnswersAsOf)
+	for _, route := range core.RoutesAndEntries(inventory.routes) {
 		if !testserver.RowAnswersAsOf(route) {
 			continue
 		}
@@ -73,12 +77,12 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
 			continue
 		}
-		if !slices.Contains(cutTokenRoutes, name) {
+		if !sends(name) {
 			continue
 		}
 		sent++
 		t.Run(name, func(t *testing.T) {
-			reads := row.ReadsAt(t, routes, world)
+			reads := row.ReadsAt(t, inventory.routes, world)
 			if len(reads) == 0 {
 				t.Fatal("the harness's row holds no read")
 			}
@@ -104,7 +108,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 			}
 		})
 	}
-	if sent != len(cutTokenRoutes) {
+	if sent == 0 || inventory.own == nil && sent != len(cutTokenRoutes) {
 		t.Fatalf("the token was sent to %d routes of kind asOfAnswers, want each of %v", sent, cutTokenRoutes)
 	}
 }
